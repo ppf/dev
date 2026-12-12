@@ -12,6 +12,16 @@ function node() {
     removeAttribute(k) { delete n.attrs[k]; },
     addEventListener(k, f, capture) { n.on[k] = f; if (capture) n.captures = k; },
     append(...k) { for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; n.children.push(c); } },
+    remove() {
+      if (ctx.document && n.contains(ctx.document.activeElement)) ctx.document.activeElement = null;
+      if (n.parentNode) n.parentNode.children.splice(n.parentNode.children.indexOf(n), 1);
+      n.parentNode = null;
+    },
+    insertBefore(c, next) {
+      c.remove();
+      c.parentNode = n;
+      n.children.splice(next ? n.children.indexOf(next) : n.children.length, 0, c);
+    },
     replaceChildren(...k) { n.children = k; for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; } },
     focus() { ctx.document.activeElement = n; }, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
     setSelectionRange(s, e) { n.selectionStart = s; n.selectionEnd = e; },
@@ -193,7 +203,7 @@ const ctx = {
     }
     if (p === '/v1/manager/dialogs/reply' && opts.method === 'POST') {
       ctx.replyPosts.push(JSON.parse(opts.body));
-      const reply = ctx.onReply();
+      const reply = await ctx.onReply();
       if (reply === 'down') throw new TypeError('Failed to fetch');
       return res(...reply);
     }
@@ -255,6 +265,7 @@ vm.createContext(ctx);
 for (const [, f] of fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8').matchAll(/<script src="([^"]+)"/g)) vm.runInContext(fs.readFileSync(path.join(process.argv[2], f), 'utf8'), ctx, { filename: f });
 const run = code => vm.runInContext(code, ctx);
 const settle = () => new Promise(r => setTimeout(r, 20));
+const findBtnIn = (n, act) => n?.dataset?.decisionAction === act ? n : (n?.children || []).reduce((hit, c) => hit || findBtnIn(c, act), null);
 const check = (name, ok) => { if (!ok) console.log(name); };
 
 (async () => {
@@ -809,8 +820,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('pre-refresh focus is on Ponów zatrzymanie button', ctx.document.activeElement === stopBtnBefore);
   await run('refreshAll(false)');
   const stopBtnAfter = findBtn(inboxList.children[0], 'Ponów zatrzymanie');
-  check('unchanged background refresh preserves keyboard focus on replacement button',
-    !!stopBtnAfter && stopBtnAfter !== stopBtnBefore && ctx.document.activeElement === stopBtnAfter);
+  check('unchanged background refresh keeps the focused action button',
+    stopBtnAfter === stopBtnBefore && ctx.document.activeElement === stopBtnAfter);
 
   // Blocking #2: Delayed pre-rating fetchState() response must NOT overwrite a newer rating.
   ctx.recentHandoffs = [
@@ -1309,6 +1320,64 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   dialogs(['d1', 900], ['d2', 900]);
   dialogs(['d2', 900]);
   check('the held card gone, the next unseen one shows its start', onScreen('dialog:d2') === 16 && !dot());
+  const keptDialog = nodeOf('dialog:d2');
+  check('the kept dialog is the first navigation target', keptDialog.getAttribute('id') === 'card-dialog-0');
+  dialogs(['d0', 300], ['d2', 900]);
+  check('a dialog keeps its node and updates its navigation target',
+    nodeOf('dialog:d2') === keptDialog && keptDialog.getAttribute('id') === 'card-dialog-1');
+  questions(['q1', 300], ['q2', 300]);
+  const keptCards = cardKids();
+  const reply = nodeOf('ask:boss-a/q2').children.at(-1).children[0];
+  reply.focus();
+  reply.value = 'draft';
+  reply.on.input({ currentTarget: reply });
+  reply.setSelectionRange(1, 4);
+  for (let i = 0; i < 3; i++) {
+    questions(['q1', 300], ['q2', 300]);
+    check('equal refresh keeps all card nodes ' + i, keptCards.every((c, j) => cardKids()[j] === c));
+  }
+  run("ui.board.lists[0].items[0].text = 'Changed'; renderInbox()");
+  check('only the changed question is rebuilt', textOf(card(0)).includes('Changed') && card(1) === keptCards[3]);
+  check('the other reply keeps focus, draft and selection', ctx.document.activeElement === reply &&
+    card(1).contains(reply) && reply.value === 'draft' && reply.selectionStart === 1 && reply.selectionEnd === 4);
+  questions(['q1', 300], ['q2', 300]);
+  questions(['q2', 300], ['q1', 300]);
+  check('a kept card that moves keeps its focus', card(0) === keptCards[3] && ctx.document.activeElement === reply);
+  run("ui.board.lists[0].items[0].text = 'Newer'; renderInbox()");
+  const newReply = card(0).children.at(-1).children[0];
+  check('a question changed while answered keeps the focus, draft and selection', newReply !== reply && ctx.document.activeElement === newReply &&
+    newReply.value === 'draft' && newReply.selectionStart === 1 && newReply.selectionEnd === 4);
+  const otherCard = card(1);
+  card(0).children.at(-1).on.submit({ preventDefault() {} });
+  check('only the card being sent is off', off(0) && card(1) === otherCard && !off(1));
+  await settle();
+  check('a failed answer turns its card on again with the draft', !off(0) && card(0).children.at(-1).children[0].value === 'draft');
+  run("ui.dialogs = [{ nonce: 'd1', session: 's', command: 'old', read_only: true }]; renderInbox();");
+  run("ui.dialogs = [{ nonce: 'd1', session: 's', command: 'new', read_only: true }]; renderInbox();");
+  check('a prompt whose command changed shows the new one', textOf(nodeOf('dialog:d1')).includes('new') && !textOf(nodeOf('dialog:d1')).includes('old'));
+  {
+    run(`var inboxWas = [ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter];
+      ui.paired = true; ui.decisionsFilter = 'all';
+      ui.decisions = [{ project: 'dev', seq: 5, item: 5, kind: 'decision', who: 'manager', question: 'q', pick: 'a', options: [{ label: 'a' }, { label: 'b' }], overrulable: true }];
+      ui.managerState = { ...ui.managerState, recent_handoffs: [{ id: 'H1', boss: 'a', line: 'x', at: 1, stoppable: true }] };
+      renderDecisionsInbox();`);
+    const row = k => els['decisions-inbox-list'].children.find(r => r.dataset.decisionKey === k);
+    const D = 'decision:dev:5', H = 'handoff:H1';
+    for (const [set, id, changed, kept, label] of [
+      ['pendingRate', D, D, H, 'Zapisywanie…'], ['pendingOverrule', D, D, H, 'Zmienianie…'],
+      ['pendingRate', 'H1', H, D, 'Zapisywanie…'], ['pendingStop', 'H1', H, D, 'Zatrzymywanie…'],
+    ]) {
+      const other = row(kept), name = set + ' of ' + changed;
+      if (set === 'pendingRate') run(`ui.pendingRateVerdict['${id}'] = 'agree'`);
+      run(`ui.${set}.add('${id}'); renderDecisionsInbox();`);
+      check(name + ' shows, the other row stays', textOf(row(changed)).includes(label) && row(kept) === other);
+      run(`ui.${set}.delete('${id}'); delete ui.pendingRateVerdict['${id}']; renderDecisionsInbox();`);
+      check(name + ' ends', !textOf(row(changed)).includes(label));
+    }
+    run(`ui.decisions = [{ ...ui.decisions[0], rating: { verdict: 'agree' } }]; ui.managerState.recent_handoffs = [{ ...ui.managerState.recent_handoffs[0], false_start: true, cancel_state: 'confirmed', stoppable: false }]; renderDecisionsInbox();`);
+    check('a decision rated and a handoff stopped elsewhere show it', !findBtnIn(row(D), 'rate-agree') && textOf(row(H)).includes('Zatrzymano') && !findBtnIn(row(H), 'stop'));
+    run('[ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter] = inboxWas; renderDecisionsInbox();');
+  }
   // A tap meant for what was there before the page moved a prompt
   const laidAt = () => run('ui.dialogsLaidAt');
   const rest = () => run('ui.dialogsLaidAt = 0');
@@ -1825,6 +1894,14 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   whyArea.on.input({ currentTarget: whyArea });
   pickSel.value = 'sqlite';
   pickSel.on.change({ currentTarget: pickSel });
+  whyArea.focus();
+  whyArea.setSelectionRange(2, 6);
+  await run('refreshAll(false)');
+  check('refresh keeps the open decision, selected alternative and typed reason',
+    r2WithForm.isConnected && findScroll(r2WithForm)?.scrollTop === 77 &&
+    findR2Action(r2WithForm, 'why-not-pick') === pickSel && pickSel.value === 'sqlite' &&
+    ctx.document.activeElement === whyArea && whyArea.selectionStart === 2 && whyArea.selectionEnd === 6 &&
+    whyArea.value === 'Potrzebujemy indeksowania SQL');
   await run(`rateDecision('dev', 12, 'disagree', 'Potrzebujemy indeksowania SQL', 'sqlite')`);
   await settle();
   check('valid disagree posts project, seq, verdict, why_not, pick and removes dev:12 from Do oceny',
@@ -2198,6 +2275,95 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     check(`a card above ${what}: a later one is sent`, ctx.replyPosts.length === 1 && ctx.replyPosts[0].nonce === 'n-second');
   }
   run('ui.dialogResults = []');
+
+  // Cards kept over a refresh: each shows what its tap answers, and what the page or the Mac changed since
+  const cardOf = nonce => dlgBox.children.find(c => c.dataset.key === 'dialog:' + nonce);
+  const inCard = (nonce, words) => all(cardOf(nonce), n => n.tag === 'button' && textOf(n).includes(words))[0];
+  const refresh = () => run('refreshAll(false)');
+  const [P, W] = [prompt.nonce, second.nonce];
+  await showPrompt([prompt, second]);
+  let [cardP, cardW] = [cardOf(P), cardOf(W)];
+  const tall = findByTag(cardP, 'pre');
+  [tall.scrollHeight, tall.clientHeight] = [300, 185];
+  await refresh();
+  check('an equal refresh keeps both prompts', cardOf(P) === cardP && cardOf(W) === cardW);
+  check('a kept card still says that its text is cut', inCard(P, 'Widać tylko początek').hidden === false);
+
+  inCard(P, '2. Yes').on.click();
+  check('the second question on a kept card, the other card stays', cardOf(P) !== cardP && textOf(cardOf(P)).includes('Nie pytać więcej?') && cardOf(W) === cardW);
+  cardP = cardOf(P);
+  await refresh();
+  check('an equal refresh keeps the second question', cardOf(P) === cardP);
+  later();
+  ctx.replyPosts = [];
+  let replied;
+  ctx.onReply = () => new Promise(done => { replied = done; });
+  inCard(P, 'Tak, nie pytaj więcej').on.click();
+  const isOff = nonce => all(cardOf(nonce), n => n.dataset.dialogBtn).every(b => b.getAttribute('disabled') === '');
+  check('sent from a kept card: “Wysyłam…”, its buttons off', textOf(cardOf(P)).includes('Wysyłam…') && isOff(P) && cardOf(W) === cardW && !isOff(W));
+  await refresh();
+  check('and still after a refresh', textOf(cardOf(P)).includes('Wysyłam…') && isOff(P));
+  replied([403, { error: 'no right' }]);
+  await settle();
+  check('refused: the options are back on, sent once', !textOf(dlgBox).includes('Wysyłam…') && !isOff(P) && !!inCard(P, '3. No') &&
+    ctx.replyPosts.length === 1 && ctx.replyPosts[0].nonce === P && ctx.replyPosts[0].option === 2 && ctx.replyPosts[0].confirmed);
+  const resultRow = dlgBox.children[0];
+  await refresh();
+  check('the result row stays over a refresh, first', textOf(resultRow).startsWith('Nie wysłane') && dlgBox.children[0] === resultRow && dlgBox.children.length === 3);
+  later();
+  ctx.onReply = () => [500, { error: 'the log' }];
+  inCard(P, '3. No').on.click();
+  await settle();
+  check('the next answer’s result takes its place', textOf(dlgBox.children[0]).startsWith('Nie wiadomo') && dlgBox.children.length === 3);
+  btn('Zamknij').on.click();
+  check('a result closed goes, the cards stay', dlgBox.children.length === 2);
+
+  const tapped = async nonce => {
+    later();
+    ctx.replyPosts = [];
+    ctx.onReply = () => [403, { error: 'no right' }];
+    inCard(nonce, '1. Yes').on.click();
+    await settle();
+    run('ui.dialogResults = []; renderInbox()');
+    return ctx.replyPosts[0];
+  };
+  for (const [what, change] of [['command', { body: 'ls -la', key: 'k-2', command_sha256: 'beef' }], ['screen, the call the same', { key: 'k-3' }], ['recorded call', { command_sha256: 'cafe' }]]) {
+    await showPrompt([prompt, second]);
+    cardP = cardOf(P);
+    await showPrompt([{ ...prompt, ...change }, second]);
+    const { key, command_sha256 } = await tapped(P);
+    check(`another ${what} under the same nonce: a new card, and its tap answers it`, cardOf(P) !== cardP &&
+      textOf(findByTag(cardOf(P), 'pre')) === (change.body || prompt.body) && key === (change.key || prompt.key) && command_sha256 === (change.command_sha256 || prompt.command_sha256));
+  }
+  await showPrompt([prompt, second]);
+  await showPrompt([{ ...prompt, options: [{ num: 1, label: 'Yes' }, { num: 2, label: 'No' }] }, second]);
+  check('other options: the card has them', all(cardOf(P), n => n.className === 'opt-btn').map(textOf).join('|') === '1. Yes|2. No');
+
+  for (const [what, change] of [['the right taken', { no_right: true }], ['not wholly seen any more', { cut: true }], ['answered, still open', { answered: true }], ['no buttons, nothing else said', {}]]) {
+    await showPrompt([prompt, second]);
+    cardW = cardOf(W);
+    dialogsBody = [{ ...prompt, ...change, read_only: true }, second];
+    await refresh();
+    check(`${what}: a kept card loses its buttons, the other one stays`, !all(cardOf(P), n => n.dataset.dialogBtn).length && cardOf(W) === cardW);
+  }
+
+  await showPrompt([prompt, second]);
+  cardW = cardOf(W);
+  inCard(W, '3. No').focus();
+  dialogsBody = [second];
+  ctx.replyPosts = [];
+  await refresh();
+  inCard(W, '1. Yes').on.click();
+  await settle();
+  check('a kept card moved up: the tap sends nothing', cardOf(W) === cardW && ctx.replyPosts.length === 0);
+  check('and once read, its own prompt', (await tapped(W)).nonce === W);
+  await showPrompt([second, prompt]);
+  const focusedBtn = inCard(P, '3. No');
+  focusedBtn.focus();
+  await showPrompt([prompt, second]);
+  check('a kept card that moves keeps the focus on its button', ctx.document.activeElement === focusedBtn && inCard(P, '3. No') === focusedBtn);
+  ctx.document.activeElement = null;
+
   check('a one-line command can be copied', !!btn('Kopiuj'));
   await showPrompt([{ ...prompt, body: 'cat /a/long-pa\nth' }]);
   check('one the screen wrapped can’t: it would be cut in two', !btn('Kopiuj') && optBtns().length === 3);

@@ -979,6 +979,7 @@ function dialogText(d, key) {
 let cmdBoxes = [];
 
 function markCutCommands() {
+  cmdBoxes = cmdBoxes.filter(({ pre }) => pre.isConnected);
   for (const { pre, more } of cmdBoxes) more.hidden = pre.scrollHeight - pre.clientHeight <= 1;
 }
 
@@ -1105,33 +1106,64 @@ async function replyDialog(d, o) {
   }
 }
 
+// Compare the data that built a card, not the live controls the reader is editing.
+const cardState = new WeakMap();
+
+function previousCards(box) {
+  return new Map(Array.from(box.children, row => [row.dataset.key || row.dataset.decisionKey, row]));
+}
+
+function placeCards(box, rows) {
+  // Remove obsolete rows first so replacing a sibling never detaches a focused card.
+  const keep = new Set(rows);
+  for (const row of Array.from(box.children)) if (!keep.has(row)) row.remove();
+  rows.forEach((row, i) => {
+    if (box.children[i] !== row) box.insertBefore(row, box.children[i] || null);
+  });
+}
+
 function renderDialogs() {
   const box = byId('dialogs-list');
   const focused = document.activeElement?.dataset?.dialogBtn || '';
   const onConfirm = document.activeElement?.id === 'dialog-confirm';
-  box.replaceChildren();
-  cmdBoxes = [];
   const asked = ui.confirming && (ui.dialogs || []).find(d => dialogID(d) === ui.confirming.id);
   if (!asked || asked.read_only || !asked.options.some(o => o.num === ui.confirming.num)) ui.confirming = null;
   // A tap may be meant for what was there before a card came, went or changed above
   const laid = JSON.stringify([ui.dialogResults.map(r => [r.id, r.result]), (ui.dialogs || []).map(d => [dialogID(d), d.read_only]), ui.confirming, [...ui.pendingReply]]);
   if (laid !== ui.dialogsLaid) [ui.dialogsLaid, ui.dialogsLaidAt] = [laid, Date.now()];
   if (ui.dialogsDenied && ui.paired) {
-    box.append(el('p', { class: 'hint' },
+    box.replaceChildren(el('p', { class: 'hint' },
       'This device can’t show permission prompts. Pair it again with ',
       el('code', null, pairCommand),
       ' ',
       el('button', { type: 'button', class: 'btn small subtle', onclick: togglePairCard }, ui.pairOpen ? 'Close' : 'Enter code')));
     return;
   }
-  box.append(...ui.dialogResults.map(dialogResult));
   const activeKeys = new Set();
+  const previous = previousCards(box);
+  const rows = ui.dialogResults.map(r => {
+    const old = previous.get('reply:' + r.id);
+    if (cardState.get(old) === r) return old;
+    const card = dialogResult(r);
+    cardState.set(card, r);
+    return card;
+  });
   (ui.dialogs || []).forEach((d, idx) => {
     const key = dialogKey(d);
     const id = dialogID(d);
     activeKeys.add(key);
     const picked = ui.confirming?.id === id && d.options.find(o => o.num === ui.confirming.num);
-    box.append(el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent', 'data-key': 'dialog:' + key },
+    const pending = ui.pendingReply.has(id);
+    // All of d: a kept card's buttons answer the d it was built from
+    const state = JSON.stringify([d, ui.expandedCmds.has(key), ui.nowrapCmds.has(key), picked?.num, pending]);
+    const old = previous.get('dialog:' + key);
+    if (cardState.get(old) === state) {
+      const cardID = 'card-dialog-' + idx;
+      if (old.getAttribute('id') !== cardID) old.setAttribute('id', cardID);
+      rows.push(old);
+      return;
+    }
+    const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent', 'data-key': 'dialog:' + key },
       el('div', { class: 'qhead' },
         el('span', { class: 'tag hot' }, d.tool || 'Terminal dialog'),
         d.agent && el('span', { class: 'tag' }, d.agent),
@@ -1145,9 +1177,12 @@ function renderDialogs() {
       dialogText(d, key),
       d.note && el('p', { class: 'qctx' }, d.note),
       picked ? dialogConfirm(d, picked) : d.read_only !== false ? dialogTerminal(d) : dialogOptions(d),
-      ui.pendingReply.has(id) && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
-    ));
+      pending && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
+    );
+    cardState.set(card, state);
+    rows.push(card);
   });
+  placeCards(box, rows);
   for (const k of Array.from(ui.expandedCmds)) if (!activeKeys.has(k)) ui.expandedCmds.delete(k);
   for (const k of Array.from(ui.nowrapCmds)) if (!activeKeys.has(k)) ui.nowrapCmds.delete(k);
   markCutCommands();
@@ -1162,15 +1197,22 @@ function renderQuestions() {
   const selStart = typeof activeEl?.selectionStart === 'number' ? activeEl.selectionStart : null;
   const selEnd = typeof activeEl?.selectionEnd === 'number' ? activeEl.selectionEnd : null;
 
-  box.replaceChildren();
+  const previous = previousCards(box);
+  const rows = [];
   const qs = collectQuestions();
   const run = clearing();
-  let refocusInput = null;
+  let refocusInput = activeKey ? activeEl : null; // a kept card that moves loses the focus
   for (const { boss, item } of qs) {
     const k = `${boss}/${item.id}`;
     const picked = run && item.clear_offer && run.offer === item.id;
     // Until the /clear the handoff would miss an answer, and the clear's end settles dev's offer: the Mac refuses both
     const busy = ui.pendingAnswer.has(k) || !!run && (item.clear_offer || run.step !== 'proof');
+    const state = JSON.stringify([item, busy, picked && run.started]);
+    const old = previous.get('ask:' + k);
+    if (cardState.get(old) === state) {
+      rows.push(old);
+      continue;
+    }
     const ho = item.hand_on;
     const opts = parseChoices(item.options);
     const input = el('input', {
@@ -1216,9 +1258,11 @@ function renderQuestions() {
       picked && el('p', { class: 'hint' }, `You picked “Clear it” at ${formatTime(run.started)}. This card goes away once the manager is cleared. If it isn’t, the card stays with the reason.`),
       customForm
     );
-    box.append(card);
+    cardState.set(card, state);
+    rows.push(card);
   }
-  if (refocusInput) {
+  placeCards(box, rows);
+  if (refocusInput?.isConnected && refocusInput !== document.activeElement) {
     refocusInput.focus({ preventScroll: true });
     if (selStart !== null && selEnd !== null) {
       try { refocusInput.setSelectionRange(selStart, selEnd); } catch {}
@@ -2098,8 +2142,19 @@ function renderDecisionsInbox() {
   }
 
   const visible = isAll ? items : defaultItems.slice(0, DEFAULT_DECISIONS_LIMIT);
-  const rows = visible.map(renderDecisionInboxRow);
-  list.replaceChildren(...rows);
+  const previous = previousCards(list);
+  const rows = visible.map(item => {
+    const id = item.kind === 'handoff' ? item.id : item.key;
+    const state = JSON.stringify([item.raw, ui.expandedDecisions.has(item.key), ui.disagreeOpen.has(id),
+      ui.overruleOpen.has(item.key), ui.pendingStop.has(id), ui.pendingRate.has(id),
+      ui.pendingRateVerdict[id], ui.pendingOverrule.has(item.key)]);
+    const old = previous.get(item.key);
+    if (cardState.get(old) === state) return old;
+    const row = renderDecisionInboxRow(item);
+    cardState.set(row, state);
+    return row;
+  });
+  placeCards(list, rows);
 
   if (briefScroll.size > 0) {
     for (const row of rows) {
@@ -2127,7 +2182,7 @@ function renderDecisionsInbox() {
     };
     const matchRow = rows.find(r => r.getAttribute?.('data-decision-key') === focusKey);
     const matchBtn = matchRow ? findActionBtn(matchRow) : null;
-    if (matchBtn && !matchBtn.disabled) {
+    if (matchBtn && matchBtn !== document.activeElement && !matchBtn.disabled) {
       matchBtn.focus?.({ preventScroll: true });
       if (focusSelStart !== null && focusSelEnd !== null && typeof matchBtn.setSelectionRange === 'function') {
         try { matchBtn.setSelectionRange(focusSelStart, focusSelEnd); } catch {}
