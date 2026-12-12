@@ -143,12 +143,7 @@ func addItem(t *testing.T, c *tmux.Client, pane, name string, done bool, link st
 
 func check(t *testing.T, c *tmux.Client, session, verdict, why string) observation {
 	t.Helper()
-	return checkSeen(t, c, session, false, verdict, why)
-}
-
-func checkSeen(t *testing.T, c *tmux.Client, session string, linked bool, verdict, why string) observation {
-	t.Helper()
-	prev := history{At: now.Add(-Interval), Sessions: map[string]observation{session: {Identity: socket + "/$2/1799980000", Prompts: "3", Linked: linked, Result: Result{Session: session, IdleSince: time.Unix(1799989000, 0)}}}}
+	prev := history{At: now.Add(-Interval), Sessions: map[string]observation{session: {Identity: socket + "/$2/1799980000", Prompts: "3", Result: Result{Session: session, IdleSince: time.Unix(1799989000, 0)}}}}
 	rows, err := inspect(c, now, prev)
 	if err != nil {
 		t.Fatal(err)
@@ -183,7 +178,7 @@ func TestWorkerSafety(t *testing.T) {
 		{"asked", "@dev_boss_note", "asks: continue?", refused, "unanswered question"},
 		{"failed turn", "@dev_boss_note", "failed: API error", refused, "last turn failed"},
 		{"quiet note", "", "", would, "finished"},
-		{"long done", "", "", would, "finished"},
+		{"no item, attached", "session_attached", "1", refused, "attached"},
 		{"typed", "capture", rule + "❯ draft\n" + rule, refused, "typed text"},
 		{"menu", "capture", "?", refused, "menu"},
 		{"wait", "@dev_wait_until", "1800009999", refused, "planned wait"},
@@ -227,7 +222,7 @@ func TestWorkerSafety(t *testing.T) {
 				boss["pane_dead"] = "1"
 			}
 			c := server(t, rows...)
-			if tt.name != "no item" && tt.name != "long done" {
+			if !strings.HasPrefix(tt.name, "no item") {
 				link(t, c, "%1", "w", true, "")
 			}
 			b, err := inbox.Open(socket, "$1-1799980000")
@@ -261,13 +256,12 @@ func TestWorkerSafety(t *testing.T) {
 			case "gh failure":
 				t.Setenv("GH_EXIT", "1")
 			}
-			linked := tt.name == "long done"
-			r := checkSeen(t, c, "w", linked, tt.verdict, tt.why)
+			r := check(t, c, "w", tt.verdict, tt.why)
 			if _, err := os.Stat(ghLog); tt.name == "two hours" && err == nil {
 				t.Error("GitHub asked about a worker its open item holds anyway")
 			}
 			switch tt.name {
-			case "branch PR", "HEAD PR", "linked PR", "wait", "limit", "resume", "two hours", "unknown", "asked", "failed turn", "unanswered", "in flight", "pending", "attached", "other worker":
+			case "branch PR", "HEAD PR", "linked PR", "wait", "limit", "resume", "two hours", "unknown", "asked", "failed turn", "unanswered", "in flight", "pending", "attached", "no item, attached", "other worker":
 				if r.notice(now) != "" {
 					t.Error("normal wait or PR would notify boss")
 				}

@@ -22,7 +22,8 @@ import (
 const (
 	// Interval is both the rest a close needs and the time between two checks.
 	Interval = bossclear.IdleLimit
-	unlinked = "no linked item"
+	// A list shows its ticked items for a day
+	unlinked = "no linked item in the last day"
 	would    = "would close"
 	later    = "not yet"
 	refused  = "refused"
@@ -43,7 +44,6 @@ type observation struct {
 	Prompts   string
 	Confirmed bool
 	Told      []string // reasons already sent, each once
-	Linked    bool     // had a ticked item, also once the list no longer shows it (a day)
 	socket    string
 	recipient string
 	silent    bool
@@ -107,8 +107,6 @@ func inspect(c *tmux.Client, now time.Time, previous history) ([]observation, er
 	rows := make([]observation, 0, len(sessions))
 	for _, v := range sessions {
 		r := observation{Result: Result{Session: v.Name}, Identity: v.Socket + "/" + v.ID + "/" + v.Created, socket: v.Socket}
-		last := previous.Sessions[v.Name]
-		r.Linked = last.Identity == r.Identity && last.Linked
 		r.Verdict, r.Reason = s.verdict(v, &r)
 		r.recipient = cmp.Or(r.recipient, sidebar.Manager)
 		if to := s.byName[r.recipient]; s.agents[r.recipient].Boss && to.Off != "off" {
@@ -204,10 +202,6 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		return failed, "invalid session creation time"
 	}
 	linked, item, links := linkedItems(list, v.Name, start)
-	r.Linked = r.Linked || linked
-	if !a.Boss && !r.Linked {
-		return report, unlinked
-	}
 	if v.Attached != "0" || p.Attached != "0" {
 		r.silent = true
 		return refused, "user attached"
@@ -268,6 +262,9 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		if thread != nil {
 			return refused, "open thread"
 		}
+	}
+	if !a.Boss && !linked {
+		return report, unlinked
 	}
 	if s.now.Sub(r.IdleSince) < Interval {
 		return later, "idle less than 30 minutes"
