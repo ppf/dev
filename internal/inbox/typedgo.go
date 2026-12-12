@@ -259,6 +259,14 @@ func devPrompt(text string) bool {
 	return strings.HasPrefix(t, "[dev ") || t == ResumePrompt || t == OutagePrompt || strings.HasPrefix(t, "Your planned wait ")
 }
 
+// devTyped reports exactly the texts dev types into a coordinator's pane. Narrower than devPrompt, which refuses a
+// doubtful go: a message of the user's lost here may be the one that withdraws a pick.
+func devTyped(text string) bool {
+	t := strings.TrimSpace(text)
+	return strings.HasPrefix(t, Header) || strings.HasPrefix(t, "[dev agent clear] ") || t == ResumePrompt || t == OutagePrompt ||
+		strings.HasPrefix(t, "Your planned wait until ") && strings.HasSuffix(t, wakeEnd)
+}
+
 // withdraws matches words that may take back an order or challenge prior consent, in a newer mid-turn message that
 // walk-back to an earlier message would pass. Note: this only blocks walk-back within a turn; it never stops a running task.
 var withdraws = regexp.MustCompile(`(^|[^\pL])(stop|czekaj|poczekaj|wstrzymaj|anuluj|cofnij|zostaw|nie rób|nie wysyłaj|nie przekazuj|jednak nie|nie teraz|gdzie ja na to pozwoliłem|gdzie ja na to pozwolilem|kiedy ja na to pozwoliłem|kiedy ja na to pozwolilem|wait|hold|cancel|don't|do not|never mind|nevermind|drop it|scratch that|when did i approve)([^\pL]|$)`)

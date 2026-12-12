@@ -636,7 +636,7 @@ type state struct {
 	// PasteNext: a sent batch went unseen (Claude drops a repeated message; Codex got it maxSends times), so the
 	// next batch is pasted
 	PasteNext bool `json:"paste_next,omitempty"`
-	// Prompt is the user's latest prompt to the coordinator, not one dev sent (a batch, ResumePrompt, OutagePrompt)
+	// Prompt is the user's latest prompt to the coordinator, not one dev sent (devTyped)
 	Prompt *Prompt `json:"prompt,omitempty"`
 	// Prompts counts the user's prompts and picks (Prompt.N)
 	Prompts int `json:"prompts,omitempty"`
@@ -1319,7 +1319,7 @@ func (b Box) Unsend() error {
 
 // Arrived clears the batch in flight when prompt, from the coordinator's UserPromptSubmit, contains its message
 // (a Codex batch: starts with its codexMark, so a prompt quoting it doesn't count);
-// a prompt dev didn't send (no batch, not ResumePrompt or OutagePrompt) is kept as the user's latest, from now.
+// a prompt dev didn't send (devTyped) is kept as the user's latest, from now.
 func (b Box) Arrived(prompt string, now time.Time) error {
 	return b.update(func(s *state) error {
 		if f := s.InFlight; f != nil {
@@ -1332,7 +1332,7 @@ func (b Box) Arrived(prompt string, now time.Time) error {
 				s.InFlight = nil
 			}
 		}
-		if p := strings.TrimSpace(prompt); !strings.HasPrefix(p, Header) && p != ResumePrompt && p != OutagePrompt && p != "" {
+		if strings.TrimSpace(prompt) != "" && !devTyped(prompt) {
 			s.Prompts++
 			s.Prompt = &Prompt{Text: clip(prompt), At: now.Unix(), N: s.Prompts}
 		}

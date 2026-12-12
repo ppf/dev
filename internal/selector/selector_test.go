@@ -185,10 +185,10 @@ func TestLogReadsOldAgent(t *testing.T) {
 
 func TestLog(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	delivered := true
+	delivered, cost := true, 1.5
 	for _, e := range []Entry{
 		{Event: "start", Session: "dev-a", Kind: "none", Agent: "claude"},
-		{Event: "close", Session: "dev-a", Delivered: &delivered},
+		{Event: "close", Session: "dev-a", Delivered: &delivered, Cost: &cost},
 	} {
 		if err := Log(e); err != nil {
 			t.Fatal(err)
@@ -202,8 +202,11 @@ func TestLog(t *testing.T) {
 	if len(lines) != 2 {
 		t.Fatalf("log = %q, want 2 lines", raw)
 	}
+	if strings.Contains(lines[0], `"cost_usd"`) || !strings.Contains(lines[1], `"cost_usd":1.5`) {
+		t.Fatalf("unexpected cost fields in %s", raw)
+	}
 	var e Entry
-	if err := json.Unmarshal([]byte(lines[1]), &e); err != nil || e.Event != "close" || e.Delivered == nil || !*e.Delivered || e.Time.IsZero() {
+	if err := json.Unmarshal([]byte(lines[1]), &e); err != nil || e.Event != "close" || e.Delivered == nil || !*e.Delivered || e.Cost == nil || *e.Cost != 1.5 || e.Time.IsZero() {
 		t.Fatalf("line 2 = %s (%v)", lines[1], err)
 	}
 }

@@ -224,7 +224,7 @@ func TestAskRules(t *testing.T) {
 		"Start a routine turn-end message that only repeats what you already told the user with a bare `fyi:` at the very start; never on a question, a blocker, a result or your last turn.",
 		"**Assess the user's ideas before handing them on.**", "For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down (scope, what goes in, where) and wait for the answers", "an idea already clear on scope, what and where may skip the questions", "Answers to those questions are no go: once the brief is pinned down, or the user says to hand it on, put up a hand-on card", "Only for an idea, new scope, cost (real money, a large share of the usage limit, more than about half a day), a clash with or a stale item on the boss's list, something hard to undo, secrets or taste",
 		"you decide yourself and report in one line",
-		"**Selective card-skipping (`--go` / `--command`):** hand-on cards stay the default for larger or multi-message scope (like #194) and all semantic exclusions",
+		"**Selective card-skipping (`--go` / `--command`):** hand-on cards stay the default for larger or multi-message scope and all semantic exclusions",
 		"`--kind work --go '<their words, quoted>'`", "Close an open card (`dev todo done <n> --result 'handed on as #H<n>'`) only after the send reaches the boss; a refused send leaves it open.",
 		"`--kind work --command '<their words, quoted>'`",
 		"**Three user sources count:** terminal `typed`/`queued` text-only messages (including mid-turn), authenticated `/manager` web page messages (`via page`, paired device with manager scope, exact text — including non-empty user text with attached image(s)), and an accepted Claude Code suggestion (`suggestion_accepted`, text-only) ONLY when it directly accepts your concrete proposal in your immediately preceding reply (dev checks placement, you judge concreteness).",
@@ -347,7 +347,7 @@ func TestAnalysisRules(t *testing.T) {
 			"**A saved draft is `requested`,** never `replaced` or `sent`: re-read the thread in the same turn you save it, and save no draft while a pick on that item is open.",
 			// P11, P15: owed Codex reviews
 			"**A release, and the ask put for it, names every owed Codex review still open**",
-			"> If Codex refuses with a usage limit, don't wait for the reset: merge once every other condition holds",
+			"> If Codex refuses a review at its 5-hour limit, wait for the reset it names with `dev agent wait-until` (at most 4h at a time; if it refuses your agent, end your turn and tell your boss the reset time), then retry. At its weekly limit, end your turn naming the reviewer `dev agent pick <project> --review-of <your agent:model>` shows: your boss starts that review. Only when all reviewers are out and every other condition holds, merge and say \"Codex review owed (usage limit)\" in a PR comment and your final note.",
 			`"Codex review owed (usage limit)"`,
 			// P12: one restart item
 			"**One restart item per list:**", "never a second item",
@@ -465,9 +465,13 @@ func TestWorkerRules(t *testing.T) {
 			t.Errorf("desktop-boss/SKILL.md differs from the worker rules: missing %q", want)
 		}
 	}
+	if want := "still failing: run `dev agent wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end your turn there and re-probe on wake; never stop or ask"; !strings.Contains(networkRule, want) {
+		t.Errorf("a Claude's network rule changed: %s", networkRule)
+	}
 	other, claude := WorkerRules(false), WorkerRules(true)
-	if strings.Contains(other, "dvisor") || strings.Replace(claude, advisorRule+"\n\n", "", 1) != other {
-		t.Errorf("only a Claude worker gets the advisor rule:\n%s", other)
+	if strings.Contains(other, "dvisor") || strings.Contains(other, "wait-until") ||
+		strings.Replace(strings.Replace(claude, advisorRule+"\n\n", "", 1), networkRule, networkRuleOther, 1) != other {
+		t.Errorf("only a Claude worker gets the advisor rule and the planned wait:\n%s", other)
 	}
 	for _, want := range []string{workerHead, networkRule, commitPRRule, secondReaderRule, "If your work has reviews: list the review findings you declined", backgroundRule} {
 		if strings.Count(claude, want) != 1 {

@@ -10,10 +10,17 @@ const (
 		"those, and what it marks \"instead of the standing rule\". \"The same error twice: stop\" in a brief does not " +
 		"apply to network errors."
 
-	networkRule = "A gh, git or curl call that fails on the network (DNS, timeout, connection refused) is retried 3 times, 10 " +
-		"s apart (a write whose outcome is unknown: check the remote state first); still failing: run `dev agent " +
-		"wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end your turn there and re-probe on " +
-		"wake; never stop or ask the user on it, even if the same error comes twice."
+	networkRetry = "A gh, git or curl call that fails on the network (DNS, timeout, connection refused) is retried 3 times, 10 " +
+		"s apart (a write whose outcome is unknown: check the remote state first); still failing: "
+
+	networkNever = "; never stop or ask the user on it, even if the same error comes twice."
+
+	networkRule = networkRetry + "run `dev agent wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end " +
+		"your turn there and re-probe on wake" + networkNever
+
+	// dev agent wait-until wakes only a Claude
+	networkRuleOther = networkRetry + "wait 10 minutes in the same turn (short sleeps, each its own command within your shell's time limit), then " +
+		"re-probe: dev wakes only Claude workers, so nothing may wake you once your turn ends" + networkNever
 
 	advisorRule = "Advisor (this overrides its tool's own guidance; no advisor tool: skip the advisor calls): call it before " +
 		"you report done, always, when stuck, and before you start only on a multi-step task, not a short " +
@@ -49,9 +56,13 @@ const (
 		"your boss is not told that you finished."
 )
 
-// WorkerRules is the start text of a worker, the advisor rule in it for a Claude.
+// WorkerRules is the start text of a worker: for a Claude the advisor rule too, and a network rule that plans a wait.
 func WorkerRules(claude bool) string {
-	rules := []string{workerHead, networkRule, commitPRRule, secondReaderRule}
+	network := networkRuleOther
+	if claude {
+		network = networkRule
+	}
+	rules := []string{workerHead, network, commitPRRule, secondReaderRule}
 	if claude {
 		rules = append(rules, advisorRule)
 	}
