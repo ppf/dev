@@ -83,6 +83,7 @@ func TestResetTime(t *testing.T) {
 		{"a date", "You've hit your weekly limit · resets Oct 22 at 8pm (Europe/Warsaw)", time.Date(2026, 10, 22, 20, 0, 0, 0, warsaw), true},
 		{"next year's date", "resets Jan 3 at 9am (Europe/Warsaw)", time.Date(2027, 1, 3, 9, 0, 0, 0, warsaw), true},
 		{"another zone", "resets 7:10pm (America/New_York)", time.Date(2026, 10, 20, 19, 10, 0, 0, mustZone(t, "America/New_York")), true},
+		{"just passed, a zone without clock changes", "resets 9:30pm (Asia/Kolkata)", time.Date(2026, 10, 20, 21, 30, 0, 0, mustZone(t, "Asia/Kolkata")), true},
 		{"no zone: now's", "resets 7:10pm", time.Date(2026, 10, 20, 19, 10, 0, 0, warsaw), true},
 		{"the last one", "resets 1pm (Europe/Warsaw)\nresets 7:10pm (Europe/Warsaw)", time.Date(2026, 10, 20, 19, 10, 0, 0, warsaw), true},
 		{"unknown zone", "resets 7:10pm (Mars/Olympus)", time.Time{}, false},

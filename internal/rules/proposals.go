@@ -245,7 +245,8 @@ func (s *Store) ApproveProposal(scope string, number int, expectedProposedSHA256
 		if err != nil {
 			return fmt.Errorf("%w: proposed rule text: %v", ErrInvalid, err)
 		}
-		if err := ensureCustomKindApproved(parsed.Type, scope, loadedKinds); err != nil {
+		at := s.now()
+		if _, err := ensureCustomKindApproved(parsed.Type, scope, loadedKinds, at); err != nil {
 			return err
 		}
 
@@ -272,7 +273,7 @@ func (s *Store) ApproveProposal(scope string, number int, expectedProposedSHA256
 		}
 
 		rec = Record{
-			At:     s.now(),
+			At:     at,
 			Action: ActionApprove,
 			Scope:  scope,
 			Number: number,

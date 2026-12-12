@@ -342,14 +342,27 @@ func (cfg Config) managerImage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "image not found")
 		return
 	}
+	q := r.URL.Query().Get("thumb")
+	thumb := q == "1" || q == "true"
+	sum := sha256.Sum256(data)
+	etag := fmt.Sprintf(`"%x"`, sum)
+	if thumb {
+		etag = fmt.Sprintf(`"%x-%d-%d"`, sum, managerThumbMaxSide, managerThumbJPEGQuality)
+	}
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'")
+	// no-cache: a browser asks before each reuse, so an unpaired one gets mgrGuard's refusal, not its old copy
+	w.Header().Set("Cache-Control", "private, no-cache")
+	w.Header().Set("ETag", etag)
+	if matches(r.Header.Get("If-None-Match"), etag) {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
 	out, contentType := data, meta.ContentType
-	if q := r.URL.Query().Get("thumb"); q == "1" || q == "true" {
+	if thumb {
 		out, contentType = makeManagerThumbnail(data, meta)
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'")
-	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
 	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(out)

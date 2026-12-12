@@ -936,6 +936,131 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run(`mergeFeedMessages([{ id: 'sb-40', role: 'manager', text: '40px incoming' }]); renderFeed(false);`);
   check('40px above bottom: incoming does not snap down and shows dot', lane.scrollTop === 560 && sbBtn.hidden === false && sbDot.hidden === false);
 
+  // place sets the feed's end, its last message's top and the height of the cards under it
+  const place = (feedEnd, rowTop, cards) => {
+    lane.scrollHeight = feedEnd + cards;
+    lane.rect = { top: 0, bottom: lane.clientHeight };
+    els.feed.rect = { get bottom() { return feedEnd - lane.scrollTop; } };
+    els.feed.children.at(-1).rect = { get top() { return rowTop - lane.scrollTop; } };
+  };
+  const openCard = `ui.dialogs = [{ session: 'w1', tool: 'Bash' }]; renderInbox();`;
+  const draw = (js, ...layout) => {
+    const append = els.feed.append;
+    els.feed.append = (...k) => { append(...k); place(...layout); };
+    run(js);
+    els.feed.append = append;
+  };
+  const arrive = (id, ...layout) => draw(`mergeFeedMessages([{ id: '${id}', role: 'manager', text: 'x' }]); renderFeed(false);`, ...layout);
+  lane.clientHeight = 400;
+  lane.scrollTop = 600;
+  place(1000, 900, 0);
+  lane.on.scroll();
+  place(1000, 900, 700);
+  run(openCard);
+  check('a card opening under a reader at the bottom moves nothing', lane.scrollTop === 600);
+  arrive('card-1', 1100, 1000, 700);
+  check('with a card open, a reader at the bottom is taken to a new message, with no dot', lane.scrollTop === 984 && sbDot.hidden === true);
+  lane.on.scroll();
+  arrive('card-2', 2100, 1100, 700);
+  check('a message longer than the lane shows its end, not the card', lane.scrollTop === 1700);
+  lane.on.scroll();
+  arrive('card-3', 2200, 2100, 700);
+  check('and the next one is followed as well', lane.scrollTop === 2084);
+  lane.scrollTop = 2500;
+  place(2200, 2100, 700);
+  lane.on.scroll();
+  arrive('card-4', 2300, 2200, 700);
+  check('a reader at the bottom of a tall card is taken to a new message', lane.scrollTop === 2184);
+  lane.scrollTop = 2600;
+  place(2300, 2200, 700);
+  lane.on.scroll();
+  ctx.document.activeElement = { dataset: { askKey: 'boss-a/1' } };
+  arrive('card-5', 2400, 2300, 700);
+  check('a reader typing an answer keeps the card in view', lane.scrollTop === 3100);
+  ctx.document.activeElement = null;
+  lane.scrollTop = 500;
+  place(2400, 2300, 700);
+  lane.on.scroll();
+  arrive('card-6', 2500, 2400, 700);
+  check('with a card open, a reader who scrolled up stays, with the dot', lane.scrollTop === 500 && sbDot.hidden === false);
+  arrive('card-7', 2600, 2500, 700);
+  sbBtn.on.click();
+  check('the dot leads to the first message not seen yet', lane.scrollTop === 2384 && sbDot.hidden === true);
+  // The feed ends at 2600, its last message starts at 2500: scrollAt(2200) has the feed's end in view
+  const scrollAt = scrollTop => { lane.scrollTop = scrollTop; place(2600, 2500, 700); lane.on.scroll(); };
+  scrollAt(2200);
+  run('renderFeed(false)');
+  check('a refresh with no new message moves nothing', lane.scrollTop === 2200);
+  sbBtn.on.click();
+  check('with nothing unread, the button leads to the bottom of the cards', lane.scrollTop === 3300);
+  scrollAt(2700);
+  arrive('card-8', 2700, 2600, 700);
+  check('a reader deep in a tall card stays, with the dot', lane.scrollTop === 2700 && sbDot.hidden === false);
+  scrollAt(2200);
+  check('reaching the feed’s end by hand clears the dot', sbDot.hidden === true && sbBtn.hidden === false);
+  ctx.document.activeElement = { dataset: { askKey: 'boss-a/1' } };
+  arrive('card-9', 2700, 2600, 700);
+  check('a reader typing an answer is not moved, and sees the dot', lane.scrollTop === 2200 && sbDot.hidden === false);
+  ctx.document.activeElement = null;
+  sbBtn.on.click();
+  check('and the dot leads to that message', lane.scrollTop === 2584);
+  scrollAt(2250);
+  ctx.document.activeElement = { dataset: { askKey: 'boss-a/1' } };
+  arrive('seen', 2640, 2610, 700);
+  check('a message that shows fully while the reader types gets no dot', lane.scrollTop === 2250 && sbDot.hidden === true);
+  ctx.document.activeElement = null;
+  arrive('after-typing', 2740, 2640, 700);
+  check('and the next one, typing over, is followed', lane.scrollTop === 2624);
+  const older = `mergeFeedMessages([{ id: 'older-' + ui.messages.length, role: 'manager', text: 'x' }, ...ui.messages], true); renderFeed(false, false);`;
+  scrollAt(2200);
+  draw(older, 2650, 2550, 700);
+  check('older history loaded at the feed’s end keeps the messages in view', lane.scrollTop === 2534);
+  scrollAt(500);
+  arrive('card-10', 2600, 2500, 700);
+  draw(older, 2650, 2550, 700);
+  sbBtn.on.click();
+  check('the dot still leads to the new message after older history loaded', lane.scrollTop === 2534);
+  scrollAt(2200);
+  run(`setView('board')`);
+  arrive('card-11', 2600, 2500, 700);
+  run(`setView('chat')`);
+  check('back from the board, a reader at the feed’s end is taken to the new message', lane.scrollTop === 2484);
+  scrollAt(3300);
+  run(`setView('board'); renderFeed(false); setView('chat');`);
+  check('back from the board with nothing new, the reader is where they were', lane.scrollTop === 3300);
+  const [dialogsWas, sentWas] = [[dialogsStatus, dialogsBody], ctx.sent.length];
+  [dialogsStatus, dialogsBody] = [200, [{ session: 'w1', tool: 'Bash' }]];
+  const sendFrom = async scrollTop => {
+    scrollAt(scrollTop);
+    els['msg-input'].value = 'hi';
+    await run('sendMessage({ preventDefault() {} })');
+    return lane.scrollTop;
+  };
+  check('a send at the feed’s end stays there', await sendFrom(2200) === 2200);
+  check('a send from higher up goes down', await sendFrom(500) === 3300);
+  [dialogsStatus, dialogsBody] = dialogsWas;
+  ctx.sent.length = sentWas;
+  run(`ui.dialogs = []; renderDialogs();`);
+  els['questions-list'].append({});
+  scrollAt(2200);
+  arrive('card-12', 2700, 2600, 700);
+  check('a question card counts as a dialog does', lane.scrollTop === 2584);
+  els['questions-list'].replaceChildren();
+  place(380, 300, 0);
+  lane.scrollTop = 0;
+  lane.scrollHeight = 900;
+  lane.on.scroll();
+  lane.scrollHeight = 380;
+  arrive('fits', 1000, 900, 0);
+  check('a feed that came to fit without a scroll is followed', lane.scrollTop === 1000);
+  run(openCard);
+  scrollAt(2200);
+  place(2600, 2500, 30);
+  run(`ui.dialogs = []; ui.board = null; renderInbox();`);
+  check('the last card gone, a reader at the feed’s end is at the bottom again', lane.scrollTop === 2630 && sbBtn.hidden === true);
+  lane.scrollHeight = 1000;
+  lane.clientHeight = 400;
+
   // Board switch while scrolled up preserves scroll and unread badge
   sbBtn.on.click();
   lane.scrollTop = 200;
@@ -1778,6 +1903,46 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await wordSend;
   await settle();
   check('word continued during in-flight enqueue keeps the whole draft', els['msg-input'].value === 'Pierwszak');
+  // A draft edited while the one before it is sent: edit types into the input as a browser reports it
+  const editDuringSend = async (draft, edit) => {
+    ctx.queue = [];
+    const input = els['msg-input'];
+    input.value = draft;
+    input.on.input();
+    ctx.sendGate = new Promise(r => { releaseSend = r; });
+    const sending = run('sendMessage({ preventDefault() {} })');
+    await settle();
+    edit((from, to, text) => {
+      input.selectionStart = from;
+      input.selectionEnd = to;
+      input.on.beforeinput?.();
+      input.value = input.value.slice(0, from) + text + input.value.slice(to);
+      input.selectionStart = input.selectionEnd = from + text.length;
+      input.on.input();
+    });
+    releaseSend();
+    await sending;
+    await settle();
+    delete input.selectionStart;
+    delete input.selectionEnd;
+    return input.value;
+  };
+  check('a replacement that starts with the sent text stays as typed',
+    await editDuringSend('Check staging', type => type(0, 13, 'Check staging only')) === 'Check staging only');
+  check('a replacement typed letter by letter stays as typed',
+    await editDuringSend('Go', type => { type(0, 2, 'G'); type(1, 1, 'o'); type(2, 2, ' on'); }) === 'Go on');
+  check('text appended after a trailing space keeps only the appended part',
+    await editDuringSend('Check staging ', type => type(14, 14, 'only')) === 'only');
+  check('text appended after the trailing space was deleted keeps only the appended part',
+    await editDuringSend('Check staging ', type => { type(13, 14, ''); type(13, 13, '\nonly'); }) === 'only');
+  check('an unedited draft with a trailing space is cleared', await editDuringSend('Check staging ', () => {}) === '');
+  check('a replacement dictated over the sent text stays whole', await editDuringSend('Check staging', () => {
+    els['msg-input'].selectionStart = 0;
+    els['msg-input'].selectionEnd = 13;
+    run(`insertDictatedText('Check staging only')`);
+  }) === 'Check staging only');
+  check('the next send strips again after a replaced draft',
+    await editDuringSend('Check staging', type => type(13, 13, ' too')) === 'too');
   ctx.clear = undefined;
   ctx.queueWaitReason = '';
   ctx.queueOnSend = false;
@@ -1979,10 +2144,26 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     lbImg.attrs.src === `/v1/manager/images/${w2}`);
   lbClose.on.click();
 
+  run('renderQueue()');
+  check('a redraw of the queue bar keeps its <img> nodes', qThumbImgs.every((img, i) => img === findAll(qList.children[0], n => n.tag === 'img')[i]));
+
   qThumbImgs[0].on.error();
   const qExpired = findAll(qRow, n => n.className === 'queue-thumb-expired');
   check('onerror on queue thumbnail replaces it with Obraz wygasł pill',
     qExpired.length === 1 && textOf(qExpired[0]).includes('Obraz wygasł'));
+
+  run('renderQueue()');
+  check('an expired thumbnail is asked for again on the next redraw', findAll(qList.children[0], n => n.tag === 'img').length === 2);
+  ctx.queue = [{ id: 'q-first', text_preview: 'Przed', image_count: 0, enqueued_at: 1 }, { id: 'q-thumb-1', text_preview: 'Sprawdź diff CSS', image_count: 2, images: [{ id: w1 }, { id: w2 }], enqueued_at: 1 }];
+  await run('refreshAll(false)');
+  check('a moved item’s thumbnails name its new position', /#2/.test(findAll(qList.children[1], n => n.className === 'queue-thumb')[0].attrs['aria-label']));
+  ctx.queue[0] = { ...ctx.queue[0], image_count: 1, images: [{ id: w3 }] };
+  await run('refreshAll(false)');
+  const imgIn = i => findAll(qList.children[i], n => n.tag === 'img')[0];
+  const [expiredImg, otherImg] = [imgIn(0), imgIn(1)];
+  expiredImg.on.error();
+  run('renderQueue()');
+  check('an expired thumbnail leaves another item’s in place', imgIn(0) !== expiredImg && imgIn(1) === otherImg);
 
   ctx.queue = [
     { id: 'q-thumb-2', client_msg_id: 'c-qt-2', text_preview: 'Częściowo', image_count: 3, images: [{ id: w1 }], enqueued_at: Math.floor(Date.now() / 1000), position: 1 },

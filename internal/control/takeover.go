@@ -32,7 +32,7 @@ type TookOver struct {
 // TakeOver closes worker a for the coordinator in pane, keeping its worktree, branch and changes, so that a new
 // session of the same name can start in the worktree of the same name of a's project, whose directory projectDir
 // returns. Refused unless pane's session started a, a isn't a boss, has no workers of its own, is idle (or waiting
-// only because it sat idle) and its worktree is under that directory's repository's .claude/worktrees and used by no
+// only because it sat idle) or Exited and its worktree is under that directory's repository's .claude/worktrees and used by no
 // other session.
 func TakeOver(c *tmux.Client, pane string, a Agent, projectDir func(project string) (string, error)) (TookOver, error) {
 	done := TookOver{Session: a.Session}
