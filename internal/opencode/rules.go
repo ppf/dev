@@ -12,7 +12,8 @@ type Rule struct {
 	Effect   string `json:"effect"`
 }
 
-// rulesJSON is dev's rule file for its OpenCode workers (README: OpenCode workers): ask unless plainly read-only.
+// rulesJSON is dev's rule file for its OpenCode workers (README: OpenCode workers): ask unless plainly read-only,
+// and no skill, as a denied one isn't named to the model (~/.agents/skills has no switch).
 //
 //go:embed rules.json
 var rulesJSON []byte

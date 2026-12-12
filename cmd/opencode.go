@@ -31,12 +31,13 @@ func newOpenCodeRunCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "opencode-run <dir>",
 		Short: "OpenCode worker pane: make (or reuse) its session with dev's permission rules, follow it, run the TUI on it",
-		Long: `Run in an OpenCode worker's pane: creates an OpenCode session in <dir> on OpenCode's background server, with
-dev's permission rules and the Google AI Ultra plan's model (--model), or reuses the one the pane ran; starts
-dev opencode-bridge for it, then runs the OpenCode TUI on that session in its place.`,
+		Long: `Run in an OpenCode worker's pane: starts an OpenCode server of the worker's own, which loads none of your
+global files (~/.claude, ~/.config/opencode), creates a session in <dir> on it, with dev's permission rules and the
+Google AI Ultra plan's model (--model), or reuses the one the pane ran; starts dev opencode-bridge for it, then runs
+the OpenCode TUI on that session in its place. The bridge stops the server once the TUI exits.`,
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
-		RunE: func(cmd *cobra.Command, args []string) error {
+		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			pane := os.Getenv("TMUX_PANE")
 			if pane == "" {
 				return errors.New("dev opencode-run runs in a tmux pane")
@@ -49,16 +50,26 @@ dev opencode-bridge for it, then runs the OpenCode TUI on that session in its pl
 			if err != nil {
 				return err
 			}
-			c, api := tmux.New(), opencode.New()
-			id, err := openCodeSession(c, api, pane, dir, model)
+			server, err := opencode.StartServer(path)
 			if err != nil {
+				return err
+			}
+			defer func() { err = errors.Join(err, server.Stop()) }()
+			id, err := openCodeSession(tmux.New(), opencode.NewFor(server), pane, dir, model)
+			if err != nil {
+				return err
+			}
+			if err := server.Save(id); err != nil {
 				return err
 			}
 			if err := startOpenCodeBridge(id); err != nil {
 				return err
 			}
+			if err := os.Setenv(opencode.PasswordEnv, server.Password); err != nil {
+				return err
+			}
 			// Its bridge's parent from here: the bridge ends once the TUI exits
-			return syscall.Exec(path, []string{opencode.Command, "-s", id, dir}, os.Environ())
+			return syscall.Exec(path, []string{opencode.Command, "--server", server.URL, "-s", id, dir}, os.Environ())
 		},
 	}
 	cmd.Flags().StringVar(&model, "model", "", "Google AI Ultra plan model a new session runs (default "+opencode.WorkerModel.ID+")")
@@ -152,7 +163,13 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 					fmt.Fprintf(cmd.ErrOrStderr(), "%s %s %s: %v\n", time.Now().Format(time.DateTime), pane, id, err)
 				}
 			}
-			c, api := tmux.New(), opencode.New()
+			// Held from here: a TUI started in the pane after this one has a server of its own
+			server, err := opencode.ReadService(id)
+			if err != nil {
+				return err
+			}
+			defer func() { logf(errors.Join(server.Stop(), server.Forget(id))) }()
+			c, api := tmux.New(), opencode.NewFor(server)
 			fx := &openCodeEffects{c: c, pane: pane, session: id}
 			b := opencode.NewBridge(id, fx)
 			events := make(chan opencode.Event, 64)

@@ -1,6 +1,7 @@
-// Package opencode drives OpenCode workers through the API of OpenCode's shared background server: dev makes a
-// worker's session with its own permission rules, follows the server's events for it and sends prompts and
-// permission replies, while the user watches the same session in the OpenCode TUI in the worker's pane.
+// Package opencode drives OpenCode workers through the API of an OpenCode server of each worker's own: dev starts it
+// without the user's global files (Env), makes the worker's session with its own permission rules, follows the
+// server's events for it and sends prompts and permission replies, while the user watches the same session in the
+// OpenCode TUI in the worker's pane.
 package opencode
 
 import (
@@ -13,8 +14,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -30,59 +29,25 @@ const (
 	OptAsk     = "@opencode_ask"
 )
 
-// Service is where OpenCode's background server listens, and its password (HTTP basic auth, user "opencode").
+// Service is where a worker's OpenCode server listens, its password (HTTP basic auth, user "opencode") and process.
 type Service struct {
 	URL      string `json:"url"`
 	Password string `json:"password"`
+	PID      int    `json:"pid"`
 }
 
-// ServiceFile is the file OpenCode's background server writes its Service to.
-func ServiceFile() (string, error) {
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("opencode: %w", err)
-		}
-		dir = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(dir, "opencode", "service.json"), nil
-}
-
-// ReadService reads the background server's Service: an error when it never ran (opencode service start) or
-// wrote no URL.
-func ReadService() (Service, error) {
-	path, err := ServiceFile()
-	if err != nil {
-		return Service{}, err
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return Service{}, fmt.Errorf("opencode: background server not found (run opencode service start): %w", err)
-	}
-	var s Service
-	if err := json.Unmarshal(data, &s); err != nil {
-		return Service{}, fmt.Errorf("opencode: %s: %w", path, err)
-	}
-	if s.URL == "" {
-		return Service{}, fmt.Errorf("opencode: %s names no server URL", path)
-	}
-	return s, nil
-}
-
-// Client calls the background server's API. Its Service is read again on each call, as the server may restart
-// on another port with another password.
+// Client calls the API of a worker's server.
 type Client struct {
 	HTTP    *http.Client
 	service func() (Service, error)
 }
 
-// New is a Client of the background server in ServiceFile.
-func New() *Client {
-	return &Client{HTTP: &http.Client{}, service: ReadService}
+// New is a Client of the server of the worker whose session is id.
+func New(id string) *Client {
+	return &Client{HTTP: &http.Client{}, service: func() (Service, error) { return ReadService(id) }}
 }
 
-// NewFor is a Client of the server s, for tests.
+// NewFor is a Client of the server s.
 func NewFor(s Service) *Client {
 	return &Client{HTTP: &http.Client{}, service: func() (Service, error) { return s, nil }}
 }

@@ -1,0 +1,191 @@
+package opencode
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/ppf/dev/internal/config"
+)
+
+// PasswordEnv gives OpenCode's server its password, and its TUI the one of the --server it connects to.
+const PasswordEnv = "OPENCODE_PASSWORD"
+
+// serverWait is how long StartServer waits for the server to say where it listens, polled every serverPoll.
+const (
+	serverWait = 30 * time.Second
+	serverPoll = 50 * time.Millisecond
+)
+
+// Env is env without the user's global files: no ~/.claude (CLAUDE.md, skills), and configDir for ~/.config/opencode
+// (AGENTS.md, instructions). The switch drops a project's CLAUDE.md too, so the config names it: a relative name is
+// looked up in the project only. OpenCode reads these in its server, not its TUI.
+func Env(env []string, configDir string) []string {
+	return append(slices.Clip(env),
+		"OPENCODE_DISABLE_CLAUDE_CODE=1",
+		"OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1",
+		"OPENCODE_CONFIG_DIR="+configDir,
+		"OPENCODE_CONFIG=",
+		`OPENCODE_CONFIG_CONTENT={"instructions":["CLAUDE.md"]}`,
+	)
+}
+
+// stateDir is dev's directory for its OpenCode servers, made private to the user.
+func stateDir() (string, error) {
+	state, err := config.StateDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(state, "opencode")
+	return dir, os.MkdirAll(dir, 0o700)
+}
+
+var listening = regexp.MustCompile(`(?m)^server listening on (http://\S+)$`)
+
+// StartServer starts an OpenCode server (the binary at path) of one worker's own, with Env, in its own process
+// session, and returns it once it listens: the user's shared background server runs with whatever environment
+// started it, and can't be asked which files it loads.
+func StartServer(path string) (Service, error) {
+	dir, err := stateDir()
+	if err != nil {
+		return Service{}, err
+	}
+	configDir := filepath.Join(dir, "config")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		return Service{}, err
+	}
+	// A file, not a pipe: the server outlives this process
+	out, err := os.CreateTemp(dir, "server-*.log")
+	if err != nil {
+		return Service{}, err
+	}
+	defer func() { _ = out.Close(); _ = os.Remove(out.Name()) }()
+	password := rand.Text()
+	cmd := exec.Command(path, "serve", "--hostname", "127.0.0.1", "--port", "0")
+	cmd.Env = append(Env(os.Environ(), configDir), PasswordEnv+"="+password)
+	cmd.Stdout, cmd.Stderr = out, out
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return Service{}, fmt.Errorf("opencode: server: %w", err)
+	}
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	for start := time.Now(); ; {
+		said, err := os.ReadFile(out.Name())
+		if err != nil {
+			return Service{}, errors.Join(err, cmd.Process.Kill())
+		}
+		if m := listening.FindSubmatch(said); m != nil {
+			return Service{URL: string(m[1]), Password: password, PID: cmd.Process.Pid}, nil
+		}
+		select {
+		case err := <-exited:
+			// Read again: it may have said why since
+			said, _ = os.ReadFile(out.Name())
+			return Service{}, fmt.Errorf("opencode: the server ended (%v): %s", err, strings.TrimSpace(string(said)))
+		case <-time.After(serverPoll):
+		}
+		if time.Since(start) > serverWait {
+			return Service{}, errors.Join(fmt.Errorf("opencode: the server didn't listen within %s: %s", serverWait, strings.TrimSpace(string(said))), cmd.Process.Kill())
+		}
+	}
+}
+
+// Stop ends the server, unless another process answers at its URL or none does.
+func (s Service) Stop() error {
+	ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+	defer cancel()
+	c := NewFor(s)
+	req, err := c.request(ctx, http.MethodGet, "/api/info", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := c.HTTP.Do(req)
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("opencode: server %d not stopped: %w", s.PID, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var info struct {
+		PID int `json:"pid"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&info); err != nil || s.PID <= 0 || info.PID != s.PID {
+		return fmt.Errorf("opencode: server %d not stopped: process %d answers at %s (%v)", s.PID, info.PID, s.URL, err)
+	}
+	return syscall.Kill(s.PID, syscall.SIGTERM)
+}
+
+// serviceFile is the file naming the server of the worker whose session is id.
+func serviceFile(id string) (string, error) {
+	dir, err := stateDir()
+	if err != nil {
+		return "", err
+	}
+	if id == "" || id != filepath.Base(id) {
+		return "", fmt.Errorf("opencode: no session id: %q", id)
+	}
+	return filepath.Join(dir, id+".json"), nil
+}
+
+// Save records s as the server of the worker whose session is id, readable by the user only.
+func (s Service) Save(id string) error {
+	path, err := serviceFile(id)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	tmp := fmt.Sprintf("%s.%d", path, os.Getpid())
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+// Forget removes the record of s as session id's server, unless a newer one took its place.
+func (s Service) Forget(id string) error {
+	now, err := ReadService(id)
+	if err != nil || now != s {
+		return nil
+	}
+	path, err := serviceFile(id)
+	if err != nil {
+		return err
+	}
+	return os.Remove(path)
+}
+
+// ReadService reads the server of the worker whose session is id, as Save recorded it.
+func ReadService(id string) (Service, error) {
+	path, err := serviceFile(id)
+	if err != nil {
+		return Service{}, err
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Service{}, fmt.Errorf("opencode: the worker has no server of its own (its TUI exited, or an older dev started it: start it again): %w", err)
+	}
+	var s Service
+	if err := json.Unmarshal(data, &s); err != nil {
+		return Service{}, fmt.Errorf("opencode: %s: %w", path, err)
+	}
+	if s.URL == "" {
+		return Service{}, fmt.Errorf("opencode: %s names no server URL", path)
+	}
+	return s, nil
+}
