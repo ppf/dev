@@ -48,15 +48,15 @@ var Table = []Row{
 	{PeopleText, "text for people: analysis, review findings, comparison, report, mail, draft, a note for a client or a disputed one",
 		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}}},
 	{Feature, "features, debugging, multi-PR work, anything unsure, flaky or integration tests",
-		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.2-sol", "high"}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-hydrogen-high", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
+		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.3-astra", "high"}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-hydrogen-high", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
 	{Hardest, "migrations, architecture, long unattended runs",
-		[]Option{{"claude", "opus", "high"}, {"agy", "claude-opus-5-5-high", ""}, {"claude", "fable", "medium"}, {"codex", "gpt-6.2-sol", "high"}}},
+		[]Option{{"claude", "opus", "high"}, {"agy", "claude-opus-5-5-high", ""}, {"claude", "fable", "medium"}, {"codex", "gpt-6.3-astra", "high"}}},
 	{ScopedCode, "a fix or tests against a clear spec, docs for existing code, release chores",
-		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"codex", "gpt-6.2-sol", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"agy", "claude-opus-5-5-medium", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"agy", "claude-opus-5-5-medium", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
 	{Notes, "a call note for the team, a record of what a mail or record says",
-		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.2-sol", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"opencode", "gemini-4-neon", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"opencode", "gemini-4-neon", ""}}},
 	{Easy, "find files, read logs, triage",
-		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.2-sol", "low"}, {"agy", "gemini-4-hydrogen-low", ""}, {"opencode", "gemini-3.5-flash-lite", ""}}},
+		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.3-astra", "low"}, {"agy", "gemini-4-hydrogen-low", ""}, {"opencode", "gemini-3.5-flash-lite", ""}}},
 	// Claude only: the user's skills run only in Claude Code
 	{SkillRun, "a routine on Claude skills (pr-care, triage); a review skill run on opus",
 		[]Option{{"claude", "sonnet", "medium"}, {"claude", "opus", "medium"}}},
@@ -171,7 +171,7 @@ var knownExtraModels = []Option{
 	{Agent: "agy", Model: "claude-sonnet-5-5-low"},
 	{Agent: "agy", Model: "claude-sonnet-5-5-medium"},
 	{Agent: "agy", Model: "claude-sonnet-5-5-high"},
-	{Agent: "codex", Model: "gpt-6.3-astra"},
+	{Agent: "codex", Model: "gpt-6.2-sol"},
 }
 
 func isKnownModel(table []Row, agentName, entry string) bool {
@@ -351,15 +351,16 @@ var Changes = []string{Simple, Normal, Hard}
 
 // ReviewOptions is the cross-model reviewer preference order for each of Changes, so a fallback keeps the level.
 var ReviewOptions = map[string][]Option{
-	Simple: reviewers("low"),
-	Normal: reviewers("medium"),
-	Hard:   reviewers("high"),
+	Simple: reviewers("low", "low"),
+	Normal: reviewers("medium", "medium"),
+	Hard:   reviewers("high", "medium"),
 }
 
-func reviewers(effort string) []Option {
+// Codex has an effort of its own: medium is enough for a review on gpt-6.3-astra.
+func reviewers(effort, codexEffort string) []Option {
 	return []Option{
 		{"claude", "opus", effort},
-		{"codex", "gpt-6.2-sol", effort},
+		{"codex", "gpt-6.3-astra", codexEffort},
 		{"agy", "claude-opus-5-5-" + effort, ""},
 		{"agy", "gemini-4-neon-" + effort, ""},
 		{"agy", "gemini-4-hydrogen-" + effort, ""},
@@ -369,14 +370,18 @@ func reviewers(effort string) []Option {
 
 // ReviewRequest selects a cross-model reviewer for code authored by Author, respecting allowed agents, allowed models and quota pools.
 type ReviewRequest struct {
-	Author          string
-	Change          string // one of Changes, "" is Normal
-	Agents          []string
-	Models          map[string][]string // nil leaves all models allowed
-	ModelsSource    string              // config path shown in refusal messages
-	Quota           *QuotaSnapshot      // nil skips quota filtering
-	MinRemainingPct float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
-	Now             time.Time           // zero uses time.Now()
+	Author string
+	Change string // one of Changes, "" is Normal
+	Agents []string
+	// A start's flags, "" for one not given; Override is the reason to leave the level's options
+	Agent, Model, Effort string
+	Override             string
+	CodexCap             *CodexCap           // nil skips Codex worker concurrency cap
+	Models               map[string][]string // nil leaves all models allowed
+	ModelsSource         string              // config path shown in refusal messages
+	Quota                *QuotaSnapshot      // nil skips quota filtering
+	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
+	Now                  time.Time           // zero uses time.Now()
 }
 
 // ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google")
@@ -460,18 +465,25 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 		return Result{}, fmt.Errorf("no allowed cross-model reviewer for %s (project allows %s; add another agent to projects.toml)",
 			r.Author, strings.Join(allowed, ", "))
 	}
-	res := Result{
-		Kind:    "review-of:" + authorFam,
-		Allowed: allowed,
-		What:    "cross-model review for " + authorFam + " code, " + change + " change",
-		Change:  change,
+	row := Row{Kind: "review-of:" + authorFam, What: "cross-model review for " + authorFam + " code, " + change + " change", Options: opts}
+	agentName := cmp.Or(r.Agent, modelAgent([]Row{row}, r.Model), opts[0].Agent)
+	if r.Override == "" && IsCodexHigh(Option{Agent: agentName, Effort: r.Effort}) {
+		return Result{}, fmt.Errorf("a Codex review runs on medium at most, whatever the change: for --effort %s pass --override \"<why>\" (access, secrets, data loss)", r.Effort)
 	}
 	now := r.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	_, healthy := applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, nil, now)
-	if r.Quota != nil && r.MinRemainingPct >= 0 && len(healthy) == 0 {
+	res, err := Resolve(Request{Kind: row.Kind, Table: []Row{row}, Agents: r.Agents, Agent: r.Agent, Model: r.Model, Effort: r.Effort, Override: r.Override,
+		Models: r.Models, ModelsSource: r.ModelsSource, CodexCap: r.CodexCap, Quota: r.Quota, MinRemainingPct: r.MinRemainingPct, Now: now})
+	if err != nil {
+		return Result{}, err
+	}
+	if ModelFamily(res.Start) == authorFam {
+		return Result{}, fmt.Errorf("%s is the author's own model family (%s): not even with --override", res.Start, authorFam)
+	}
+	res.Change = change
+	if res.Override == "" && slices.ContainsFunc(res.Skipped, func(sk SkippedOption) bool { return sk.Option == res.Start }) {
 		resetInfo := "reset time unknown"
 		if pool, at, ok := earliestReset(res.Skipped, now); ok {
 			resetInfo = fmt.Sprintf("first reset: %s at %s", pool, wait.Clock(at, now))
@@ -479,7 +491,7 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 		return Result{}, fmt.Errorf("no cross-model reviewer for %s code has quota left (%s; %s excluded as author's family; %s); pass --no-quota to pick anyway",
 			authorFam, formatSkippedPools(res.Skipped), authorFam, resetInfo)
 	}
-	if res.Pick.Agent == "opencode" {
+	if res.Start.Agent == "opencode" {
 		res.Note = "OpenCode has no effort setting: it reviews a " + change + " change at the model's own level"
 	}
 	return res, nil
@@ -829,9 +841,14 @@ func poolAllowedByModels(models map[string][]string, agentName, pool string) boo
 	})
 }
 
-// modelAgent is the agent whose table or known models name model, "" for none.
+// modelAgent is the agent whose table or known models name model, "" for none. Table comes after table, which may
+// leave a model out (a review's has no author's family).
 func modelAgent(table []Row, model string) string {
-	for _, row := range table {
+	rows := slices.Concat(table, Table)
+	for change, opts := range ReviewOptions {
+		rows = append(rows, Row{Kind: change, Options: opts})
+	}
+	for _, row := range rows {
 		if i := slices.IndexFunc(row.Options, func(o Option) bool { return o.Model == model }); i >= 0 {
 			return row.Options[i].Agent
 		}
