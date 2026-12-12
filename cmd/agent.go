@@ -684,6 +684,10 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					// A start run again uses no new limit: it finds the agent named, or (limits on) the one it fell back to
 					if a, err := control.Resolve(c, session); err == nil && strings.EqualFold(a.Label, pick.agent) {
 						useQuota, capped = false, nil
+						if reviewOf != "" && start.Model == "" {
+							// The fallback's, which must still be one of the reviewers
+							start.Model = a.Model
+						}
 					}
 				}
 				if sel, err = pick.resolve(cmd, args[0], start, useQuota, capped, session); err != nil {

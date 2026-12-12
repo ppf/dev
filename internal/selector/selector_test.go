@@ -700,6 +700,7 @@ func TestReviewStart(t *testing.T) {
 		{"claude high", ReviewRequest{Author: "codex", Change: Hard, Effort: "high"}, opusHigh, ""},
 		{"author's family", ReviewRequest{Author: "claude", Agent: "claude", Model: "opus", Override: "why"}, Option{}, "the author's own model family"},
 		{"author's model without its agent", ReviewRequest{Author: "codex", Model: "gpt-6.3-astra", Override: "why"}, Option{}, "--model gpt-6.3-astra is codex's, not claude's: pass --agent codex"},
+		{"agy's model of another level", ReviewRequest{Author: "gemini", Change: Hard, Model: "claude-opus-5-5-low", Override: "why"}, Option{}, "pass --agent agy"},
 		{"another agent's model without it", ReviewRequest{Author: "claude", Model: "gemini-4-neon-high", Override: "why"}, Option{}, "pass --agent agy"},
 		{"over the cap", ReviewRequest{Author: "claude", Change: Hard, CodexCap: full}, Option{"agy", "gemini-4-neon-high", ""}, ""},
 		{"all out, agent named", ReviewRequest{Author: "claude", Agent: "codex", Quota: codexOut}, Option{}, "no cross-model reviewer"},

@@ -844,7 +844,11 @@ func poolAllowedByModels(models map[string][]string, agentName, pool string) boo
 // modelAgent is the agent whose table or known models name model, "" for none. Table comes after table, which may
 // leave a model out (a review's has no author's family).
 func modelAgent(table []Row, model string) string {
-	for _, row := range slices.Concat(table, Table) {
+	rows := slices.Concat(table, Table)
+	for change, opts := range ReviewOptions {
+		rows = append(rows, Row{Kind: change, Options: opts})
+	}
+	for _, row := range rows {
 		if i := slices.IndexFunc(row.Options, func(o Option) bool { return o.Model == model }); i >= 0 {
 			return row.Options[i].Agent
 		}

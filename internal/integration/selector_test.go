@@ -273,3 +273,26 @@ func TestReviewStart(t *testing.T) {
 		"takeover pilot-c1 review-of:anthropic gpt-6.3-astra high data loss",
 	}, "\n"))
 }
+
+// A review start run again finds the agy reviewer it started, though the row names another agy model first.
+func TestReviewStartAgainOnAgy(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\nset -g @dev_restored 1\n")
+	agyStub(t, filepath.SplitList(d.path)[0])
+	repo := newRepo(t, "", "")
+	writeFile(t, filepath.Join(repo, ".agents/hooks.json"), `{"dev": {"PreInvocation": [{"type": "command", "command": "dev state --agy working"}], "Stop": [{"type": "command", "command": "dev state --agy idle"}]}}`)
+	git(t, repo, "add", ".agents")
+	git(t, repo, "commit", "-qm", "agy hooks")
+	git(t, repo, "push", "-q", "origin", "main")
+	env := append(d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "repo", repo, "agy"))...),
+		"TMUX_PANE="+d.T("display", "-t", "=boot:", "-p", "#{pane_id}"), "DEV_STUB_MODELS=gemini-4-neon-medium\tNeon\n")
+	start := []string{"start", "repo", "r1", "--review-of", "codex", "--agent", "agy", "--timeout", "30s"}
+	if _, errOut, status := devAgent(env, "", append(slices.Clone(start), "--model", "gemini-4-neon-medium")...); status != "0" {
+		t.Fatalf("❌ start: exit %s: %s", status, errOut)
+	}
+	if _, errOut, status := devAgent(env, "", start...); status != "0" {
+		t.Errorf("❌ run again: exit %s: %s", status, errOut)
+	}
+	if _, errOut, status := devAgent(env, "", "start", "repo", "r1", "--review-of", "gemini", "--agent", "agy", "--timeout", "30s"); status != "1" {
+		t.Errorf("❌ reused for its own family's code: exit %s: %s", status, errOut)
+	}
+}
