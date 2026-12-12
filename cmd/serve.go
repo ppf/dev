@@ -710,13 +710,8 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 			}
 			st.Model = activeModel(c, a.Pane, st.Agent, transcript, launchModel)
 		}
+		var lists []bossItems // nil: not read
 		if raw, err := listsFn(); err == nil {
-			var lists []struct {
-				Items []struct {
-					Status string `json:"status"`
-					Done   bool   `json:"done"`
-				} `json:"items"`
-			}
 			if json.Unmarshal(raw, &lists) == nil {
 				for _, l := range lists {
 					for _, it := range l.Items {
@@ -731,7 +726,7 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 		if derr == nil {
 			st.UrgentDialogs = len(dlgs)
 		}
-		if bosses, err := runningBosses(c); err == nil {
+		if bosses, err := runningBosses(c, lists, time.Now()); err == nil {
 			st.Bosses = bosses
 			st.ActiveBosses = len(bosses)
 		}
@@ -933,7 +928,7 @@ func scrubDecisionRecord(r *todo.DecisionRecord, scrub func(string) string) {
 
 // runningBosses returns all live dev boss sessions (excluding the manager itself), sorted alphabetically by name,
 // using control.ListFast and sidebar.WorkingLabel as the single source of truth for boss states (#657).
-func runningBosses(c *tmux.Client) ([]serve.RunningBoss, error) {
+func runningBosses(c *tmux.Client, lists []bossItems, now time.Time) ([]serve.RunningBoss, error) {
 	agents, err := control.ListFast(c)
 	if err != nil {
 		if tmux.IsNoServer(err) {
@@ -941,16 +936,24 @@ func runningBosses(c *tmux.Client) ([]serve.RunningBoss, error) {
 		}
 		return nil, err
 	}
-	return runningBossesFromAgents(agents), nil
+	for i, a := range agents {
+		// Its note has the reset as a clock time only: from when it stopped. Unread, the limit shows without it
+		if _, limited := limitOf(a); limited && a.ResumeAt == "" {
+			_ = agents[i].ReadSince(c)
+		}
+	}
+	bosses := runningBossesFromAgents(agents, now)
+	setBossLines(bosses, agents, lists, now, homeScrubber())
+	return bosses, nil
 }
 
-func runningBossesFromAgents(agents []control.Agent) []serve.RunningBoss {
+func runningBossesFromAgents(agents []control.Agent, now time.Time) []serve.RunningBoss {
 	var bosses []serve.RunningBoss
 	for _, a := range agents {
 		if !a.Boss || a.Session == sidebar.Manager {
 			continue
 		}
-		bosses = append(bosses, runningBossFromAgent(a))
+		bosses = append(bosses, runningBossFromAgent(a, now))
 	}
 	slices.SortFunc(bosses, func(a, b serve.RunningBoss) int {
 		return strings.Compare(a.Name, b.Name)
@@ -958,25 +961,26 @@ func runningBossesFromAgents(agents []control.Agent) []serve.RunningBoss {
 	return bosses
 }
 
-func runningBossFromAgent(a control.Agent) serve.RunningBoss {
+func runningBossFromAgent(a control.Agent, now time.Time) serve.RunningBoss {
 	b := serve.RunningBoss{Name: a.Session}
+	reset, limited := limitOf(a)
 	switch {
+	case limited:
+		b.State = "limit"
+		b.Label = limitLabel(reset, now)
 	case a.State == "error" || (a.State != agent.Working && sidebar.NoteKind(a.Note) == sidebar.NoteFailed):
 		b.State = "error"
 		b.Label = "error"
-	case strings.TrimSpace(a.ResumeAt) != "" || a.State == "rate_limited":
-		b.State = "limit"
-		b.Label = formatLimitLabel(a.ResumeAt)
 	case a.Deciding:
 		b.State = "waiting"
 		b.Label = "waiting · prompt"
 	case a.State == agent.Working:
 		b.State = "working"
 		b.Label = "working"
-	case a.WorkersWorking > 0:
+	case a.AllWorking > 0:
 		b.State = "working"
-		b.Label = sidebar.WorkingLabel(a.WorkersWorking)
-		b.WorkersWorking = a.WorkersWorking
+		b.Label = sidebar.WorkingLabel(a.AllWorking)
+		b.WorkersWorking = a.AllWorking
 	case (a.Wait != nil && a.Wait.Held()) || a.State == agent.Waiting:
 		b.State = "waiting"
 		b.Label = "waiting"
@@ -985,14 +989,6 @@ func runningBossFromAgent(a control.Agent) serve.RunningBoss {
 		b.Label = "idle"
 	}
 	return b
-}
-
-func formatLimitLabel(resumeAt string) string {
-	s := strings.TrimSpace(resumeAt)
-	if ts, err := strconv.ParseInt(s, 10, 64); err == nil && ts > 0 {
-		return "limit · reset " + time.Unix(ts, 0).Format("15:04")
-	}
-	return "limit"
 }
 
 // activeModel resolves the active model of the agent of kind in pane, preferring live runtime state
