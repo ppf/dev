@@ -1004,6 +1004,13 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   ctx.document.activeElement = null;
   sbBtn.on.click();
   check('and the dot leads to that message', lane.scrollTop === 2584);
+  scrollAt(2250);
+  ctx.document.activeElement = { dataset: { askKey: 'boss-a/1' } };
+  arrive('seen', 2640, 2610, 700);
+  check('a message that shows fully while the reader types gets no dot', lane.scrollTop === 2250 && sbDot.hidden === true);
+  ctx.document.activeElement = null;
+  arrive('after-typing', 2740, 2640, 700);
+  check('and the next one, typing over, is followed', lane.scrollTop === 2624);
   const older = `mergeFeedMessages([{ id: 'older-' + ui.messages.length, role: 'manager', text: 'x' }, ...ui.messages], true); renderFeed(false, false);`;
   scrollAt(2200);
   draw(older, 2650, 2550, 700);
@@ -1018,6 +1025,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   arrive('card-11', 2600, 2500, 700);
   run(`setView('chat')`);
   check('back from the board, a reader at the feed’s end is taken to the new message', lane.scrollTop === 2484);
+  scrollAt(3300);
+  run(`setView('board'); renderFeed(false); setView('chat');`);
+  check('back from the board with nothing new, the reader is where they were', lane.scrollTop === 3300);
   const [dialogsWas, sentWas] = [[dialogsStatus, dialogsBody], ctx.sent.length];
   [dialogsStatus, dialogsBody] = [200, [{ session: 'w1', tool: 'Bash' }]];
   const sendFrom = async scrollTop => {
@@ -2095,6 +2105,13 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   ctx.queue = [{ id: 'q-first', text_preview: 'Przed', image_count: 0, enqueued_at: 1 }, { id: 'q-thumb-1', text_preview: 'Sprawdź diff CSS', image_count: 2, images: [{ id: w1 }, { id: w2 }], enqueued_at: 1 }];
   await run('refreshAll(false)');
   check('a moved item’s thumbnails name its new position', /#2/.test(findAll(qList.children[1], n => n.className === 'queue-thumb')[0].attrs['aria-label']));
+  ctx.queue[0] = { ...ctx.queue[0], image_count: 1, images: [{ id: w3 }] };
+  await run('refreshAll(false)');
+  const imgIn = i => findAll(qList.children[i], n => n.tag === 'img')[0];
+  const [expiredImg, otherImg] = [imgIn(0), imgIn(1)];
+  expiredImg.on.error();
+  run('renderQueue()');
+  check('an expired thumbnail leaves another item’s in place', imgIn(0) !== expiredImg && imgIn(1) === otherImg);
 
   ctx.queue = [
     { id: 'q-thumb-2', client_msg_id: 'c-qt-2', text_preview: 'Częściowo', image_count: 3, images: [{ id: w1 }], enqueued_at: Math.floor(Date.now() / 1000), position: 1 },

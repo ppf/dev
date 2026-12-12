@@ -2215,12 +2215,16 @@ function cardsOpen() {
   return byId('dialogs-list').children.length + byId('questions-list').children.length > 0;
 }
 
+function feedEndAboveCards() {
+  const { top, bottom } = byId('scroll-lane').getBoundingClientRect();
+  const feedEnd = byId('feed').getBoundingClientRect().bottom;
+  return cardsOpen() && feedEnd > top && feedEnd <= bottom + SCROLL_BOTTOM_TOLERANCE;
+}
+
 function onLaneScroll() {
   const lane = byId('scroll-lane');
   if (lane.hidden) return;
-  const { top, bottom } = lane.getBoundingClientRect();
-  const feedEnd = byId('feed').getBoundingClientRect().bottom;
-  ui.followBottom = isNearBottom(lane) || (cardsOpen() && feedEnd > top && feedEnd <= bottom + SCROLL_BOTTOM_TOLERANCE);
+  ui.followBottom = isNearBottom(lane) || feedEndAboveCards();
   updateScrollBottomBtn();
 }
 
@@ -2332,15 +2336,15 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
   if (prevDrawn && added && !ui.unreadBelow && !ui.pendingScrollBottom) ui.newID = ui.messages[prevDrawn].id;
   if (follow) {
     if (lane.hidden) {
-      ui.pendingScrollBottom = true;
+      if (added) ui.pendingScrollBottom = true;
     } else if (added) {
       scrollLane(!typing);
     }
     ui.followBottom = true;
     ui.unreadBelow = false;
   } else if (markUnread && added) {
-    ui.unreadBelow = true;
-    ui.followBottom = false; // typing in a card, the reader may still be at the feed's old end
+    ui.followBottom = !lane.hidden && feedEndAboveCards(); // typing in a card, the reader may see the message already
+    ui.unreadBelow = !ui.followBottom;
   }
   updateScrollBottomBtn();
 }
