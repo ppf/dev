@@ -2,6 +2,7 @@ package herd
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -62,8 +63,8 @@ func TestTakeOverKind(t *testing.T) {
 	}
 }
 
-// A Codex coordinator gets its rules from a TOML file the shell reads, the workspace-write sandbox with the
-// repository's git directory, dev's state and config and tmux's socket directory writable, and the whole environment.
+// A Codex coordinator gets its rules from a TOML file the shell reads, a permission profile writing the
+// repository's git directory, dev's state and config and tmux's socket directory but not the shared memory, and the whole environment.
 func TestCodexArgv(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
@@ -97,33 +98,54 @@ func TestCodexArgv(t *testing.T) {
 		t.Errorf("rules file %s: %q (%v %v), want %q", argv[3], v.V, err, derr, rules)
 	}
 	gitDir, _ := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
-	var roots struct{ V []string }
-	i := slices.Index(argv, "-c")
-	for ; i >= 0 && i+1 < len(argv); i++ {
-		if after, ok := strings.CutPrefix(argv[i], "sandbox_workspace_write.writable_roots="); ok {
-			if _, err := toml.Decode("v = "+after, &roots); err != nil {
-				t.Fatal(err)
+	profile := func(argv []string) map[string]string {
+		t.Helper()
+		var v struct{ V map[string]string }
+		for _, a := range argv {
+			if after, ok := strings.CutPrefix(a, "permissions.dev-boss.filesystem="); ok {
+				if _, err := toml.Decode("v = "+after, &v); err != nil {
+					t.Fatal(err)
+				}
 			}
 		}
+		return v.V
 	}
-	want := []string{gitDir, filepath.Join(home, "state", "dev"), filepath.Join(home, "config", "dev"), "/sock/dir"}
-	if len(roots.V) == 4 {
-		roots.V[0], _ = filepath.EvalSymlinks(roots.V[0])
+	state, cfg := filepath.Join(home, "state", "dev"), filepath.Join(home, "config", "dev")
+	want := map[string]string{gitDir: "write", state: "write", cfg: "write", "/sock/dir": "write", filepath.Join(cfg, "memory"): "read"}
+	got := profile(argv)
+	for dir, access := range got {
+		if real, err := filepath.EvalSymlinks(dir); err == nil && real == gitDir && dir != real {
+			delete(got, dir)
+			got[real] = access
+		}
 	}
-	if !slices.Equal(roots.V, want) {
-		t.Errorf("writable roots %q, want %q", roots.V, want)
+	if !maps.Equal(got, want) {
+		t.Errorf("profile %q, want %q", got, want)
 	}
-	for _, a := range [][]string{{"-m", "gpt-x"}, {"-s", "workspace-write"}, {"-c", "sandbox_workspace_write.network_access=true"}, {"-c", `shell_environment_policy.inherit="all"`}, {"-c", "shell_environment_policy.set.DEV_AGENT=codex"}} {
+	for _, a := range [][]string{{"-m", "gpt-x"}, {"-c", `default_permissions="dev-boss"`}, {"-c", `permissions.dev-boss.extends=":workspace"`}, {"-c", "permissions.dev-boss.network.enabled=true"}, {"-c", `shell_environment_policy.inherit="all"`}, {"-c", "shell_environment_policy.set.DEV_AGENT=codex"}} {
 		if !slices.ContainsFunc(argv, func(s string) bool { return s == a[1] }) || slices.Index(argv, a[1]) == 0 || argv[slices.Index(argv, a[1])-1] != a[0] {
 			t.Errorf("argv %q lacks %q", argv, a)
 		}
+	}
+	if slices.Contains(argv, "-s") || strings.Contains(strings.Join(argv, " "), "sandbox_workspace_write") {
+		t.Errorf("argv %q: an older sandbox setting wins over the profile", argv)
+	}
+	// A memory folder that is a link is closed under its real path too
+	real := filepath.Join(home, "elsewhere")
+	if err := errors.Join(os.MkdirAll(real, 0o755), os.MkdirAll(cfg, 0o755), os.Symlink(real, filepath.Join(cfg, "memory"))); err != nil {
+		t.Fatal(err)
+	}
+	if real, err = filepath.EvalSymlinks(real); err != nil {
+		t.Fatal(err)
 	}
 	// Outside a repository: no git root
 	plain := t.TempDir()
 	if argv, err = codexArgv(c, plain, prompt); err != nil {
 		t.Fatal(err)
 	}
-	if got := argv[slices.IndexFunc(argv, func(s string) bool { return strings.HasPrefix(s, "sandbox_workspace_write.writable_roots=") })]; strings.Count(got, `"`) != 6 {
-		t.Errorf("outside a repository: %s, want three roots", got)
+	want[real] = "read"
+	delete(want, gitDir)
+	if got := profile(argv); !maps.Equal(got, want) {
+		t.Errorf("outside a repository: %q, want %q", got, want)
 	}
 }
