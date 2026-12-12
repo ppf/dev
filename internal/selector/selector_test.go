@@ -831,11 +831,76 @@ func TestNamedAgentsOtherOption(t *testing.T) {
 func TestNextFallbackOpenCode(t *testing.T) {
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
 	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": {RemainingPct: 2, Known: true}, "claude": {RemainingPct: 3, Known: true}}}
-	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, nil, q, 10, now); got != "opencode" {
-		t.Errorf("NextFallback(codex) = %q, want opencode", got)
-	}
 	if got := NextFallback("opencode", []string{"claude", "codex"}, nil, q, 10, now); got != "codex" {
 		t.Errorf("NextFallback(opencode) = %q, want codex", got)
+	}
+}
+
+// dev picks OpenCode by itself only as the last option, whichever pools are out and whoever wrote the code.
+func TestOpenCodeLast(t *testing.T) {
+	now := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	agents := []string{"claude", "codex", "agy", "opencode"}
+	out := func(pools ...string) *QuotaSnapshot {
+		q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{}}
+		for _, p := range pools {
+			q.Pools[p] = PoolQuota{Known: true}
+		}
+		return q
+	}
+	for _, tt := range []struct {
+		name string
+		out  []string
+		next string // NextFallback for out[0] with Claude's CLI out too
+	}{
+		{"codex out", []string{"codex"}, "agy (gemini)"},
+		{"gemini out", []string{"agy-gemini"}, "codex"},
+		{"both out, from codex", []string{"codex", "agy-gemini"}, "agy (claude)"},
+		{"both out, from gemini", []string{"agy-gemini", "codex"}, "agy (claude)"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			quota := out(tt.out...)
+			checkLast := func(what string, res Result, err error) {
+				t.Helper()
+				if err != nil {
+					t.Errorf("%s: %v", what, err)
+					return
+				}
+				order := append([]Option{res.Pick}, res.Alternatives...)
+				if slices.ContainsFunc(order[:len(order)-1], func(o Option) bool { return o.Agent == "opencode" }) {
+					t.Errorf("%s: order %v, want OpenCode last", what, order)
+				}
+			}
+			for _, row := range Table {
+				res, err := Resolve(Request{Kind: row.Kind, Agents: agents, Quota: quota, Now: now})
+				checkLast(row.Kind, res, err)
+			}
+			for _, author := range []string{"claude", "codex", "gemini", "opencode"} {
+				res, err := ResolveReviewer(ReviewRequest{Author: author, Agents: agents, Quota: quota, Now: now})
+				checkLast("review of "+author, res, err)
+			}
+			if got := NextFallback(tt.out[0], agents, nil, out(append(tt.out, "claude")...), 10, now); got != tt.next {
+				t.Errorf("NextFallback(%s) = %q, want %q", tt.out[0], got, tt.next)
+			}
+		})
+	}
+	pools := []string{"claude", "codex", "agy-gemini", "agy-claude"}
+	for _, from := range pools {
+		if got := NextFallback(from, agents, nil, out(pools...), 10, now); got != "opencode" {
+			t.Errorf("NextFallback(%s) with every other pool out = %q, want opencode", from, got)
+		}
+		for _, left := range pools {
+			if left == from {
+				continue
+			}
+			rest := slices.DeleteFunc(slices.Clone(pools), func(p string) bool { return p == left })
+			if got := NextFallback(from, agents, nil, out(rest...), 10, now); got == "opencode" {
+				t.Errorf("NextFallback(%s) with %s left = opencode, want it last", from, left)
+			}
+		}
+	}
+	res, err := Resolve(Request{Kind: Feature, Agents: agents, Agent: "codex", Quota: out("codex", "agy-gemini", "claude"), Now: now})
+	if err != nil || res.Start != (Option{"agy", "claude-opus-5-5-medium", ""}) {
+		t.Errorf("named codex, only agy-claude and opencode left = %v, %v; want agy claude-opus-5-5-medium", res.Start, err)
 	}
 }
 
