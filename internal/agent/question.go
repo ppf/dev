@@ -222,7 +222,8 @@ func (q Question) Shows(screen string) bool {
 		}
 		return strings.Contains(squeeze(body+"\n"+title), needle)
 	}
-	return strings.Contains(sq, "Doyouwant") && strings.Contains(sq, needle)
+	// A command may have a │ of its own at a line's start
+	return strings.Contains(sq, "Doyouwant") && (strings.Contains(squeeze(dropGutter(screen)), needle) || strings.Contains(sq, needle))
 }
 
 // agyDialogParts extracts the active agy numbered-option dialog's title and body from the bottom of a
@@ -464,7 +465,7 @@ func squeeze(s string) string {
 	return strings.Join(strings.Fields(s), "")
 }
 
-// dropGutter drops the │ Claude Code draws before each line of a multi-line question.
+// dropGutter drops the │ Claude Code draws before each line of a question or command that takes more than one.
 func dropGutter(screen string) string {
 	lines := strings.Split(screen, "\n")
 	for i, l := range lines {

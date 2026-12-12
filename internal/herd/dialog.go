@@ -37,8 +37,9 @@ type dialog struct {
 type option struct {
 	num      int
 	label    string
-	desc     string // the indented lines under it: a description, or the label's wrapped rest
-	checkbox bool   // a multi-select option; its question's other options (Chat about this) answer at once
+	desc     string   // the indented lines under it: a description, or the label's wrapped rest
+	rest     []string // desc by line: a wrap may cut a word, where desc gets a space it doesn't have
+	checkbox bool     // a multi-select option; its question's other options (Chat about this) answer at once
 	checked  bool
 }
 
@@ -121,7 +122,8 @@ func parseDialog(capture string) (dialog, bool) {
 		if m == nil || digitCol(l) != col {
 			if len(d.opts) > 0 && !isRule(l) {
 				o := &d.opts[len(d.opts)-1]
-				o.desc = strings.TrimSpace(o.desc + " " + strings.TrimSpace(l))
+				o.rest = append(o.rest, strings.TrimSpace(l))
+				o.desc = strings.TrimSpace(strings.Join(o.rest, " "))
 			}
 			continue
 		}
@@ -247,13 +249,12 @@ type DialogOption struct {
 
 // DialogView is a read-only view of an active terminal dialog parsed from pane capture.
 type DialogView struct {
-	Key             string         `json:"key"`
-	Title           string         `json:"title"`
-	What            string         `json:"what,omitempty"`
-	Options         []DialogOption `json:"options,omitempty"`
-	Multi           bool           `json:"multi,omitempty"`
-	Tabs            []string       `json:"tabs,omitempty"`
-	HasDontAskAgain bool           `json:"has_dont_ask_again,omitempty"`
+	Key     string         `json:"key"`
+	Title   string         `json:"title"`
+	Above   string         `json:"above,omitempty"` // the lines from its top rule to its title, rules and tabs left out
+	Options []DialogOption `json:"options,omitempty"`
+	Multi   bool           `json:"multi,omitempty"`
+	Tabs    []string       `json:"tabs,omitempty"`
 }
 
 // ParseDialogView detects and parses an active dialog from a raw tmux pane capture.
@@ -265,7 +266,7 @@ func ParseDialogView(capture string) (DialogView, bool) {
 	out := DialogView{
 		Key:   d.sig(),
 		Title: d.title,
-		What:  d.what,
+		Above: above(capture, d),
 		Multi: d.multi,
 		Tabs:  append([]string(nil), d.tabs...),
 	}
@@ -277,12 +278,29 @@ func ParseDialogView(capture string) (DialogView, bool) {
 			Checkbox: o.checkbox,
 			Checked:  o.checked,
 		})
-		low := strings.ToLower(o.label)
-		if strings.Contains(low, "don't ask again") || strings.Contains(low, "dont ask again") || strings.Contains(low, "always allow") {
-			out.HasDontAskAgain = true
-		}
+	}
+	// sig has the last maxWhat lines of what it asks and no option's wrapped rest
+	if asks, ok := asked(capture, d); ok {
+		out.Key += "\x00" + strings.Join(asks, "\n")
+	}
+	for _, o := range d.opts {
+		out.Key += "\x00" + strings.Join(o.rest, "\n")
 	}
 	return out, true
+}
+
+func above(capture string, d dialog) string {
+	lines, ok := asked(capture, d)
+	if !ok { // d.top is at most maxWhat lines up
+		lines = screenLines(capture)[d.top:d.titleAt]
+	}
+	var out []string
+	for _, l := range lines {
+		if l = strings.TrimRight(ansi.Strip(l), " "); !isRule(l) && !tabRow(l) {
+			out = append(out, l)
+		}
+	}
+	return block(out)
 }
 
 // parseTabs is a tab row's names, the box marks dropped.

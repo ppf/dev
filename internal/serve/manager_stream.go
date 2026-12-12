@@ -28,31 +28,89 @@ type LiveDialogOption struct {
 	Desc     string `json:"desc,omitempty"`
 	Checkbox bool   `json:"checkbox,omitempty"`
 	Checked  bool   `json:"checked,omitempty"`
+	// Permanent: the option allows more than the one call, so the page asks once more and the reply must say so
+	Permanent bool `json:"permanent,omitempty"`
+	// Keeps is how long a permanent option holds (KeepsProject …); "": dev can't tell
+	Keeps string `json:"keeps,omitempty"`
 }
 
-// LiveDialog is a read-only representation of an active terminal permission/question dialog verified on screen.
+const (
+	KeepsProject = "project" // for good: a rule in the project's .claude/settings.local.json, its worktrees' too
+	KeepsSession = "session" // until the worker's session ends
+	KeepsMode    = "mode"    // the session's permission mode changes
+)
+
+// LiveDialog is an active terminal permission/question dialog verified on screen.
 type LiveDialog struct {
-	Session         string             `json:"session"`
-	Project         string             `json:"project,omitempty"`
-	Agent           string             `json:"agent,omitempty"`
-	Tool            string             `json:"tool"`
-	Nonce           string             `json:"nonce,omitempty"`
-	Key             string             `json:"key,omitempty"`
-	Title           string             `json:"title,omitempty"`
-	What            string             `json:"what,omitempty"`
-	Command         string             `json:"command,omitempty"`
-	CommandSHA256   string             `json:"command_sha256,omitempty"`
-	File            string             `json:"file,omitempty"`
-	URL             string             `json:"url,omitempty"`
-	Truncated       bool               `json:"truncated,omitempty"`
-	OpenedAt        int64              `json:"opened_at,omitempty"`
-	ExpiresAt       int64              `json:"expires_at,omitempty"`
-	Options         []LiveDialogOption `json:"options,omitempty"`
-	Multi           bool               `json:"multi,omitempty"`
-	Tabs            []string           `json:"tabs,omitempty"`
-	HasDontAskAgain bool               `json:"has_dont_ask_again,omitempty"`
-	ReadOnly        bool               `json:"read_only"`
-	GotoCmd         string             `json:"goto_cmd"`
+	Session       string             `json:"session"`
+	Project       string             `json:"project,omitempty"`
+	Agent         string             `json:"agent,omitempty"`
+	Tool          string             `json:"tool"`
+	Nonce         string             `json:"nonce,omitempty"`
+	Key           string             `json:"key,omitempty"`
+	Title         string             `json:"title,omitempty"`
+	Command       string             `json:"command,omitempty"`
+	CommandSHA256 string             `json:"command_sha256,omitempty"`
+	File          string             `json:"file,omitempty"`
+	URL           string             `json:"url,omitempty"`
+	Truncated     bool               `json:"truncated,omitempty"`
+	OpenedAt      int64              `json:"opened_at,omitempty"`
+	Options       []LiveDialogOption `json:"options,omitempty"`
+	Multi         bool               `json:"multi,omitempty"`
+	Tabs          []string           `json:"tabs,omitempty"`
+	// Boss is the session that started the worker asking
+	Boss string `json:"boss,omitempty"`
+	// Head, Body and Note are what a permission prompt shows above, in and under its frame
+	Head string `json:"head,omitempty"`
+	Body string `json:"body,omitempty"`
+	Note string `json:"note,omitempty"`
+	// ReadOnly: no option can be sent from this device's page. Cut: from none, as dev doesn't see the whole prompt;
+	// Answered: from none any more, a key was sent
+	ReadOnly bool `json:"read_only"`
+	// NoRight: read-only only as this device has no right to answer
+	NoRight  bool   `json:"no_right,omitempty"`
+	Cut      bool   `json:"cut,omitempty"`
+	Answered bool   `json:"answered,omitempty"`
+	GotoCmd  string `json:"goto_cmd"`
+}
+
+// scrub puts all d shows of the prompt through f.
+func (d *LiveDialog) scrub(f func(string) string) {
+	d.Options = slices.Clone(d.Options)
+	for i := range d.Options {
+		o := &d.Options[i] // a label goes on in its desc, and f may have to see both
+		o.Label, o.Desc, _ = strings.Cut(f(o.Label+"\n"+o.Desc), "\n")
+	}
+	d.Title, d.Head, d.Body, d.Note = f(d.Title), f(d.Head), f(d.Body), f(d.Note)
+}
+
+// DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash.
+type DialogReply struct {
+	Session       string `json:"session"`
+	Nonce         string `json:"nonce"`
+	Key           string `json:"key"`
+	CommandSHA256 string `json:"command_sha256"`
+	Option        int    `json:"option"`
+	Confirmed     bool   `json:"confirmed"`
+}
+
+func (r *DialogReply) check() string {
+	if r.Session == "" || r.Nonce == "" || r.Key == "" || r.Option < 1 {
+		return "send the session, nonce, key, command_sha256 and option of the prompt shown"
+	}
+	return ""
+}
+
+// What a DialogReply led to; nothing was sent for ReplyChanged and ReplyGone.
+const (
+	ReplySent    = "sent"    // the prompt took the key
+	ReplyOpen    = "open"    // the key was sent, the prompt stayed
+	ReplyChanged = "changed" // the worker asks something else now
+	ReplyGone    = "gone"
+)
+
+type DialogReplyResult struct {
+	Result string `json:"result"`
 }
 
 // RunningBoss is a read-only summary of one running dev boss session for the /manager side menu (#657).
@@ -237,6 +295,8 @@ type ManagerState struct {
 	QueueWaitReason string `json:"queue_wait_reason,omitempty"`
 	// TestMode marks an isolated dev serve --test process.
 	TestMode bool `json:"test_mode,omitempty"`
+	// AnswersPrompts: the requesting device may answer permission prompts.
+	AnswersPrompts bool `json:"answers_prompts,omitempty"`
 }
 
 // ClearCheck is why the manager can't be cleared now, none when it can, and its context share.
@@ -447,7 +507,7 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 		}
 	}
 	for _, d := range dialogs {
-		_, _ = fmt.Fprintf(h, "d:%s:%s:%s:%s:%d|", d.Session, d.Nonce, d.Key, d.CommandSHA256, d.ExpiresAt)
+		_, _ = fmt.Fprintf(h, "d:%s:%s:%s:%s:%v:%v|", d.Session, d.Nonce, d.Key, d.CommandSHA256, d.Answered, d.ReadOnly)
 	}
 	for _, s := range sessions {
 		if info, err := os.Stat(s.TranscriptPath); err == nil {

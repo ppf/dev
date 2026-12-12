@@ -112,15 +112,16 @@ func TestManagerDialogsAgyScopingAndStyledWrap(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			qJSON := mustJSON(tt.q)
 			c := tmux.NewFake(func(args []string) (string, error) {
+				row := tmux.FormatRow("dev-agy-w1", "$1", "%9", "dev", qJSON, "", "agy", "", "agy", "", "", "0", "0")
 				switch args[0] {
 				case "list-panes":
-					return tmux.FormatRow("dev-agy-w1", "%9", "dev", qJSON, "", "", "agy"), nil
-				case "capture-pane":
-					return tt.capture, nil
+					return row, nil
+				case "display-message": // with capture-pane
+					return row + tt.capture, nil
 				}
 				return "", nil
 			})
-			got, err := managerDialogs(c)()
+			got, err := newDialogs(c, "").list()
 			if err != nil {
 				t.Fatalf("managerDialogs: %v", err)
 			}

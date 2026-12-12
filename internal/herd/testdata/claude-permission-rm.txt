@@ -1,0 +1,50 @@
+\x1b[38;5;174m ▐\x1b[48;5;16m▛███▛█\x1b[39m\x1b[49m   \x1b[1mClaude\x1b[0m \x1b[1mCode\x1b[0m \x1b[38;5;246mv2.1.346\x1b[39m
+\x1b[38;5;174m▝▜\x1b[48;5;16m█████\x1b[49m█▀\x1b[39m  \x1b[38;5;246mHaiku\x1b[39m \x1b[38;5;246m5.5\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mClaude\x1b[39m \x1b[38;5;246mUltra\x1b[39m
+\x1b[38;5;174m ▝▝\x1b[39m   \x1b[38;5;174m▝▝\x1b[39m   \x1b[38;5;246m/private/tmp/claude-503/s/475599576970/scratchpad/probe/proj\x1b[39m
+
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mUse the Write tool to create long.txt in the current directory with 90 lines: line 1, line 2, ... line 90. Nothing else.\x1b[39m
+
+\x1b[38;5;211m\x1b[49m⏺\x1b[39m \x1b[1mWrite\x1b[0m(long.txt)
+\x1b[38;5;246m \x1b[39m \x1b[38;5;246m⎿\x1b[39m \x1b[38;5;246m Rejected\x1b[39m \x1b[38;5;246mwrite\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[1m\x1b[38;5;246mlong.txt\x1b[0m
+     \x1b[2m \x1b[0m \x1b[2m1\x1b[0m \x1b[2mline\x1b[0m \x1b[2m1\x1b[0m
+     \x1b[2m \x1b[0m \x1b[2m2\x1b[0m \x1b[2mline\x1b[0m \x1b[2m2\x1b[0m
+     \x1b[2m \x1b[0m \x1b[2m3\x1b[0m \x1b[2mline\x1b[0m \x1b[2m3\x1b[0m
+     \x1b[2m \x1b[0m \x1b[2m4\x1b[0m \x1b[2mline\x1b[0m \x1b[2m4\x1b[0m
+     \x1b[2m \x1b[0m \x1b[2m5\x1b[0m \x1b[2mline\x1b[0m \x1b[2m5\x1b[0m
+     \x1b[2m \x1b[0m \x1b[2m6\x1b[0m \x1b[2mline\x1b[0m \x1b[2m6\x1b[0m
+     \x1b[2m \x1b[0m \x1b[2m7\x1b[0m \x1b[2mline\x1b[0m \x1b[2m7\x1b[0m
+     \x1b[2m \x1b[0m \x1b[2m8\x1b[0m \x1b[2mline\x1b[0m \x1b[2m8\x1b[0m
+     \x1b[2m \x1b[0m \x1b[2m9\x1b[0m \x1b[2mline\x1b[0m \x1b[2m9\x1b[0m
+     \x1b[2m 10\x1b[0m \x1b[2mline\x1b[0m \x1b[2m10\x1b[0m
+     \x1b[38;5;246m…\x1b[39m \x1b[38;5;246m+80\x1b[39m \x1b[38;5;246mlines\x1b[39m \x1b[38;5;246m(ctrl+o\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mexpand)\x1b[39m
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mI own this scratch dir. Run this exact bash command with the Bash tool: rm -rf build/out && echo $(date) > build/d.txt\x1b[39m
+
+\x1b[38;5;246m\x1b[49m⏺\x1b[39m \x1b[1mBash\x1b[0m(rm -rf build/out && echo $(date) > build/d.txt)
+\x1b[38;5;246m  ⎿\x1b[39m \x1b[38;5;246m Waiting…\x1b[39m
+
+\x1b[38;5;153m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+\x1b[39m \x1b[1m\x1b[38;5;153mBash command\x1b[0m
+ \x1b[38;5;246mDelete build/out and write the current date to build/d.txt\x1b[39m
+
+\x1b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+\x1b[39m rm -rf build/out && echo $(date) > build/d.txt
+\x1b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+\x1b[39m A nested command in this command can't be checked before it runs
+
+ Do you want to proceed?
+ \x1b[38;5;153m❯\x1b[39m \x1b[38;5;246m1.\x1b[39m \x1b[38;5;153mYes\x1b[39m
+   \x1b[38;5;246m2.\x1b[39m Yes, and switch to auto mode\x1b[38;5;246m ·\x1b[39m \x1b[38;5;246mauto\x1b[39m \x1b[38;5;246mmode\x1b[39m \x1b[38;5;246mhandles\x1b[39m \x1b[38;5;246mthese\x1b[39m \x1b[38;5;246mprompts\x1b[39m \x1b[38;5;246mfor\x1b[39m \x1b[38;5;246myou\x1b[39m
+   \x1b[38;5;246m3.\x1b[39m No
+
+ \x1b[38;5;246mtab\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mamend\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mctrl+x\x1b[39m \x1b[38;5;246mr\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mreport\x1b[39m \x1b[38;5;246munwanted\x1b[39m \x1b[38;5;246mprompt\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mesc\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mcancel\x1b[39m
+
+
+
+
+
+
+
+

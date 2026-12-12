@@ -11,9 +11,6 @@ import (
 	"time"
 )
 
-// ClaudeAutoModeTimeout is Claude Code's 2-minute permission prompt timeout in auto mode.
-const ClaudeAutoModeTimeout = 2 * time.Minute
-
 // QuestionDetailPruneGrace is the minimum age before an inactive detail file is pruned,
 // preventing a poll between cmd/question.go writing the detail file and the dialog rendering
 // from deleting the full command.
@@ -30,10 +27,39 @@ type QuestionDetail struct {
 	Command        string `json:"command,omitempty"`
 	CommandSHA256  string `json:"command_sha256,omitempty"`
 	File           string `json:"file,omitempty"`
+	Cwd            string `json:"cwd,omitempty"` // Claude's folder: a prompt names files in it relative to it
 	URL            string `json:"url,omitempty"`
 	Description    string `json:"description,omitempty"`
 	OpenedAt       int64  `json:"opened_at,omitempty"`
-	ExpiresAt      int64  `json:"expires_at,omitempty"`
+	Always         string `json:"always,omitempty"`
+}
+
+// Where Claude Code keeps the rule of an option that allows more than the one call (QuestionDetail.Always); it names
+// others. Only the option's words say what it allows: the rules the hook suggests may be narrower than the one stored.
+const (
+	// AlwaysProject is the project's .claude/settings.local.json, the main checkout's for a git worktree: for good.
+	AlwaysProject = "localSettings"
+	// AlwaysSession is the running session only, also when the option says "from this project".
+	AlwaysSession = "session"
+)
+
+// suggestion is one of a PermissionRequest hook's permission_suggestions.
+type suggestion struct {
+	Type        string `json:"type"`
+	Behavior    string `json:"behavior"`
+	Destination string `json:"destination"`
+}
+
+// always is the one place the suggested rules go to when the hook suggests nothing else, else "": dev then can't tell.
+func always(suggested []suggestion) string {
+	to := ""
+	for i, s := range suggested {
+		if s.Type != "addRules" || s.Behavior != "allow" || i > 0 && s.Destination != to {
+			return ""
+		}
+		to = s.Destination
+	}
+	return to
 }
 
 // HookQuestionDetail reads the full untruncated detail from a PermissionRequest or AskUserQuestion PreToolUse
@@ -44,12 +70,14 @@ func HookQuestionDetail(input []byte, now time.Time) (QuestionDetail, bool) {
 		Tool           string `json:"tool_name"`
 		ToolUseID      string `json:"tool_use_id"`
 		PermissionMode string `json:"permission_mode"`
+		Cwd            string `json:"cwd"`
 		Input          struct {
 			Command     string `json:"command"`
 			File        string `json:"file_path"`
 			URL         string `json:"url"`
 			Description string `json:"description"`
 		} `json:"tool_input"`
+		Suggestions []suggestion `json:"permission_suggestions"`
 	}
 	if json.Unmarshal(input, &e) != nil || (e.Event != "PermissionRequest" && e.Event != "PreToolUse") || e.Tool == "" {
 		return QuestionDetail{}, false
@@ -67,16 +95,15 @@ func HookQuestionDetail(input []byte, now time.Time) (QuestionDetail, bool) {
 		PermissionMode: strings.TrimSpace(e.PermissionMode),
 		Command:        e.Input.Command,
 		File:           e.Input.File,
+		Cwd:            e.Cwd,
 		URL:            e.Input.URL,
 		Description:    e.Input.Description,
 		OpenedAt:       now.Unix(),
+		Always:         always(e.Suggestions),
 	}
 	if d.Command != "" {
 		sum := sha256.Sum256([]byte(d.Command))
 		d.CommandSHA256 = hex.EncodeToString(sum[:])
-	}
-	if d.Event == "PermissionRequest" && strings.EqualFold(d.PermissionMode, "auto") {
-		d.ExpiresAt = now.Add(ClaudeAutoModeTimeout).Unix()
 	}
 	return d, true
 }

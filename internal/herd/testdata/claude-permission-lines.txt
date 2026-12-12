@@ -1,0 +1,50 @@
+\x1b[38;5;174m ▐\x1b[48;5;16m▛███▛█\x1b[39m\x1b[49m   \x1b[1mClaude\x1b[0m \x1b[1mCode\x1b[0m \x1b[38;5;246mv2.1.346\x1b[39m
+\x1b[38;5;174m▝▜\x1b[48;5;16m█████\x1b[49m█▀\x1b[39m  \x1b[38;5;246mHaiku\x1b[39m \x1b[38;5;246m5.5\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mClaude\x1b[39m \x1b[38;5;246mUltra\x1b[39m
+\x1b[38;5;174m ▝▝\x1b[39m   \x1b[38;5;174m▝▝\x1b[39m   \x1b[38;5;246m/private/tmp/claude-503/s/475599576970/scratchpad/probe/proj\x1b[39m
+
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mRun this exact bash command with the Bash tool: mkdir -p three && touch three/first-file.txt three/second-file.txt \x1b[39m
+  \x1b[38;5;231mthree/third-file.txt && touch three/fourth-file-with-a-long-name.txt three/fifth-file-with-a-long-name.txt \x1b[39m
+  \x1b[38;5;231mthree/sixth-file-with-a-long-name.txt three/seventh-file-with-a-long-name.txt three/eighth-file-with-a-long-name.txt && touch \x1b[39m
+  \x1b[38;5;231mthree/ninth-file-with-a-long-name.txt three/tenth-file-with-a-long-name.txt three/eleventh.txt\x1b[39m
+\x1b[49m
+\x1b[38;5;211m⏺\x1b[39m \x1b[1mBash\x1b[0m(mkdir -p three && touch three/first-file.txt three/second-file.txt three/third-file.txt && touch
+      three/fourth-file-with-a-long-name.txt three/fifth-file-with-a-…)
+\x1b[38;5;246m  ⎿  Interrupted · What should Claude do instead?\x1b[39m
+
+\x1b[38;5;246m\x1b[48;5;237m❯ \x1b[38;5;231mRead cmd.sh.txt, then run its exact text, all lines with their newlines and indents kept, as one Bash tool command. Do not run \x1b[39m
+  \x1b[38;5;231mthe file itself.\x1b[39m
+\x1b[49m
+  \x1b[38;5;246mRead \x1b[1m1\x1b[0m\x1b[38;5;246m file (ctrl+o to expand)\x1b[39m
+
+\x1b[38;5;246m⏺\x1b[39m \x1b[1mBash\x1b[0m(set -eu
+      for f in a b; do…)
+\x1b[38;5;246m  ⎿  Waiting…\x1b[39m
+
+\x1b[38;5;153m──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+\x1b[39m \x1b[1m\x1b[38;5;153mBash command\x1b[0m
+ \x1b[38;5;246mRun the commands from cmd.sh.txt verbatim\x1b[39m
+
+\x1b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+\x1b[39m \x1b[2m│\x1b[0m set -eu
+ \x1b[2m│\x1b[0m for f in a b; do
+ \x1b[2m│\x1b[0m   mkdir -p "four/$f"
+ \x1b[2m│\x1b[0m   printf '%s\n' "x" > "four/$f/out.txt"
+ \x1b[2m│\x1b[0m done
+ \x1b[2m│\x1b[0m
+ \x1b[2m│\x1b[0m ls four | wc -l
+ \x1b[2m│\x1b[0m
+\x1b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+\x1b[39m A variable in this command can't be checked before it runs
+
+ Do you want to proceed?
+ \x1b[38;5;153m❯\x1b[39m \x1b[38;5;246m1. \x1b[38;5;153mYes\x1b[39m
+   \x1b[38;5;246m2.\x1b[39m Yes, and switch to auto mode\x1b[38;5;246m · auto mode handles these prompts for you\x1b[39m
+   \x1b[38;5;246m3.\x1b[39m No
+
+ \x1b[38;5;246mtab to amend · ctrl+x r to report unwanted prompt · esc to cancel\x1b[39m
+
+
+
+

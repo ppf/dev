@@ -1,0 +1,50 @@
+ \x1b[2m 50\x1b[0m line 50
+ \x1b[2m 51\x1b[0m line 51
+ \x1b[2m 52\x1b[0m line 52
+ \x1b[2m 53\x1b[0m line 53
+ \x1b[2m 54\x1b[0m line 54
+ \x1b[2m 55\x1b[0m line 55
+ \x1b[2m 56\x1b[0m line 56
+ \x1b[2m 57\x1b[0m line 57
+ \x1b[2m 58\x1b[0m line 58
+ \x1b[2m 59\x1b[0m line 59
+ \x1b[2m 60\x1b[0m line 60
+ \x1b[2m 61\x1b[0m line 61
+ \x1b[2m 62\x1b[0m line 62
+ \x1b[2m 63\x1b[0m line 63
+ \x1b[2m 64\x1b[0m line 64
+ \x1b[2m 65\x1b[0m line 65
+ \x1b[2m 66\x1b[0m line 66
+ \x1b[2m 67\x1b[0m line 67
+ \x1b[2m 68\x1b[0m line 68
+ \x1b[2m 69\x1b[0m line 69
+ \x1b[2m 70\x1b[0m line 70
+ \x1b[2m 71\x1b[0m line 71
+ \x1b[2m 72\x1b[0m line 72
+ \x1b[2m 73\x1b[0m line 73
+ \x1b[2m 74\x1b[0m line 74
+ \x1b[2m 75\x1b[0m line 75
+ \x1b[2m 76\x1b[0m line 76
+ \x1b[2m 77\x1b[0m line 77
+ \x1b[2m 78\x1b[0m line 78
+ \x1b[2m 79\x1b[0m line 79
+ \x1b[2m 80\x1b[0m line 80
+ \x1b[2m 81\x1b[0m line 81
+ \x1b[2m 82\x1b[0m line 82
+ \x1b[2m 83\x1b[0m line 83
+ \x1b[2m 84\x1b[0m line 84
+ \x1b[2m 85\x1b[0m line 85
+ \x1b[2m 86\x1b[0m line 86
+ \x1b[2m 87\x1b[0m line 87
+ \x1b[2m 88\x1b[0m line 88
+ \x1b[2m 89\x1b[0m line 89
+ \x1b[2m 90\x1b[0m line 90
+\x1b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+\x1b[39m Do you want to create \x1b[1mlong.txt\x1b[0m?
+ \x1b[38;5;153m❯\x1b[39m \x1b[38;5;246m1.\x1b[39m \x1b[38;5;153mYes\x1b[39m
+   \x1b[38;5;246m2.\x1b[39m Yes, and switch to \x1b[1maccept\x1b[0m \x1b[1medits\x1b[0m \x1b[1m(auto-approve\x1b[0m \x1b[1mfile\x1b[0m \x1b[1medits\x1b[0m \x1b[1mand\x1b[0m \x1b[1mcommon\x1b[0m \x1b[1mfile\x1b[0m \x1b[1mcommands)\x1b[0m for this session \x1b[1m(shift+tab)\x1b[0m
+   \x1b[38;5;246m3.\x1b[39m No
+\x1b[38;5;220m ↑\x1b[39m \x1b[38;5;220m54\x1b[39m \x1b[38;5;220mmore\x1b[39m \x1b[38;5;220mlines\x1b[39m
+ \x1b[38;5;246mtab\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mamend\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mctrl+x\x1b[39m \x1b[38;5;246mr\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mreport\x1b[39m \x1b[38;5;246munwanted\x1b[39m \x1b[38;5;246mprompt\x1b[39m \x1b[38;5;246m·\x1b[39m \x1b[38;5;246mesc\x1b[39m \x1b[38;5;246mto\x1b[39m \x1b[38;5;246mcancel\x1b[39m
+

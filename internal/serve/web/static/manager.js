@@ -3,6 +3,7 @@
 const POLL_MS = 5000;
 const QUIET_MS = 40000;
 const TIMEOUT_MS = 6000;
+const REPLY_TIMEOUT_MS = 15000; // the Mac waits for the prompt to take the key
 const SEND_IMAGES_TIMEOUT_MS = 60000;
 const LIMITS_MS = 60000;
 const LIMITS_SOON_MS = 8000; // the Mac has asked Codex and agy by then
@@ -35,6 +36,13 @@ const ui = {
   board: null,
   dialogs: null, // null: not read yet
   dialogsDenied: false,
+  dialogsSeq: 0, // the last list of prompts asked for
+  dialogsRead: 0, // lists up to this one are out of date
+  confirming: null, // { id, num }: the option asked about once more
+  pendingReply: new Set(),
+  dialogResults: [],
+  dialogsLaid: '', // what lies where in the dialogs' list, and since when
+  dialogsLaidAt: 0,
   pairOpen: false, // the pair card, opened on a paired device to pair it again
   messages: [],
   drawn: 0, // how many of messages the feed already shows
@@ -140,9 +148,9 @@ function makeMsgId() {
   return 'm-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
-async function api(method, path, body) {
+async function api(method, path, body, timeoutMs = TIMEOUT_MS) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const headers = { 'X-Dev-Page': '1' };
     if (body) headers['Content-Type'] = 'application/json';
@@ -278,6 +286,7 @@ function setView(nextView) {
     ui.boardLoaded = true;
   }
   if (wasBoard && !showBoard) {
+    markCutCommands();
     if (ui.pendingScrollBottom === 'card' && !ui.newCards.some(rowOf)) ui.pendingScrollBottom = ''; // it went again
     if (ui.pendingScrollBottom) {
       scrollToBottomNow();
@@ -876,19 +885,6 @@ function dialogKey(d) {
   return d.nonce || d.key || `${d.session || ''}:${d.tool || ''}`;
 }
 
-function formatCountdown(sec) {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const r = s % 60;
-  return `${m}:${pad2(r)}`;
-}
-
-function dialogRemainingSec(d) {
-  const exp = Number(d?.expires_at || 0);
-  if (exp <= 0) return null;
-  return Math.max(0, Math.ceil(exp - Date.now() / 1000));
-}
-
 function formatPolishLines(n) {
   if (n === 1) return 'wiersz';
   const mod10 = n % 10;
@@ -897,23 +893,217 @@ function formatPolishLines(n) {
   return 'wierszy';
 }
 
-function tickDialogTimers() {
-  const box = byId('dialogs-list');
-  if (!box || !Array.isArray(ui.dialogs) || !ui.dialogs.some(d => Number(d?.expires_at || 0) > 0)) return;
-  const walk = node => {
-    if (!node || typeof node !== 'object') return;
-    const expAttr = node.getAttribute?.('data-expires-at');
-    if (expAttr) {
-      const exp = Number(expAttr);
-      if (exp > 0) {
-        const rem = Math.max(0, Math.ceil(exp - Date.now() / 1000));
-        node.textContent = rem > 0 ? `⏱ Pozostało ${formatCountdown(rem)}` : '⏱ Limit czasu upłynął';
-        node.classList?.toggle?.('is-urgent', rem <= 25);
-      }
+// optionText is a permission prompt's option whole: desc is the rest of a label the worker's screen wrapped. Its lines
+// stay apart: a space would change a path cut there
+function optionText(o) {
+  return o.label + (o.desc ? '\n' + o.desc : '');
+}
+
+const DONT_ASK = /don[’']t\s+ask\s+again/i;
+const REDRAWN_MS = 600; // a second tap meant for what a button replaced does nothing for this long
+
+function dialogID(d) {
+  return `${d.session}\n${d.nonce}\n${d.key}\n${d.command_sha256 || ''}`;
+}
+
+// alwaysWords is the second question for option o, which allows more than the one call: no more than dev knows of it.
+function alwaysWords(d, o) {
+  const project = d.project ? `projekt ${d.project}` : 'cały projekt';
+  switch (o.keeps) {
+    case 'project': {
+      const how = `Na stałe i na ${project}, także w innych worktree. Cofniesz to w .claude/settings.local.json projektu.`;
+      if (DONT_ASK.test(optionText(o))) return { title: 'Nie pytać więcej?', how, yes: 'Tak, nie pytaj więcej' };
+      return { title: 'Pozwalać na to zawsze?', how, yes: 'Tak, zawsze pozwalaj' };
     }
-    for (const child of (node.children || [])) walk(child);
+    case 'session':
+      return { title: 'Pozwalać na to do końca sesji?', how: 'Do końca tej sesji workera.', yes: 'Tak, do końca sesji' };
+    case 'mode':
+      return { title: 'Zmienić tryb tej sesji?', how: 'W tej sesji workera, do kolejnej zmiany trybu.', yes: 'Tak, zmień tryb' };
+    default:
+      return { title: 'Pozwolić na więcej niż ten jeden raz?', how: 'dev tego nie wie. Być może na stałe.', yes: 'Tak, pozwól' };
+  }
+}
+
+function dialogWho(d, asks) {
+  return el('p', { class: 'ask-who' }, asks && 'Pyta ', el('b', null, d.session), d.boss && [', worker bossa ', el('b', null, d.boss)]);
+}
+
+function copyButton(text, label, cls) {
+  return el('button', {
+    type: 'button',
+    class: cls,
+    onclick: async ev => {
+      const btn = ev.currentTarget;
+      try {
+        await navigator.clipboard.writeText(text);
+        btn.textContent = 'Skopiowano';
+      } catch {
+        btn.textContent = 'Nie skopiowano';
+      }
+      setTimeout(() => { btn.textContent = label; }, 1500);
+    },
+  }, label);
+}
+
+function dialogText(d, key) {
+  const whole = !d.read_only; // a prompt with buttons is open from the start, and only what the worker's screen says
+  const text = whole ? d.body : d.command || d.body;
+  if (!text) return null;
+  const lines = text.split('\n').length;
+  const nowrap = ui.nowrapCmds.has(key);
+  const toggle = set => () => {
+    if (!set.delete(key)) set.add(key);
+    renderDialogs();
   };
-  walk(box);
+  const name = d.command ? (d.truncated ? 'Podgląd (obcięto)' : 'Pełna treść') : whole || d.no_right || d.answered ? 'Pełna treść' : 'Z ekranu';
+  const pre = el('pre', { class: 'cmd-pre' + (whole || ui.expandedCmds.has(key) ? ' is-expanded' : '') + (nowrap ? ' is-nowrap' : '') }, text);
+  const more = el('button', { type: 'button', class: 'cmd-more', hidden: true, onclick: toggle(ui.expandedCmds) }, 'Widać tylko początek. Pokaż całość');
+  cmdBoxes.push({ pre, more });
+  return el('div', { class: 'cmd-block' },
+    el('div', { class: 'cmd-bar' },
+      el('div', { class: 'cmd-bar-left' },
+        el('strong', null, name),
+        el('span', { class: 'cmd-bar-meta' }, `${lines} ${formatPolishLines(lines)} · ${text.length} znaków`)
+      ),
+      el('div', { class: 'cmd-bar-actions' },
+        !whole && ui.expandedCmds.has(key) && el('button', { type: 'button', class: 'cmd-mini-btn', onclick: toggle(ui.expandedCmds) }, 'Zwiń'),
+        el('button', { type: 'button', class: 'cmd-mini-btn', onclick: toggle(ui.nowrapCmds) }, nowrap ? 'Zawijaj' : 'Bez zawijania'),
+        (d.command || lines === 1) && copyButton(text, 'Kopiuj', 'cmd-mini-btn') // the screen's wraps would cut a command in two
+      )
+    ),
+    pre,
+    more
+  );
+}
+
+let cmdBoxes = [];
+
+function markCutCommands() {
+  cmdBoxes = cmdBoxes.filter(({ pre }) => pre.isConnected);
+  for (const { pre, more } of cmdBoxes) more.hidden = pre.scrollHeight - pre.clientHeight <= 1;
+}
+
+function dialogTerminal(d) {
+  const why = d.answered ? 'Wysłane, ale prompt nadal wisi. Sprawdź w terminalu:'
+    : d.cut ? 'dev nie widzi całego pytania, odpowiedz w terminalu:'
+    : d.no_right ? 'Stąd nie odpowiesz. Zrób to na urządzeniu, które ma to prawo, albo w terminalu:'
+    : 'Na to odpowiesz tylko w terminalu:';
+  return [
+    d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', null, o.label + (o.desc ? ' · ' + o.desc : '')))),
+    el('p', { class: 'ro-line' }, why),
+    el('div', { class: 'ro-cmd' },
+      el('code', { class: 'goto-code' }, d.goto_cmd),
+      copyButton(d.goto_cmd, 'Kopiuj komendę', 'btn small subtle')
+    ),
+  ];
+}
+
+// dialogButton acts once its place on the page is old enough to have been read
+function dialogButton(d, name, attrs, act, ...kids) {
+  const id = dialogID(d);
+  return el('button', {
+    type: 'button',
+    'data-dialog-btn': id + '\n' + name,
+    disabled: ui.pendingReply.has(id),
+    ...attrs,
+    onclick: () => { if (Date.now() - ui.dialogsLaidAt >= REDRAWN_MS) act(); },
+  }, ...kids);
+}
+
+function askAgain(d, num) {
+  ui.confirming = num ? { id: dialogID(d), num } : null;
+  renderInbox();
+}
+
+function dialogOptions(d) {
+  return el('div', { class: 'opt-list' }, d.options.map(o =>
+    dialogButton(d, o.num, { class: 'opt-btn' }, () => {
+      if (!o.permanent) return replyDialog(d, o);
+      askAgain(d, o.num);
+      byId('dialog-confirm')?.focus({ preventScroll: true });
+    },
+      el('span', { class: 'opt-label' }, `${o.num}. ${optionText(o)}`),
+      o.permanent && el('span', { class: 'opt-desc' }, 'Zanim wyślę, zapytam jeszcze raz'))));
+}
+
+function dialogConfirm(d, o) {
+  const words = alwaysWords(d, o);
+  const row = (name, ...what) => el('div', null, el('dt', null, name), el('dd', null, what));
+  return el('div', { class: 'confirm' },
+    el('p', { id: 'dialog-confirm', class: 'qtitle', tabindex: '-1' }, words.title),
+    el('dl', null,
+      row('Na co pozwalasz', optionText(o)),
+      row('Na jak długo', words.how)
+    ),
+    el('p', { class: 'ro-line' }, 'To coś więcej niż zgoda na ten jeden raz.'),
+    el('div', { class: 'confirm-actions' },
+      dialogButton(d, 'yes', { class: 'btn primary' }, () => replyDialog(d, o), words.yes),
+      dialogButton(d, 'back', { class: 'btn' }, () => {
+        askAgain(d, 0);
+        focusDialogButton(dialogID(d) + '\n' + o.num);
+      }, 'Wróć')
+    )
+  );
+}
+
+function focusDialogButton(id) {
+  const find = n => n?.dataset?.dialogBtn === id ? n : [...(n?.children || [])].reduce((hit, c) => hit || find(c), null);
+  find(byId('dialogs-list'))?.focus({ preventScroll: true });
+}
+
+const REPLY_RESULTS = {
+  sent: { tag: 'Wysłane', tone: ' ok' },
+  changed: { tag: 'Nie wysłane', tone: ' wait', text: 'Worker pyta już o coś innego niż to, na co odpowiadasz. Nowe pytanie jest niżej.' },
+  gone: { tag: 'Nie wysłane', tone: '', text: 'Tego pytania już nie ma: ktoś odpowiedział w terminalu albo worker je zamknął.' },
+  refused: { tag: 'Nie wysłane', tone: ' wait' },
+  unknown: { tag: 'Nie wiadomo, czy wysłane', tone: ' wait', text: 'Mac nie potwierdził. Sprawdź w terminalu, zanim odpowiesz jeszcze raz.' },
+};
+
+function dialogResult(r) {
+  const { tag, tone, text } = REPLY_RESULTS[r.result];
+  return el('article', { class: 'qcard', 'data-key': 'reply:' + r.id, role: 'status' },
+    el('div', { class: 'qhead' },
+      el('span', { class: 'tag' + tone }, tag),
+      el('span', { class: 'qhead-spacer' }),
+      el('button', { type: 'button', class: 'cmd-mini-btn', onclick: () => {
+        ui.dialogResults = ui.dialogResults.filter(x => x !== r);
+        renderInbox();
+      } }, 'Zamknij')
+    ),
+    dialogWho(r.dialog, false),
+    el('p', { class: 'qctx' }, text || r.text)
+  );
+}
+
+// replyDialog sends option o for the prompt d as it was shown: the Mac sends nothing when the prompt is another by now.
+async function replyDialog(d, o) {
+  const id = dialogID(d);
+  if (ui.pendingReply.has(id)) return;
+  ui.pendingReply.add(id);
+  ui.dialogResults = [];
+  renderInbox();
+  let result = 'unknown', text = '';
+  try {
+    const res = await api('POST', '/v1/manager/dialogs/reply', {
+      session: d.session, nonce: d.nonce, key: d.key, command_sha256: d.command_sha256 || '', option: o.num, confirmed: !!o.permanent,
+    }, REPLY_TIMEOUT_MS);
+    if (res.data?.result) [result, text] = [res.data.result, optionText(o)];
+    else if (res.status >= 400 && res.status < 500) [result, text] = ['refused', res.data?.error || `Mac odmówił (${res.status}).`];
+  } catch {} // no answer: unknown
+  ui.pendingReply.delete(id);
+  ui.dialogsRead = ui.dialogsSeq; // a list asked for before this has the prompt still open
+  if (ui.confirming?.id === id) ui.confirming = null;
+  const shown = () => (ui.dialogs || []).find(x => dialogID(x) === id); // a refresh may have replaced d
+  if (result === 'open') {
+    if (shown()) shown().answered = shown().read_only = true; // the card itself says it
+  } else ui.dialogResults.push({ id, dialog: d, result, text });
+  if (result === 'sent' || result === 'gone' || result === 'changed') ui.dialogs = (ui.dialogs || []).filter(x => dialogID(x) !== id);
+  renderInbox();
+  await refreshAll(false);
+  if (result === 'open' && !shown()) {
+    ui.dialogResults.push({ id, dialog: d, result: 'sent', text });
+    renderInbox();
+  }
 }
 
 // Compare the data that built a card, not the live controls the reader is editing.
@@ -934,6 +1124,13 @@ function placeCards(box, rows) {
 
 function renderDialogs() {
   const box = byId('dialogs-list');
+  const focused = document.activeElement?.dataset?.dialogBtn || '';
+  const onConfirm = document.activeElement?.id === 'dialog-confirm';
+  const asked = ui.confirming && (ui.dialogs || []).find(d => dialogID(d) === ui.confirming.id);
+  if (!asked || asked.read_only || !asked.options.some(o => o.num === ui.confirming.num)) ui.confirming = null;
+  // A tap may be meant for what was there before a card came, went or changed above
+  const laid = JSON.stringify([ui.dialogResults.map(r => [r.id, r.result]), (ui.dialogs || []).map(d => [dialogID(d), d.read_only]), ui.confirming, [...ui.pendingReply]]);
+  if (laid !== ui.dialogsLaid) [ui.dialogsLaid, ui.dialogsLaidAt] = [laid, Date.now()];
   if (ui.dialogsDenied && ui.paired) {
     box.replaceChildren(el('p', { class: 'hint' },
       'This device can’t show permission prompts. Pair it again with ',
@@ -944,115 +1141,43 @@ function renderDialogs() {
   }
   const activeKeys = new Set();
   const previous = previousCards(box);
-  const rows = [];
+  const rows = ui.dialogResults.map(r => {
+    const old = previous.get('reply:' + r.id);
+    if (cardState.get(old) === r) return old;
+    const card = dialogResult(r);
+    cardState.set(card, r);
+    return card;
+  });
   (ui.dialogs || []).forEach((d, idx) => {
     const key = dialogKey(d);
+    const id = dialogID(d);
     activeKeys.add(key);
-    const state = JSON.stringify([d, ui.expandedCmds.has(key), ui.nowrapCmds.has(key)]);
+    const picked = ui.confirming?.id === id && d.options.find(o => o.num === ui.confirming.num);
+    const pending = ui.pendingReply.has(id);
+    // All of d: a kept card's buttons answer the d it was built from
+    const state = JSON.stringify([d, ui.expandedCmds.has(key), ui.nowrapCmds.has(key), picked?.num, pending]);
     const old = previous.get('dialog:' + key);
     if (cardState.get(old) === state) {
-      const id = 'card-dialog-' + idx;
-      if (old.getAttribute('id') !== id) old.setAttribute('id', id);
+      const cardID = 'card-dialog-' + idx;
+      if (old.getAttribute('id') !== cardID) old.setAttribute('id', cardID);
       rows.push(old);
       return;
     }
-    const rem = dialogRemainingSec(d);
-    const timerBadge = rem !== null
-      ? el('span', {
-          class: 'tag timer' + (rem <= 25 ? ' is-urgent' : ''),
-          'data-expires-at': String(d.expires_at),
-          title: 'Limit czasu Claude Code (2 min) — dev nie przedłuża limitu',
-        }, rem > 0 ? `⏱ Pozostało ${formatCountdown(rem)}` : '⏱ Limit czasu upłynął')
-      : null;
-
-    let cmdBlock = null;
-    if (d.command) {
-      const lines = d.command.split('\n').length;
-      const chars = d.command.length;
-      const expanded = ui.expandedCmds.has(key);
-      const nowrap = ui.nowrapCmds.has(key);
-      const canExpand = chars > 240 || lines > 6;
-      cmdBlock = el('div', { class: 'cmd-block' },
-        el('div', { class: 'cmd-bar' },
-          el('div', { class: 'cmd-bar-left' },
-            el('strong', null, d.truncated ? 'Podgląd (obcięto)' : 'Pełna treść (bez obcinania)'),
-            el('span', { class: 'cmd-bar-meta' }, `${lines} ${formatPolishLines(lines)} · ${chars} znaków`)
-          ),
-          el('div', { class: 'cmd-bar-actions' },
-            el('button', {
-              type: 'button',
-              class: 'cmd-mini-btn',
-              'data-cmd-action': 'wrap',
-              onclick: () => {
-                if (ui.nowrapCmds.has(key)) ui.nowrapCmds.delete(key);
-                else ui.nowrapCmds.add(key);
-                renderDialogs();
-              }
-            }, nowrap ? 'Zawijaj' : 'Bez zawijania'),
-            canExpand && el('button', {
-              type: 'button',
-              class: 'cmd-mini-btn',
-              'data-cmd-action': 'expand',
-              onclick: () => {
-                if (ui.expandedCmds.has(key)) ui.expandedCmds.delete(key);
-                else ui.expandedCmds.add(key);
-                renderDialogs();
-              }
-            }, expanded ? 'Zwiń' : 'Rozwiń całość'),
-            el('button', {
-              type: 'button',
-              class: 'cmd-mini-btn',
-              'data-cmd-action': 'copy',
-              onclick: async ev => {
-                const btn = ev.currentTarget;
-                try {
-                  await navigator.clipboard?.writeText(d.command);
-                  btn.textContent = 'Skopiowano';
-                  setTimeout(() => { btn.textContent = 'Kopiuj'; }, 1200);
-                } catch {}
-              }
-            }, 'Kopiuj')
-          )
-        ),
-        el('pre', { class: 'cmd-pre' + (expanded ? ' is-expanded' : '') + (nowrap ? ' is-nowrap' : '') }, d.command)
-      );
-    }
-
     const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent', 'data-key': 'dialog:' + key },
       el('div', { class: 'qhead' },
         el('span', { class: 'tag hot' }, d.tool || 'Terminal dialog'),
         d.agent && el('span', { class: 'tag' }, d.agent),
-        d.project && el('span', { class: 'tag' }, d.project),
-        el('span', { class: 'tag' }, d.session),
-        d.truncated && el('span', { class: 'tag wait' }, 'Truncated — inspect in terminal'),
-        d.has_dont_ask_again && el('span', { class: 'tag hot' }, 'Has permanent option — terminal only'),
-        el('span', { class: 'qhead-spacer' }),
-        timerBadge
+        d.project && el('span', { class: 'tag' }, d.project)
       ),
-      d.title && el('p', { class: 'qtitle' }, d.title),
-      d.what && el('p', { class: 'qctx' }, d.what),
+      dialogWho(d, true),
+      !picked && d.title && el('p', { class: 'qtitle' }, d.title),
+      d.head && el('p', { class: 'qctx' }, d.head),
       d.file && el('p', { class: 'qctx' }, 'Plik: ', el('code', null, d.file)),
       d.url && el('p', { class: 'qctx' }, 'URL: ', el('code', null, d.url)),
-      cmdBlock,
-      d.options?.length && el('ol', { class: 'dialog-ro-opts' },
-        d.options.map(o => el('li', null, o.label + (o.desc ? ' — ' + o.desc : '')))
-      ),
-      el('div', { class: 'dialog-actions' },
-        el('code', { class: 'goto-code' }, d.goto_cmd || ('dev goto ' + d.session)),
-        el('button', {
-          type: 'button',
-          class: 'btn small subtle',
-          onclick: async ev => {
-            const btn = ev.currentTarget;
-            const cmd = d.goto_cmd || ('dev goto ' + d.session);
-            try {
-              await navigator.clipboard?.writeText(cmd);
-              btn.textContent = 'Copied';
-              setTimeout(() => { btn.textContent = 'Copy command'; }, 1500);
-            } catch {}
-          }
-        }, 'Copy command')
-      )
+      dialogText(d, key),
+      d.note && el('p', { class: 'qctx' }, d.note),
+      picked ? dialogConfirm(d, picked) : d.read_only !== false ? dialogTerminal(d) : dialogOptions(d),
+      pending && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
     );
     cardState.set(card, state);
     rows.push(card);
@@ -1060,6 +1185,9 @@ function renderDialogs() {
   placeCards(box, rows);
   for (const k of Array.from(ui.expandedCmds)) if (!activeKeys.has(k)) ui.expandedCmds.delete(k);
   for (const k of Array.from(ui.nowrapCmds)) if (!activeKeys.has(k)) ui.nowrapCmds.delete(k);
+  markCutCommands();
+  if (focused) focusDialogButton(focused);
+  else if (onConfirm && ui.confirming) byId('dialog-confirm')?.focus({ preventScroll: true });
 }
 
 function renderQuestions() {
@@ -2409,7 +2537,10 @@ function newsInView() {
 
 function answeringCard() {
   const key = document.activeElement?.dataset?.askKey;
-  return key ? 'ask:' + key : '';
+  if (key) return 'ask:' + key;
+  const d = ui.confirming && (ui.dialogs || []).find(x => dialogID(x) === ui.confirming.id);
+  const card = d ? 'dialog:' + dialogKey(d) : '';
+  return ui.place.some(p => p.key === card) ? card : ''; // one scrolled away holds nobody
 }
 
 // Typing an answer in a card or selecting text, the reader is taken nowhere
@@ -2420,8 +2551,9 @@ function readerBusy() {
   return !!answeringCard() || (!sel.isCollapsed && lane.contains(sel.anchorNode));
 }
 
-function notePlace() {
+function notePlace(byReader = false) {
   const lane = byId('scroll-lane');
+  const was = new Map(ui.place.map(p => [p.key, p.top]));
   const { top, bottom } = lane.getBoundingClientRect();
   ui.laneHeight = lane.scrollHeight;
   ui.place = [];
@@ -2431,6 +2563,8 @@ function notePlace() {
     if (r.top >= bottom) break;
     ui.place.push({ key: node.dataset.key, inFeed: node.parentNode === byId('feed'), top: r.top - top });
   }
+  // The page moved a prompt, not the reader: a tap may be meant for what was there
+  if (!byReader && ui.place.some(p => p.key?.startsWith('dialog:') && !(Math.abs(was.get(p.key) - p.top) < 1))) ui.dialogsLaidAt = Date.now();
   // A picture in a message cut off at the top pushes the next ones down
   const [cut, next] = ui.place;
   if (cut?.top < 0 && cut.inFeed && next?.inFeed) ui.place.shift();
@@ -2466,7 +2600,7 @@ function noteReader() {
   const near = isNearBottom();
   ui.hold = near ? 'end' : '';
   ui.followBottom = near || feedEndAboveCards();
-  notePlace();
+  notePlace(true);
 }
 
 function onLaneScroll() {
@@ -2492,6 +2626,7 @@ function onLaneToggle() {
 function onLaneSizes() {
   const lane = byId('scroll-lane');
   if (lane.hidden) return;
+  markCutCommands();
   if (!isNearBottom(lane)) onLaneScroll(); // at the end it may be the browser's clamping
   if (ui.hold && !readerBusy()) {
     scrollLane(ui.hold);
@@ -2670,18 +2805,24 @@ async function fetchState() {
   if (res.ok && res.data) {
     if (!ui.paired) byId('pair-err').hidden = true; // a paired device's wrong code stays shown
     ui.paired = true;
+    const could = ui.managerState?.answers_prompts, can = res.data.answers_prompts;
+    if (ui.managerState && !could !== !can) {
+      setInboxBanner(can ? 'Z tego urządzenia możesz teraz odpowiadać na prompty o uprawnienia.' : 'To urządzenie nie może już odpowiadać na prompty o uprawnienia.', can ? '' : 'warn');
+    }
     ui.managerState = res.data;
   }
   return res.ok;
 }
 
 async function fetchBoardAndDialogs() {
+  const seq = ++ui.dialogsSeq;
   const [bRes, dRes] = await Promise.all([
     api('GET', '/v1/board'),
     api('GET', '/v1/manager/dialogs'),
   ]);
   if (bRes.status === 401 || dRes.status === 401 || bRes.status === 403) {
     ui.paired = false;
+    ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
     if (bRes.status === 403 && bRes.data?.error) {
       byId('pair-err').textContent = bRes.data.error;
       byId('pair-err').hidden = false;
@@ -2689,6 +2830,8 @@ async function fetchBoardAndDialogs() {
     return;
   }
   if (bRes.ok && bRes.data) ui.board = bRes.data;
+  if (seq <= ui.dialogsRead) return;
+  if (dRes.ok || dRes.status === 403) ui.dialogsRead = seq;
   if (dRes.status === 403) {
     ui.dialogs = [];
     ui.dialogsDenied = true;
@@ -4193,7 +4336,6 @@ setInterval(() => {
   if (document.visibilityState === 'visible' && (!ui.sseOpen || !ui.reachable)) refreshAll(false);
 }, POLL_MS);
 
-setInterval(() => { if (document.visibilityState === 'visible') tickDialogTimers(); }, 1000);
 setInterval(() => {
   if (clearing()) renderClear();
   if (ui.managerState?.queue?.length) renderQueue();

@@ -478,7 +478,7 @@ func removeDirContentsFD(dirFD int) {
 // test-marked device, cache-only limits (never spawns Codex/agy/Claude), and clear refused (never spawns an agent).
 func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 	listsFn := boardLists(c, &unrepeated{w: stderr, now: time.Now}, time.Now)
-	dialogsFn := managerDialogs(c)
+	dialogsFn := newDialogs(c, "").list // no reply: nobody answers on a test server
 	drainer := newManagerDrainer(c)
 	stateWithLimitFn := managerStateWithLimitAndDrainerFn(c, listsFn, dialogsFn, drainer)
 	return serve.Config{
@@ -544,6 +544,7 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		Guard:            serve.TestGuard,
 		ManagerGuard:     serve.TestGuard,
 		DialogsGuard:     serve.TestGuard,
+		AnswersGuard:     serve.TestGuard,
 		ManagerSendGuard: serve.TestGuard,
 		ManagerRateGuard: serve.TestGuard,
 		Pair:             serve.TestPairRefused(),

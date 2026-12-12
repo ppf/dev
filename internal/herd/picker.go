@@ -297,17 +297,22 @@ func run(c *tmux.Client, clk control.Clock, pane string, now dialog, a answer) e
 			return fmt.Errorf("sent %d of %d keys, check the worker: %w", i, len(keys), err)
 		}
 	}
+	return await(c, clk, pane, now, a.took)
+}
+
+// await polls pane until the keys sent to its dialog before took, or answerTimeout passes.
+func await(c *tmux.Client, clk control.Clock, pane string, before dialog, took func(before, after dialog, open bool) bool) error {
 	for start := clk.Now(); ; {
 		clk.Sleep(answerPoll)
 		after, open, err := screenDialog(c, pane)
 		if err != nil {
 			return fmt.Errorf("keys sent, check the worker: %w", err)
 		}
-		if a.took(now, after, open) {
+		if took(before, after, open) {
 			return nil
 		}
 		if clk.Now().Sub(start) >= answerTimeout {
-			return errors.New("keys sent, but the dialog didn't change: check the worker")
+			return ErrStillOpen
 		}
 	}
 }

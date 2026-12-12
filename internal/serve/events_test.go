@@ -262,6 +262,25 @@ func TestEventsManagerOnDemand(t *testing.T) {
 
 // A slow manager state build holds up no board page, and a manager page opened during it, the board page leaving
 // meanwhile, still gets each later change.
+func TestEventsAnswersRight(t *testing.T) {
+	fast(t, 20*time.Millisecond, 50*time.Millisecond)
+	var may atomic.Bool
+	srv := server(t, Handler(Config{Now: time.Now, Guard: noGuard, Pair: http.NotFoundHandler(),
+		Lists:            func() (json.RawMessage, error) { return json.RawMessage(lists), nil },
+		ManagerState:     func() (ManagerState, error) { return ManagerState{StreamVersion: "m1"}, nil },
+		MayAnswerDialogs: func(*http.Request) bool { return may.Load() }}))
+	s := open(t, srv.URL)
+	for _, step := range []struct {
+		may  bool
+		want string
+	}{{false, "m1"}, {true, "m1+answers"}, {false, "m1"}} {
+		may.Store(step.may)
+		if got, ok := s.next("manager", time.Second); !ok || got != step.want {
+			t.Fatalf("right %v: event %q %v, want %q", step.may, got, ok, step.want)
+		}
+	}
+}
+
 func TestEventsSlowManager(t *testing.T) {
 	fast(t, 20*time.Millisecond, 100*time.Millisecond)
 	var list, version atomic.Value

@@ -20,6 +20,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -61,6 +62,9 @@ const (
 	ScopeBoard   = "board"
 	ScopeManager = "manager"
 	ScopeDialogs = "dialogs"
+	// ScopeAnswers is the right to answer permission prompts. No pairing grants it, not even --scope all: the user gives
+	// it to one paired device (SetAnswers).
+	ScopeAnswers = "answers"
 )
 
 // AllScopes lists every pairing scope in order.
@@ -423,6 +427,61 @@ func Unpair(dir, device string) ([]string, error) {
 	return dropped, writeFile(dir, sessionFile, kept)
 }
 
+type PairedDeviceInfo struct {
+	Device  string
+	Paired  time.Time
+	Answers bool
+}
+
+func Devices(dir string) ([]PairedDeviceInfo, error) {
+	sessions, err := readSessions(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []PairedDeviceInfo
+	for _, s := range sessions {
+		out = append(out, PairedDeviceInfo{Device: s.Device, Paired: time.Unix(s.Paired, 0), Answers: slices.Contains(s.Scopes, ScopeAnswers)})
+	}
+	return out, nil
+}
+
+// onMac is how the page names a browser on a Mac (deviceName in device.js).
+var onMac = regexp.MustCompile(`(?i)\bon mac\b`)
+
+// SetAnswers gives the paired device, named in full, the right to answer permission prompts, or takes it away. It
+// isn't given to a browser on a Mac by its name, a guard against a slip only (the browser picks the name), nor to a
+// device that doesn't see the prompts. It holds for that pairing: a new one, under the same name too, starts without.
+func SetAnswers(dir, device string, on bool) error {
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	sessions, err := readSessions(dir)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(sessions, func(s session) bool { return s.Device == device })
+	if i < 0 {
+		return fmt.Errorf("no paired device named %q: dev serve answers lists them", device)
+	}
+	s := &sessions[i]
+	has := slices.Contains(s.Scopes, ScopeAnswers)
+	switch {
+	case on == has:
+		return nil
+	case !on:
+		s.Scopes = slices.DeleteFunc(s.Scopes, func(v string) bool { return v == ScopeAnswers })
+	case onMac.MatchString(device):
+		return errors.New("refused: its name says it is a browser on a Mac")
+	case slices.ContainsFunc(AllScopes, func(scope string) bool { return !sessionHasScope(*s, scope) }):
+		return errors.New("it doesn't see /manager with its permission prompts: pair it again with dev serve pair --scope all, then give it the right")
+	default:
+		s.Scopes = append(s.Scopes, ScopeAnswers)
+	}
+	return writeFile(dir, sessionFile, sessions)
+}
+
 // GivePairIDs gives each session without a pair_id a random one, so it needs no re-pairing, and returns how many.
 func GivePairIDs(dir string) (int, error) {
 	unlock, err := lock(dir)
@@ -521,6 +580,10 @@ func (a *Auth) sessionGuard(scope string, allowLAN, cookieOnly bool) func(http.H
 				writeError(w, http.StatusUnauthorized, "this device isn't paired: run dev serve pair on the Mac and enter its code")
 				return
 			}
+			if scope == ScopeAnswers && !sessionHasScope(sess, scope) {
+				writeError(w, http.StatusForbidden, "this device has no right to answer permission prompts: dev serve answers in a terminal gives it")
+				return
+			}
 			if scope != "" && !sessionHasScope(sess, scope) {
 				flags := "--scope " + scope
 				if scope != ScopeManager {
@@ -546,6 +609,11 @@ func (a *Auth) HasScope(r *http.Request, scope string, allowLAN bool) bool {
 		return false
 	}
 	return scope == "" || sessionHasScope(sess, scope)
+}
+
+// MayAnswer reports whether AnswersGuard's session guard would let r through: a browser's cookie, not a bearer token.
+func (a *Auth) MayAnswer(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get("Authorization")) == "" && a.HasScope(r, ScopeAnswers, false)
 }
 
 func sessionHasScope(s session, scope string) bool {
@@ -689,7 +757,7 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	scopes := slices.Clone(p.Scopes)
+	scopes := slices.DeleteFunc(slices.Clone(p.Scopes), func(s string) bool { return s == ScopeAnswers })
 	if a.BindKind == LAN {
 		scopes = []string{ScopeBoard}
 	} else if len(scopes) == 0 {
