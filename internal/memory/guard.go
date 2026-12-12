@@ -33,8 +33,9 @@ func ToolNamesRoot(root, tool string, args json.RawMessage, cwd string) bool {
 		home = ""
 	}
 	in := func(path string) bool {
-		path = absolute(path, cwd)
-		return within(path, root) || within(resolved(path), resolved(root))
+		// From the real cwd too: .. from a link leads elsewhere than the path reads
+		return within(absolute(path, cwd), root) || within(resolved(absolute(path, cwd)), resolved(root)) ||
+			within(resolved(absolute(path, resolved(cwd))), resolved(root))
 	}
 	if m, ok := v.(map[string]any); ok {
 		for _, k := range textArgs[tool] {
@@ -51,8 +52,19 @@ func ToolNamesRoot(root, tool string, args json.RawMessage, cwd string) bool {
 	named = func(v any) bool {
 		switch v := v.(type) {
 		case string:
-			// A bare word (dev memory set) is no path
-			return in(expand(v, home)) || slices.ContainsFunc(words(v, home), func(w string) bool { return strings.Contains(w, "/") && in(w) })
+			if in(v) || in(expand(v, home)) {
+				return true
+			}
+			all := words(v, home)
+			for i, w := range all {
+				// dev memory set: the subcommand, no path
+				if w == "memory" && i > 0 && filepath.Base(all[i-1]) == "dev" {
+					continue
+				}
+				if in(w) {
+					return true
+				}
+			}
 		case []any:
 			return slices.ContainsFunc(v, named)
 		case map[string]any:

