@@ -30,6 +30,7 @@ group = "shop-agent"
 For a closed project set `closed_codex = true`, `agents = ["codex"]` and leave `share_memory` off. Use a trusted directory outside Git with no local Codex config or hooks.
 From a coordinator run `dev agent start <project> --agent codex` for a fresh gpt-6.3-astra worker at medium effort. Bosses, reuse, restore, worktrees and overrides are refused.
 Before launch dev checks the active profile with an ephemeral thread. Sandbox network, approvals, MCP, apps, plugins and memories are off. System files and Homebrew remain readable. The check covers startup only.
+dev sends that Codex no `!` or `/` prompt and no key but `esc`, they can leave the sandbox; your own keys in the pane still can. Codex's built-in thread tools can still read your other Codex sessions: don't treat it as sealed.
 
 ```bash
 dev                         # picker: ⏎ opens or attaches the project's boss (see Coordinator view), ctrl-o its plain session

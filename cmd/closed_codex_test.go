@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -132,7 +133,7 @@ func TestClosedArgs(t *testing.T) {
 				t.Fatal(line)
 			}
 		}
-		for _, want := range []string{fmt.Sprintf("%q={enabled=false}", key), `":tmpdir"="deny"`, `"/private/tmp"="deny"`, `":minimal"="read"`, `".codex"="read"`, `"AGENTS.md"="read"`, `"."="write"`, `network={enabled=false}`, `approval_policy="never"`, `features.apps=false`, `features.memories=false`, `features.plugins=false`, closedModel} {
+		for _, want := range []string{fmt.Sprintf("%q={enabled=false}", key), `":tmpdir"="deny"`, `"/private/tmp"="deny"`, `":minimal"="read"`, `".codex"="read"`, `"AGENTS.md"="read"`, `"."="write"`, `network={enabled=false}`, `approval_policy="never"`, `features.apps=false`, `features.memories=false`, `features.plugins=false`, `features.image_generation=false`, `"AGENTS.override.md"="read"`, "set.PATH=", "set.TMPDIR=" + strconv.Quote(dir), closedModel} {
 			if !strings.Contains(line, want) {
 				t.Errorf("missing %s in %s", want, line)
 			}
@@ -149,13 +150,13 @@ read -r init
 echo '{"id":1,"result":{}}'
 read -r initialized
 read -r config
-echo '{"id":2,"result":{"config":{"default_permissions":"dev-closed","approval_policy":"never","web_search":"disabled","features":{"apps":false,"plugins":false,"remote_plugin":false,"multi_agent":false,"remote_control":false,"memories":false},"mcp_servers":{"extra":{"enabled":false}},"permissions":{"dev-closed":{"network":{"enabled":false,"domains":null},"filesystem":{"glob_scan_max_depth":null,":minimal":"read","/opt/homebrew":"read","/private/tmp":"deny",":tmpdir":"deny",":workspace_roots":{".":"write",".codex":"read","AGENTS.md":"read"}}}}}}}'
+echo '{"id":2,"result":{"config":{"default_permissions":"dev-closed","approval_policy":"never","web_search":"disabled","features":{"apps":false,"plugins":false,"remote_plugin":false,"multi_agent":false,"remote_control":false,"image_generation":false,"memories":false},"mcp_servers":{"extra":{"enabled":false}},"permissions":{"dev-closed":{"network":{"enabled":false,"domains":null},"filesystem":{"glob_scan_max_depth":null,":minimal":"read","/opt/homebrew":"read","/private/tmp":"deny",":tmpdir":"deny",":workspace_roots":{".":"write",".codex":"read","AGENTS.md":"read","AGENTS.override.md":"read"}}}}}}}'
 read -r start
 case "$start" in *thread/start*ephemeral*true*) ;; *) exit 2 ;; esac
 echo '{"id":3,"result":{"model":"gpt-6.3-astra","reasoningEffort":"medium","approvalPolicy":"never","cwd":"DIR","runtimeWorkspaceRoots":["DIR"],"activePermissionProfile":{"id":"dev-closed"},"sandbox":{"type":"workspaceWrite","networkAccess":false,"writableRoots":[]}}}'
 `
 	for _, tt := range []struct{ old, new string }{
-		{"", ""}, {`"id":"dev-closed"`, `"id":":workspace"`}, {`"approvalPolicy":"never"`, `"approvalPolicy":"on-request"`}, {`"networkAccess":false`, `"networkAccess":true`}, {`"extra":{"enabled":false}`, `"extra":{"enabled":true}`}, {`"apps":false`, `"apps":true`}, {`"memories":false`, `"memories":true`}, {`"plugins":false`, `"plugins":true`}, {`":minimal":"read"`, `"/":"read"`}, {`":tmpdir":"deny"`, `":tmpdir":"write"`}, {`"domains":null`, `"domains":["extra"]`}, {`"writableRoots":[]`, `"writableRoots":["/"]`}, {"read -r start", "exit 1"},
+		{"", ""}, {`"id":"dev-closed"`, `"id":":workspace"`}, {`"approvalPolicy":"never"`, `"approvalPolicy":"on-request"`}, {`"networkAccess":false`, `"networkAccess":true`}, {`"extra":{"enabled":false}`, `"extra":{"enabled":true}`}, {`"apps":false`, `"apps":true`}, {`"memories":false`, `"memories":true`}, {`"image_generation":false`, `"image_generation":true`}, {`,"AGENTS.override.md":"read"`, ``}, {`"/private/tmp":"deny",`, ``}, {`"plugins":false`, `"plugins":true`}, {`":minimal":"read"`, `"/":"read"`}, {`":tmpdir":"deny"`, `":tmpdir":"write"`}, {`"domains":null`, `"domains":["extra"]`}, {`"writableRoots":[]`, `"writableRoots":["/"]`}, {"read -r start", "exit 1"},
 	} {
 		body := strings.ReplaceAll(strings.Replace(script, tt.old, tt.new, 1), "DIR", dir)
 		if err := os.WriteFile(bin, []byte(body), 0700); err != nil {
@@ -164,6 +165,15 @@ echo '{"id":3,"result":{"model":"gpt-6.3-astra","reasoningEffort":"medium","appr
 		err := probeClosed(t.Context(), bin, dir, nil)
 		if (err != nil) != (tt.old != "") {
 			t.Errorf("change %q: %v", tt.old, err)
+		}
+	}
+}
+
+func TestClosedStart(t *testing.T) {
+	withConfig(t, "[[project]]\nname='box'\npath='/box'\nagents=['codex']\nclosed_codex=true\n[[project]]\nname='app'\npath='/app'\n")
+	for project, want := range map[string]agent.Start{"box": {Model: closedModel, Effort: "medium"}, "app": {}} {
+		if got, err := closedStart(newAgentStartCmd(), project, agent.Start{}); err != nil || got != want {
+			t.Errorf("%s: %+v %v", project, got, err)
 		}
 	}
 }

@@ -376,7 +376,7 @@ func Restore(c *tmux.Client) error {
 		return fail(c, "cannot check closed projects, restore refused", err)
 	}
 	projects, err := config.Load(path, nil)
-	if err != nil {
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fail(c, "cannot check closed projects, restore refused", err)
 	}
 	closed := map[string]bool{}
@@ -385,13 +385,28 @@ func Restore(c *tmux.Client) error {
 			continue
 		}
 		closed[p.Name], closed[herd.SessionName(p.Name)] = true, true
+		// A snapshot from before the project was renamed holds its agents under another name
+		dir, err := p.Dir()
+		if err != nil {
+			return fail(c, "cannot check closed projects, restore refused", err)
+		}
+		for _, a := range agents {
+			if within(dir, a.Path) {
+				closed[a.Session] = true
+			}
+		}
+		for _, b := range bosses {
+			if within(dir, b.CodexPath) {
+				closed[b.Session] = true
+			}
+		}
 	}
 	for _, e := range entries {
 		p, _ := config.Find(projects, e.Project)
 		if p.ClosedCodex || closed[e.Session] {
 			closed[e.Session] = true
 			if !slices.Contains(liveSessions, e.Session) {
-				warn(c, e.Session+": closed project, restore refused: start a fresh Codex worker")
+				warn(c, e.Session+": closed project, restore refused: kill this session, then start a fresh Codex worker")
 			}
 		}
 	}
@@ -827,6 +842,20 @@ type startedByEntry struct {
 type agentEntry struct {
 	Session, Pos, Kind, ID, Transcript, Path string
 	AgyStarted                               string // inbox.OptAgyMemInit of an agy pane
+}
+
+// within reports path being dir or below it, symlinks resolved where they exist.
+func within(dir, path string) bool {
+	if path == "" {
+		return false
+	}
+	for _, p := range []*string{&dir, &path} {
+		if real, err := filepath.EvalSymlinks(*p); err == nil {
+			*p = real
+		}
+	}
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
 }
 
 // parseState reads a .dev file's session, agent, started-by, boss, started-with (by session) and wait lines.

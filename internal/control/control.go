@@ -695,7 +695,7 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 	if err := checkAgyBox(c, pane, st); err != nil {
 		return false, notSent{err}
 	}
-	if err := checkCodexBox(c, pane, st); err != nil {
+	if err := checkCodexBox(c, pane, st, text); err != nil {
 		return false, notSent{err}
 	}
 	if agent.OpenCodeCommand(st.Command) {
@@ -759,11 +759,32 @@ func checkAgyBox(c *tmux.Client, pane string, st Status) error {
 	return nil
 }
 
+// OptClosed is the pane option of a closed project's Codex, set before it starts.
+const OptClosed = "@dev_closed"
+
+// CheckClosed refuses a closed project's Codex pane: a "!" prompt runs outside its sandbox, and a slash command or
+// a key can switch its permissions.
+func CheckClosed(c *tmux.Client, pane string) error {
+	out, err := c.Run("show-options", "-pqv", "-t", pane, OptClosed)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) != "" {
+		return errors.New("closed project: dev sends its Codex no ! or / prompt and no key but esc, they can leave its sandbox")
+	}
+	return nil
+}
+
 // checkCodexBox refuses a Codex pane whose screen shows no input box: in a menu (an update, trust or its rate-limit
 // switch), which no hook tells, a prompt's Enter would pick an answer.
-func checkCodexBox(c *tmux.Client, pane string, st Status) error {
+func checkCodexBox(c *tmux.Client, pane string, st Status, text string) error {
 	if !agent.CodexCommand(st.Command) {
 		return nil
+	}
+	if t := strings.TrimSpace(text); strings.HasPrefix(t, "!") || strings.HasPrefix(t, "/") {
+		if err := CheckClosed(c, pane); err != nil {
+			return err
+		}
 	}
 	capture, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
 	if err != nil {
@@ -917,7 +938,7 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 	if err := checkAgyBox(c, pane, before); err != nil {
 		return before, notSent{err}
 	}
-	if err := checkCodexBox(c, pane, before); err != nil {
+	if err := checkCodexBox(c, pane, before, text); err != nil {
 		return before, notSent{err}
 	}
 	// Claude Code's aliases of /clear too

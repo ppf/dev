@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -19,6 +21,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -70,6 +73,18 @@ func closedDirectory(p config.Project) (string, error) {
 		}
 	}
 	return dir, nil
+}
+
+// closedStart is start with the model and effort a closed project's Codex always runs, where none is given.
+func closedStart(cmd *cobra.Command, project string, start agent.Start) (agent.Start, error) {
+	projects, _, err := loadProjects(cmd)
+	if err != nil {
+		return start, err
+	}
+	if p, _ := config.Find(projects, project); p.ClosedCodex {
+		start.Model, start.Effort = cmp.Or(start.Model, closedModel), cmp.Or(start.Effort, "medium")
+	}
+	return start, nil
 }
 
 func checkClosedPane(c *tmux.Client, pane, name string) error {
@@ -135,11 +150,15 @@ func newClosedCodexCmd() *cobra.Command {
 		if _, err := closedDirectory(p); err != nil {
 			return err
 		}
+		// dev's prompts and keys to this pane must not leave the profile (control.OptClosed)
+		if _, err := tmux.New().Run("set-option", "-p", "-t", os.Getenv("TMUX_PANE"), control.OptClosed, "1"); err != nil {
+			return err
+		}
 		return syscall.Exec(bin, append([]string{bin, "--no-daemon"}, argv...), os.Environ())
 	}}
 }
 
-var closedFeatures = []string{"apps", "plugins", "remote_plugin", "memories", "multi_agent", "remote_control"}
+var closedFeatures = []string{"apps", "plugins", "remote_plugin", "memories", "multi_agent", "remote_control", "image_generation"}
 
 func closedArgs(dir string) ([]string, error) {
 	home := os.Getenv("CODEX_HOME")
@@ -159,9 +178,13 @@ func closedArgs(dir string) ([]string, error) {
 	}
 	settings := []string{
 		`model="` + closedModel + `"`, `model_reasoning_effort="medium"`, `approval_policy="never"`, `web_search="disabled"`,
-		`shell_environment_policy.inherit="none"`, "shell_environment_policy.set." + agent.MarkerEnv + "=codex",
+		`notify=[]`, `shell_environment_policy.inherit="none"`, "shell_environment_policy.set." + agent.MarkerEnv + "=codex",
+		`shell_environment_policy.set.PATH="/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"`,
+		// The system's temporary directories are denied
+		"shell_environment_policy.set.TMPDIR=" + strconv.Quote(dir), "shell_environment_policy.set.TMPPREFIX=" + strconv.Quote(filepath.Join(dir, ".zsh")),
+		// The deny rules also keep Codex's allow rules (*.rules) inside the sandbox: without one, an allowed command leaves it
 		`default_permissions="dev-closed"`,
-		`permissions.dev-closed={filesystem={":minimal"="read","/opt/homebrew"="read","/private/tmp"="deny",":tmpdir"="deny",":workspace_roots"={"."="write",".codex"="read","AGENTS.md"="read"}},network={enabled=false}}`,
+		`permissions.dev-closed={filesystem={":minimal"="read","/opt/homebrew"="read","/private/tmp"="deny",":tmpdir"="deny",":workspace_roots"={"."="write",".codex"="read","AGENTS.md"="read","AGENTS.override.md"="read"}},network={enabled=false}}`,
 	}
 	for _, key := range closedFeatures {
 		settings = append(settings, "features."+key+"=false")
@@ -285,7 +308,7 @@ func checkClosedConfig(cfg map[string]any) error {
 		rules, _ := profile[key].(map[string]any)
 		maps.DeleteFunc(rules, func(_ string, v any) bool { return v == nil })
 	}
-	want := map[string]any{":minimal": "read", "/opt/homebrew": "read", "/private/tmp": "deny", ":tmpdir": "deny", ":workspace_roots": map[string]any{".": "write", ".codex": "read", "AGENTS.md": "read"}}
+	want := map[string]any{":minimal": "read", "/opt/homebrew": "read", "/private/tmp": "deny", ":tmpdir": "deny", ":workspace_roots": map[string]any{".": "write", ".codex": "read", "AGENTS.md": "read", "AGENTS.override.md": "read"}}
 	if profile["extends"] != nil || profile["workspace_roots"] != nil || !reflect.DeepEqual(profile["filesystem"], want) || !reflect.DeepEqual(profile["network"], map[string]any{"enabled": false}) {
 		return errors.New("unexpected filesystem or network rules")
 	}

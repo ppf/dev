@@ -277,6 +277,7 @@ type promptRig struct {
 	cmds     []string
 	pasted   string
 	pasteErr error
+	closed   string // OptClosed
 }
 
 func (r *promptRig) client() *tmux.Client {
@@ -304,6 +305,8 @@ func (r *promptRig) client() *tmux.Client {
 			b, err := os.ReadFile(args[3])
 			r.pasted = string(b)
 			return "", err
+		case "show-options":
+			return r.closed, nil
 		}
 		r.cmds = append(r.cmds, strings.Join(args, " "))
 		if args[0] == "paste-buffer" && r.pasteErr != nil {
@@ -1166,6 +1169,29 @@ func TestPromptCodexBox(t *testing.T) {
 			err := send(r)
 			if tt.sent && (err != nil || r.pasted != "keep going") || !tt.sent && (!NotSent(err) || r.pasted != "") {
 				t.Errorf("%s at its %s = %v, pasted %q; want sent %v", how, tt.name, err, r.pasted, tt.sent)
+			}
+		}
+	}
+}
+
+// In Codex a "!" prompt runs outside the sandbox and /permissions drops it.
+func TestPromptClosed(t *testing.T) {
+	idle := Status{Command: "codex", State: "idle", StateCmd: "codex", Prompts: "3"}
+	taken := idle
+	taken.Prompts = "4"
+	for _, tt := range []struct {
+		closed, text string
+		sent         bool
+	}{{"1\n", "!cat x", false}, {"1\n", " \n!cat x", false}, {"1\n", "/permissions", false}, {"1\n", "review a/b!", true}, {"", "!cat x", true}, {"", "/permissions", true}} {
+		for _, wait := range []bool{false, true} {
+			r := &promptRig{statuses: []Status{idle, taken}, screen: "› Ask Codex to do anything\n\n  GPT-6.3-Astra medium · ~/x\n", closed: tt.closed}
+			_, err := Prompt(r.client(), fakeClock(), "%1", tt.text)
+			if wait {
+				r = &promptRig{statuses: []Status{idle, taken}, screen: r.screen, closed: tt.closed}
+				_, err = PromptWait(r.client(), fakeClock(), "%1", tt.text, time.Second, time.Second)
+			}
+			if tt.sent != (err == nil && r.pasted == tt.text) || !tt.sent && (!NotSent(err) || r.pasted != "") {
+				t.Errorf("closed %q, %q (wait %v) = %v, pasted %q; want sent %v", tt.closed, tt.text, wait, err, r.pasted, tt.sent)
 			}
 		}
 	}
