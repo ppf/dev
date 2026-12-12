@@ -935,6 +935,43 @@ func CodexWritable(dirs []string) ([]string, error) {
 	return []string{"-c", "sandbox_workspace_write.writable_roots=" + list}, err
 }
 
+// CodexMemoryServer names the MCP server CodexMemory gives a Codex.
+const CodexMemoryServer = "dev_memory"
+
+// CodexMemory are codex's args for an MCP server of session's own, dev memory mcp, that saves to shared memory without a
+// prompt: it runs outside Codex's sandbox, which keeps the folder closed. Codex gives a server few of its variables, so
+// the directories dev uses are passed. Short: a worker's command is typed, and a shell still starting loses a line of
+// over 1000 bytes on macOS.
+func CodexMemory(project, session string) ([]string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	command, err := TOMLValue(exe)
+	if err != nil {
+		return nil, err
+	}
+	args, err := TOMLValue([]string{"memory", "mcp", project, session})
+	if err != nil {
+		return nil, err
+	}
+	server := "command=" + command + ",args=" + args + `,default_tools_approval_mode="approve"`
+	var env []string
+	for _, name := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME"} {
+		if dir := os.Getenv(name); dir != "" {
+			value, err := TOMLValue(dir)
+			if err != nil {
+				return nil, err
+			}
+			env = append(env, name+"="+value)
+		}
+	}
+	if env != nil {
+		server += ",env={" + strings.Join(env, ",") + "}"
+	}
+	return []string{"-c", "mcp_servers." + CodexMemoryServer + "={" + server + "}"}, nil
+}
+
 // IsWorktreeGitFile reports whether path is a regular (non-symlink, non-directory) git worktree pointer file
 // whose contents start with "gitdir: " (bounded to 4 KiB).
 func IsWorktreeGitFile(path string) bool {

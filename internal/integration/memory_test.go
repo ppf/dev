@@ -244,6 +244,10 @@ func TestMemoryWriters(t *testing.T) {
 		ok(session+" rm own", in, "rm", "own", "note")
 	}
 	shut := append(slices.Clone(env), "TMUX_PANE="+pane("closed-agy", "closed", "agy", false))
+	// Codex's save server is no way around it
+	mcp := []string{"mcp", "own", "x"}
+	refused("the save server in an agy pane", "is for Codex, not agy", shut, mcp...)
+	refused("the save server by an agy without its pane", "no TMUX_PANE", append(slices.Clone(env), "DEV_AGENT=agy"), mcp...)
 	refused("share_memory off", "share_memory isn't on", shut, "set", "closed", "bad", "--desc", "d")
 	refused("a pane that is gone", "no such pane", append(slices.Clone(env), "TMUX_PANE=%999"), "set", "own", "bad", "--desc", "d")
 	refused("Codex whose shell lost TMUX_PANE", "no TMUX_PANE", append(slices.Clone(env), "DEV_AGENT=codex"), "set", "own", "bad", "--desc", "d")
@@ -288,7 +292,7 @@ func TestMemoryWriters(t *testing.T) {
 	if err := errors.Join(os.Remove(index), os.Mkdir(index, 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	refused("index line fails", "MEMORY.md", codex, "set", "other", "unindexed", "--desc", "d")
+	refused("index line fails", "other/unindexed is saved, but its line in MEMORY.md is not", codex, "set", "other", "unindexed", "--desc", "d")
 	if data, err := os.ReadFile(record); err != nil || !strings.Contains(string(data), `"note":"unindexed"`) {
 		t.Errorf("a saved note whose index line failed isn't recorded: %v %s", err, data)
 	}

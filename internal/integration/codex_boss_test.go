@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
@@ -224,6 +226,40 @@ func TestCodexBoss(t *testing.T) {
 	check(t, "marker", started[0], "codex")
 	if !slices.Contains(started, `default_permissions="dev-boss"`) || !slices.ContainsFunc(started, func(a string) bool { return strings.HasPrefix(a, "developer_instructions=") }) {
 		t.Errorf("❌ codex argv %q lacks its sandbox or rules", started)
+	}
+	// Its memory server, run with no more of the environment than Codex gives one, saves to the memory of dev's config
+	var server struct {
+		V struct {
+			Command string
+			Args    []string
+			Env     map[string]string
+		}
+	}
+	for _, a := range started {
+		if value, ok := strings.CutPrefix(a, "mcp_servers.dev_memory="); ok {
+			if _, err := toml.Decode("v = "+value, &server); err != nil {
+				t.Fatalf("%s: %v", value, err)
+			}
+		}
+	}
+	if server.V.Command == "" {
+		t.Fatalf("no memory server in codex argv %q", started)
+	}
+	save := exec.Command(server.V.Command, server.V.Args...)
+	// A home of its own: a server that missed dev's directories must not reach the real ones
+	save.Env = []string{"HOME=" + t.TempDir()}
+	for k, v := range server.V.Env {
+		save.Env = append(save.Env, k+"="+v)
+	}
+	save.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"save","arguments":{"topic":"fact","description":"d","body":"b"}}}`)
+	if out, err := save.CombinedOutput(); err != nil || !strings.Contains(string(out), `"isError":false`) {
+		t.Errorf("save: %s, %v", out, err)
+	}
+	if _, err := os.Stat(filepath.Join(cfg, "dev", "memory", "p", "fact.md")); err != nil {
+		t.Error(err)
+	}
+	if data, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "memory-saves.jsonl")); err != nil || !strings.Contains(string(data), `"agent":"codex","session":"boss-p","project":"p","note":"fact"`) {
+		t.Errorf("save record: %s, %v", data, err)
 	}
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "claude", "--no-serve")
 	check(t, "another agent for it", status+" "+errOut, "1 ❌ boss boss-p runs codex, not claude: --agent only applies to a new boss\n")

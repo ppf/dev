@@ -37,6 +37,19 @@ func TestRenderContextEmptyAndLinkedClaude(t *testing.T) {
 	}
 }
 
+// A project with no notes of its own, only shared ones, is told how to save too.
+func TestRenderContextSaveWithoutNotes(t *testing.T) {
+	root := t.TempDir()
+	if _, _, err := SetTopic(root, GlobalScope, Topic{ID: "g", Body: "b"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	for save, want := range map[string]string{"": "; save with `dev memory set dev <topic>`):", "X": "; X):"} {
+		if got, err := RenderContext(root, "dev", ContextOptions{IncludeGlobal: true, Save: save}); err != nil || !strings.Contains(got, want) {
+			t.Errorf("RenderContext(Save %q) = %q, %v; want %q", save, got, err, want)
+		}
+	}
+}
+
 func TestRenderContextBoundsAndRuneTruncation(t *testing.T) {
 	root := t.TempDir()
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)

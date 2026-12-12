@@ -109,7 +109,7 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 			return fmt.Errorf("codex worker rules: %w", err)
 		}
 	}
-	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), session, path, opts.Mark != nil, rules, opts.Start)
+	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), opts.Name, session, path, opts.Mark != nil, rules, opts.Start)
 	if err != nil {
 		return err
 	}
@@ -283,8 +283,8 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 
 // agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv set for it alone: the
 // pane's shell runs user-only commands again once it exits or is suspended, and an alias for a bare codex applies.
-func agentCommand(kind, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
-	cmd, err := bareCommand(kind, session, dir, worker, rules, start)
+func agentCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
+	cmd, err := bareCommand(kind, project, session, dir, worker, rules, start)
 	if err != nil {
 		return "", err
 	}
@@ -296,10 +296,10 @@ func agentCommand(kind, session, dir string, worker bool, rules string, start ag
 // effort, with --remote-control only for non-worker boss-* and manager sessions (unless under DEV_PROOF), a
 // linked-worktree worker also with session-scoped --settings allowing read-only access to the repo's shared .git
 // directory and the worktree's .git pointer file; codex with them and the marker set in its shells, which its
-// shell_environment_policy may filter, a worker's also with dir's git directories writable, so it commits in its
-// workspace-write sandbox without an approval, and the developer_instructions in the file rules (Options.CodexRules):
-// its hooks never carry them.
-func bareCommand(kind, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
+// shell_environment_policy may filter, and the server saving to shared memory as project's (agent.CodexMemory), a
+// worker's also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval,
+// and the developer_instructions in the file rules (Options.CodexRules): its hooks never carry them.
+func bareCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
 	switch kind {
 	case agent.Agy:
 		args := append([]string{agent.Agy}, start.Args(false)...)
@@ -317,6 +317,11 @@ func bareCommand(kind, session, dir string, worker bool, rules string, start age
 	case agent.Codex:
 		// codex stays a bare word, so the user's shell alias for it still applies
 		args := append([]string{"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + kind}, start.CodexArgs()...)
+		memory, err := agent.CodexMemory(project, session)
+		if err != nil {
+			return "", err
+		}
+		args = append(args, memory...)
 		if worker {
 			dirs, err := worktree.GitDirs(dir)
 			if err != nil {
