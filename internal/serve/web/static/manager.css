@@ -575,7 +575,8 @@ body.lb-open {
 }
 .msg-img-grid[data-count="1"] {
   grid-template-columns: minmax(0, 1fr);
-  max-width: 268px;
+  width: 268px;
+  max-width: 100%;
 }
 .msg-img-grid[data-count="2"],
 .msg-img-grid[data-count="3"],
@@ -2261,7 +2262,6 @@ body.lb-open {
   .composer-card.is-dragover { padding: 9px 11px 9px 13px; }
   .msg-prose, .msg-user-pill { font-size: 16px; line-height: 1.6; }
   .msg-user-pill { max-width: 90%; }
-  .msg-img-grid[data-count="1"] { max-width: 100%; }
   .msg-img-grid[data-count="2"],
   .msg-img-grid[data-count="3"],
   .msg-img-grid[data-count="4"] { width: 100%; }
