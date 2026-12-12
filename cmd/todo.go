@@ -1581,7 +1581,7 @@ func replacedWaits(s todo.Store, boss string, stderr io.Writer, id int, now time
 	if it.On != "" || it.Quiet {
 		return
 	}
-	waitsOnYou(boss, stderr, id, it.Text, it.Options, prev == nil || prev.On != "" || prev.Done || prev.Quiet)
+	waitsOnYou(boss, stderr, id, it.Text, it.Options, prev == nil || prev.On != "" || prev.Done || prev.Quiet || !todo.SameAsk(prev.Text, it.Text))
 }
 
 // shownItem is item id on s's list, nil when it can't be read or isn't there.
