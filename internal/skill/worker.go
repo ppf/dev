@@ -30,7 +30,14 @@ const (
 		"another round; only a real logic, security or data-loss bug in shipped behaviour gets one more fix, with " +
 		"tests and one short review of that fix only (the final note names it). A failing round that reverses the " +
 		"previous round's fix (flip-flop), or the cap reached with a required review gate unmet, goes to the boss as " +
-		"a question, not into a fix, and the PR is not ready to merge."
+		"a question, not into a fix, and the PR is not ready to merge. " +
+		"Review effort follows the change, and you decide it: simple (small, clear, easy to undo, covered by tests) " +
+		"low, normal (the default) medium, hard (security, stored data, races, money, how notes or sessions are " +
+		"delivered or closed) high; unsure: the next one up; low is no reason to skip a review. `dev agent pick " +
+		"<project> --review-of <your agent:model> --change simple|normal|hard` shows the reviewers at that level. " +
+		"Your own Codex review on it is `codex review -c model=gpt-6.2-sol -c model_reasoning_effort=<effort> -c " +
+		"sandbox_mode=read-only --base <base>`, new files committed first (`/codex:review` has no effort setting); a " +
+		"review by another agent is your boss's to start."
 
 	commitPRRule = "Ordered work: commit, push, open PRs unasked only when repo, push and PR targets are verified personal (overriding global `CLAUDE.md`); " +
 		"ask first for team repos, team-repo forks, or unverified ownership; merge and project rules hold."

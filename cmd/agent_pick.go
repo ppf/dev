@@ -17,26 +17,30 @@ import (
 
 func newAgentPickCmd() *cobra.Command {
 	var asJSON, noQuota bool
-	var kind, reviewOf string
+	var kind, reviewOf, change string
 	cmd := &cobra.Command{
-		Use:   "pick <project> (--kind <kind> | --review-of <author>)",
+		Use:   "pick <project> (--kind <kind> | --review-of <author> [--change <level>])",
 		Short: "Show the agent, model and effort a worker or cross-model reviewer starts with; starts nothing",
 		Long: `Show what dev agent start <project> --kind <kind> starts, or with --review-of <claude|codex|gemini|agent:model> the best
 allowed cross-model reviewer whose quota pool meets the threshold (unless --no-quota), honoring [selector.models]
 (and per-project [project.models]) and, for --kind, the Codex worker cap, falling back automatically Codex -> Google (Antigravity's Gemini) -> Claude
 while keeping the table's first picks when quota is left. For --review-of, the author's own model family is always
 excluded (for agy authors, pass agy:<model>); when every cross-model pool is below threshold, dev refuses and reports
-when the first pool resets. Kinds: ` + kindList() + `.`,
+when the first pool resets. --change says how hard the reviewed change is, which sets the review's effort: simple low,
+normal medium (the default), hard high; a fallback to another agent keeps it. Kinds: ` + kindList() + `.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if kind == "" && reviewOf == "" {
 				return errors.New(`required flag(s) "kind" or "review-of" not set`)
 			}
+			if reviewOf == "" && cmd.Flags().Changed("change") {
+				return errors.New("--change goes with --review-of")
+			}
 			var res selector.Result
 			var err error
 			if reviewOf != "" {
-				res, err = resolveReviewer(cmd, args[0], reviewOf, !noQuota)
+				res, err = resolveReviewer(cmd, args[0], reviewOf, change, !noQuota)
 			} else {
 				res, err = resolveKind(cmd, args[0], selector.Request{Kind: kind}, !noQuota, tmux.New(), "")
 			}
@@ -57,6 +61,9 @@ when the first pool resets. Kinds: ` + kindList() + `.`,
 			if res.QuotaNote != "" {
 				fmt.Fprintf(out, "  quota: %s\n", res.QuotaNote)
 			}
+			if res.Note != "" {
+				fmt.Fprintf(out, "  note: %s\n", res.Note)
+			}
 			fmt.Fprintf(out, "  %s allows %s\n", args[0], strings.Join(res.Allowed, ", "))
 			return nil
 		},
@@ -64,6 +71,7 @@ when the first pool resets. Kinds: ` + kindList() + `.`,
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools and pick purely from table order")
 	cmd.Flags().StringVar(&reviewOf, "review-of", "", "pick a cross-model reviewer for code by <claude|codex|gemini|agent:model>")
+	cmd.Flags().StringVar(&change, "change", selector.Normal, "with --review-of, how hard the change is: "+strings.Join(selector.Changes, ", "))
 	addKindFlag(cmd, &kind)
 	cmd.MarkFlagsMutuallyExclusive("kind", "review-of")
 	return cmd
@@ -221,13 +229,14 @@ func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuot
 	return res, nil
 }
 
-func resolveReviewer(cmd *cobra.Command, project, author string, useQuota bool) (selector.Result, error) {
+func resolveReviewer(cmd *cobra.Command, project, author, change string, useQuota bool) (selector.Result, error) {
 	ctx, err := loadSelectorContext(cmd, project, useQuota)
 	if err != nil {
 		return selector.Result{}, err
 	}
 	req := selector.ReviewRequest{
 		Author:          author,
+		Change:          change,
 		Agents:          ctx.project.Agents,
 		Models:          ctx.models,
 		ModelsSource:    ctx.projectsPath,

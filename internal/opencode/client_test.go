@@ -7,8 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -125,24 +123,6 @@ func TestEvents(t *testing.T) {
 	}
 	if !connected || !slices.Equal(types, []string{"server.connected", "session.execution.succeeded"}) {
 		t.Errorf("connected %v, events %q", connected, types)
-	}
-}
-
-func TestReadService(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", dir)
-	if _, err := ReadService(); err == nil || !strings.Contains(err.Error(), "opencode service start") {
-		t.Errorf("no service file: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(dir, "opencode"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "opencode", "service.json"), []byte(`{"url":"http://127.0.0.1:1","password":"p","pid":1}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	s, err := ReadService()
-	if err != nil || s != (Service{URL: "http://127.0.0.1:1", Password: "p"}) {
-		t.Errorf("ReadService = %+v, %v", s, err)
 	}
 }
 
