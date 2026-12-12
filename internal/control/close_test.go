@@ -404,8 +404,9 @@ func TestBoxEmpty(t *testing.T) {
 			t.Errorf("%s: err = %v, want %q", tt.name, err, tt.want)
 		}
 		// A worker's close refuses only text it reads
-		if err, draft := noDraft(c, Agent{Session: "w", Pane: "%1", Label: tt.label}), strings.HasSuffix(tt.name, " draft"); (err != nil) != draft {
-			t.Errorf("%s: noDraft = %v, want an error %v", tt.name, err, draft)
+		refused := strings.HasSuffix(tt.name, " draft")
+		if err := noDraft(c, Agent{Session: "w", Pane: "%1", Label: tt.label}); (err != nil) != refused {
+			t.Errorf("%s: noDraft = %v, want an error %v", tt.name, err, refused)
 		}
 	}
 }

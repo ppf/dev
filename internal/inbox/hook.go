@@ -885,8 +885,9 @@ func unstartedHook(c *tmux.Client, now time.Time, pane string, boss bool, e boss
 	}
 	r := rows[i]
 	if e.Name == "StopFailure" {
-		var limited bool
-		if limited, err = logRateLimit(r.Session, r, e.Error); limited {
+		limited, logErr := logRateLimit(r.Session, r, e.Error)
+		err = logErr
+		if limited {
 			err = errors.Join(err, markLimited(c, pane))
 		}
 	}
