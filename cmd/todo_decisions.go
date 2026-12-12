@@ -287,6 +287,8 @@ func printDecisionRecord(out io.Writer, rec todo.DecisionRecord) {
 	}
 	if rec.Superseded {
 		meta += ", superseded"
+	} else if rec.TakenBack {
+		meta += ", taken back"
 	}
 	who := rec.Who
 	if rec.Agent != "" {
@@ -296,7 +298,7 @@ func printDecisionRecord(out io.Writer, rec todo.DecisionRecord) {
 			who += fmt.Sprintf(" (%s)", rec.Agent)
 		}
 	}
-	if rec.Kind == "answer" && rec.Rateable() {
+	if rec.Kind == "answer" && rec.OnBehalfOf != "" {
 		who += " for the user"
 	}
 	itemPart := ""

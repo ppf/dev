@@ -95,7 +95,7 @@ func passedOn(actor, onBehalfOf string) bool {
 	return actor == sidebar.Manager && onBehalfOf == behalfOfUser
 }
 
-// rateableEvent is Rateable for a journal row, which can't tell whether its answer was taken back.
+// rateableEvent is Rateable for a journal row, whether or not its answer was taken back.
 func rateableEvent(ev openbot.Event) bool {
 	if ev.Type == "settle" {
 		return true

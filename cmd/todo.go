@@ -1656,7 +1656,7 @@ func listStoreOf(boss string, adopt, finished bool, stderr io.Writer) (s todo.St
 // unknownDecider stands in a decision row for an agent or model dev couldn't tell.
 const unknownDecider = "unknown"
 
-// deciderMeta is the agent in pane (Claude when none is set) and the model its transcript or else its start option names;
+// deciderMeta is the agent in pane (Claude when none is set) and the model its screen, transcript or else start option names;
 // unknownDecider for what can't be told, both empty without a pane.
 func deciderMeta(c *tmux.Client, pane string) (agentKind, model string) {
 	if pane == "" {
