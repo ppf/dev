@@ -84,8 +84,7 @@ func (s Store) checksPath() string {
 	return filepath.Join(filepath.Dir(s.path), "checks", filepath.Base(s.path))
 }
 
-// readChecks loads the list's facts; none without a file, nor with one that isn't JSON, which it removes: a cache, the
-// next lookups rebuild it.
+// readChecks treats invalid JSON as an empty cache. Outside disk-only reads it also drops the bad file.
 func (s Store) readChecks() (map[string]fact, error) {
 	facts := map[string]fact{}
 	data, err := os.ReadFile(s.checksPath())
@@ -96,6 +95,9 @@ func (s Store) readChecks() (map[string]fact, error) {
 		return nil, err
 	}
 	if json.Unmarshal(data, &facts) != nil {
+		if s.diskOnly {
+			return map[string]fact{}, nil
+		}
 		return map[string]fact{}, ignoreMissing(os.Remove(s.checksPath()))
 	}
 	return facts, nil

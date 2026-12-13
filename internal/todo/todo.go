@@ -441,6 +441,7 @@ var ErrNotBoss = errors.New("not a boss session (dev boss): the to do list is it
 // marker (TakeOver) older than it doesn't hold.
 type Store struct {
 	path, boss, socket                     string
+	diskOnly                               bool // file reads without a server lookup never repair caches or take locks
 	trial                                  bool
 	details, askResult                     bool
 	listFlag                               string
@@ -767,6 +768,7 @@ func Workers(c *tmux.Client, pane string) ([]Session, error) {
 // Store then its file, to look its PRs up or tick it by.
 type BossList struct {
 	Boss   string
+	Source string
 	Err    error
 	Closed bool
 	Store  Store
@@ -774,20 +776,51 @@ type BossList struct {
 }
 
 // All is each dev boss session's list with items on c's server, by session name, only the bosses keep takes (nil
-// takes all); none without a server. A list it can't read comes with its error, the others still read; a boss
+// takes all). A list it can't read comes with its error, the others still read; a boss
 // closed since list-sessions is left out. With closed, the lists with open items of the bosses closed on this server
 // follow (Closed), each open item checked as boss closed unless its PR moved. With finished, a list with only
-// finished items (List.Finished) comes too, closed or not.
+// finished items (List.Finished) comes too, closed or not. Without a server, closed reads the matching files only.
 func All(c *tmux.Client, now time.Time, keep func(name string) bool, closed, finished bool) ([]BossList, error) {
-	type boss struct {
-		Name string `tmux:"session_name"`
-		Herd string `tmux:"@dev_herd"`
+	lists, _, err := AllWithSource(c, now, keep, closed, finished)
+	return lists, err
+}
+
+type bossSession struct {
+	Name string `tmux:"session_name"`
+	Herd string `tmux:"@dev_herd"`
+}
+
+// AllWithSource also reports a disk fallback when there are no lists to carry Source.
+// A nil client explicitly requests files without a server lookup.
+func AllWithSource(c *tmux.Client, now time.Time, keep func(string) bool, closed, finished bool) (lists []BossList, disk bool, err error) {
+	var sessions []bossSession
+	if c != nil {
+		sessions, err = tmux.Query[bossSession](c, "list-sessions")
 	}
-	sessions, err := tmux.Query[boss](c, "list-sessions")
-	if err != nil && !tmux.IsNoServer(err) {
-		return nil, err
+	if c == nil || tmux.IsNoServer(err) {
+		// An isolated (-L) client must never fall back to the default server's files.
+		if !closed || c != nil && c.Env() != nil {
+			return nil, false, nil
+		}
+		socket, err := tmux.DefaultSocket()
+		if err != nil {
+			return nil, false, err
+		}
+		lists, err = AllFromDisk(socket, now, keep, finished)
+		return lists, true, err
 	}
-	slices.SortFunc(sessions, func(a, b boss) int { return strings.Compare(a.Name, b.Name) })
+	if err != nil {
+		return nil, false, err
+	}
+	lists, err = serverLists(c, sessions, now, keep, closed, finished)
+	for i := range lists {
+		lists[i].Source = "tmux"
+	}
+	return lists, false, err
+}
+
+func serverLists(c *tmux.Client, sessions []bossSession, now time.Time, keep func(string) bool, closed, finished bool) ([]BossList, error) {
+	slices.SortFunc(sessions, func(a, b bossSession) int { return strings.Compare(a.Name, b.Name) })
 	var lists []BossList
 	live := map[string]bool{}
 	for _, sess := range sessions {
@@ -828,7 +861,7 @@ func All(c *tmux.Client, now time.Time, keep func(name string) bool, closed, fin
 	if socket == "" {
 		return lists, nil
 	}
-	gone, err := closedLists(socket, live, now, finished)
+	gone, err := closedLists(socket, live, now, nil, finished)
 	if err != nil {
 		return nil, err
 	}
@@ -841,9 +874,12 @@ func All(c *tmux.Client, now time.Time, keep func(name string) bool, closed, fin
 // file's: not another server's whose socket starts alike. An older dev's list stored none: its boss is its file's
 // key (legacyBoss). A list it can't read is named by its file. With finished, a list with only ticked or finished
 // items comes too.
-func closedLists(socket string, live map[string]bool, now time.Time, finished bool) ([]BossList, error) {
+func closedLists(socket string, live map[string]bool, now time.Time, keep func(string) bool, finished bool) ([]BossList, error) {
 	var out []BossList
 	err := closedFiles(socket, live, func(s Store, f file, err error) {
+		if keep != nil && !keep(s.boss) {
+			return
+		}
 		var l List
 		if err == nil {
 			l, err = s.Read(now)
@@ -863,7 +899,7 @@ func closedLists(socket string, live map[string]bool, now time.Time, finished bo
 }
 
 // closedFiles calls fn with each list of a boss closed on the server at socket, its boss named (Boss), and its file as
-// read, or why it couldn't be read; live is as closedLists has it.
+// read, or why it couldn't be read. A nil live means a disk-only read with no server lookup.
 func closedFiles(socket string, live map[string]bool, fn func(s Store, f file, err error)) error {
 	probe, err := open(config.ServerKey(socket) + "-x")
 	if err != nil {
@@ -875,7 +911,7 @@ func closedFiles(socket string, live map[string]bool, fn func(s Store, f file, e
 		return err
 	}
 	for _, path := range paths {
-		s := Store{path: path}
+		s := Store{path: path, diskOnly: live == nil}
 		key := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), prefix), ".json")
 		if live[key] {
 			continue
@@ -2277,6 +2313,9 @@ func (s Store) read() (file, error) {
 
 // locked runs fn under the file's exclusive lock.
 func (s Store) locked(fn func() error) error {
+	if s.diskOnly {
+		return errors.New("cannot change a list read without tmux")
+	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}

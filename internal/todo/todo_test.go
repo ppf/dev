@@ -962,6 +962,66 @@ func TestAnswerBefore(t *testing.T) {
 	}
 }
 
+func TestAllNoServer(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const socket = "/tmp/test/default"
+	t.Setenv("TMUX", socket+",123,0")
+	now := time.Unix(1800000000, 0)
+	for _, name := range []string{"open", "finished", "empty"} {
+		s, err := BotStore(name, socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Set([]string{name}, now); err != nil {
+			t.Fatal(err)
+		}
+		switch name {
+		case "finished":
+			err = s.Done([]int{1}, now)
+		case "empty":
+			err = s.Clear(now)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	now = now.Add(time.Minute)
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] != "list-sessions" {
+			t.Fatalf("unexpected tmux call: %v", args)
+		}
+		return "", &tmux.Error{Stderr: "no server running on " + socket, Err: errors.New("exit 1")}
+	})
+	all, err := All(c, now, nil, true, true)
+	if err != nil || len(all) != 2 || all[0].Boss != "boss-finished" || len(all[0].Finished) != 1 || all[1].Boss != "boss-open" {
+		t.Fatalf("lists: %+v, %v", all, err)
+	}
+	for _, l := range all {
+		if !l.Closed || l.Source != "disk" || l.Err != nil {
+			t.Errorf("disk list: %+v", l)
+		}
+	}
+	if l, err := All(c, now, nil, true, false); err != nil || len(l) != 1 || l[0].Boss != "boss-open" {
+		t.Errorf("open only: %+v, %v", l, err)
+	}
+	if l, err := All(c, now, nil, false, true); err != nil || len(l) != 0 {
+		t.Errorf("live only: %+v, %v", l, err)
+	}
+	if l, err := AllFromDisk(socket, now, func(b string) bool { return b == "boss-finished" }, true); err != nil || len(l) != 1 || l[0].Boss != "boss-finished" {
+		t.Errorf("filtered: %+v, %v", l, err)
+	}
+	s, ok, err := DiskStore(socket, "boss-empty")
+	if err != nil || !ok || len(read(t, s, now).Items) != 0 {
+		t.Errorf("empty list: found %v, %v", ok, err)
+	}
+	if err := s.Set([]string{"change"}, now); err == nil {
+		t.Error("disk-only store accepted a write")
+	}
+	if _, ok, err := DiskStore(socket, "boss-missing"); err != nil || ok {
+		t.Errorf("missing list: found %v, %v", ok, err)
+	}
+}
+
 // All reads each boss session's list, by name: a session that isn't a boss and an empty list are left out, a list
 // not read comes with why, a boss closed since list-sessions is left out.
 func TestAll(t *testing.T) {

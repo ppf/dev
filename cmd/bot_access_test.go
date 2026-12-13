@@ -11,6 +11,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/selfreload"
+	"github.com/ppf/dev/internal/todo"
 )
 
 func TestOpenBotFlagErrors(t *testing.T) {
@@ -198,6 +199,33 @@ func TestOpenBotReadFlags(t *testing.T) {
 	} {
 		if out, _, err := execute(t, "", strings.Fields(args)...); err == nil || exitCode(err) != 3 || out != "" {
 			t.Errorf("%s: stdout %q, error %v, want exit 3", args, out, err)
+		}
+	}
+}
+
+func TestBotTodoDiskScope(t *testing.T) {
+	socket := botDoneEnv(t, nil, nil)
+	useBotMarker(t, agent.BotMarkerEnv)
+	s, err := todo.BotStore("x", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addItem(t, s, todo.Item{Text: "Public task"})
+	desk, err := todo.Desktop("local_hidden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addItem(t, desk, todo.Item{Text: "Desktop task"})
+	for _, args := range []string{"todo --all --json", "todo --all --disk --json", "todo --boss boss-x --disk", "todo list --disk --boss boss-x", "todo list --disk --all"} {
+		out, _, err := execute(t, "", strings.Fields(args)...)
+		if err != nil || !strings.Contains(out, "Public task") || strings.Contains(out, "Desktop task") {
+			t.Errorf("%s: %q, %v", args, out, err)
+		}
+	}
+	for _, args := range []string{"todo --disk", "todo list --disk", "todo --disk --boss manager", "todo --disk --boss local_hidden", "todo --disk done 1", "todo add --disk --boss boss-x x"} {
+		out, _, err := execute(t, "", strings.Fields(args)...)
+		if err == nil || exitCode(err) != 3 || out != "" {
+			t.Errorf("%s: %q, %v, want exit 3", args, out, err)
 		}
 	}
 }
