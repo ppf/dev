@@ -898,6 +898,25 @@ func closedLists(socket string, live map[string]bool, now time.Time, keep func(s
 	return out, err
 }
 
+// closedPaths keeps the live server's best-effort glob. On disk these files are the only
+// source, so a directory read error must not look like an empty list of bosses.
+func closedPaths(dir, prefix string, diskOnly bool) ([]string, error) {
+	if !diskOnly {
+		return filepath.Glob(filepath.Join(dir, prefix+"*.json"))
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, ignoreMissing(err)
+	}
+	var paths []string
+	for _, entry := range entries {
+		if name := entry.Name(); strings.HasPrefix(name, prefix) && strings.HasSuffix(name, ".json") {
+			paths = append(paths, filepath.Join(dir, name))
+		}
+	}
+	return paths, nil
+}
+
 // closedFiles calls fn with each list of a boss closed on the server at socket, its boss named (Boss), and its file as
 // read, or why it couldn't be read. A nil live means a disk-only read with no server lookup.
 func closedFiles(socket string, live map[string]bool, fn func(s Store, f file, err error)) error {
@@ -906,7 +925,7 @@ func closedFiles(socket string, live map[string]bool, fn func(s Store, f file, e
 		return err
 	}
 	prefix := strings.TrimSuffix(filepath.Base(probe.path), "x.json")
-	paths, err := filepath.Glob(filepath.Join(filepath.Dir(probe.path), prefix+"*.json"))
+	paths, err := closedPaths(filepath.Dir(probe.path), prefix, live == nil)
 	if err != nil {
 		return err
 	}

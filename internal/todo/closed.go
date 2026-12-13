@@ -18,8 +18,10 @@ func AllFromDisk(socket string, now time.Time, keep func(string) bool, finished 
 // DiskStore finds the same files as AllFromDisk, including an empty list.
 func DiskStore(socket, boss string) (s Store, ok bool, err error) {
 	var readErr error
+	key := sessionKey(boss)
 	err = closedFiles(socket, nil, func(candidate Store, _ file, e error) {
-		if candidate.Boss() == boss {
+		// When the file can't be read, closedFiles can only report its encoded key.
+		if candidate.Boss() == boss || e != nil && candidate.Boss() == key {
 			s, ok, readErr = candidate, true, e
 		}
 	})

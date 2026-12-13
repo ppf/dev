@@ -962,6 +962,41 @@ func TestAnswerBefore(t *testing.T) {
 	}
 }
 
+func TestDiskReadErrors(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const socket = "/tmp/test/default"
+	s, err := BotStore("app+api", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(s.path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := DiskStore(socket, s.Boss()); err == nil || !strings.Contains(err.Error(), s.path) {
+		t.Errorf("bad JSON in a hashed file: %v", err)
+	}
+	if err := os.WriteFile(s.path, []byte(`{"boss":"boss-other"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := DiskStore(socket, s.Boss()); err != nil || ok {
+		t.Errorf("accepted a different boss under the same key: %v, %v", ok, err)
+	}
+	// A regular file where a directory should be fails even when tests run as root.
+	if err := os.Rename(dir, dir+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := AllFromDisk(socket, time.Now(), nil, true); err == nil {
+		t.Error("unreadable list directory reported as empty")
+	}
+}
+
 func TestAllNoServer(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	const socket = "/tmp/test/default"
