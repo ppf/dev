@@ -37,6 +37,7 @@ bot_todo_agents = ["Planista"]
 		{[]string{"bot", "todo", "done", "1", "--list", "boss-dev", "--by", "Nikt", "--text", "x", "--reason", "stale now"}, "not in bot_todo_done_agents"},
 		{[]string{"bot", "todo", "done", "1", "--list", "Manager", "--by", "Czyściciel", "--text", "x", "--reason", "stale now"}, "manager's list"},
 		{[]string{"bot", "todo", "lists", "--by", "Nikt"}, "not in bot_todo_done_agents"},
+		{[]string{"bot", "todo", "cards", "--by", "Nikt"}, "not allowed to report"},
 		{[]string{"bot", "triage", "send", "--by", "Nikt", "--request-id", "r", "--input", "-"}, "not in bot_todo_done_agents"},
 		{[]string{"bot", "triage", "get", "tb1", "--by", "Nikt"}, "not in bot_todo_done_agents"},
 		{[]string{"bot", "triage", "list", "--by", "Nikt"}, "not in bot_todo_done_agents"},

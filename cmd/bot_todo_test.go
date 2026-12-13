@@ -307,6 +307,8 @@ func TestBotTodoAddSuccessDedupAndCLIVisibility(t *testing.T) {
 	}
 	var resp struct {
 		ID        int          `json:"id"`
+		UID       string       `json:"uid"`
+		Hash      string       `json:"hash"`
 		Boss      string       `json:"boss"`
 		Origin    *todo.Origin `json:"origin"`
 		Committed bool         `json:"committed"`
@@ -340,6 +342,9 @@ func TestBotTodoAddSuccessDedupAndCLIVisibility(t *testing.T) {
 		t.Fatalf("items = %d, want 1", len(l.Items))
 	}
 	it := l.Items[0]
+	if resp.UID == "" || resp.UID != it.UID || resp.Hash != todo.TextHash(it.Text) {
+		t.Errorf("card identity: response %+v, stored %+v", resp, it)
+	}
 	if it.On != todo.Boss || it.Column != sidebar.ColumnTodo || !it.Parked {
 		t.Errorf("stored placement: On=%q Column=%q Parked=%t", it.On, it.Column, it.Parked)
 	}
@@ -360,14 +365,15 @@ func TestBotTodoAddSuccessDedupAndCLIVisibility(t *testing.T) {
 		t.Fatalf("dedup: exit=%d err=%v out=%q, want exit 3", exitCode(dupErr), dupErr, dupOut)
 	}
 	var dupResp struct {
-		Error      string `json:"error"`
-		ExistingID int    `json:"existing_id"`
-		Committed  *bool  `json:"committed"`
+		Error       string `json:"error"`
+		ExistingID  int    `json:"existing_id"`
+		ExistingUID string `json:"existing_uid"`
+		Committed   *bool  `json:"committed"`
 	}
 	if err := json.Unmarshal([]byte(dupOut), &dupResp); err != nil {
 		t.Fatalf("unmarshal dedup %q: %v", dupOut, err)
 	}
-	if dupResp.ExistingID != 1 || dupResp.Error == "" || dupResp.Committed == nil || *dupResp.Committed {
+	if dupResp.ExistingID != 1 || dupResp.ExistingUID != resp.UID || dupResp.Error == "" || dupResp.Committed == nil || *dupResp.Committed {
 		t.Fatalf("unexpected dedup response: %+v", dupResp)
 	}
 

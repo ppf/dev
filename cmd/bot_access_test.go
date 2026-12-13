@@ -105,6 +105,7 @@ func botCommandTree(t *testing.T, marker string) {
 		"dev bot todo add":    "alpha title",
 		"dev bot todo done":   "",
 		"dev bot todo lists":  "",
+		"dev bot todo cards":  "--by reader",
 		"dev bot triage":      "",
 		"dev bot triage send": "",
 		"dev bot triage get":  "",

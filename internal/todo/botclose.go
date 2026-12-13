@@ -108,15 +108,31 @@ type BotList struct {
 // BotLists are the lists of the bosses of the tmux server at socket, never the manager's, and of desktop app sessions,
 // by file; a moved marker's too (its Read says so).
 func BotLists(socket string) ([]BotList, error) {
+	return botLists(socket, false)
+}
+
+func botLists(socket string, diskOnly bool) ([]BotList, error) {
 	probe, err := open(config.ServerKey(socket) + "-x")
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Dir(probe.path)
 	prefix := strings.TrimSuffix(filepath.Base(probe.path), "x.json")
-	paths, err := filepath.Glob(filepath.Join(dir, "*.json"))
+	paths, err := closedPaths(dir, "", diskOnly)
 	if err != nil {
 		return nil, err
+	}
+	if diskOnly {
+		// A finished file may outlive its list.
+		done, err := closedPaths(filepath.Join(dir, "done"), "", true)
+		if err != nil {
+			return nil, err
+		}
+		for _, path := range done {
+			paths = append(paths, filepath.Join(dir, filepath.Base(path)))
+		}
+		slices.Sort(paths)
+		paths = slices.Compact(paths)
 	}
 	var out []BotList
 	for _, path := range paths {
@@ -124,7 +140,7 @@ func BotLists(socket string) ([]BotList, error) {
 		switch {
 		case strings.HasPrefix(base, desktopPrefix+"local_"):
 			id := strings.TrimPrefix(base, desktopPrefix)
-			out = append(out, BotList{Name: id, Kind: KindDesktop, Store: Store{path: path, name: id}})
+			out = append(out, BotList{Name: id, Kind: KindDesktop, Store: Store{path: path, name: id, diskOnly: diskOnly}})
 		case strings.HasPrefix(base, prefix):
 			key := strings.TrimPrefix(base, prefix)
 			name := key
@@ -135,7 +151,7 @@ func BotLists(socket string) ([]BotList, error) {
 			if !strings.HasPrefix(name, "boss-") || name == sidebar.Manager || sessionKey(name) != key {
 				continue
 			}
-			out = append(out, BotList{Name: name, Kind: KindTmux, Store: Store{path: path, boss: name, name: name}})
+			out = append(out, BotList{Name: name, Kind: KindTmux, Store: Store{path: path, boss: name, name: name, diskOnly: diskOnly}})
 		}
 	}
 	return out, nil

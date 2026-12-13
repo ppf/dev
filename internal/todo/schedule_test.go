@@ -301,7 +301,7 @@ func TestScheduleLifecycleAndBackwardCompat(t *testing.T) {
 	start := now.Add(24 * time.Hour).Unix()
 	due := now.Add(72 * time.Hour).Unix()
 	origin := &Origin{Kind: "bot", Name: "Planista"}
-	botID, err := s.AddBot(Item{
+	addedBot, err := s.AddBot(Item{
 		Text:     "Bot scheduled item",
 		On:       "someone-else", // must be overridden to Boss
 		Details:  "from planista",
@@ -324,6 +324,7 @@ func TestScheduleLifecycleAndBackwardCompat(t *testing.T) {
 	}
 
 	l = read(t, s, now)
+	botID := addedBot.ID
 	var botShown Shown
 	for _, it := range l.Items {
 		if it.ID == botID {

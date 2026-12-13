@@ -22,16 +22,16 @@ const maxBotByRunes = 40
 func newBotTodoCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "todo",
-		Short: "Add a parked To Do item to an opted-in project's boss list, or close one no longer needed",
-		Long:  "Add a parked To Do item to an opted-in project's boss list, or close one no longer needed. " + botCallerHelp,
+		Short: "Add, track, list or close To Do items as a bot",
+		Long:  "Add a parked To Do item, track your cards by uid, or list and close unneeded items. " + botCallerHelp,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return botFailure(cmd, 2, errors.New("use dev bot todo add, done or lists"))
+			return botFailure(cmd, 2, errors.New("use dev bot todo add, cards, done or lists"))
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.AddCommand(newBotTodoAddCmd(), newBotTodoDoneCmd(), newBotTodoListsCmd())
+	cmd.AddCommand(newBotTodoAddCmd(), newBotTodoCardsCmd(), newBotTodoDoneCmd(), newBotTodoListsCmd())
 	return cmd
 }
 
@@ -41,6 +41,7 @@ func newBotTodoAddCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "add <project> <title>",
 		Short: "Add a parked To Do item to an opted-in project's boss list",
+		Long:  "Add a parked To Do item. The JSON includes a permanent uid for dev bot todo cards and the title hash. A duplicate of your own item returns existing_uid when available. " + botCallerHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.ExactArgs(2)(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)
@@ -141,7 +142,7 @@ func runBotTodoAddScheduled(cmd *cobra.Command, c *tmux.Client, project, title, 
 	}
 	s = s.WithJournalActor("bot:"+by, todo.ViaBot)
 	origin := &todo.Origin{Kind: "bot", Name: by}
-	id, err := s.AddBot(todo.Item{
+	added, err := s.AddBot(todo.Item{
 		Text:     title,
 		On:       todo.Boss,
 		Link:     link,
@@ -157,10 +158,11 @@ func runBotTodoAddScheduled(cmd *cobra.Command, c *tmux.Client, project, title, 
 		if errors.As(err, &dup) {
 			committed := false
 			if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-				Error      string `json:"error"`
-				ExistingID int    `json:"existing_id"`
-				Committed  *bool  `json:"committed"`
-			}{dup.Error(), dup.ExistingID, &committed}); writeErr != nil {
+				Error       string `json:"error"`
+				ExistingID  int    `json:"existing_id"`
+				ExistingUID string `json:"existing_uid,omitempty"`
+				Committed   *bool  `json:"committed"`
+			}{dup.Error(), dup.ExistingID, dup.ExistingUID, &committed}); writeErr != nil {
 				return writeErr
 			}
 			return botExit{3, dup}
@@ -170,17 +172,15 @@ func runBotTodoAddScheduled(cmd *cobra.Command, c *tmux.Client, project, title, 
 		}
 		return botReadFailure(cmd, err)
 	}
-	storedPriority := priority
-	if storedPriority == todo.PriorityNormal {
-		storedPriority = ""
-	}
 	return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 		ID        int          `json:"id"`
+		UID       string       `json:"uid"`
+		Hash      string       `json:"hash"`
 		Boss      string       `json:"boss"`
 		Origin    *todo.Origin `json:"origin"`
 		Priority  string       `json:"priority,omitempty"`
 		StartAt   int64        `json:"start_at,omitempty"`
 		Due       int64        `json:"due,omitempty"`
 		Committed bool         `json:"committed"`
-	}{id, s.Boss(), origin, storedPriority, startAt, due, true})
+	}{added.ID, added.UID, todo.TextHash(added.Text), s.Boss(), added.Origin, added.Priority, added.StartAt, added.Due, true})
 }

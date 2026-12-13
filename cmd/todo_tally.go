@@ -30,7 +30,10 @@ and a total line, then the manager's own question dialogs (AskUserQuestion) and 
 hand-on questions, relayed permission prompts and dialogs, its own. An overruled ask counts as overruled and, as it was, settled, never as answered. The asks' counts come from an append-only log,
 one line per event (time, list, item number and text hash, kind, and for an overrule the kind overruled), kept under the dev state directory in todo/tally.jsonl (the dialogs' from handoffs/dialogs.jsonl, with its own start);
 it starts at the release that ships it, so a window reaching further back counts only from its first line, which the
-output names. The log is per dev state directory, not per tmux server. A test item (--quiet) is left out. The manager's hand-on tally is another count: dev agent handoffs.`,
+output names. The log is per dev state directory, not per tmux server. Test items (--quiet) are left out of the counts.
+Bot events keep the card uid when assigned, even for test items. bot-done and bot-closed include done_by and result
+when present. bot-removed records set or clear and the actor when known. The log keeps the title hash only.
+The manager's hand-on tally is another count: dev agent handoffs.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if *boss != "" {
