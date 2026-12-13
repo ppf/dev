@@ -3,10 +3,12 @@ package tmux
 
 import (
 	"bytes"
+	"cmp"
 	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -70,6 +72,22 @@ type Client struct {
 // New returns a client for the server tmux itself picks (TMUX env, else default socket).
 func New() *Client {
 	return &Client{run: execTmux}
+}
+
+// DefaultSocket resolves tmux's target from the environment without contacting the server.
+func DefaultSocket() (string, error) {
+	if env := os.Getenv("TMUX"); env != "" {
+		path, _, _ := strings.Cut(env, ",")
+		return path, nil
+	}
+	dir, err := filepath.EvalSymlinks(cmp.Or(os.Getenv("TMUX_TMPDIR"), "/tmp"))
+	if err != nil { // tmux takes /tmp then
+		dir, err = filepath.EvalSymlinks("/tmp")
+	}
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), "default"), nil
 }
 
 // NewIsolated returns a client for the server on socket name (-L), started with config (-f) if non-empty.

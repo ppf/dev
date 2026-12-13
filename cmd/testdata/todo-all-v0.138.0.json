@@ -1,0 +1,49 @@
+[
+  {
+    "boss": "boss-live",
+    "items": [
+      {
+        "id": 1,
+        "text": "live",
+        "done": false,
+        "added": 1700000000,
+        "created": 1700000000,
+        "check": {
+          "kind": "unchanged",
+          "since": 1700000000
+        },
+        "status": "yours",
+        "column": "todo",
+        "assignee": {
+          "kind": "you"
+        }
+      }
+    ],
+    "updated": 1700000000,
+    "stale": true
+  },
+  {
+    "boss": "boss-shut",
+    "closed": true,
+    "items": [
+      {
+        "id": 1,
+        "text": "shut",
+        "done": false,
+        "added": 1700000000,
+        "created": 1700000000,
+        "check": {
+          "kind": "boss closed",
+          "since": 1700000000
+        },
+        "status": "boss closed",
+        "column": "todo",
+        "assignee": {
+          "kind": "you"
+        }
+      }
+    ],
+    "updated": 1700000000,
+    "stale": true
+  }
+]

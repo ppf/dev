@@ -59,6 +59,8 @@ Each command returns one JSON object. Start at `--after 0` and save `next_after`
 
 `dev bot todo add|done|lists` and `dev bot triage` run only for a bot: `DEV_BOT_PROCESS` set outside a dev agent's session (neither `CLAUDECODE` nor `DEV_AGENT` set), or `OPENBOT_AGENT_PROCESS` set as before. Set the marker for the one call (`DEV_BOT_PROCESS=1 dev bot todo lists --by <agent>`), not in a shell or tmux server. Which bots and projects they may touch still comes from `projects.toml` (`bot_todo`, `bot_todo_agents`, `bot_todo_done_agents`, `bot_todo_done`). `relay`, `message` and `reply` still need `OPENBOT_AGENT_PROCESS`.
 
+Bots can use `dev todo --all --disk --json` or `dev todo list --boss boss-<project> --disk` to read saved lists without contacting tmux. The same scope applies with or without `--disk`. Bots still need `--all` or a named `boss-…` for these reads.
+
 `relay` is OpenBot passing on your answer to an ask, with the key and revision from its event, your pick, your exact words and your reason if you gave one. The ask is ticked as answered by you via OpenBot, and its boss gets one note with your words, at its next start if it is closed. The same relay again returns the first receipt. An ask that changed or closed since is refused as `stale ask`. Only OpenBot can run it (`OPENBOT_AGENT_PROCESS` set), and it is refused while the journal is unavailable. Hand-on cards, offers to clear the manager and test items stay yours to answer on the board.
 
 While the project is on, the manager doesn't see its asks in `dev todo --all` and can't answer, settle, change or close them. You still can, on a board, the page or in a shell. `dev todo answer` and `dev todo overrule` take `--why` for the journal. The boss gives each new ask and `--decided` a `--type`, except test items (`--quiet`) (`dev todo ask --help` lists them).
@@ -144,6 +146,8 @@ A session you close with the sidebar's `x` or `×`, the boss previews' `x`, or `
 ## Driving agents from an agent
 
 `dev agent` lets one Claude session (a coordinator) drive the agents in other sessions. Targets are session names or pane ids (`%12`), never sidebar positions.
+
+With no tmux server running, `dev agent list` exits successfully with no rows (`[]` with `--json`) and explains why on stderr. `--mine` still needs a session.
 
 ```bash
 dev agent list [--json]                        # session, pane, agent, state, branch, path, cost
@@ -311,7 +315,8 @@ dev todo done 2 3                                     # tick by number
 dev todo done 4 --result "Mail sent 12:40 to accounts@…, id 19ab3f"  # tick one, saying what was done (one line, up to 300 characters); an agent's tick of an ask needs it: the user's answer, or why it is moot
 dev todo clear                                        # empty: no block
 dev todo [--json] [--boss <session|local_id>]         # print it
-dev todo --all [--json]                               # every dev boss's list on this tmux server
+dev todo --all [--json] [--disk]                      # every dev boss's list on this tmux server
+dev todo list --boss boss-dev --disk --json           # read one saved list without contacting tmux
 dev todo show --print boss-dev 5                      # print one item, an open one's context and details too; a worker reads its boss's item so
 dev todo check                                        # look up linked PRs now, print the list with what to re-check
 dev todo note decided "CSV only" --why "parser reads CSV" --item 4  # a note kept with the list: decided|said|risk; said needs --until or --item
@@ -321,7 +326,11 @@ dev todo take-over local_49f62c8e                     # take over an earlier bos
 dev todo tally [--days 7] [--json]                    # per list (closed bosses' too): asks answered, settled by the boss, by the manager (marked, unmarked), overruled, open
 ```
 
-`dev todo tally` counts asks per boss list and the manager's own over the last `--days` (7): answered by you, settled by the boss (`--decided`), settled by the manager (marked obvious, unmarked with `--why`), overruled by you (of each kind), open now, and a total line; `--json` too. The history of answered and ticked items is kept only about a day, so the counts come from an append-only log, one line per event (time, list, item number and text hash, kind), in `todo/tally.jsonl` under the dev state directory: it starts at the release that ships it, and the output names the day it began when the window reaches before it. An overruled ask counts as overruled and, as it was, settled, never as answered; a `--quiet` item is left out; open asks are those of tmux bosses' lists, read while a tmux server runs (a desktop app boss's events count, its open asks don't); the log is per state directory, shared by every tmux server using it. The manager's hand-on tally is another count: `dev agent handoffs`.
+If the tmux server is down, `dev todo --all` warns on stderr and reads saved lists for that socket from `$XDG_STATE_HOME/dev/todo/` (default `~/.local/state/dev/todo/`). It includes project bosses and the manager, excluding desktop lists. JSON also includes lists with only recently finished items. Use `--boss boss-<project>` or `--boss manager` to read one list, even an empty one. A missing file gives a `no list file` error.
+
+Both `dev todo` and `dev todo list` accept `--disk` with these options to skip tmux even while it runs. File reads show bosses as closed and include `"source": "disk"` on each JSON list. They leave the saved files untouched. When dev cannot identify the coordinator of an agent pane, these file reads apply the manager's ask filter to `--all`.
+
+`dev todo tally` counts asks per boss list and the manager's own over the last `--days` (7): answered by you, settled by the boss (`--decided`), settled by the manager (marked obvious, unmarked with `--why`), overruled by you (of each kind), open now, and a total line; `--json` too. The history of answered and ticked items is kept only about a day, so the counts come from an append-only log, one line per event (time, list, item number and text hash, kind), in `todo/tally.jsonl` under the dev state directory: it starts at the release that ships it, and the output names the day it began when the window reaches before it. An overruled ask counts as overruled and, as it was, settled, never as answered; a `--quiet` item is left out; open asks are those of tmux bosses' lists, read from saved files when the server is down (a desktop app boss's events count, its open asks don't); the log is per state directory, shared by every tmux server using it. The manager's hand-on tally is another count: `dev agent handoffs`.
 
 Notes are the boss's short dated lines kept in the list's file, so they outlive its `/clear` and its session as the list does: `decided` (a choice, `--why`), `said` (what you told it that changes the work; needs `--until` or `--item`) and `risk`. At most 12 notes plus the `state` note, each up to 200 characters (text and why each). A new note at the cap drops and prints the oldest `said` note with a done item and no `--until`. If none qualifies, the add is refused with the count (`dev todo note drop <n>` frees one). A note with `--until` drops itself then; one with `--item n` shows `(item #n done)` once item n is done or the list is replaced (`set`, `clear`; numbers restart). Notes don't change the list's `updated`; actions stay `dev todo add`, standing rules stay in CLAUDE.md or memory. The SessionStart hook doesn't hand them over yet.
 

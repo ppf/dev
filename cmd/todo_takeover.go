@@ -166,17 +166,7 @@ func tmuxSocket(c *tmux.Client) (string, error) {
 
 // tmuxEnvSocket resolves the target without contacting a possibly hung tmux server.
 func tmuxEnvSocket() (string, error) {
-	if env := os.Getenv("TMUX"); env != "" {
-		return strings.Split(env, ",")[0], nil
-	}
-	dir, err := filepath.EvalSymlinks(cmp.Or(os.Getenv("TMUX_TMPDIR"), "/tmp"))
-	if err != nil { // tmux takes /tmp then
-		dir, err = filepath.EvalSymlinks("/tmp")
-	}
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), "default"), nil
+	return tmux.DefaultSocket()
 }
 
 // projectFinder is the project of a folder: the projects.toml project it is in (the deepest), else the folder itself.

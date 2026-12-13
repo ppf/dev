@@ -199,6 +199,16 @@ func TestBotTodoDoneClosesOnClosedBossAndDesktopList(t *testing.T) {
 	}
 	deskID := addItem(t, desk, todo.Item{Text: "Old app task", Details: "x"})
 
+	lists, _, err := execute(t, "", "bot", "todo", "lists", "--by", "Czyściciel")
+	var page struct {
+		Lists []botListRow `json:"lists"`
+	}
+	if err != nil || json.Unmarshal([]byte(lists), &page) != nil || !slices.ContainsFunc(page.Lists, func(r botListRow) bool {
+		return r.List == "boss-dev" && r.State == todo.StateClosed && len(r.Items) == 1 && r.Items[0].Closable
+	}) {
+		t.Fatalf("lists without tmux: %v, %s", err, lists)
+	}
+
 	out, stderr, err := execute(t, "", "bot", "todo", "done", strconv.Itoa(gone), "--list", "boss-dev", "--by", "Czyściciel", "--text", "Stale on a gone worker", "--reason", "merged in #438")
 	if err != nil || stderr != "" {
 		t.Fatalf("done: %v, stderr %q, stdout %q", err, stderr, out)

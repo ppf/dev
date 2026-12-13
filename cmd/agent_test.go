@@ -24,6 +24,26 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
+func TestAgentListNoServer(t *testing.T) {
+	old := listRunningAgents
+	t.Cleanup(func() { listRunningAgents = old })
+	failure := &tmux.Error{Args: []string{"list-panes", "-a", "-F", "format"}, Stderr: "no server running on /tmp/test", Err: errors.New("exit status 1")}
+	listRunningAgents = func(*tmux.Client) ([]control.Agent, error) { return nil, failure }
+	for args, want := range map[string]string{"agent list": "", "agent list --json": "[]\n"} {
+		out, warn, err := execute(t, "", strings.Fields(args)...)
+		if err != nil || out != want || warn != "dev agent list: no tmux server running: no agents\n" {
+			t.Errorf("%s: %q, %q, %v", args, out, warn, err)
+		}
+	}
+	if _, _, err := execute(t, "", "agent", "list", "--mine"); !errors.Is(err, failure) {
+		t.Errorf("--mine: %v, want the tmux error", err)
+	}
+	failure.Stderr = "permission denied"
+	if _, _, err := execute(t, "", "agent", "list"); !errors.Is(err, failure) {
+		t.Errorf("permission denied: %v, want the tmux error", err)
+	}
+}
+
 func TestExitCode(t *testing.T) {
 	for err, want := range map[error]int{
 		errors.New("boom"):                      1,

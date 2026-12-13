@@ -86,13 +86,18 @@ func newAgentListCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "list",
 		Short: "List every session's agent: session, pane, agent, state, branch, path, cost",
+		Long:  "List the agents on this tmux server. Without a server the list is empty and stderr says why. --mine needs a running session.",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if boss != "" && !mine {
 				return errors.New("--boss needs --mine")
 			}
 			c := tmux.New()
-			agents, err := control.List(c)
+			agents, err := listRunningAgents(c)
+			if !mine && tmux.IsNoServer(err) {
+				fmt.Fprintln(cmd.ErrOrStderr(), "dev agent list: no tmux server running: no agents")
+				return printAgents(cmd.OutOrStdout(), asJSON, []control.Agent{})
+			}
 			if err != nil {
 				return err
 			}

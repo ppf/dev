@@ -40,8 +40,8 @@ var botReadRules = map[string]botReadRule{
 	"dev agent read":     {flags: []string{"lines"}},
 	"dev agent messages": {flags: []string{"json"}},
 	"dev limits":         {flags: []string{"json"}},
-	"dev todo":           {flags: []string{"json", "all", "boss"}, check: botTodoScope},
-	"dev todo list":      {flags: []string{"json", "all", "boss"}, check: botTodoScope},
+	"dev todo":           {flags: []string{"json", "all", "boss", "disk"}, check: botTodoScope},
+	"dev todo list":      {flags: []string{"json", "all", "boss", "disk"}, check: botTodoScope},
 	"dev todo show":      {flags: []string{"print", "question"}, check: botTodoPrint},
 }
 

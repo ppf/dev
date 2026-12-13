@@ -29,7 +29,7 @@ import (
 )
 
 func newTodoCmd() *cobra.Command {
-	var asJSON, all bool
+	var asJSON, all, forceDisk bool
 	var boss string
 	cmd := &cobra.Command{
 		Use:   "todo",
@@ -44,17 +44,33 @@ and a dev boss also when it starts. A ticked item shows ticked for a few seconds
 A decision for the user goes on the list with dev todo ask and its options; the user answers it with dev todo answer,
 which ticks it and tells the boss. dev todo note keeps the boss's decisions, what the user said and open risks beside the list.
 dev todo take-over takes over an earlier boss's list for this project, of any kind (tmux, desktop app).
---all prints every dev boss's list on this tmux server.`,
+--all prints every dev boss's list on this tmux server. If the server isn't running, --all and --boss <boss-name>
+read saved lists and show bosses as closed. --disk skips tmux entirely. File reads report source "disk" in JSON.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if all {
 				if boss != "" {
 					return errors.New("--all lists every boss: leave out --boss")
 				}
-				return printAll(cmd.OutOrStdout(), cmd.ErrOrStderr(), todoTmux(), asJSON)
+				var c *tmux.Client
+				if !forceDisk {
+					c = todoTmux()
+				}
+				return printAll(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, asJSON)
 			}
 			// Not the board's --json read, which runs for every desktop session, boss or not
-			s, closed, err := listStoreOf(boss, !asJSON, true, cmd.ErrOrStderr())
+			var s todo.Store
+			var closed bool
+			var err error
+			disk := forceDisk
+			if !forceDisk {
+				s, closed, err = listStoreOf(boss, !asJSON, true, cmd.ErrOrStderr())
+				disk = boss != "" && tmux.IsNoServer(err)
+			}
+			if disk {
+				s, err = diskListStore(boss)
+				closed = true
+			}
 			if err != nil {
 				return err
 			}
@@ -62,7 +78,7 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 			if err != nil {
 				return err
 			}
-			markUncheckedDraftItems(l.Items, managerRunningCheck(todoTmux()))
+			markUncheckedDraftItems(l.Items, !disk && managerRunningCheck(todoTmux()))
 			out := cmd.OutOrStdout()
 			if closed {
 				l.MarkBossClosed()
@@ -71,6 +87,13 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 				fmt.Fprintln(cmd.ErrOrStderr(), "⚠ dev todo: "+l.Moved)
 			}
 			if asJSON {
+				if disk {
+					l.SetStatus(todo.Owner{Name: boss, Closed: true})
+					return printJSON(out, struct {
+						todo.List
+						Source string `json:"source"`
+					}{l, "disk"})
+				}
 				setStatus(s, l, boss, closed, cmd.ErrOrStderr())
 				return printJSON(out, l)
 			}
@@ -97,6 +120,9 @@ dev todo take-over takes over an earlier boss's list for this project, of any ki
 	list := &cobra.Command{Use: "list", Short: "Print the list: the same as dev todo", Long: "Print the list, as dev todo does without a subcommand: see dev todo --help for --json's fields and --boss.", Args: cobra.NoArgs, RunE: cmd.RunE}
 	list.Flags().BoolVar(&asJSON, "json", false, "print the JSON dev todo --json describes")
 	list.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, as dev todo --all")
+	for _, read := range []*cobra.Command{cmd, list} {
+		read.Flags().BoolVar(&forceDisk, "disk", false, "read saved files without contacting tmux, showing bosses as closed (use --all or --boss boss-… or --boss manager)")
+	}
 	cmd.AddCommand(list, newTodoSetCmd(&boss), newTodoAddCmd(&boss), newTodoAskCmd(&boss), newTodoAnswerCmd(&boss), newTodoStartCmd(&boss), newTodoDoingCmd(&boss), newTodoReopenCmd(&boss), newTodoOverruleCmd(&boss), newTodoAskingCmd(&boss), newTodoShowCmd(&boss), newTodoBoardCmd(&boss), newTodoDoneCmd(&boss), newTodoClearCmd(&boss), newTodoCheckCmd(&boss), newTodoNoteCmd(&boss), newTodoTakeOverCmd(&boss), newTodoTallyCmd(&boss), newTodoDecisionsCmd(&boss), newTodoRateCmd(&boss))
 	return cmd
 }
@@ -1382,13 +1408,14 @@ func newTodoClearCmd(boss *string) *cobra.Command {
 // bossList is one boss's list, for dev todo --all; Error is what couldn't be read (a list not read: stale, no items).
 type bossList struct {
 	Boss   string `json:"boss"`
+	Source string `json:"source,omitempty"`
 	Error  string `json:"error,omitempty"`
 	Closed bool   `json:"closed,omitempty"`
 	todo.List
 	store todo.Store
 }
 
-// printAll prints each dev boss session's list with items on c's server, by session name; none without a server.
+// printAll prints each dev boss session's list with items on c's server, by session name. A nil client forces --disk.
 // A list it can't read is a row with its error, the others still printed.
 func printAll(out, stderr io.Writer, c *tmux.Client, asJSON bool) error {
 	now := time.Now()
@@ -1426,9 +1453,12 @@ func withoutBotAsks(c *tmux.Client, lists []bossList) ([]bossList, error) {
 	if !slices.Contains(on, true) {
 		return lists, nil
 	}
-	self, ok, err := inbox.Coordinator(c, pane)
-	if err != nil || !ok || self.Name != inbox.Manager {
-		return lists, err
+	// Without a live lookup we can't rule out the manager. Apply its filter to any such agent pane.
+	if lists[0].Source != "disk" {
+		self, ok, err := inbox.Coordinator(c, pane)
+		if err != nil || !ok || self.Name != inbox.Manager {
+			return lists, err
+		}
 	}
 	kept := []bossList{}
 	for i, bl := range lists {
@@ -1470,13 +1500,21 @@ func ofClosed(it todo.Shown, closed bool) todo.Shown {
 // todoAll is printAll's lists, never nil: with asJSON each item's status set (dev todo --all --json, dev serve's
 // board), else its gone marked; with finished, the lists with only finished items too (todo.All).
 func todoAll(c *tmux.Client, stderr io.Writer, now time.Time, asJSON, withNow, finished bool) ([]bossList, error) {
-	all, err := todo.All(c, now, nil, true, finished)
+	all, disk, err := todo.AllWithSource(c, now, nil, true, finished)
 	if err != nil {
 		return nil, err
+	}
+	if disk && c != nil {
+		fmt.Fprintln(stderr, "⚠ dev todo: tmux not running: lists read from files, bosses shown as closed")
 	}
 	lists := []bossList{}
 	for _, l := range all {
 		bl := bossList{Boss: l.Boss, Closed: l.Closed, List: l.List, store: l.Store}
+		if disk {
+			bl.Source = l.Source
+			bl.SetStatus(todo.Owner{Name: l.Boss, Closed: true})
+			markUncheckedDraftItems(bl.Items, false)
+		}
 		switch {
 		case l.Err != nil:
 			bl.Error = "list not read: " + l.Err.Error()
@@ -1488,6 +1526,9 @@ func todoAll(c *tmux.Client, stderr io.Writer, now time.Time, asJSON, withNow, f
 			}
 		}
 		lists = append(lists, bl)
+	}
+	if disk {
+		return lists, nil
 	}
 	if asJSON {
 		setStatuses(c, lists, now, withNow, stderr)
@@ -1631,6 +1672,22 @@ func bossOfPane(c *tmux.Client, pane string) string {
 	return boss
 }
 
+// diskListStore is for list reads only. Writers sharing listStoreOf still need a running server.
+func diskListStore(boss string) (todo.Store, error) {
+	if boss != inbox.Manager && !strings.HasPrefix(boss, "boss-") {
+		return todo.Store{}, errors.New("reading files needs --all, --boss boss-… or --boss manager")
+	}
+	socket, err := tmuxEnvSocket()
+	if err != nil {
+		return todo.Store{}, err
+	}
+	s, ok, err := todo.DiskStore(socket, boss)
+	if err == nil && !ok {
+		return todo.Store{}, fmt.Errorf("no list file for %s", boss)
+	}
+	return s, err
+}
+
 // listStore is todoStore, else, for a --boss closed on this server with open items, its list by its file: closed
 // reports it; one not read adds its error. Any other --boss keeps todoStore's error, a live session that is no boss too.
 func listStore(boss string, adopt bool, stderr io.Writer) (s todo.Store, closed bool, err error) {
@@ -1641,6 +1698,9 @@ func listStore(boss string, adopt bool, stderr io.Writer) (s todo.Store, closed 
 func listStoreOf(boss string, adopt, finished bool, stderr io.Writer) (s todo.Store, closed bool, err error) {
 	s, err = todoStore(boss, adopt, stderr)
 	if err == nil || boss == "" || strings.HasPrefix(boss, "local_") {
+		return s, false, err
+	}
+	if _, failed := errors.AsType[*tmux.Error](err); failed && !tmux.IsNoTarget(err) {
 		return s, false, err
 	}
 	gone, ok, cerr := todo.ClosedStore(closedTmux(), boss, time.Now(), finished)
