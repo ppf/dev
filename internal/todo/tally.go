@@ -111,25 +111,51 @@ func appendEvents(events []Event) error {
 
 // ReadEvents is the tally log's events; none without a log.
 func ReadEvents() ([]Event, error) {
+	events, _, err := readEvents(nil)
+	return events, err
+}
+
+// readEvents keeps the first timestamp global, but only decodes the event
+// payload for allowed lists. A line with no readable header is still an error.
+func readEvents(allowed map[string]bool) ([]Event, int64, error) {
 	path, err := tallyPath()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, ignoreMissing(err)
+		return nil, 0, ignoreMissing(err)
 	}
 	defer func() { _ = f.Close() }()
 	var events []Event
+	var since int64
 	sc := bufio.NewScanner(f)
 	for n := 1; sc.Scan(); n++ {
+		if allowed != nil {
+			var header struct {
+				Boss string `json:"boss"`
+				At   int64  `json:"at"`
+			}
+			if err := json.Unmarshal(sc.Bytes(), &header); err != nil {
+				return nil, 0, fmt.Errorf("%s line %d: %w", path, n, err)
+			}
+			if n == 1 {
+				since = header.At
+			}
+			if !allowed[header.Boss] {
+				continue
+			}
+		}
 		var e Event
 		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return nil, fmt.Errorf("%s line %d: %w", path, n, err)
+			return nil, 0, fmt.Errorf("%s line %d: %w", path, n, err)
+		}
+		if n == 1 {
+			since = e.At
 		}
 		events = append(events, e)
 	}
-	return events, sc.Err()
+	return events, since, sc.Err()
 }
 
 // Count is one list's tally: asks the user answered, settled by the boss itself, settled by the manager (marked

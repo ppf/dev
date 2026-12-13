@@ -114,13 +114,13 @@ by list, number and title hash. After a day only the tally remains, without the 
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
-			cards, start, err := todo.BotCards(socket, by, now)
+			cards, start, err := todo.BotCards(socket, by, allowed, now)
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
 			out := cardReport{By: by, TallySince: start, Cards: []todo.BotCard{}}
 			for _, c := range cards {
-				if allowed != nil && !allowed[c.List] || list != "" && c.List != list || len(uids) > 0 && !wanted[c.UID] {
+				if list != "" && c.List != list || len(uids) > 0 && !wanted[c.UID] {
 					continue
 				}
 				delete(wanted, c.UID)

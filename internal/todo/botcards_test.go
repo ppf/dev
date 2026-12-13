@@ -219,3 +219,54 @@ func TestBotCardRemovalJournalCaller(t *testing.T) {
 		t.Fatalf("removal: %+v, %v", events, err)
 	}
 }
+
+func TestBotCardsConcurrentMove(t *testing.T) {
+	for _, action := range []string{"reopen", "tick"} {
+		t.Run(action, func(t *testing.T) {
+			s := store(t)
+			now := time.Now()
+			it, err := s.AddBot(Item{Text: "card", Details: "details", Origin: &Origin{Kind: "bot", Name: "writer"}}, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Replace(it.ID, Item{Text: it.Text, On: Me}, now); err != nil {
+				t.Fatal(err)
+			}
+			tick := func() error {
+				if err := s.WithResult("built").Done([]int{it.ID}, now); err != nil {
+					return err
+				}
+				return s.Clear(now)
+			}
+			if action == "reopen" {
+				if err := tick(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			moved := false
+			reader := s.WithFault(func(phase string) error {
+				if phase != "before-read-done" || moved {
+					return nil
+				}
+				moved = true
+				if action == "tick" {
+					return tick()
+				}
+				_, err := s.Reopen(it.ID, it.Text, now.Add(time.Minute))
+				return err
+			})
+			reader.diskOnly = true
+			l, err := reader.readCardList(now.Add(2 * time.Minute))
+			if err != nil || !moved {
+				t.Fatalf("move %t, read: %v", moved, err)
+			}
+			if action == "reopen" {
+				if len(l.Items) != 1 || l.Items[0].UID != it.UID || l.Items[0].Done || len(l.Finished) != 0 {
+					t.Fatalf("want reopened card, got %+v", l)
+				}
+			} else if len(l.Items) != 0 || len(l.Finished) != 1 || l.Finished[0].UID != it.UID || l.Finished[0].Result != "built" {
+				t.Fatalf("want ticked card, got %+v", l)
+			}
+		})
+	}
+}

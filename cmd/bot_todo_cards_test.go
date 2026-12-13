@@ -224,3 +224,102 @@ func TestBotTodoCardsWindow(t *testing.T) {
 		t.Errorf("explicit uid: %+v", got)
 	}
 }
+
+func TestBotTodoCardsScopeBeforeRead(t *testing.T) {
+	socket, dir := cardsEnv(t)
+	prefix := config.ServerKey(socket) + "-boss-"
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(dir, path)), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, path), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkError := func(by string) {
+		t.Helper()
+		out, _, err := execute(t, "", "bot", "todo", "cards", "--by", by)
+		botErr(t, out, err, 1)
+	}
+	write(prefix+"dev.json", "{")
+	write("done/"+prefix+"dev.json", "{")
+	write("desktop-local_other.json", "{")
+	if got := readCards(t, "Planista", "--uid", "missing").Cards; len(got) != 1 || got[0].State != "unknown" {
+		t.Fatal(got)
+	}
+	checkError("Czyściciel")
+	write("tally.jsonl", `{"boss":"boss-dev","kind":"bot-done","id":"broken"}`+"\n")
+	if got := readCards(t, "Planista").Cards; len(got) != 0 {
+		t.Fatal(got)
+	}
+	write("tally.jsonl", `{"boss":"boss-scoped","kind":"bot-done","id":"broken"}`+"\n")
+	checkError("Planista")
+	write("tally.jsonl", "")
+	write(prefix+"scoped.json", "{")
+	checkError("Planista")
+}
+
+func TestBotTodoCardsLegacyRenumber(t *testing.T) {
+	for _, action := range []string{"reopen", "merge", "distinct"} {
+		t.Run(action, func(t *testing.T) {
+			socket, _ := cardsEnv(t)
+			s, err := todo.BotStore("scoped", socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now().Add(-time.Hour)
+			const by = "Czyściciel"
+			it := todo.Item{Text: "legacy", Origin: &todo.Origin{Kind: "bot", Name: by}}
+			id, err := s.Add(it, now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dst := s
+			if action == "distinct" {
+				other, err := todo.BotStore("dev", socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := other.Add(it, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Clear(now); err != nil {
+					t.Fatal(err)
+				}
+				if got := readCards(t, by).Cards; len(got) != 2 {
+					t.Fatalf("collapsed separate cards: %+v", got)
+				}
+				return
+			}
+			if action == "reopen" {
+				if err := s.Done([]int{id}, now); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Clear(now); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				dst, err = todo.BotStore("dev", socket)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := dst.Add(todo.Item{Text: "ordinary"}, now); err != nil {
+				t.Fatal(err)
+			}
+			if action == "reopen" {
+				_, err = s.Reopen(id, it.Text, now.Add(time.Minute))
+			} else {
+				_, err = dst.TakeOver(s, now.Add(time.Minute))
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := readCards(t, by).Cards
+			if len(got) != 1 || got[0].ID != 2 || got[0].List != dst.Boss() || got[0].State != "open" || got[0].AddedAt != now.Unix() {
+				t.Fatalf("want only the renumbered card, got %+v", got)
+			}
+		})
+	}
+}

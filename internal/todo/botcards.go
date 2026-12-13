@@ -2,6 +2,8 @@ package todo
 
 import (
 	"cmp"
+	"errors"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -38,22 +40,19 @@ func (c BotCard) key() cardKey {
 
 // BotCards reads the tally first, then overlays finished and open cards. A reopen
 // or takeover can change the number, title and list while keeping the uid.
-func BotCards(socket, by string, now time.Time) ([]BotCard, int64, error) {
-	events, err := ReadEvents()
+func BotCards(socket, by string, allowed map[string]bool, now time.Time) ([]BotCard, int64, error) {
+	events, since, err := readEvents(allowed)
 	if err != nil {
 		return nil, 0, err
 	}
-	var since int64
-	if len(events) > 0 {
-		since = events[0].At
-	}
 	cards := tallyCards(events, by)
-	lists, err := botLists(socket, true)
+	legacy := legacyAdds(cards)
+	lists, err := botLists(socket, true, allowed)
 	if err != nil {
 		return nil, 0, err
 	}
 	for _, bl := range lists {
-		l, err := bl.Store.readList(now, true)
+		l, err := bl.Store.readCardList(now)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -65,6 +64,12 @@ func BotCards(socket, by string, now time.Time) ([]BotCard, int64, error) {
 			k := c.key()
 			old := cards[k]
 			c.AddedAt = cmp.Or(added, old.AddedAt)
+			if c.UID == "" {
+				prev := legacy[legacyAdd{c.AddedAt, c.Hash}]
+				if prev != k && cards[prev].Source == "tally" {
+					delete(cards, prev)
+				}
+			}
 			if it.Done {
 				if old.State == "open" || old.Source == "finished" && old.DoneAt >= done {
 					return
@@ -95,6 +100,61 @@ func BotCards(socket, by string, now time.Time) ([]BotCard, int64, error) {
 		return cmp.Or(cmp.Compare(b.AddedAt, a.AddedAt), cmp.Compare(a.List, b.List), cmp.Compare(a.ID, b.ID), cmp.Compare(a.UID, b.UID), cmp.Compare(a.Hash, b.Hash))
 	})
 	return out, since, nil
+}
+
+// A tick publishes history before dropping the listed card. A reopen
+// publishes the list before removing history. Both replace the list by
+// rename, so retry if the two reads straddled a different list version.
+func (s Store) readCardList(now time.Time) (List, error) {
+	for range 3 {
+		// Pin the inode so two quick replacements cannot reuse it.
+		f, err := os.Open(s.path)
+		if ignoreMissing(err) != nil {
+			return List{}, err
+		}
+		var before os.FileInfo
+		if f != nil {
+			defer func() { _ = f.Close() }()
+			before, err = f.Stat()
+			if err != nil {
+				return List{}, err
+			}
+		}
+		l, err := s.readList(now, true)
+		if err != nil {
+			return List{}, err
+		}
+		after, err := os.Stat(s.path)
+		if ignoreMissing(err) != nil {
+			return List{}, err
+		}
+		if before == nil && after == nil || os.SameFile(before, after) {
+			return l, nil
+		}
+	}
+	return List{}, errors.New("todo list kept changing while reading bot cards")
+}
+
+type legacyAdd struct {
+	at   int64
+	hash string
+}
+
+// Reopen and takeover can renumber a legacy card. Use the bot's original
+// add second and title hash only when they identify a single tally entry.
+func legacyAdds(cards map[cardKey]BotCard) map[legacyAdd]cardKey {
+	adds := map[legacyAdd]cardKey{}
+	for k, c := range cards {
+		if c.UID != "" || c.AddedAt == 0 || c.Hash == "" {
+			continue
+		}
+		id := legacyAdd{c.AddedAt, c.Hash}
+		if _, exists := adds[id]; exists || c.State == "removed" {
+			k = cardKey{}
+		}
+		adds[id] = k
+	}
+	return adds
 }
 
 func tallyCards(events []Event, by string) map[cardKey]BotCard {

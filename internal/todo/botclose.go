@@ -108,10 +108,10 @@ type BotList struct {
 // BotLists are the lists of the bosses of the tmux server at socket, never the manager's, and of desktop app sessions,
 // by file; a moved marker's too (its Read says so).
 func BotLists(socket string) ([]BotList, error) {
-	return botLists(socket, false)
+	return botLists(socket, false, nil)
 }
 
-func botLists(socket string, diskOnly bool) ([]BotList, error) {
+func botLists(socket string, diskOnly bool, allowed map[string]bool) ([]BotList, error) {
 	probe, err := open(config.ServerKey(socket) + "-x")
 	if err != nil {
 		return nil, err
@@ -134,9 +134,18 @@ func botLists(socket string, diskOnly bool) ([]BotList, error) {
 		slices.Sort(paths)
 		paths = slices.Compact(paths)
 	}
+	// Scope by filename before opening even the list header. Check the
+	// stored boss as well since unsafe names have encoded keys.
+	scoped := make(map[string]bool, len(allowed))
+	for name := range allowed {
+		scoped[prefix+sessionKey(name)] = true
+	}
 	var out []BotList
 	for _, path := range paths {
 		base := strings.TrimSuffix(filepath.Base(path), ".json")
+		if allowed != nil && !scoped[base] {
+			continue
+		}
 		switch {
 		case strings.HasPrefix(base, desktopPrefix+"local_"):
 			id := strings.TrimPrefix(base, desktopPrefix)
@@ -146,6 +155,11 @@ func botLists(socket string, diskOnly bool) ([]BotList, error) {
 			name := key
 			if f, err := (Store{path: path}).read(); err == nil {
 				name = cmp.Or(f.Boss, legacyBoss(key))
+			} else if allowed != nil {
+				return nil, err
+			}
+			if allowed != nil && !allowed[name] {
+				continue
 			}
 			// As closedLists: only a project boss's list under its own name's key
 			if !strings.HasPrefix(name, "boss-") || name == sidebar.Manager || sessionKey(name) != key {

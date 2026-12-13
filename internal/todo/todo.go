@@ -1026,6 +1026,11 @@ func (s Store) readList(now time.Time, strictDone bool) (List, error) {
 		return List{Items: []Shown{}}, err
 	}
 	// After the list: an item a writer moves meanwhile is in both, shown as still listed
+	if strictDone {
+		if err := s.journalFault("before-read-done"); err != nil {
+			return List{}, err
+		}
+	}
 	done, err := s.loadDone(false, strictDone)
 	if err != nil {
 		return List{Items: []Shown{}}, err
