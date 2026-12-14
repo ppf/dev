@@ -23,6 +23,7 @@ type Entry struct {
 	Model     string          `json:"model,omitempty"`
 	Effort    string          `json:"effort,omitempty"`
 	Pick      *Option         `json:"pick,omitempty"` // with --kind, the table's pick
+	Reason    string          `json:"reason,omitempty"`
 	Override  string          `json:"override,omitempty"`
 	Skipped   []SkippedOption `json:"skipped,omitempty"`
 	QuotaNote string          `json:"quota_note,omitempty"`

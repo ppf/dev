@@ -48,7 +48,7 @@ var Table = []Row{
 	{PeopleText, "text for people: analysis, review findings, comparison, report, mail, draft, a note for a client or a disputed one",
 		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}}},
 	{Feature, "features, debugging, multi-PR work, anything unsure, flaky or integration tests",
-		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.3-astra", "high"}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-hydrogen-high", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
+		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-hydrogen-high", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
 	{Hardest, "migrations, architecture, long unattended runs",
 		[]Option{{"claude", "opus", "high"}, {"agy", "claude-opus-5-5-high", ""}, {"claude", "fable", "medium"}, {"codex", "gpt-6.3-astra", "high"}}},
 	{ScopedCode, "a fix or tests against a clear spec, docs for existing code, release chores",
@@ -56,7 +56,7 @@ var Table = []Row{
 	{Notes, "a call note for the team, a record of what a mail or record says",
 		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"opencode", "gemini-4-neon", ""}}},
 	{Easy, "find files, read logs, triage",
-		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.3-astra", "low"}, {"agy", "gemini-4-hydrogen-low", ""}, {"opencode", "gemini-3.5-flash-lite", ""}}},
+		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-hydrogen-low", ""}, {"opencode", "gemini-3.5-flash-lite", ""}}},
 	// Claude only: the user's skills run only in Claude Code
 	{SkillRun, "a routine on Claude skills (pr-care, triage); a review skill run on opus",
 		[]Option{{"claude", "sonnet", "medium"}, {"claude", "opus", "medium"}}},
@@ -235,6 +235,7 @@ func (c *CodexCap) Exceeded(o Option) string {
 // given ("" for one not given), plus optional table overrides, allowed model lists, Codex concurrency cap and quota filtering.
 type Request struct {
 	Kind                 string
+	Change, Reason       string
 	Agents               []string
 	Agent, Model, Effort string
 	Override             string
@@ -264,7 +265,8 @@ type Result struct {
 	Alternatives []Option        `json:"alternatives,omitempty"`
 	Skipped      []SkippedOption `json:"skipped,omitempty"`
 	QuotaNote    string          `json:"quota_note,omitempty"`
-	Change       string          `json:"change,omitempty"` // a review's level
+	Change       string          `json:"change,omitempty"`
+	Reason       string          `json:"reason,omitempty"`
 	Note         string          `json:"note,omitempty"`
 	Allowed      []string        `json:"allowed"`
 	What         string          `json:"what"`
@@ -339,7 +341,7 @@ func ApplyOverrides(base []Row, order map[string][]string) ([]Row, error) {
 	return out, nil
 }
 
-// How hard a reviewed change is, which sets the review's effort.
+// How hard a task or reviewed change is.
 const (
 	Simple = "simple"
 	Normal = "normal"
@@ -349,11 +351,13 @@ const (
 // Changes are the levels --change takes, easiest first.
 var Changes = []string{Simple, Normal, Hard}
 
+var changeEffort = map[string]string{Simple: "low", Normal: "medium", Hard: "high"}
+
 // ReviewOptions is the cross-model reviewer preference order for each of Changes, so a fallback keeps the level.
 var ReviewOptions = map[string][]Option{
-	Simple: reviewers("low", "low"),
-	Normal: reviewers("medium", "medium"),
-	Hard:   reviewers("high", "medium"),
+	Simple: reviewers(changeEffort[Simple], "low"),
+	Normal: reviewers(changeEffort[Normal], "medium"),
+	Hard:   reviewers(changeEffort[Hard], "medium"),
 }
 
 // Codex has an effort of its own: medium is enough for a review on gpt-6.3-astra.
@@ -474,8 +478,8 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	res, err := Resolve(Request{Kind: row.Kind, Table: []Row{row}, Agents: r.Agents, Agent: r.Agent, Model: r.Model, Effort: r.Effort, Override: r.Override,
-		Models: r.Models, ModelsSource: r.ModelsSource, CodexCap: r.CodexCap, Quota: r.Quota, MinRemainingPct: r.MinRemainingPct, Now: now})
+	res, err := resolve(Request{Kind: row.Kind, Table: []Row{row}, Agents: r.Agents, Agent: r.Agent, Model: r.Model, Effort: r.Effort, Override: r.Override,
+		Models: r.Models, ModelsSource: r.ModelsSource, CodexCap: r.CodexCap, Quota: r.Quota, MinRemainingPct: r.MinRemainingPct, Now: now}, "")
 	if err != nil {
 		return Result{}, err
 	}
@@ -503,6 +507,26 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 // flags given, the rest from the row's first option of that agent (when none, --model is needed). A --model
 // that is another agent's is refused, and so is an agent the project doesn't allow, override or not.
 func Resolve(r Request) (Result, error) {
+	r.Change = cmp.Or(r.Change, Normal)
+	effort, ok := changeEffort[r.Change]
+	if !ok {
+		return Result{}, fmt.Errorf("unknown --change %q, want %s", r.Change, strings.Join(Changes, ", "))
+	}
+	r.Reason = strings.TrimSpace(r.Reason)
+	if r.Change == Hard && r.Reason == "" {
+		return Result{}, errors.New(`--change hard needs --reason "<why>" with --kind`)
+	}
+	if r.Change != Hard && r.Reason != "" {
+		return Result{}, errors.New("--reason goes with --kind and --change hard")
+	}
+	if r.Kind == Hardest {
+		effort = "high"
+	}
+	return resolve(r, effort)
+}
+
+// Review rows already have their own Codex effort.
+func resolve(r Request, codexEffort string) (Result, error) {
 	table := r.Table
 	if table == nil {
 		table = Table
@@ -512,6 +536,14 @@ func Resolve(r Request) (Result, error) {
 		return Result{}, fmt.Errorf("unknown --kind %q, want %s", r.Kind, strings.Join(Kinds(), ", "))
 	}
 	row := table[i]
+	if codexEffort != "" {
+		row.Options = slices.Clone(row.Options)
+		for i, o := range row.Options {
+			if o.Agent == "codex" {
+				row.Options[i].Effort = codexEffort
+			}
+		}
+	}
 	allowed, err := Allowed(r.Agents)
 	if err != nil {
 		return Result{}, err
@@ -540,7 +572,7 @@ func Resolve(r Request) (Result, error) {
 	}
 
 	defaultPick := opts[0]
-	res := Result{Kind: r.Kind, Allowed: allowed, What: row.What}
+	res := Result{Kind: r.Kind, Change: r.Change, Reason: r.Reason, Allowed: allowed, What: row.What}
 	skippedByIndex, healthy := applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, r.CodexCap, r.Now)
 	// Returned only once the flags are known to be right
 	var full error

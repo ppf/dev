@@ -189,8 +189,8 @@ func TestSelectorStart(t *testing.T) {
 	writeFile(t, filepath.Join(stubs, "claude"), "#!/bin/sh\nsleep 600\n")
 	_, errOut, status = devAgent(env, "", "start", "plain", "w7", "--kind", "scoped-code", "--timeout", "2s")
 	check(t, "a timed-out start", status, "2")
-	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w8", "--kind", "scoped-code", "--timeout", "2s")
-	if status != "2" || !strings.Contains(errOut, "dev agent start plain w8 ") || !strings.Contains(errOut, "--kind scoped-code") {
+	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w8", "--kind", "scoped-code", "--change", "hard", "--reason", "race", "--timeout", "2s")
+	if status != "2" || !strings.Contains(errOut, "dev agent start plain w8 ") || !strings.Contains(errOut, "--kind scoped-code") || !strings.Contains(errOut, "--change hard --reason race") {
 		t.Errorf("❌ a timed-out takeover: exit %s: %s", status, errOut)
 	}
 	log, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "selector.jsonl"))
@@ -199,7 +199,8 @@ func TestSelectorStart(t *testing.T) {
 	}
 	for _, want := range []string{`"event":"start","session":"plain-w7"`, `"event":"takeover","session":"plain-w8"`} {
 		if !slices.ContainsFunc(strings.Split(string(log), "\n"), func(l string) bool {
-			return strings.Contains(l, want) && strings.Contains(l, `"kind":"scoped-code"`)
+			return strings.Contains(l, want) && strings.Contains(l, `"kind":"scoped-code"`) &&
+				(!strings.Contains(want, "takeover") || strings.Contains(l, `"reason":"race"`))
 		}) {
 			t.Errorf("❌ no line %s with its kind: %s", want, log)
 		}
