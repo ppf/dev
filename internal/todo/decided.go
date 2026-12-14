@@ -389,6 +389,7 @@ func (s Store) Decide(it Item, reason DecisionReason, now time.Time) (int, error
 		if len(f.Items) == 0 {
 			f.Next = 1
 		}
+		it.UID = ""
 		it.ID, it.Added, it.Created, it.On, it.Session, it.For, it.Obvious = max(f.Next, 1), now.Unix(), now.Unix(), "", nil, 0, ""
 		by := DecidedBoss
 		if s.boss == ViaManager {
@@ -403,6 +404,9 @@ func (s Store) Decide(it Item, reason DecisionReason, now time.Time) (int, error
 		it.Decided.Agent, it.Decided.Model = s.journalDeciderAgent, s.journalDeciderMod
 		f.Items = append(f.Items, it)
 		f.note(s, it, it.Decided.kind(), "", now)
+		if it.Origin != nil {
+			f.note(s, it, TallyBotDone, "", now)
+		}
 		f.Next, id = it.ID+1, it.ID
 		return nil
 	})

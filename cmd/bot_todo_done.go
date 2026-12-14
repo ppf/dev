@@ -312,7 +312,7 @@ func newBotTodoListsCmd() *cobra.Command {
 		Short: "List the open lists a bot may tidy, with their open items: bosses' live or closed, desktop app sessions'",
 		Long: `Print one JSON object: lists, each with list (boss-<project> or local_…), kind (tmux or desktop), project ("" unknown),
 state (running, closed, stopped or unknown), error (when not read) and items: each open item with id, text, on, session,
-link, details, created, added, until (unix seconds), origin, closable and why_not (why dev bot todo done refuses it now).
+uid (when assigned), link, details, created, added, until (unix seconds), origin, closable and why_not (why dev bot todo done refuses it now).
 Never the manager's list. --by must be in projects.toml's bot_todo_done_agents.
 ` + botCallerHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
@@ -336,6 +336,7 @@ Never the manager's list. --by must be in projects.toml's bot_todo_done_agents.
 }
 
 type botListItem struct {
+	UID      string        `json:"uid,omitempty"`
 	ID       int           `json:"id"`
 	Text     string        `json:"text"`
 	On       string        `json:"on,omitempty"`
@@ -431,7 +432,7 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client) error {
 			if it.Done {
 				continue
 			}
-			item := botListItem{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Details: it.Details,
+			item := botListItem{UID: it.UID, ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Details: it.Details,
 				Created: cmp.Or(it.Created, it.Added), Added: it.Added, Until: it.Until, Priority: it.Priority, StartAt: it.StartAt, Due: it.Due, Overdue: it.Overdue, Origin: it.Origin, Closable: true}
 			if off[row.Project] {
 				item.Closable, item.WhyNot = false, fmt.Sprintf("bot_todo_done is off for project %q", row.Project)

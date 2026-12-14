@@ -16,7 +16,7 @@ func TestOriginLifecycleAndTally(t *testing.T) {
 	origin := &Origin{Kind: "bot", Name: "Planista"}
 
 	// 1. AddBot creates a parked boss-owned To Do item with Origin and records bot-added in tally.jsonl.
-	id, err := s.AddBot(Item{
+	added, err := s.AddBot(Item{
 		Text:    "Review nightly logs",
 		Details: "Check error spikes since yesterday",
 		Link:    "https://example.com/logs",
@@ -32,7 +32,8 @@ func TestOriginLifecycleAndTally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddBot: %v", err)
 	}
-	if id != 1 {
+	id := added.ID
+	if id != 1 || added.UID == "" {
 		t.Fatalf("AddBot id = %d, want 1", id)
 	}
 
@@ -52,7 +53,7 @@ func TestOriginLifecycleAndTally(t *testing.T) {
 	if got.Quiet || got.Until != 0 || got.DoneOn != "" || len(got.Options) != 0 {
 		t.Errorf("AddBot did not strip forbidden fields: %+v", got)
 	}
-	if !reflect.DeepEqual(got.Origin, origin) {
+	if got.UID != added.UID || !reflect.DeepEqual(got.Origin, origin) {
 		t.Fatalf("open Origin = %+v, want %+v", got.Origin, origin)
 	}
 	if tag := got.Origin.Tag(); tag != "[bot: Planista]" {
@@ -132,12 +133,12 @@ func TestOriginLifecycleAndTally(t *testing.T) {
 	if !reflect.DeepEqual(l.Finished[0].Origin, origin) {
 		t.Fatalf("Finished.Origin = %+v, want %+v", l.Finished[0].Origin, origin)
 	}
-	if sh := l.Finished[0].Shown(); !reflect.DeepEqual(sh.Origin, origin) {
+	if sh := l.Finished[0].Shown(); sh.UID != added.UID || !reflect.DeepEqual(sh.Origin, origin) {
 		t.Fatalf("Finished.Shown().Origin = %+v, want %+v", sh.Origin, origin)
 	}
 
 	// Dedup allows re-adding the same title once the earlier item is done.
-	id2, err := s.AddBot(Item{
+	added2, err := s.AddBot(Item{
 		Text:    "Review nightly logs (v2)",
 		Details: "Follow-up run",
 		Origin:  origin,
@@ -145,7 +146,7 @@ func TestOriginLifecycleAndTally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddBot after earlier item done: %v", err)
 	}
-	if id2 == 0 {
+	if added2.ID == 0 || added2.UID == added.UID {
 		t.Fatal("expected non-zero id2")
 	}
 
@@ -155,7 +156,7 @@ func TestOriginLifecycleAndTally(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reopen: %v", err)
 	}
-	if !reflect.DeepEqual(reopened.Origin, origin) {
+	if reopened.UID != added.UID || !reflect.DeepEqual(reopened.Origin, origin) {
 		t.Fatalf("Reopened Item Origin = %+v, want %+v", reopened.Origin, origin)
 	}
 	l, err = s.Read(reopenAt)
@@ -243,7 +244,7 @@ func TestBotDoneRecordedAfterQuietReplace(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	origin := &Origin{Kind: "bot", Name: "Planista"}
 
-	id, err := s.AddBot(Item{
+	added, err := s.AddBot(Item{
 		Text:    "Check deploy logs",
 		Details: "Verify latest rollout",
 		Origin:  origin,
@@ -251,6 +252,7 @@ func TestBotDoneRecordedAfterQuietReplace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AddBot: %v", err)
 	}
+	id := added.ID
 	if err := s.Replace(id, Item{
 		Text:  "Check deploy logs (quiet)",
 		Quiet: true,
@@ -265,11 +267,11 @@ func TestBotDoneRecordedAfterQuietReplace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadEvents: %v", err)
 	}
-	var added, done int
+	var adds, done int
 	for _, e := range events {
 		switch e.Kind {
 		case TallyBotAdded:
-			added++
+			adds++
 		case TallyBotDone:
 			done++
 		}
@@ -277,8 +279,8 @@ func TestBotDoneRecordedAfterQuietReplace(t *testing.T) {
 			t.Errorf("event %+v: Origin = %+v, want %+v", e, e.Origin, origin)
 		}
 	}
-	if added != 1 || done != 1 {
-		t.Fatalf("tally events: bot-added=%d bot-done=%d, want 1 and 1; events=%+v", added, done, events)
+	if adds != 1 || done != 1 {
+		t.Fatalf("tally events: bot-added=%d bot-done=%d, want 1 and 1; events=%+v", adds, done, events)
 	}
 }
 

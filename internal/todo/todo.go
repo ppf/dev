@@ -6,6 +6,7 @@ package todo
 import (
 	"bytes"
 	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -97,8 +98,9 @@ func (o *Origin) Badge() string {
 
 // DuplicateError reports an open item on the list already sharing the same normalized title.
 type DuplicateError struct {
-	ExistingID int
-	Text       string
+	ExistingID  int
+	ExistingUID string
+	Text        string
 }
 
 func (e DuplicateError) Error() string {
@@ -116,6 +118,7 @@ type Session struct {
 // set, is when it ticks by itself, the user's own or an ask when it is overdue instead, unix seconds. An ask (dev todo ask) has the Options the user picks from;
 // Answer is what the user answered (dev todo answer), set as it ticks.
 type Item struct {
+	UID            string      `json:"uid,omitempty"` // permanent identity assigned only by AddBot
 	ID             int         `json:"id"`
 	Text           string      `json:"text"`
 	On             string      `json:"on,omitempty"`      // who does it, when not the user: a worker's name or a person
@@ -299,6 +302,7 @@ type List struct {
 // Shown is an item on a board; Until is when it ticks by itself, the user's own or an ask when it is Overdue, unix seconds (0: never); Added when it was added or
 // last replaced (0: an older dev's); Check why it may be out of date. A Session the board doesn't list any more is gone.
 type Shown struct {
+	UID        string         `json:"uid,omitempty"`
 	ID         int            `json:"id"`
 	Text       string         `json:"text"`
 	On         string         `json:"on,omitempty"`
@@ -1008,6 +1012,10 @@ func legacyBoss(key string) string {
 
 // Read is the list as its boards show it at now; a missing file is an empty list.
 func (s Store) Read(now time.Time) (List, error) {
+	return s.readList(now, false)
+}
+
+func (s Store) readList(now time.Time, strictDone bool) (List, error) {
 	f, err := s.read()
 	if err != nil {
 		return List{Items: []Shown{}}, err
@@ -1018,7 +1026,12 @@ func (s Store) Read(now time.Time) (List, error) {
 		return List{Items: []Shown{}}, err
 	}
 	// After the list: an item a writer moves meanwhile is in both, shown as still listed
-	done, err := s.readDone(false)
+	if strictDone {
+		if err := s.journalFault("before-read-done"); err != nil {
+			return List{}, err
+		}
+	}
+	done, err := s.loadDone(false, strictDone)
 	if err != nil {
 		return List{Items: []Shown{}}, err
 	}
@@ -1032,6 +1045,7 @@ func (s Store) Read(now time.Time) (List, error) {
 			it.PartOf = partner(f.Items, it.ID)
 		}
 		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due}
+		sh.UID = it.UID
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -1062,7 +1076,7 @@ func (s Store) Read(now time.Time) (List, error) {
 func (s Store) Set(texts []string, now time.Time) error {
 	return s.update(now, func(f *file) error {
 		f.endItems()
-		f.keepTicked(now)
+		f.resetItems(s, "set", now)
 		f.Items = make([]Item, len(texts))
 		for i, t := range texts {
 			f.Items[i] = Item{ID: i + 1, Text: t, Added: now.Unix(), Created: now.Unix()}
@@ -1121,6 +1135,7 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 			if err := s.checkType(f, it, true, false); err != nil {
 				return err
 			}
+			it.UID = ""
 			it.Origin = it.Origin.clone()
 			f.Items = append(f.Items, it)
 			if it.Origin != nil {
@@ -1139,24 +1154,24 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 }
 
 // AddBot appends a parked bot-created item (On: Boss) after enforcing normalized-title deduplication against open items
-// under the list's exclusive lock, and records a TallyBotAdded event in tally.jsonl.
-func (s Store) AddBot(it Item, now time.Time) (id int, err error) {
+// under the list's exclusive lock, records a TallyBotAdded event in tally.jsonl and returns the stored item.
+func (s Store) AddBot(it Item, now time.Time) (Item, error) {
 	it.Text = Clean(it.Text)
 	if it.Text == "" {
-		return 0, errors.New("empty title")
+		return Item{}, errors.New("empty title")
 	}
 	it.Details = CleanDetails(it.Details)
 	if it.Details == "" {
-		return 0, errors.New("--details is empty")
+		return Item{}, errors.New("--details is empty")
 	}
 	if err := CheckDetails(it.Details); err != nil {
-		return 0, err
+		return Item{}, err
 	}
 	if it.Origin == nil || it.Origin.Kind != "bot" || strings.TrimSpace(it.Origin.Name) == "" {
-		return 0, errors.New("bot todo item requires a bot origin")
+		return Item{}, errors.New("bot todo item requires a bot origin")
 	}
 	if err := it.normalizeSchedule(); err != nil {
-		return 0, err
+		return Item{}, err
 	}
 	// Bots may only create parked boss-owned To Do items without ask/timer/quiet/replace semantics.
 	it.On, it.Session = Boss, nil
@@ -1164,22 +1179,27 @@ func (s Store) AddBot(it Item, now time.Time) (id int, err error) {
 	it.Options, it.Obvious, it.PartOf, it.From, it.For = nil, "", 0, 0, 0
 	it.Type, it.HandOn, it.ClearOffer = "", nil, false
 	it.Origin = &Origin{Kind: "bot", Name: strings.TrimSpace(it.Origin.Name)}
-	err = s.update(now, func(f *file) error {
+	err := s.update(now, func(f *file) error {
 		if len(f.Items) == 0 {
 			f.Next = 1
 		}
 		for _, old := range f.Items {
 			if old.Done == 0 && strings.EqualFold(Clean(old.Text), it.Text) {
-				return DuplicateError{ExistingID: old.ID, Text: old.Text}
+				dup := DuplicateError{ExistingID: old.ID, Text: old.Text}
+				if old.Origin != nil && old.Origin.Name == it.Origin.Name {
+					dup.ExistingUID = old.UID
+				}
+				return dup
 			}
 		}
+		it.UID = "c-" + strings.ToLower(rand.Text()[:8])
 		it.ID, it.Done, it.Added, it.Created = max(f.Next, 1), 0, now.Unix(), now.Unix()
 		f.Items = append(f.Items, it)
 		f.note(s, it, TallyBotAdded, "", now)
-		f.Next, id = it.ID+1, it.ID
+		f.Next = it.ID + 1
 		return nil
 	})
-	return id, err
+	return it, err
 }
 
 // checkAsk refuses an ask's question, labels or context over their limits, and details CheckDetails refuses.
@@ -1431,6 +1451,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			return err
 		}
 		it.OpenBot = old.OpenBot
+		it.UID = old.UID
 		it.Origin = old.Origin.clone()
 		f.Items[i] = it
 		*renamed = !sameBar(it.Text, old.Text)
@@ -2222,7 +2243,7 @@ func answeredAlready(it Item, arg string, before int64) error {
 func (s Store) Clear(now time.Time) error {
 	return s.update(now, func(f *file) error {
 		f.endItems()
-		f.keepTicked(now)
+		f.resetItems(s, "clear", now)
 		f.Items, f.Next, f.Ticked = nil, 1, nil
 		return nil
 	})
@@ -2394,6 +2415,15 @@ func (s Store) write(f file) error {
 func (s Store) writeList(f file, durable bool) error {
 	if s.boss != "" {
 		f.Boss = s.boss
+	}
+	// Desktop timers have no boss name at prune time. The journal caller
+	// for a removal may only have been resolved while committing the list.
+	for i := range f.events {
+		e := &f.events[i]
+		e.Boss = cmp.Or(e.Boss, s.Name())
+		if e.Kind == TallyBotRemoved {
+			e.DoneBy = s.journalActor
+		}
 	}
 	if len(f.dropped) > 0 {
 		if err := s.keepDone(f.dropped, f.pruned); err != nil {

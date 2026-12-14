@@ -27,11 +27,15 @@ const (
 	TallyBotAdded        = "bot-added"        // a bot added an item
 	TallyBotDone         = "bot-done"         // an item with non-nil Origin was ticked done
 	TallyBotClosed       = "bot-closed"       // a bot ticked an item (dev bot todo done); Origin is the bot, Reason why
+	TallyBotRemoved      = "bot-removed"      // Set or Clear dropped an open bot item
 )
 
 // Event is one line of the tally log: when (unix seconds), whose list, the item's number and text hash, what happened
 // (Of: for an overrule, the kind of the decision overruled).
 type Event struct {
+	UID     string  `json:"uid,omitempty"`
+	DoneBy  string  `json:"done_by,omitempty"`
+	Result  string  `json:"result,omitempty"`
 	At      int64   `json:"at"`
 	Boss    string  `json:"boss"`
 	ID      int     `json:"id"`
@@ -53,17 +57,25 @@ func tallyPath() (string, error) {
 }
 
 // note queues an event for it on s's list, written with the list (write); not for a test item
-// except bot provenance events (TallyBotAdded, TallyBotDone, TallyBotClosed), which are always recorded.
+// except bot provenance events, which are always recorded.
 func (f *file) note(s Store, it Item, kind, of string, now time.Time) {
 	f.noteBoss(cmp.Or(s.boss, s.name), it, kind, of, now)
 }
 
+// TextHash identifies the title without storing it in the tally.
+func TextHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:6])
+}
+
 func (f *file) noteBoss(boss string, it Item, kind, of string, now time.Time) {
-	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone && kind != TallyBotClosed {
+	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone && kind != TallyBotClosed && kind != TallyBotRemoved {
 		return
 	}
-	sum := sha256.Sum256([]byte(it.Text))
-	e := Event{At: now.Unix(), Boss: boss, ID: it.ID, Hash: hex.EncodeToString(sum[:6]), Kind: kind, Of: of, Channel: it.ViaChannel, Origin: it.Origin.clone()}
+	e := Event{At: now.Unix(), Boss: boss, ID: it.ID, UID: it.UID, Hash: TextHash(it.Text), Kind: kind, Of: of, Channel: it.ViaChannel, Origin: it.Origin.clone()}
+	if kind == TallyBotClosed || kind == TallyBotDone {
+		e.DoneBy, e.Result = it.DoneBy, it.Result
+	}
 	if kind == TallyBotClosed {
 		e.Origin, e.Reason = it.ClosedBy.clone(), it.Result
 	}
@@ -99,25 +111,51 @@ func appendEvents(events []Event) error {
 
 // ReadEvents is the tally log's events; none without a log.
 func ReadEvents() ([]Event, error) {
+	events, _, err := readEvents(nil)
+	return events, err
+}
+
+// readEvents keeps the first timestamp global, but only decodes the event
+// payload for allowed lists. A line with no readable header is still an error.
+func readEvents(allowed map[string]bool) ([]Event, int64, error) {
 	path, err := tallyPath()
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, ignoreMissing(err)
+		return nil, 0, ignoreMissing(err)
 	}
 	defer func() { _ = f.Close() }()
 	var events []Event
+	var since int64
 	sc := bufio.NewScanner(f)
 	for n := 1; sc.Scan(); n++ {
+		if allowed != nil {
+			var header struct {
+				Boss string `json:"boss"`
+				At   int64  `json:"at"`
+			}
+			if err := json.Unmarshal(sc.Bytes(), &header); err != nil {
+				return nil, 0, fmt.Errorf("%s line %d: %w", path, n, err)
+			}
+			if n == 1 {
+				since = header.At
+			}
+			if !allowed[header.Boss] {
+				continue
+			}
+		}
 		var e Event
 		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return nil, fmt.Errorf("%s line %d: %w", path, n, err)
+			return nil, 0, fmt.Errorf("%s line %d: %w", path, n, err)
+		}
+		if n == 1 {
+			since = e.At
 		}
 		events = append(events, e)
 	}
-	return events, sc.Err()
+	return events, since, sc.Err()
 }
 
 // Count is one list's tally: asks the user answered, settled by the boss itself, settled by the manager (marked

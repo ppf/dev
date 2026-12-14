@@ -597,6 +597,8 @@ func (s Store) move(from Store, src, dst file, now time.Time) error {
 	moved.Boss, moved.Updated = s.boss, now.Unix()
 	moved.takenStamp = takenStamp{TakenFrom: from.key(), TakenAt: now.Unix()}
 	moved.Ticked = slices.Concat(dst.Ticked, src.Ticked)
+	// dst was pruned before the move. Its automatic ticks commit with moved.
+	moved.events = dst.events
 	// The taker's session goes on: the list's earlier boss's isn't its own
 	moved.Session = dst.Session
 	moved.OpenBot = dst.OpenBot
@@ -771,6 +773,11 @@ func (s Store) merge(from Store, src, dst file, t *Taken, now time.Time) error {
 	dst.Next, dst.NextNote, dst.Updated = next, nextNote, now.Unix()
 	dst.takenStamp = takenStamp{TakenFrom: from.key(), TakenAt: now.Unix()}
 	dst.dropped = append(dst.dropped, src.dropped...)
+	// Timers on the source ticked before the renumbering, under its name.
+	for i := range src.events {
+		src.events[i].Boss = from.Name()
+	}
+	dst.events = append(dst.events, src.events...)
 	facts, err := s.readChecks()
 	if err != nil {
 		return err

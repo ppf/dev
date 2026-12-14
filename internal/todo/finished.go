@@ -26,6 +26,8 @@ const (
 // Finished is a ticked item that left its list (List.Finished): Assignee whose it was when ticked, by its stored shape,
 // never running; DoneAt when, unix seconds; DoneBy who ticked it (Item.DoneBy).
 type Finished struct {
+	UID            string   `json:"uid,omitempty"`
+	Created        int64    `json:"-"`
 	ID             int      `json:"id"`
 	Text           string   `json:"text"`
 	Link           string   `json:"link,omitempty"`
@@ -66,7 +68,7 @@ func Reopenable(boss string, own bool, closedBy *Origin, doneAt int64, now time.
 
 // Shown is f as the boards show a ticked card: in Done, its assignee as stored.
 func (f Finished) Shown() Shown {
-	return Shown{ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, ViaChannel: f.ViaChannel, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
+	return Shown{UID: f.UID, ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, ViaChannel: f.ViaChannel, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
 		Context: f.Context, Details: f.Details, Result: f.Result, DoneBy: f.DoneBy, Decided: f.Decided,
 		Key: f.Key, From: f.From, FromKey: f.FromKey, UpdatedFrom: f.UpdatedFrom, UpdatedFromKey: f.UpdatedFromKey, UpdatedAt: f.UpdatedAt, Origin: f.Origin.clone(), ClosedBy: f.ClosedBy.clone(),
 		Priority: f.Priority, StartAt: f.StartAt, Due: f.Due,
@@ -82,13 +84,20 @@ func (s Store) donePath() string {
 // history stops no read or write of the list. With aside, its caller holding the list's lock, such a file is moved
 // aside to <file>.<unix nanoseconds>.bad, kept.
 func (s Store) readDone(aside bool) ([]Item, error) {
+	return s.loadDone(aside, false)
+}
+
+func (s Store) loadDone(aside, strict bool) ([]Item, error) {
 	path := s.donePath()
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, ignoreMissing(err)
 	}
 	var items []Item
-	if json.Unmarshal(data, &items) != nil {
+	if err := json.Unmarshal(data, &items); err != nil {
+		if strict {
+			return nil, fmt.Errorf("todo %s: %w", path, err)
+		}
 		if aside {
 			return nil, os.Rename(path, path+"."+strconv.FormatInt(time.Now().UnixNano(), 10)+".bad")
 		}
@@ -133,7 +142,7 @@ func (s Store) saveDone(kept []Item) error {
 func finished(items []Item, now time.Time) []Item {
 	items = slices.DeleteFunc(items, func(it Item) bool { return now.Sub(time.Unix(it.Done, 0)) >= KeptFor })
 	slices.SortFunc(items, func(a, b Item) int {
-		return cmp.Or(cmp.Compare(b.Done, a.Done), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Added, b.Added), strings.Compare(a.Text, b.Text))
+		return cmp.Or(cmp.Compare(b.Done, a.Done), cmp.Compare(a.ID, b.ID), cmp.Compare(a.Added, b.Added), strings.Compare(a.Text, b.Text), strings.Compare(a.UID, b.UID))
 	})
 	items = slices.CompactFunc(items, sameItem)
 	ordinary := 0
@@ -148,15 +157,17 @@ func finished(items []Item, now time.Time) []Item {
 
 // sameItem reports a and b one item ticked once.
 func sameItem(a, b Item) bool {
-	return a.ID == b.ID && a.Added == b.Added && a.Done == b.Done && a.Text == b.Text
+	return a.UID == b.UID && a.ID == b.ID && a.Added == b.Added && a.Done == b.Done && a.Text == b.Text
 }
 
-// keepTicked keeps the ticked items still shown, as Set and Clear drop them with the rest at now.
-func (f *file) keepTicked(now time.Time) {
+// resetItems keeps ticks still on display and records open bot cards lost to Set or Clear.
+func (f *file) resetItems(s Store, of string, now time.Time) {
 	f.pruned = now
 	for _, it := range f.Items {
 		if it.Done != 0 {
 			f.dropped = append(f.dropped, it)
+		} else if it.Origin != nil {
+			f.note(s, it, TallyBotRemoved, of, now)
 		}
 	}
 }
@@ -168,7 +179,7 @@ func shownFinished(items []Item, boss string) []Finished {
 	out := make([]Finished, 0, len(items))
 	for _, it := range items {
 		by := o.stored(Shown{On: it.On, Session: it.Session}, Own(it.On, it.Session, boss)).Assignee
-		out = append(out, Finished{ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due})
+		out = append(out, Finished{UID: it.UID, Created: cmp.Or(it.Created, it.Added), ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due})
 	}
 	return out
 }
@@ -402,6 +413,9 @@ func (s Store) reopen(id int, text string, answered *Item, then func(p *Item, or
 				return err
 			}
 			f.note(s, it, TallyOverruled, of, now)
+			if it.Origin != nil {
+				f.note(s, it, TallyBotDone, "", now)
+			}
 		}
 		f.Items = append(f.Items, it)
 		f.Next = max(f.Next, it.ID+1)
