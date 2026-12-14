@@ -56,6 +56,7 @@ func setBossLines(bosses []serve.RunningBoss, agents []control.Agent, lists []bo
 				workers = append(workers, a)
 			}
 		}
+		bosses[i].Workers = workerRows(workers, list, scrub)
 		line := bossLine(b, own, workers, list, now)
 		if line == nil && unread {
 			line = &serve.BossLine{Kind: serve.BossLineState, Text: "Lista nieodczytana"}
@@ -67,6 +68,55 @@ func setBossLines(bosses []serve.RunningBoss, agents []control.Agent, lists []bo
 		}
 		bosses[i].Line = line
 	}
+}
+
+func workerRows(workers []control.Agent, list bossItems, scrub func(string) string) []serve.RunningWorker {
+	// Reserve full names too, in case another worker has to fall back to one.
+	names := make(map[string]int)
+	for _, a := range workers {
+		if !a.Boss {
+			names[strings.TrimPrefix(a.Session, a.Project+"-")]++
+			names[a.Session]++
+		}
+	}
+	var rows []serve.RunningWorker
+	for _, a := range workers {
+		if a.Boss {
+			continue
+		}
+		name := strings.TrimPrefix(a.Session, a.Project+"-")
+		if name == "" || names[name] > 1 {
+			name = a.Session
+		}
+		w := serve.RunningWorker{Name: name, State: workerState(a), Agent: a.Label}
+		if it, ok := itemOf(list, a.Session); ok {
+			w.Task = scrub(it.Text)
+			if w.State == "idle" && it.Status == todo.StatusBlocked {
+				w.State = "waiting"
+			}
+		}
+		rows = append(rows, w)
+	}
+	return rows
+}
+
+func workerState(a control.Agent) string {
+	if _, limited := limitOf(a); limited {
+		return "limit"
+	}
+	switch rankOf(a) {
+	case sidebar.RankNeedsYou, sidebar.RankWaiting:
+		return "waiting"
+	case sidebar.RankWorking:
+		return "working"
+	}
+	if a.State == "error" || sidebar.NoteKind(a.Note) == sidebar.NoteFailed {
+		return "error"
+	}
+	if a.State == "" {
+		return "unknown"
+	}
+	return "idle"
 }
 
 // bossLine is what boss b does, the first that holds: its own error or limit; its own dialog; working, by the titles of

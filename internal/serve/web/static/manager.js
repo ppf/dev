@@ -817,7 +817,7 @@ function renderBosses() {
   box.hidden = false;
   if (countEl) countEl.textContent = String(bosses.length);
 
-  const sig = JSON.stringify(bosses.map(b => [b?.name || '', b?.state || '', b?.label || '', b?.workers_working || 0, b?.line || null]));
+  const sig = JSON.stringify(bosses);
   if (sig === ui.bossesDrawn) return;
   ui.bossesDrawn = sig;
 
@@ -843,24 +843,38 @@ function renderBosses() {
   listEl.scrollTop = scrolled;
 }
 
-// A boss's row: its name, its state, and what it does in one cut line; a tap opens the full titles.
+function workerRow(w) {
+  const states = { working: 'Pracuje', idle: 'Bezczynny', waiting: 'Czeka', limit: 'Limit', error: 'Błąd' };
+  return el('li', { class: 'sb-worker', 'data-state': w.state },
+    el('span', { class: 'sb-worker-state' }, states[w.state] || 'Nieznany'),
+    el('span', { class: 'sb-worker-name' }, w.name),
+    el('span', null, w.agent === 'Agy' ? 'Antigravity' : w.agent),
+    w.task && el('span', { class: 'sb-worker-task' }, w.task));
+}
+
+// Keep workers visible. A tap reveals full titles, including the boss's own work.
 function bossRow(b) {
   const name = String(b?.name || '');
   const state = normalizeBossState(b?.state);
-  const line = b?.line || (state === 'idle' ? null : { kind: 'state', text: String(b?.label || state) });
+  const workers = [...(b?.workers || [])].sort((a, b) => Number(b.state === 'working') - Number(a.state === 'working'));
+  const workerList = workers.length > 0 && el('ul', { class: 'sb-workers' }, workers.map(workerRow));
+  const covered = b?.line?.kind === 'working' && b.line.titles?.every(t => workers.some(w => w.state === 'working' && w.task === t));
+  const line = covered ? null : b?.line || (state === 'idle' ? null : { kind: 'state', text: String(b?.label || state) });
   const titles = line?.titles || [];
   const head = [
     el('span', { class: 'sb-boss-name' }, name),
     el('span', { class: 'state-badge state-' + state }, state.replace(/_/g, ' ')),
     line && bossLine(line, state),
   ];
-  if (titles.length === 0) return { row: el('li', { class: 'sb-boss-item' }, el('div', { class: 'sb-boss-head' }, head)) };
+  if (!titles.length && !workers.some(w => w.task)) {
+    return { row: el('li', { class: 'sb-boss-item' }, el('div', { class: 'sb-boss-head' }, head), workerList) };
+  }
 
-  const full = el('ul', { class: 'sb-boss-full' }, titles.map(t => el('li', null, t)));
+  const full = titles.length > 0 && el('ul', { class: 'sb-boss-full' }, titles.map(t => el('li', null, t)));
   const button = el('button', { class: 'sb-boss-head', type: 'button', 'data-boss': name }, head);
   const show = () => {
     const open = ui.bossesOpen.has(name);
-    full.hidden = !open;
+    if (full) full.hidden = !open;
     button.setAttribute('aria-expanded', String(open));
   };
   button.addEventListener('click', () => {
@@ -868,7 +882,7 @@ function bossRow(b) {
     show();
   });
   show();
-  return { row: el('li', { class: 'sb-boss-item' }, button, full), button };
+  return { row: el('li', { class: 'sb-boss-item' }, button, full, workerList), button };
 }
 
 function bossLine(line, state) {
@@ -1515,7 +1529,8 @@ function renderDecisionHandoffRow(item) {
   } else if (item.stoppable) {
     statusTag = el('span', { class: 'tag act' }, 'Aktywne');
   } else {
-    statusTag = el('span', { class: 'tag' }, 'Zakończone');
+    const sent = { prompt: 'Przekazano', prompt_queued: 'Dodano do kolejki', message: 'Wysłano do skrzynki' };
+    statusTag = el('span', { class: 'tag' }, sent[item.delivery] || 'Brak danych o dostarczeniu');
   }
 
   const metaParts = [item.handoffKind || '', item.source ? `via ${item.source}` : '', formatTime(item.at)];

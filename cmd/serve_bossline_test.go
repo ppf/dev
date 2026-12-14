@@ -179,6 +179,41 @@ func TestSetBossLinesUnreadAndScrub(t *testing.T) {
 	}
 }
 
+func TestManagerWorkerRows(t *testing.T) {
+	agents := []control.Agent{
+		{Session: "boss-dev", Boss: true},
+		{Session: "dev-api", Project: "dev", StartedBy: "boss-dev", State: agent.Idle, Label: "Codex"},
+		{Session: "docs", StartedBy: "boss-dev", Label: "Agy"},
+		{Session: "app-test", Project: "app", StartedBy: "boss-dev", State: agent.Waiting},
+		{Session: "ui-test", Project: "ui", StartedBy: "boss-dev", State: agent.Waiting, Deciding: true},
+		{Session: "held", StartedBy: "boss-dev", State: agent.Idle, Wait: &wait.Wait{Until: time.Now().Add(time.Hour)}},
+		{Session: "ask", StartedBy: "boss-dev", State: agent.Idle, Note: "asks: Merge? (unanswered for 1h)"},
+		{Session: "blocked", StartedBy: "boss-dev", State: agent.Idle, Note: "asks: Merge?"},
+		{Session: "dev-docs", Project: "dev", StartedBy: "boss-dev", State: agent.Idle},
+		{Session: "boss-other", StartedBy: "boss-dev", Boss: true},
+	}
+	item := bossItem{Text: "review", Assignee: todo.Assignee{Kind: "worker", Name: "dev-api"}}
+	quiet := item
+	quiet.Text, quiet.Added, quiet.Quiet = "private", 1, true
+	now := time.Now()
+	bosses := runningBossesFromAgents(agents, now)
+	blocked := bossItem{Status: todo.StatusBlocked, Assignee: todo.Assignee{Kind: "worker", Name: "blocked"}}
+	setBossLines(bosses, agents, []bossItems{{Boss: "boss-dev", Items: []bossItem{item, quiet, blocked}}}, now, strings.ToUpper)
+	want := []serve.RunningWorker{
+		{Name: "api", State: "idle", Agent: "Codex", Task: "REVIEW"},
+		{Name: "docs", State: "unknown", Agent: "Agy"},
+		{Name: "app-test", State: "idle"},
+		{Name: "ui-test", State: "waiting"},
+		{Name: "held", State: "waiting"},
+		{Name: "ask", State: "waiting"},
+		{Name: "blocked", State: "waiting"},
+		{Name: "dev-docs", State: "idle"},
+	}
+	if !reflect.DeepEqual(bosses[0].Workers, want) {
+		t.Errorf("workers = %+v, want %+v", bosses[0].Workers, want)
+	}
+}
+
 // The /manager state takes the lines from the board's own lists.
 func TestManagerStateBossLine(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -236,6 +271,13 @@ func TestManagerStateBossLine(t *testing.T) {
 		}
 		if len(st.Bosses) != 2 || st.Bosses[0].Line == nil || !reflect.DeepEqual(*st.Bosses[0].Line, tt.want) {
 			t.Errorf("%s: bosses = %+v, want the first with %+v", name, st.Bosses, tt.want)
+		}
+		wantWorker := serve.RunningWorker{Name: "vitay-mail", State: "working", Agent: "Claude"}
+		if name == "read" {
+			wantWorker.Task = "Draft the reply"
+		}
+		if !reflect.DeepEqual(st.Bosses[0].Workers, []serve.RunningWorker{wantWorker}) || len(st.Bosses[1].Workers) != 0 {
+			t.Errorf("%s: wrong worker details or owner: %+v", name, st.Bosses)
 		}
 		if got, want := st.Bosses[1].Label, "limit · reset "+stopped.Format("2.01 15:04"); got != want {
 			t.Errorf("%s: an old limit's label = %q, want %q", name, got, want)

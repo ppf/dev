@@ -115,12 +115,20 @@ type DialogReplyResult struct {
 
 // RunningBoss is a read-only summary of one running dev boss session for the /manager side menu (#657).
 type RunningBoss struct {
-	Name           string `json:"name"`
-	State          string `json:"state"`
-	Label          string `json:"label"`
-	WorkersWorking int    `json:"workers_working,omitempty"`
+	Name           string          `json:"name"`
+	State          string          `json:"state"`
+	Label          string          `json:"label"`
+	WorkersWorking int             `json:"workers_working,omitempty"`
+	Workers        []RunningWorker `json:"workers,omitempty"`
 	// Line is what the boss does, in one line; nil when there is nothing to say.
 	Line *BossLine `json:"line,omitempty"`
+}
+
+type RunningWorker struct {
+	Name  string `json:"name"`
+	State string `json:"state"`
+	Agent string `json:"agent"`
+	Task  string `json:"task,omitempty"`
 }
 
 const (
@@ -502,6 +510,9 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	_, _ = fmt.Fprintf(h, "%d|%d|%d|%s|", openQuestions, len(dialogs), activeBosses, state)
 	for _, b := range bosses {
 		_, _ = fmt.Fprintf(h, "b:%s:%s:%s:%d|", b.Name, b.State, b.Label, b.WorkersWorking)
+		for _, w := range b.Workers {
+			_, _ = fmt.Fprintf(h, "w:%#v|", w)
+		}
 		if b.Line != nil {
 			_, _ = fmt.Fprintf(h, "bl:%#v|", *b.Line)
 		}
