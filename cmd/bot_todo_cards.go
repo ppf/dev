@@ -30,7 +30,7 @@ func botReportAgent(cmd *cobra.Command, by string) (map[string]bool, error) {
 	if err != nil {
 		return nil, botFailure(cmd, 1, err)
 	}
-	agents, err := config.BotTodoDoneAgents(path)
+	agents, err := config.BotTodoCardAgents(path)
 	if err != nil {
 		return nil, botFailure(cmd, 1, err)
 	}
@@ -48,7 +48,7 @@ func botReportAgent(cmd *cobra.Command, by string) (map[string]bool, error) {
 		}
 	}
 	if len(allowed) == 0 {
-		return nil, botFailure(cmd, 3, fmt.Errorf("agent %q is not allowed to report cards in projects.toml", by))
+		return nil, botFailure(cmd, 3, fmt.Errorf("agent %q is not allowed to report cards by projects.toml (check bot_todo_read_agents, bot_todo_done_agents or bot_todo_agents with bot_todo enabled)", by))
 	}
 	return allowed, nil
 }
@@ -67,8 +67,9 @@ func newBotTodoCardsCmd() *cobra.Command {
 		Use:   "cards --by <agent> [--list boss-<project>] [--uid <uid>]... [--since <days|YYYY-MM-DD>] [--state <state>]",
 		Short: "Report the state of your own To Do cards from disk",
 		Long: `Print JSON for cards added by --by, newest first (up to 500). The exact name must be in
-bot_todo_done_agents or explicitly listed in bot_todo_agents of a project with bot_todo enabled.
-Project grants cover only those lists. The manager's list is excluded.
+top-level bot_todo_read_agents (cards only) or bot_todo_done_agents for access across lists.
+A project with bot_todo enabled grants access to its list only to names in bot_todo_agents.
+The manager's list is excluded.
 States are open, done, closed_by_bot, removed and unknown. A missing uid or one outside your scope
 returns unknown. Explicit uids bypass the default 30-day window. Older cards without a uid match
 by list, number and title hash. After a day only the tally remains, without the title.
