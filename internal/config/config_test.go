@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/BurntSushi/toml"
 )
 
 func TestBotSwitch(t *testing.T) {
@@ -792,6 +794,30 @@ path = "/b"
 		if _, err := Load(badPath, nil); err == nil {
 			t.Errorf("Load(%s): expected error", name)
 		}
+	}
+}
+
+func TestBotTodoReadAgents(t *testing.T) {
+	for _, data := range []string{
+		`bot_todo_read_agents = ["  "]`,
+		`bot_todo_read_agents = ["a\tb"]`,
+		"[[project]]\nname = 'a'\npath = '/tmp/a'\nbot_todo_read_agents = ['Reader']",
+	} {
+		if _, err := Load(write(t, "projects.toml", data), nil); err == nil || !strings.Contains(err.Error(), "bot_todo_read_agents") {
+			t.Errorf("Load(%q): %v", data, err)
+		}
+	}
+	var f file
+	if _, err := toml.Decode(`bot_todo_read_agents = ["Reader"]`, &f); err != nil {
+		t.Fatal(err)
+	}
+	var buf strings.Builder
+	if err := toml.NewEncoder(&buf).Encode(f); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string][]string
+	if _, err := toml.Decode(buf.String(), &got); err != nil || !reflect.DeepEqual(got["bot_todo_read_agents"], []string{"Reader"}) {
+		t.Fatalf("round trip: %s, %v", buf.String(), err)
 	}
 }
 

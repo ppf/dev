@@ -161,6 +161,15 @@ func (p Project) BotTodoDoneOff() bool { return p.BotTodoDone != nil && !*p.BotT
 // BotTodoDoneAgents is projects.toml's top-level bot_todo_done_agents at path: the bot agents dev bot todo done and
 // dev bot triage take; none (off) when unset or with no file.
 func BotTodoDoneAgents(path string) ([]string, error) {
+	return botTodoAgents(path, false)
+}
+
+// BotTodoCardAgents lists bots allowed to read their own cards across lists.
+func BotTodoCardAgents(path string) ([]string, error) {
+	return botTodoAgents(path, true)
+}
+
+func botTodoAgents(path string, includeReaders bool) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -176,15 +185,28 @@ func BotTodoDoneAgents(path string) ([]string, error) {
 	if err := misplacedTop(path, md.Undecoded()); err != nil {
 		return nil, err
 	}
-	for _, a := range f.BotTodoDoneAgents {
+	if err := validateBotAgents(path, "bot_todo_done_agents", f.BotTodoDoneAgents); err != nil {
+		return nil, err
+	}
+	if !includeReaders {
+		return f.BotTodoDoneAgents, nil
+	}
+	if err := validateBotAgents(path, "bot_todo_read_agents", f.BotTodoReadAgents); err != nil {
+		return nil, err
+	}
+	return append(f.BotTodoDoneAgents, f.BotTodoReadAgents...), nil
+}
+
+func validateBotAgents(path, key string, agents []string) error {
+	for _, a := range agents {
 		if strings.TrimSpace(a) == "" {
-			return nil, fmt.Errorf("config: %s: bot_todo_done_agents entry cannot be empty", path)
+			return fmt.Errorf("config: %s: %s entry cannot be empty", path, key)
 		}
 		if strings.ContainsFunc(a, unicode.IsControl) {
-			return nil, fmt.Errorf("config: %s: bot_todo_done_agents entry %q contains a control character", path, a)
+			return fmt.Errorf("config: %s: %s entry %q contains a control character", path, key, a)
 		}
 	}
-	return f.BotTodoDoneAgents, nil
+	return nil
 }
 
 // misplacedTop is the error for top-level keys written after a table, where they are never read.
@@ -192,7 +214,7 @@ func misplacedTop(path string, undecoded []toml.Key) error {
 	for _, k := range undecoded {
 		if len(k) > 1 {
 			switch last := k[len(k)-1]; last {
-			case "bot_todo_done_agents", "manager_auto_start", "manager_auto_start_agents":
+			case "bot_todo_done_agents", "bot_todo_read_agents", "manager_auto_start", "manager_auto_start_agents":
 				return fmt.Errorf("config: %s: %s is misplaced: %s goes at the top, before any table", path, strings.Join(k, "."), last)
 			}
 		}
@@ -232,6 +254,7 @@ func validateModelLists(where string, models map[string][]string) error {
 type file struct {
 	BotAll                 bool            `toml:"bot_all,omitempty"`
 	BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
+	BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
 	ManagerAutoCompact     *int            `toml:"manager_autocompact"`
 	ManagerAutoStart       *bool           `toml:"manager_auto_start"`
 	ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
@@ -446,6 +469,7 @@ func Load(path string, reserved []string) ([]Project, error) {
 	var f struct {
 		BotAll                 bool            `toml:"bot_all,omitempty"`
 		BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
+		BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
 		ManagerAutoCompact     *int            `toml:"manager_autocompact"`
 		ManagerAutoStart       *bool           `toml:"manager_auto_start"`
 		ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
@@ -460,6 +484,9 @@ func Load(path string, reserved []string) ([]Project, error) {
 		return nil, fmt.Errorf("config: %s: %w", path, err)
 	}
 	if err := misplacedTop(path, md.Undecoded()); err != nil {
+		return nil, err
+	}
+	if err := validateBotAgents(path, "bot_todo_read_agents", f.BotTodoReadAgents); err != nil {
 		return nil, err
 	}
 	for _, k := range md.Undecoded() {

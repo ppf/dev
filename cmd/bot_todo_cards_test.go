@@ -23,7 +23,9 @@ func cardsEnv(t *testing.T) (string, string) {
 	t.Setenv("TMUX_PANE", "")
 	t.Setenv("TMUX_TMPDIR", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	withConfig(t, "bot_todo_done_agents = [\"Czyściciel\"]\n"+botTodoConfig+`
+	withConfig(t, `bot_todo_done_agents = ["Czyściciel"]
+bot_todo_read_agents = ["Reader"]
+`+botTodoConfig+`
 [[project]]
 name = "disabled"
 path = "/tmp/disabled"
@@ -49,6 +51,51 @@ func readCards(t *testing.T, by string, args ...string) cardReport {
 		t.Fatalf("cards %v: %q, %q, %v", args, out, stderr, err)
 	}
 	return r
+}
+
+func TestBotTodoCardsReader(t *testing.T) {
+	socket, _ := cardsEnv(t)
+	add := func(project, by string) string {
+		t.Helper()
+		s, err := todo.BotStore(project, socket)
+		if err != nil {
+			t.Fatal(err)
+		}
+		it, err := s.AddBot(todo.Item{Text: by, Details: "details", Origin: &todo.Origin{Kind: "bot", Name: by}}, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return it.UID
+	}
+	want := map[string]string{"boss-scoped": add("scoped", "Reader"), "boss-closed": add("closed", "Reader")}
+	foreign := add("scoped", "Other")
+	got := readCards(t, "Reader").Cards
+	if len(got) != len(want) {
+		t.Fatalf("reader saw %+v", got)
+	}
+	for _, c := range got {
+		if c.UID == "" || c.UID != want[c.List] {
+			t.Fatalf("unexpected card %+v", c)
+		}
+		delete(want, c.List)
+	}
+	if cards := readCards(t, "Reader", "--uid", foreign).Cards; len(cards) != 1 || cards[0] != (todo.BotCard{UID: foreign, State: "unknown"}) {
+		t.Fatalf("foreign uid: %+v", cards)
+	}
+}
+
+func TestBotTodoCardsReaderPermissions(t *testing.T) {
+	cardsEnv(t)
+	for _, args := range [][]string{
+		{"todo", "done", "1", "--list", "boss-scoped", "--text", "x", "--reason", "stale now"},
+		{"todo", "lists"},
+		{"triage", "list"},
+		{"todo", "add", "scoped", "Title", "--details", "details"},
+	} {
+		args = append(args, "--by", "Reader")
+		out, _, err := execute(t, "", append([]string{"bot"}, args...)...)
+		botErr(t, out, err, 3)
+	}
 }
 
 func TestBotTodoCardsNoServer(t *testing.T) {
