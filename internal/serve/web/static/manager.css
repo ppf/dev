@@ -263,15 +263,35 @@ button.sb-boss-head:focus-visible { outline: 2px solid var(--act); outline-offse
 .sb-boss-text.is-error { color: var(--hot); }
 .sb-boss-title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; color: var(--ink2); }
 [aria-expanded="true"] .sb-boss-cut, [aria-expanded="true"] .sb-boss-line.is-title { display: none; }
-.sb-boss-full {
+.sb-boss-full, .sb-workers {
   list-style: none;
-  margin: -4px 0 0;
-  padding: 0 9px 8px;
-  display: grid;
-  gap: 5px;
+  margin: 0;
+  padding: 0 9px 0 20px;
+  overflow-wrap: anywhere;
   font-size: 12px;
   line-height: 1.35;
   color: var(--ink2);
+}
+.sb-boss-full {
+  display: grid;
+  gap: 5px;
+  padding-block: 4px 8px;
+}
+.sb-worker {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 2px 8px;
+  padding: 7px 0;
+  border-top: 1px solid var(--edge);
+}
+.sb-worker[data-state="working"] .sb-worker-state { color: var(--act); font-weight: 500; }
+.sb-worker[data-state="working"] .sb-worker-name { color: var(--ink); font-weight: 500; }
+.sb-worker[data-state="idle"] { color: var(--meta); }
+.sb-worker-task { grid-column: 1 / -1; }
+[aria-expanded="false"] ~ .sb-workers .sb-worker-task {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .sb-boss-empty {
   margin: 0;

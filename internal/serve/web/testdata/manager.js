@@ -674,8 +674,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     textOf(inboxList.children[0]).includes('user typed go in chat') && !textOf(inboxList.children[0]).includes('Full brief body line 2'));
   check('collapsed H43 without why displays user go quote context line',
     textOf(inboxList.children[2]).includes('ship third'));
-  check('completed non-stoppable H44 shows Zgadzam się and Nie zgadzam się but NO Zatrzymaj button',
-    !!findBtn(inboxList.children[1], 'Zgadzam się') && !!findBtn(inboxList.children[1], 'Nie zgadzam się') && !findBtn(inboxList.children[1], 'Zatrzymaj') && textOf(inboxList.children[1]).includes('Zakończone'));
+  check('non-stoppable H44 stays rateable without claiming completion',
+    !!findBtn(inboxList.children[1], 'Zgadzam się') && !!findBtn(inboxList.children[1], 'Nie zgadzam się') && !findBtn(inboxList.children[1], 'Zatrzymaj') && hasTagExact(inboxList.children[1], 'Wysłano do skrzynki'));
+  check('queued and unknown handoffs do not imply completion',
+    hasTagExact(inboxList.children[2], 'Dodano do kolejki') && hasTagExact(inboxList.children[3], 'Brak danych o dostarczeniu'));
+  check('direct handoff reports submission', hasTagExact(run("renderDecisionHandoffRow({id:'H62', delivery:'prompt'})"), 'Przekazano'));
 
   const findBriefEl = node => {
     if (!node || typeof node !== 'object') return null;
@@ -2067,6 +2070,20 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('#912 a second tap closes it', bossFull(0).hidden === true && bossBtn(0).attrs['aria-expanded'] === 'false');
   check('#912 titles are text, never markup', !hasTag(bossFull(1), 'b') && textOf(bossFull(1)).includes('<b>it</b>'));
   ctx.document.activeElement = null;
+
+  const workers = [{ name: 'docs', state: 'idle', agent: 'Agy' },
+    { name: 'lint', state: 'working', agent: 'Codex', task: '<b>check</b>' }];
+  const withWorkers = { name: 'boss-dev', state: 'working', line: { kind: 'working', titles: ['<b>check</b>'] }, workers };
+  await tickBosses([withWorkers], 'rows-1');
+  const workerRows = () => els['bosses-list'].children[0].children.at(-1);
+  check('#977 visible read-only workers replace duplicate task summary',
+    textOf(bossBtn(0)) === 'boss-devworking' && !workerRows().hidden &&
+    workerRows().children.map(textOf).join('|') === 'PracujelintCodex<b>check</b>|BezczynnydocsAntigravity' &&
+    !hasTag(workerRows(), 'b') && !hasTag(workerRows(), 'button'));
+  bossBtn(0).on.click();
+  workers[0].state = 'waiting';
+  await tickBosses([withWorkers], 'rows-2');
+  check('#977 worker-only update preserves expansion', textOf(workerRows()).includes('Czeka') && bossBtn(0).attrs['aria-expanded'] === 'true');
 
   // Permission prompts: the whole command, and an answer only from a device with the right
   const longCmd = 'rm -rf \\\n  "~/work/old snapshots" \\\n  && ' + 'echo   "keep spaces" && '.repeat(14) + 'true';

@@ -74,6 +74,7 @@ func TestStreamVersionBossesAndDialogDetail(t *testing.T) {
 	}
 
 	versions := map[string]string{
+		"worker":   ComputeStreamVersion(nil, 0, nil, 1, []RunningBoss{{Name: "boss-dev", State: "idle", Label: "idle", Workers: []RunningWorker{{Name: "docs", State: "idle"}}}}, "idle", nil, nil),
 		"line":     lined(BossLine{Kind: BossLineWorking, Titles: []string{"a", "b"}}),
 		"retitled": lined(BossLine{Kind: BossLineWorking, Titles: []string{"a", "c"}}),
 		"more":     lined(BossLine{Kind: BossLineWorking, Titles: []string{"a", "b"}, More: 1}),
