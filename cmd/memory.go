@@ -249,7 +249,7 @@ func newMemorySetCmd() *cobra.Command {
 	return cmd
 }
 
-// newMemoryMCPCmd is the server dev gives each Codex it starts (agent.CodexMemory).
+// newMemoryMCPCmd is the server dev gives each Codex it starts outside agent.CodexNoSaveProject (agent.CodexMemory).
 func newMemoryMCPCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:    "mcp <project> <session>",
@@ -264,6 +264,10 @@ func newMemoryMCPCmd() *cobra.Command {
 			}
 			if by.Kind != "" && by.Kind != agent.Codex {
 				return fmt.Errorf("dev memory mcp is for Codex, not %s: save with dev memory set", by.Kind)
+			}
+			// The argument may name another project than the pane's; no check where the server gets no TMUX_PANE
+			if err := by.CheckNoSave(); err != nil {
+				return err
 			}
 			return inbox.ServeMemory(inbox.MemoryWriter{Kind: agent.Codex, Project: args[0], Session: args[1]}, cmd.InOrStdin(), cmd.OutOrStdout())
 		},

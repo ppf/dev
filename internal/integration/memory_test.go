@@ -244,8 +244,11 @@ func TestMemoryWriters(t *testing.T) {
 		ok(session+" rm own", in, "rm", "own", "note")
 	}
 	shut := append(slices.Clone(env), "TMUX_PANE="+pane("closed-agy", "closed", "agy", false))
+	vit := append(slices.Clone(env), "TMUX_PANE="+pane("vitay-codex", "vitay", "codex", false))
+	refused("Codex in vitay", "codex in vitay saves no memory", vit, "set", "_global", "bad", "--desc", "d", "--body", "b")
 	// Codex's save server is no way around it
 	mcp := []string{"mcp", "own", "x"}
+	refused("the save server for another project by a Codex in vitay", "codex in vitay saves no memory", vit, mcp...)
 	refused("the save server in an agy pane", "is for Codex, not agy", shut, mcp...)
 	refused("the save server by an agy without its pane", "no TMUX_PANE", append(slices.Clone(env), "DEV_AGENT=agy"), mcp...)
 	refused("share_memory off", "share_memory isn't on", shut, "set", "closed", "bad", "--desc", "d")

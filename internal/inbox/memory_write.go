@@ -67,11 +67,15 @@ func CurrentMemoryWriter(c *tmux.Client, pane string) (MemoryWriter, error) {
 }
 
 // codexNever is the project whose memory Codex never gets, by the user's agreement with its client.
-const codexNever = "vitay"
+const codexNever = agent.CodexNoSaveProject
 
 // CheckSave refuses a save to scope that w may not make: Codex saves to every project in projects.toml but codexNever
-// and to the shared memory, agy and OpenCode as CheckOwn.
+// and to the shared memory, agy and OpenCode as CheckOwn. A Codex working on agent.CodexNoSaveProject saves nowhere.
 func (w MemoryWriter) CheckSave(scope string) error {
+	// Registering no save server alone would leave dev memory set open
+	if err := w.CheckNoSave(); err != nil {
+		return err
+	}
 	if w.Kind != agent.Codex {
 		return w.CheckOwn(scope)
 	}
@@ -88,6 +92,15 @@ func (w MemoryWriter) CheckSave(scope string) error {
 		}
 	}
 	return notLinked(scope)
+}
+
+// CheckNoSave refuses every save by a Codex working on agent.CodexNoSaveProject.
+func (w MemoryWriter) CheckNoSave() error {
+	// Its boss by name too: @project may have failed to set
+	if w.Kind == agent.Codex && (w.Project == agent.CodexNoSaveProject || w.Session == "boss-"+agent.CodexNoSaveProject) {
+		return fmt.Errorf("codex in %s saves no memory", agent.CodexNoSaveProject)
+	}
+	return nil
 }
 
 // CheckOwn refuses scope to a Codex, agy or OpenCode unless it is its own project's, with share_memory.
