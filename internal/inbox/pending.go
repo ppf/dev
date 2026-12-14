@@ -969,6 +969,56 @@ func WithdrawPendingItem(socket, boss string, it todo.Item) (box string, withdra
 	return box, withdrawn, err
 }
 
+// A restart can leave a copy in the original inbox. Only the pending record names the owner.
+func pendingHandoff(all []Note, path, socket string, h Handoff) (Box, int) {
+	for i, n := range all {
+		if n.Kind == Message && strings.EqualFold(n.HandoffID, h.ID) && n.Key != "" &&
+			n.Socket == socket && n.Boss == h.Boss && boxMatchesSocket(n.Box, socket, "") {
+			return Box{path: filepath.Join(filepath.Dir(path), filepath.Base(n.Box))}, i
+		}
+	}
+	return Box{}, -1
+}
+
+func queuedHandoff(socket, session string, h Handoff) bool {
+	path, err := pendingPath(socket, h.Boss)
+	if err != nil {
+		return false
+	}
+	all, err := readPending(path)
+	if err != nil {
+		return false
+	}
+	box, i := pendingHandoff(all, path, socket, h)
+	if i < 0 || (session != "" && box.Base() != boxFileName(socket, session)) {
+		return false
+	}
+	queued, err := box.HasPendingNote(all[i].Key)
+	return err == nil && queued
+}
+
+func withdrawQueuedHandoff(socket string, h Handoff) (bool, error) {
+	path, err := pendingPath(socket, h.Boss)
+	if err != nil {
+		return false, err
+	}
+	var removed bool
+	var boxErr error
+	err = changePending(path, func(all []Note) []Note {
+		box, i := pendingHandoff(all, path, socket, h)
+		if i < 0 {
+			return all
+		}
+		// Hold the pending lock across removal so a pull cannot transfer the note mid-stop.
+		removed, boxErr = box.RemoveNote(all[i].Key)
+		if boxErr != nil || !removed {
+			return all
+		}
+		return slices.Delete(all, i, i+1)
+	}, nil)
+	return removed, errors.Join(err, boxErr)
+}
+
 // pull brings b's pending notes into its inbox (keep).
 func (b Boss) pull(now time.Time) error {
 	dir := filepath.Dir(b.Box.path)
