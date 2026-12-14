@@ -566,7 +566,7 @@ func checkStart(cmd *cobra.Command, start agent.Start, efforts []string) error {
 
 func newAgentStartCmd() *cobra.Command {
 	var asJSON, noQuota bool
-	var agentCmd, boss, from, kind, reviewOf, change, override string
+	var agentCmd, boss, from, kind, reviewOf, change, reason, override string
 	var item int
 	var start agent.Start
 	var timeout time.Duration
@@ -608,13 +608,15 @@ is refused unless --override "<why>". An agent the project doesn't allow, or a m
 --override or not, with or without --kind. Without --kind, the flags as given (subject to allowed agents, models and the
 Codex worker cap).
 
+` + kindEffortHelp + `
+
 --review-of <author> [--change simple|normal|hard] starts a cross-model reviewer in place of --kind, the one dev agent pick
 shows for them unless the Codex worker cap, which only the start counts, is reached; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
 --effort high needs --override "<why>" (access, secrets, data loss).
 
 Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, review-of:<author's family> or none, the agent, model and effort it starts with (reused: true when the
-session ran already, which keeps its own: no pick or override then), the table's pick, the override, --item <n>, the to do item it works on); so
+session ran already, which keeps its own: no pick, reason or override then), the table's pick, the reason, the override, --item <n>, the to do item it works on); so
 does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
 false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no
 delivered) and a rate limit.
@@ -641,10 +643,10 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if cmd.Flags().Changed("review-of") && reviewOf == "" {
 				return errors.New("--review-of needs the code's author: claude, codex, gemini or agent:model")
 			}
-			if reviewOf == "" && cmd.Flags().Changed("change") {
-				return errors.New("--change goes with --review-of")
+			if kind == "" && reviewOf == "" && (cmd.Flags().Changed("change") || cmd.Flags().Changed("reason")) {
+				return errors.New("--change needs --kind or --review-of, --reason needs --kind")
 			}
-			pick := startPick{kind: kind, reviewOf: reviewOf, change: change, override: override, noQuota: noQuota}
+			pick := startPick{kind: kind, reviewOf: reviewOf, change: change, reason: reason, override: override, noQuota: noQuota}
 			if cmd.Flags().Changed("agent") {
 				pick.agent = agentCmd
 			}
@@ -717,7 +719,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					if !cmd.Flags().Changed("model") {
 						start.Model = ""
 					}
-					if !cmd.Flags().Changed("effort") {
+					if !cmd.Flags().Changed("effort") && !(agentCmd == agent.Codex && cmd.Flags().Changed("change")) {
 						start.Effort = ""
 					}
 				}
@@ -829,7 +831,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	cmd.Flags().StringVar(&from, "from", "", "worker whose worktree and branch a fresh session takes over (closes the worker, keeps its work)")
 	addKindFlag(cmd, &kind)
 	cmd.Flags().StringVar(&reviewOf, "review-of", "", "start a cross-model reviewer, in place of --kind, for code by <claude|codex|gemini|agent:model>")
-	addChangeFlag(cmd, &change)
+	addChangeFlags(cmd, &change, &reason)
 	cmd.MarkFlagsMutuallyExclusive("kind", "review-of")
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind or --review-of picks an agent")
 	cmd.Flags().StringVar(&override, "override", "", "with --kind or --review-of, why the start leaves the row (logged)")
@@ -1145,8 +1147,8 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	failed := func(err error) error {
 		retry := []string{"dev", "agent", "start", a.Project, took.Name}
 		flags := [][2]string{{"--model", start.Model}, {"--effort", start.Effort}, {"--boss", boss}, {"--kind", pick.kind}, {"--review-of", pick.reviewOf}, {"--override", pick.override}}
-		if pick.reviewOf != "" {
-			flags = append(flags, [2]string{"--change", pick.change})
+		if pick.given() {
+			flags = append(flags, [2]string{"--change", pick.change}, [2]string{"--reason", pick.reason})
 		}
 		if pick.given() || agentCmd != agent.Claude {
 			flags = append(flags, [2]string{"--agent", agentCmd})

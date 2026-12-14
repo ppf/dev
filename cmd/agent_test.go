@@ -20,6 +20,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -660,6 +661,16 @@ agents = ["agy"]
 	})
 }
 
+func TestLogStartReason(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	logStart(newAgentStartCmd(), selector.Entry{Event: "start"}, &selector.Result{Kind: selector.Feature, Reason: "session race"}, agent.Codex, agent.Start{Effort: "high"})
+	data, err := os.ReadFile(filepath.Join(dir, "dev", "selector.jsonl"))
+	if err != nil || !strings.Contains(string(data), `"reason":"session race"`) {
+		t.Fatalf("start log = %s, %v", data, err)
+	}
+}
+
 func TestAgentKind(t *testing.T) {
 	stateDir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateDir)
@@ -702,6 +713,11 @@ agents = ["opencode"]
 		if out, _, err := execute(t, "", "agent", "pick", tt.project, "--kind", "scoped-code"); err != nil || out != tt.want {
 			t.Errorf("pick %s = %q, %v; want %q", tt.project, out, err, tt.want)
 		}
+	}
+
+	outHard, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "feature", "--change", "hard", "--reason", "race", "--no-quota")
+	if err != nil || !strings.Contains(outHard, "alternative: codex gpt-6.3-astra high\n") {
+		t.Errorf("hard feature pick = %q, %v", outHard, err)
 	}
 
 	// Low agy-gemini quota falls back to codex unless --no-quota is passed.
@@ -800,9 +816,12 @@ agents = ["opencode"]
 		args []string
 		err  string
 	}{
+		{[]string{"agent", "start", "pilot", "--change", "simple"}, "--change needs --kind"},
+		{[]string{"agent", "start", "pilot", "--reason", "race"}, "--change needs --kind"},
+		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--reason", "race"}, "if any flags in the group [reason review-of]"},
 		{[]string{"agent", "pick", "app"}, `required flag(s) "kind" or "review-of" not set`},
 		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--review-of", "claude"}, `if any flags in the group [kind review-of] are set none of the others can be`},
-		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--change", "hard"}, "--change goes with --review-of"},
+		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--change", "hard"}, "pilot: --change hard needs --reason"},
 		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--change", "easy"}, `pilot: unknown --change "easy", want simple, normal, hard`},
 		{[]string{"agent", "pick", "pilot", "--review-of", "agy"}, `pilot: --review-of "agy": agy runs several model families; pass agy:<model>`},
 		{[]string{"agent", "pick", "app", "--review-of", "claude"}, `app: no allowed cross-model reviewer`},
@@ -810,7 +829,7 @@ agents = ["opencode"]
 		{[]string{"agent", "pick", "vendor", "--kind", "feature"}, `vendor: agents entry "codex:drafts": drafts mode isn't in dev yet`},
 		{[]string{"agent", "start", "pilot", "--review-of", "claude", "--agent", "codex", "--change", "hard", "--effort", "high"}, `pilot: a Codex review runs on medium at most, whatever the change: for --effort high pass --override "<why>"`},
 		{[]string{"agent", "start", "pilot", "--kind", "feature", "--review-of", "claude"}, `if any flags in the group [kind review-of] are set none of the others can be`},
-		{[]string{"agent", "start", "pilot", "--kind", "feature", "--change", "hard"}, "--change goes with --review-of"},
+		{[]string{"agent", "start", "pilot", "--kind", "feature", "--change", "hard"}, "pilot: --change hard needs --reason"},
 		{[]string{"agent", "start", "plan", "--review-of", "claude", "--effort", "high", "--override", "secrets"}, "--effort: OpenCode workers run the plan model's own level"},
 		{[]string{"agent", "start", "pilot", "--review-of", ""}, "--review-of needs the code's author"},
 		{[]string{"agent", "start", "app", "--agent", "codex"}, "app: the project doesn't allow codex"},
@@ -933,7 +952,7 @@ agy = ["gemini-4-hydrogen"]
 			{Session: "pilot-hi", Label: "Codex", Model: "gpt-6.3-astra", Effort: "high"},
 		}, nil
 	}
-	_, stderrHi, _ := execute(t, "", "agent", "start", "pilot", "w5", "--kind", "feature", "--agent", "codex")
+	_, stderrHi, _ := execute(t, "", "agent", "start", "pilot", "w5", "--kind", "feature", "--agent", "codex", "--change", "hard", "--reason", "race", "--effort", "high")
 	if !strings.Contains(stderrHi, "picked agy gemini-4-neon-high") || !strings.Contains(stderrHi, "codex high cap 1/1 reached (pilot-hi)") {
 		t.Errorf("start over 1/1 high cap stderr = %q; want fallback to agy gemini-4-neon-high naming pilot-hi (not boss-pilot)", stderrHi)
 	}
