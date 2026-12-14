@@ -263,7 +263,7 @@ func TestMemoryContextSave(t *testing.T) {
 	for _, tt := range []struct{ kind, marker, want string }{
 		{"codex", "codex", "the save tool of the dev_memory MCP server):"},
 		{"codex", "", "save with `dev memory set app <topic>`):"},
-		{"agy", "agy", "`dev memory set app <topic> --desc <line> --body <text>`, run with BypassSandbox:true"},
+		{"agy", "agy", "`dev memory set app <topic> --desc <line> --body <text>`, to this project only; run that and dev memory show, list and search with BypassSandbox:true at once):"},
 		{"claude", "claude", "save with `dev memory set app <topic>`):"},
 	} {
 		t.Setenv(agent.MarkerEnv, tt.marker)

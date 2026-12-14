@@ -84,7 +84,7 @@ func projectShare(scope string) (projectDir string, shareMemory bool, err error)
 	return dir, p.ShareMemory, err
 }
 
-// memorySave tells agentKind how to save to scope, its own; "" for dev memory set as it is.
+// memorySave tells agentKind how to save to scope, its own, and agy how to read too; "" for dev memory set as it is.
 func memorySave(agentKind, scope string) string {
 	switch {
 	// One the user starts has no save tool
@@ -93,7 +93,7 @@ func memorySave(agentKind, scope string) string {
 	case agentKind == agent.Agy && scope == Manager:
 		return "closed to you for writing"
 	case agentKind == agent.Agy:
-		return fmt.Sprintf("save with `dev memory set %s <topic> --desc <line> --body <text>`, run with BypassSandbox:true at once, to this project only", scope)
+		return fmt.Sprintf("save with `dev memory set %s <topic> --desc <line> --body <text>`, to this project only; run that and dev memory show, list and search with BypassSandbox:true at once", scope)
 	}
 	return ""
 }
