@@ -478,7 +478,7 @@ func TestCodexWorkerRules(t *testing.T) {
 		writeTestFile(t, filepath.Join(home, "config.toml"), tt.home)
 		writeTestFile(t, filepath.Join(repo, ".codex", "config.toml"), tt.repo)
 		writeTestFile(t, filepath.Join(wt, ".codex", "config.toml"), tt.wt)
-		file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt)
+		file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt, "app")
 		if err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
 		}
@@ -487,7 +487,7 @@ func TestCodexWorkerRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got struct{ V string }
-		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(false)+"\n\n"+inbox.CodexMemoryRule {
+		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(false)+"\n\n"+inbox.CodexMemoryRule("app") {
 			t.Errorf("%s: %q, %v; want %q before the rules", tt.name, got.V, err, tt.want)
 		}
 	}
@@ -495,21 +495,29 @@ func TestCodexWorkerRules(t *testing.T) {
 	writeTestFile(t, filepath.Join(wt, ".codex", "config.toml"), set("theirs"))
 	sub := filepath.Join(wt, "sub")
 	writeTestFile(t, filepath.Join(sub, ".codex", "config.toml"), set("nearest"))
-	if file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, sub); err != nil {
+	if file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, sub, "app"); err != nil {
 		t.Error(err)
 	} else if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "nearest") || strings.Contains(string(raw), "theirs") {
 		t.Errorf("two project configs: %s, %v; want the nearest one's", raw, err)
 	}
 	t.Chdir(tmp)
-	file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, "wt")
+	file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, "wt", "app")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "theirs") {
 		t.Errorf("a relative project path: %s, %v; want the project's own instructions", raw, err)
 	}
+	file, err = codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt, "vitay")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "theirs") ||
+		strings.Contains(string(raw), "dev_memory") || !strings.Contains(string(raw), "Do not save to any shared memory") {
+		t.Errorf("vitay worker: want project instructions and no saves, got %q, %v", raw, err)
+	}
 	writeTestFile(t, filepath.Join(home, "config.toml"), "broken")
-	if _, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt); err == nil {
+	if _, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt, "app"); err == nil {
 		t.Error("an unreadable config.toml: no error")
 	}
 }

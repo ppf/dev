@@ -726,7 +726,12 @@ func writePrompt(session, kind string) (string, error) {
 	case session == Manager:
 		role, prompt = "manager", managerPrompt
 	case kind == agent.Codex:
-		role, prompt = "boss-codex", coordinatorPrompt+"\n\n"+codexRules
+		project := strings.TrimPrefix(session, "boss-")
+		if project == agent.CodexNoSaveProject {
+			prompt = strings.Replace(prompt, "record or memory note in one file (its index line counts as part of the note)", "record in one file", 1)
+			prompt = strings.Replace(prompt, "search/set/context; bosses write durable notes with dev memory set, or as the rules for their agent below say", "search/context", 1)
+		}
+		role, prompt = "boss-codex", prompt+"\n\n"+codexRules+" "+inbox.CodexMemoryRule(project)
 	case kind == agent.Agy:
 		role, prompt = "boss-agy", coordinatorPrompt+"\n\n"+agyRules
 	}

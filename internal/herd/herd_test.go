@@ -15,6 +15,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/desktop"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/skill"
@@ -944,7 +945,8 @@ func TestWritePrompt(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", "rel")
 	dir := filepath.Join(state, "rel", "dev", "prompts")
 	for _, tt := range []struct{ session, kind, want string }{
-		{Manager, "", managerPrompt}, {"boss-p", agent.Claude, coordinatorPrompt}, {"boss-p", agent.Codex, coordinatorPrompt + "\n\n" + codexRules},
+		{Manager, "", managerPrompt}, {"boss-p", agent.Claude, coordinatorPrompt},
+		{"boss-p", agent.Codex, coordinatorPrompt + "\n\n" + codexRules + " " + inbox.CodexMemoryRule("p")},
 		{"boss-p", agent.Agy, coordinatorPrompt + "\n\n" + agyRules},
 	} {
 		session, want := tt.session, tt.want
