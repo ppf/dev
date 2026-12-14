@@ -162,8 +162,8 @@ func codexHome(c *tmux.Client, warn io.Writer) (string, error) {
 
 // codexWorkerRules writes the developer_instructions of a Codex worker in dir to a file and returns it: the user's own
 // (which a -c replaces), from the config.toml whose value Codex takes, then the worker rules and
-// how it saves to shared memory.
-func codexWorkerRules(c *tmux.Client, warn io.Writer, dir string) (string, error) {
+// the project's shared memory rules.
+func codexWorkerRules(c *tmux.Client, warn io.Writer, dir, projectName string) (string, error) {
 	home, err := codexHome(c, warn)
 	if err != nil {
 		return "", err
@@ -187,7 +187,7 @@ func codexWorkerRules(c *tmux.Client, warn io.Writer, dir string) (string, error
 			break
 		}
 	}
-	text := skill.WorkerRules(false) + "\n\n" + inbox.CodexMemoryRule
+	text := skill.WorkerRules(false) + "\n\n" + inbox.CodexMemoryRule(projectName)
 	if own := cfg.Instructions; own != nil && strings.TrimSpace(*own) != "" {
 		text = *own + "\n\n" + text
 	}

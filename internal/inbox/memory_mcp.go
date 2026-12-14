@@ -12,10 +12,15 @@ import (
 	"github.com/ppf/dev/internal/memory"
 )
 
-// CodexMemoryRule tells a Codex dev starts how it saves to shared memory.
-const CodexMemoryRule = `Save a durable fact to shared memory with the save tool of the ` + agent.CodexMemoryServer + ` MCP server: to your own ` +
-	`project's, another project's in projects.toml or ` + memory.GlobalScope + `, never ` + codexNever + `'s. Your sandbox keeps the memory folder closed ` +
-	`to your shell, dev memory set included; read with dev memory show or search.`
+// CodexMemoryRule matches the save server selection in agent.CodexMemory.
+func CodexMemoryRule(project string) string {
+	if project == agent.CodexNoSaveProject {
+		return "Do not save to any shared memory, including _global and other projects. Read with dev memory show or search."
+	}
+	return `Save a durable fact to shared memory with the save tool of the ` + agent.CodexMemoryServer + ` MCP server: to your own ` +
+		`project's, another project's in projects.toml or ` + memory.GlobalScope + `, never ` + codexNever + `'s. Your sandbox keeps the memory folder closed ` +
+		`to your shell, dev memory set included; read with dev memory show or search.`
+}
 
 const saveTool = `{"tools":[{"name":"save","description":"Save a durable note to dev's shared project memory. An existing note of that topic is replaced. Refuses passwords, tokens and keys: name where one is kept instead.",` +
 	`"inputSchema":{"type":"object","properties":{` +
