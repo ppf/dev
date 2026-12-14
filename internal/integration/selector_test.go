@@ -80,6 +80,10 @@ func TestSelectorStart(t *testing.T) {
 	_, errOut, status = devAgent(env, "", "start", "plain", "w6", "--kind", "scoped-code", "--effort", "ultra")
 	check(t, "ultra without codex", status+" "+errOut, "1 ❌ unknown --effort \"ultra\", want low, medium, high, xhigh, max\n")
 	start("pilot", "w1", "--kind", "scoped-code")
+	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature", "--agent", "codex", "--change", "hard", "--reason", "race")
+	if status != "1" || !strings.Contains(errOut, "was started with --effort medium, not high") {
+		t.Errorf("reusing medium Codex for hard work: exit %s: %s", status, errOut)
+	}
 	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w2", "--kind", "hardest", "--effort", "medium")
 	check(t, "takeover's effort alone keeps the pick's model", status+" "+errOut,
 		"1 ❌ plain: claude opus medium is outside the hardest row for this project (claude opus high; claude fable medium): pick one of them, or pass --override \"<why>\"\n")
@@ -189,8 +193,8 @@ func TestSelectorStart(t *testing.T) {
 	writeFile(t, filepath.Join(stubs, "claude"), "#!/bin/sh\nsleep 600\n")
 	_, errOut, status = devAgent(env, "", "start", "plain", "w7", "--kind", "scoped-code", "--timeout", "2s")
 	check(t, "a timed-out start", status, "2")
-	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w8", "--kind", "scoped-code", "--timeout", "2s")
-	if status != "2" || !strings.Contains(errOut, "dev agent start plain w8 ") || !strings.Contains(errOut, "--kind scoped-code") {
+	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w8", "--kind", "scoped-code", "--change", "hard", "--reason", "race", "--timeout", "2s")
+	if status != "2" || !strings.Contains(errOut, "dev agent start plain w8 ") || !strings.Contains(errOut, "--kind scoped-code") || !strings.Contains(errOut, "--change hard --reason race") {
 		t.Errorf("❌ a timed-out takeover: exit %s: %s", status, errOut)
 	}
 	log, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "selector.jsonl"))
@@ -199,7 +203,8 @@ func TestSelectorStart(t *testing.T) {
 	}
 	for _, want := range []string{`"event":"start","session":"plain-w7"`, `"event":"takeover","session":"plain-w8"`} {
 		if !slices.ContainsFunc(strings.Split(string(log), "\n"), func(l string) bool {
-			return strings.Contains(l, want) && strings.Contains(l, `"kind":"scoped-code"`)
+			return strings.Contains(l, want) && strings.Contains(l, `"kind":"scoped-code"`) &&
+				(!strings.Contains(want, "takeover") || strings.Contains(l, `"reason":"race"`))
 		}) {
 			t.Errorf("❌ no line %s with its kind: %s", want, log)
 		}

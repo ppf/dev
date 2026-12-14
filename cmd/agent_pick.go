@@ -17,9 +17,9 @@ import (
 
 func newAgentPickCmd() *cobra.Command {
 	var asJSON, noQuota bool
-	var kind, reviewOf, change string
+	var kind, reviewOf, change, reason string
 	cmd := &cobra.Command{
-		Use:   "pick <project> (--kind <kind> | --review-of <author> [--change <level>])",
+		Use:   "pick <project> (--kind <kind> [--reason \"<why>\"] | --review-of <author>) [--change <level>]",
 		Short: "Show the agent, model and effort a worker or cross-model reviewer starts with; starts nothing",
 		Long: `Show what dev agent start <project> --kind <kind> starts, or with --review-of <claude|codex|gemini|agent:model> the best
 allowed cross-model reviewer whose quota pool meets the threshold (unless --no-quota), honoring [selector.models]
@@ -27,22 +27,20 @@ allowed cross-model reviewer whose quota pool meets the threshold (unless --no-q
 while keeping the table's first picks when quota is left. For --review-of, the author's own model family is always
 excluded (for agy authors, pass agy:<model>); when every cross-model pool is below threshold, dev refuses and reports
 when the first pool resets. --change says how hard the reviewed change is, which sets the review's effort: simple low,
-normal medium (the default), hard high, but medium at most on Codex; a fallback to another agent keeps the level. Kinds: ` + kindList() + `.`,
+normal medium (the default), hard high, but medium at most on Codex; a fallback to another agent keeps the level. ` + kindEffortHelp + ` Kinds: ` + kindList() + `.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if kind == "" && reviewOf == "" {
 				return errors.New(`required flag(s) "kind" or "review-of" not set`)
 			}
-			if reviewOf == "" && cmd.Flags().Changed("change") {
-				return errors.New("--change goes with --review-of")
-			}
+
 			var res selector.Result
 			var err error
 			if reviewOf != "" {
 				res, err = resolveReviewer(cmd, args[0], selector.ReviewRequest{Author: reviewOf, Change: change}, !noQuota, nil, "")
 			} else {
-				res, err = resolveKind(cmd, args[0], selector.Request{Kind: kind}, !noQuota, tmux.New(), "")
+				res, err = resolveKind(cmd, args[0], selector.Request{Kind: kind, Change: change, Reason: reason}, !noQuota, tmux.New(), "")
 			}
 			if err != nil {
 				return err
@@ -71,14 +69,19 @@ normal medium (the default), hard high, but medium at most on Codex; a fallback 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools and pick purely from table order")
 	cmd.Flags().StringVar(&reviewOf, "review-of", "", "pick a cross-model reviewer for code by <claude|codex|gemini|agent:model>")
-	addChangeFlag(cmd, &change)
+	addChangeFlags(cmd, &change, &reason)
 	addKindFlag(cmd, &kind)
 	cmd.MarkFlagsMutuallyExclusive("kind", "review-of")
 	return cmd
 }
 
-func addChangeFlag(cmd *cobra.Command, change *string) {
-	cmd.Flags().StringVar(change, "change", selector.Normal, "with --review-of, how hard the change is: "+strings.Join(selector.Changes, ", "))
+const kindEffortHelp = `With --kind, --change sets only Codex effort: simple low, normal medium (default), hard high.
+The easy row defaults to low. The hardest row stays high. For --change hard give --reason "<why>" (logged on start).`
+
+func addChangeFlags(cmd *cobra.Command, change, reason *string) {
+	cmd.Flags().StringVar(reason, "reason", "", "short reason for --kind with --change hard (logged on start)")
+	cmd.MarkFlagsMutuallyExclusive("reason", "review-of")
+	cmd.Flags().StringVar(change, "change", "", "with --kind or --review-of, how hard the change is: "+strings.Join(selector.Changes, ", "))
 }
 
 func addKindFlag(cmd *cobra.Command, kind *string) {
@@ -253,10 +256,10 @@ func resolveReviewer(cmd *cobra.Command, project string, r selector.ReviewReques
 	return res, nil
 }
 
-// startPick is what a start lets dev's table pick by: --kind, or --review-of and --change; agent is "" without --agent.
+// startPick is what a start lets dev's table pick by: --kind or --review-of, with --change; agent is "" without --agent.
 type startPick struct {
-	kind, reviewOf, change, agent, override string
-	noQuota                                 bool
+	kind, reviewOf, change, reason, agent, override string
+	noQuota                                         bool
 }
 
 func (p startPick) given() bool { return p.kind != "" || p.reviewOf != "" }
@@ -269,7 +272,7 @@ func (p startPick) resolve(cmd *cobra.Command, project string, start agent.Start
 		res, err = resolveReviewer(cmd, project, selector.ReviewRequest{Author: p.reviewOf, Change: p.change,
 			Agent: p.agent, Model: start.Model, Effort: start.Effort, Override: p.override}, useQuota, c, session)
 	} else {
-		res, err = resolveKind(cmd, project, selector.Request{Kind: p.kind,
+		res, err = resolveKind(cmd, project, selector.Request{Kind: p.kind, Change: p.change, Reason: p.reason,
 			Agent: p.agent, Model: start.Model, Effort: start.Effort, Override: p.override}, useQuota, c, session)
 	}
 	if err != nil {
@@ -340,6 +343,7 @@ func logStart(cmd *cobra.Command, e selector.Entry, sel *selector.Result, agentC
 		e.Kind = sel.Kind
 		// A reused session used no pick
 		if !e.Reused {
+			e.Reason = sel.Reason
 			e.Pick, e.Override, e.Skipped, e.QuotaNote = &sel.Pick, sel.Override, sel.Skipped, sel.QuotaNote
 		}
 	}

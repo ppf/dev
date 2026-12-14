@@ -473,7 +473,7 @@ max_codex_workers = 4
 max_codex_high = 2
 
 [selector.order]
-scoped-code = ["agy:gemini-4-neon-medium", "codex:gpt-6.3-astra:medium"]
+scoped-code = ["agy:gemini-4-neon-medium", "codex:gpt-6.3-astra"]
 
 [selector.models]
 codex = ["gpt-6.3-astra"]
@@ -493,7 +493,7 @@ agy = ["gemini-4-neon", "gemini-4-hydrogen"]
 	if got.MaxCodexHigh == nil || *got.MaxCodexHigh != 2 {
 		t.Fatalf("MaxCodexHigh = %v, want 2", got.MaxCodexHigh)
 	}
-	wantOrder := map[string][]string{"scoped-code": {"agy:gemini-4-neon-medium", "codex:gpt-6.3-astra:medium"}}
+	wantOrder := map[string][]string{"scoped-code": {"agy:gemini-4-neon-medium", "codex:gpt-6.3-astra"}}
 	if !reflect.DeepEqual(got.Order, wantOrder) {
 		t.Fatalf("Order = %+v, want %+v", got.Order, wantOrder)
 	}
