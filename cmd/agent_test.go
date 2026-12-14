@@ -20,6 +20,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -660,6 +661,16 @@ agents = ["agy"]
 	})
 }
 
+func TestLogStartReason(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	logStart(newAgentStartCmd(), selector.Entry{Event: "start"}, &selector.Result{Kind: selector.Feature, Reason: "session race"}, agent.Codex, agent.Start{Effort: "high"})
+	data, err := os.ReadFile(filepath.Join(dir, "dev", "selector.jsonl"))
+	if err != nil || !strings.Contains(string(data), `"reason":"session race"`) {
+		t.Fatalf("start log = %s, %v", data, err)
+	}
+}
+
 func TestAgentKind(t *testing.T) {
 	stateDir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateDir)
@@ -805,6 +816,9 @@ agents = ["opencode"]
 		args []string
 		err  string
 	}{
+		{[]string{"agent", "start", "pilot", "--change", "simple"}, "--change needs --kind"},
+		{[]string{"agent", "start", "pilot", "--reason", "race"}, "--change needs --kind"},
+		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--reason", "race"}, "if any flags in the group [reason review-of]"},
 		{[]string{"agent", "pick", "app"}, `required flag(s) "kind" or "review-of" not set`},
 		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--review-of", "claude"}, `if any flags in the group [kind review-of] are set none of the others can be`},
 		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--change", "hard"}, "pilot: --change hard needs --reason"},

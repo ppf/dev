@@ -56,7 +56,7 @@ var Table = []Row{
 	{Notes, "a call note for the team, a record of what a mail or record says",
 		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"opencode", "gemini-4-neon", ""}}},
 	{Easy, "find files, read logs, triage",
-		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-hydrogen-low", ""}, {"opencode", "gemini-3.5-flash-lite", ""}}},
+		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.3-astra", "low"}, {"agy", "gemini-4-hydrogen-low", ""}, {"opencode", "gemini-3.5-flash-lite", ""}}},
 	// Claude only: the user's skills run only in Claude Code
 	{SkillRun, "a routine on Claude skills (pr-care, triage); a review skill run on opus",
 		[]Option{{"claude", "sonnet", "medium"}, {"claude", "opus", "medium"}}},
@@ -334,6 +334,9 @@ func ApplyOverrides(base []Row, order map[string][]string) ([]Row, error) {
 			if err != nil {
 				return nil, fmt.Errorf("selector.order.%s: %w", kind, err)
 			}
+			if o.Agent == "codex" && o.Effort != "" {
+				return nil, fmt.Errorf("selector.order.%s: omit the Codex effort in %q and use --change instead", kind, s)
+			}
 			opts[i] = o
 		}
 		out[idx].Options = opts
@@ -507,6 +510,9 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 // flags given, the rest from the row's first option of that agent (when none, --model is needed). A --model
 // that is another agent's is refused, and so is an agent the project doesn't allow, override or not.
 func Resolve(r Request) (Result, error) {
+	if r.Kind == Easy && r.Change == "" {
+		r.Change = Simple
+	}
 	r.Change = cmp.Or(r.Change, Normal)
 	effort, ok := changeEffort[r.Change]
 	if !ok {
@@ -601,8 +607,11 @@ func resolve(r Request, codexEffort string) (Result, error) {
 			return Result{}, err
 		}
 	}
+	matchesModel := func(o Option) bool {
+		return o.Agent == given.Agent && (given.Model == "" || o.Model == given.Model)
+	}
 	matches := func(o Option) bool {
-		return o.Agent == given.Agent && (given.Model == "" || o.Model == given.Model) && (r.Effort == "" || o.Effort == r.Effort)
+		return matchesModel(o) && (r.Effort == "" || o.Effort == r.Effort)
 	}
 	match := slices.IndexFunc(opts, matches)
 	if _, out := skippedByIndex[match]; out && r.Override == "" {
@@ -641,6 +650,20 @@ func resolve(r Request, codexEffort string) (Result, error) {
 			return res, full
 		}
 	case r.Override == "":
+		if codexEffort != "" && r.Kind != Hardest && given.Agent == "codex" && slices.ContainsFunc(opts, matchesModel) {
+			for level, effort := range changeEffort {
+				if effort != given.Effort {
+					continue
+				}
+				flags := "--change " + level
+				if level == Hard {
+					flags += ` --reason "<why>"`
+				} else if r.Reason != "" {
+					flags += " without --reason"
+				}
+				return Result{}, fmt.Errorf("--effort %s is outside the %s row for Codex: use %s", effort, r.Kind, flags)
+			}
+		}
 		return Result{}, fmt.Errorf("%s is outside the %s row for this project (%s): pick one of them, or pass --override \"<why>\"",
 			given, r.Kind, joinOptions(opts))
 	}
@@ -652,6 +675,9 @@ func resolve(r Request, codexEffort string) (Result, error) {
 	if k >= 0 {
 		res.Start.Model = cmp.Or(r.Model, row.Options[k].Model)
 		res.Start.Effort = cmp.Or(r.Effort, row.Options[k].Effort)
+	}
+	if res.Start.Agent == "codex" && res.Start.Effort == "" {
+		res.Start.Effort = codexEffort
 	}
 	if err := CheckModelAllowed(r.Models, res.Start.Agent, res.Start.Model, r.ModelsSource); err != nil {
 		return Result{}, err

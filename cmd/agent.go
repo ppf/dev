@@ -616,7 +616,7 @@ shows for them unless the Codex worker cap, which only the start counts, is reac
 
 Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, review-of:<author's family> or none, the agent, model and effort it starts with (reused: true when the
-session ran already, which keeps its own: no pick or override then), the table's pick, the override, --item <n>, the to do item it works on); so
+session ran already, which keeps its own: no pick, reason or override then), the table's pick, the reason, the override, --item <n>, the to do item it works on); so
 does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
 false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no
 delivered) and a rate limit.
@@ -719,7 +719,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					if !cmd.Flags().Changed("model") {
 						start.Model = ""
 					}
-					if !cmd.Flags().Changed("effort") {
+					if !cmd.Flags().Changed("effort") && !(agentCmd == agent.Codex && cmd.Flags().Changed("change")) {
 						start.Effort = ""
 					}
 				}

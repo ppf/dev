@@ -19,7 +19,7 @@ func newAgentPickCmd() *cobra.Command {
 	var asJSON, noQuota bool
 	var kind, reviewOf, change, reason string
 	cmd := &cobra.Command{
-		Use:   "pick <project> (--kind <kind> | --review-of <author>) [--change <level>]",
+		Use:   "pick <project> (--kind <kind> [--reason \"<why>\"] | --review-of <author>) [--change <level>]",
 		Short: "Show the agent, model and effort a worker or cross-model reviewer starts with; starts nothing",
 		Long: `Show what dev agent start <project> --kind <kind> starts, or with --review-of <claude|codex|gemini|agent:model> the best
 allowed cross-model reviewer whose quota pool meets the threshold (unless --no-quota), honoring [selector.models]
@@ -76,12 +76,12 @@ normal medium (the default), hard high, but medium at most on Codex; a fallback 
 }
 
 const kindEffortHelp = `With --kind, --change sets only Codex effort: simple low, normal medium (default), hard high.
-The hardest row stays high. For --change hard give --reason "<why>" (logged on start).`
+The easy row defaults to low. The hardest row stays high. For --change hard give --reason "<why>" (logged on start).`
 
 func addChangeFlags(cmd *cobra.Command, change, reason *string) {
 	cmd.Flags().StringVar(reason, "reason", "", "short reason for --kind with --change hard (logged on start)")
 	cmd.MarkFlagsMutuallyExclusive("reason", "review-of")
-	cmd.Flags().StringVar(change, "change", selector.Normal, "with --kind or --review-of, how hard the change is: "+strings.Join(selector.Changes, ", "))
+	cmd.Flags().StringVar(change, "change", "", "with --kind or --review-of, how hard the change is: "+strings.Join(selector.Changes, ", "))
 }
 
 func addKindFlag(cmd *cobra.Command, kind *string) {

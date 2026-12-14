@@ -80,6 +80,10 @@ func TestSelectorStart(t *testing.T) {
 	_, errOut, status = devAgent(env, "", "start", "plain", "w6", "--kind", "scoped-code", "--effort", "ultra")
 	check(t, "ultra without codex", status+" "+errOut, "1 ❌ unknown --effort \"ultra\", want low, medium, high, xhigh, max\n")
 	start("pilot", "w1", "--kind", "scoped-code")
+	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature", "--agent", "codex", "--change", "hard", "--reason", "race")
+	if status != "1" || !strings.Contains(errOut, "was started with --effort medium, not high") {
+		t.Errorf("reusing medium Codex for hard work: exit %s: %s", status, errOut)
+	}
 	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w2", "--kind", "hardest", "--effort", "medium")
 	check(t, "takeover's effort alone keeps the pick's model", status+" "+errOut,
 		"1 ❌ plain: claude opus medium is outside the hardest row for this project (claude opus high; claude fable medium): pick one of them, or pass --override \"<why>\"\n")

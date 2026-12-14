@@ -79,6 +79,9 @@ func TestKindChange(t *testing.T) {
 			for i, o := range want {
 				if o.Agent == "codex" && row.Kind != Hardest {
 					want[i].Effort = tt.effort
+					if row.Kind == Easy && tt.change == "" {
+						want[i].Effort = "low"
+					}
 				}
 			}
 			got, err := Resolve(Request{Kind: row.Kind, Agents: []string{"codex", "agy", "opencode"}, Change: tt.change, Reason: tt.reason})
@@ -98,6 +101,13 @@ func TestResolveChoice(t *testing.T) {
 		override bool
 		wantErr  string
 	}{
+		{name: "blank reason", req: Request{Kind: Feature, Change: Hard, Reason: "  "}, wantErr: "needs --reason"},
+		{name: "reason without hard", req: Request{Kind: Feature, Reason: "race"}, wantErr: "--reason goes with"},
+		{name: "unknown change", req: Request{Kind: Feature, Change: "easy"}, wantErr: "unknown --change"},
+		{name: "high needs hard", req: Request{Kind: Feature, Agents: both, Agent: "codex", Effort: "high"}, wantErr: "--change hard --reason"},
+		{name: "medium conflicts with hard", req: Request{Kind: Feature, Agents: both, Agent: "codex", Effort: "medium", Change: Hard, Reason: "race"}, wantErr: "--change normal"},
+		{name: "Codex outside row", req: Request{Kind: PeopleText, Agents: both, Agent: "codex", Model: codexAstra.Model, Override: "requested"}, want: codexAstra, override: true},
+		{name: "hard Codex outside row", req: Request{Kind: PeopleText, Agents: both, Agent: "codex", Model: codexAstra.Model, Change: Hard, Reason: "race", Override: "requested"}, want: codexAstraHigh, override: true},
 		{name: "codex alternative inside the row", req: Request{Kind: Feature, Agents: both, Agent: "codex"}, want: codexAstra},
 		{name: "codex alternative in hardest is astra high", req: Request{Kind: Hardest, Agents: both, Agent: "codex"}, want: codexAstraHigh},
 		{name: "codex alternative in easy is low for simple", req: Request{Kind: Easy, Change: Simple, Agents: both, Agent: "codex"}, want: codexAstraLow},
@@ -234,9 +244,13 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 	both := []string{"codex", "agy"}
 
+	if _, err := ApplyOverrides(Table, map[string][]string{Feature: {"codex:gpt-6.3-astra:high"}}); err == nil || !strings.Contains(err.Error(), "--change") {
+		t.Errorf("configured Codex effort: %v, want refusal naming --change", err)
+	}
+
 	// Overrides reorder a row and update modelAgent checks.
 	tbl, err := ApplyOverrides(Table, map[string][]string{
-		ScopedCode: {"codex:gpt-6.3-astra:medium", "agy:gemini-4-neon-medium", "claude:sonnet:medium"},
+		ScopedCode: {"codex:gpt-6.3-astra", "agy:gemini-4-neon-medium", "claude:sonnet:medium"},
 		Feature:    {"agy:gemini-4-custom-pro", "claude:opus:medium"},
 	})
 	if err != nil {
@@ -331,7 +345,7 @@ func TestSelectorFallbackOrder(t *testing.T) {
 
 	// Claude listed before agy-gemini: the fallback from codex must still choose Google first.
 	codexFirstTbl, err := ApplyOverrides(Table, map[string][]string{
-		ScopedCode: {"codex:gpt-6.3-astra:medium", "claude:sonnet:medium", "agy:gemini-4-neon-medium"},
+		ScopedCode: {"codex:gpt-6.3-astra", "claude:sonnet:medium", "agy:gemini-4-neon-medium"},
 	})
 	if err != nil {
 		t.Fatalf("ApplyOverrides: %v", err)
