@@ -372,8 +372,8 @@ func TestAutoFallbackConsecutiveAndWindow(t *testing.T) {
 // (unchanged prompt count NEVER qualifies!), and targets child workers ONLY by explicit @dev_handoff_id == h.ID
 // (never by parent session + creation time).
 func TestStopHandoffSafetyAndAttribution(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	sock := "/tmp/tmux-401/default"
+	r := newSureRig(t, agent.Claude)
+	sock := r.boss.socket
 	now := time.Unix(1700000000, 0)
 	s, err := OpenHandoffs(sock)
 	if err != nil {
@@ -381,16 +381,10 @@ func TestStopHandoffSafetyAndAttribution(t *testing.T) {
 	}
 
 	// Case 1: Queued inbox handoff (via message or queued prompt routed to inbox) is removed directly (CancelConfirmed).
-	bossBox, err := Open(sock, "$2-100")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bossBox.Add(Note{Key: "handoff:H1", HandoffID: "H1", Kind: Message, Worker: Manager, Text: "handoff H1: ship it"}, now); err != nil {
-		t.Fatal(err)
-	}
+	placeQueuedHandoff(t, r, "handoff:H1", "H1")
 	hq, err := s.AddRecord(Handoff{
-		Kind: TypedGo, Boss: "boss-dev", Line: "ship it", Go: "ship it", Source: SourceTyped,
-		Session: "$2-100", Delivery: "message", MessageID: "handoff:H1", At: now.Unix(),
+		Kind: TypedGo, Boss: r.boss.Name, Line: "ship it", Go: "ship it", Source: SourceTyped,
+		Session: r.boss.Box.session, Delivery: "message", MessageID: "handoff:H1", At: now.Unix(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -399,7 +393,11 @@ func TestStopHandoffSafetyAndAttribution(t *testing.T) {
 	if err != nil || resQ.CancelState != CancelConfirmed || !resQ.CancelledQueued || len(resQ.Interrupted) != 0 || resQ.NoteSent {
 		t.Fatalf("queued cancel = %+v, %v", resQ, err)
 	}
-	bt, err := bossBox.Take()
+	if !strings.Contains(resQ.Message, "Anulowano oczekujące #"+hq.ID) {
+		t.Errorf("queued stop message = %q", resQ.Message)
+	}
+	r.must(r.boss.pull(r.now))
+	bt, err := r.boss.Box.Take()
 	if err != nil || len(bt.Notes) != 0 {
 		t.Fatalf("queued note still in boss inbox after stop: %+v, %v", bt.Notes, err)
 	}
@@ -930,34 +928,119 @@ func TestStopHandoffAndHookStopSafety(t *testing.T) {
 	}
 }
 
-func TestStoppableHandoffs(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	sock := "/tmp/tmux-777/default"
-	now := time.Unix(1700001000, 0)
+func placeQueuedHandoff(t *testing.T, r *sureRig, key, id string) {
+	t.Helper()
+	n := Note{Key: key, HandoffID: id, Kind: Message, Worker: Manager, Text: "handoff " + id}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "display-message" {
+			format := args[len(args)-1]
+			switch {
+			case strings.Contains(format, "@dev_resume_at"):
+				return tmux.FormatRow("", "0", "", "", "", "", "", "", "", "1"), nil
+			case strings.Contains(format, "@agent_socket"):
+				return tmux.FormatRow("", ""), nil
+			case strings.Contains(format, "@agent_state"):
+				return tmux.FormatRow("working", "1", "claude", "", "", "", "1700000000", ""), nil
+			}
+		}
+		return r.c.Run(args...)
+	})
+	if f, err := r.boss.Place(c, control.RealClock, n); err != nil || !f.Queued || f.Waits == "" || f.Waits == keptForNext {
+		t.Fatalf("Place(%s) = %+v, %v", id, f, err)
+	}
+}
 
-	// Queue H1 in boss-q's live session ($1-100) and H2 in boss-dead's old pre-restart session ($2-100).
-	liveBox, err := Open(sock, "$1-100")
-	if err != nil {
-		t.Fatal(err)
+func TestStopHandoffAfterPendingTransfer(t *testing.T) {
+	for _, stage := range []string{"queued", "held", "in flight", "received"} {
+		t.Run(stage, func(t *testing.T) {
+			r := newSureRig(t, agent.Claude)
+			sock := r.boss.socket
+			store, err := OpenHandoffs(sock)
+			r.must(err)
+			h, err := store.AddRecord(Handoff{
+				Kind: TypedGo, Boss: r.boss.Name, Session: r.boss.Box.session, Line: "ship it",
+				Delivery: "message", MessageID: "handoff:H1", At: r.now.Unix(),
+			})
+			r.must(err)
+			placeQueuedHandoff(t, r, h.MessageID, h.ID)
+			old := r.boss.Box
+			r.restart()
+			r.must(r.boss.pull(r.now))
+			if queued, err := old.HasPendingNote(h.ID); err != nil || !queued || len(r.state().Notes) != 1 {
+				t.Fatalf("expected a stale copy and a transferred note: %v, %v", queued, err)
+			}
+			switch stage {
+			case "queued":
+				placeQueuedHandoff(t, r, "m10", "H10")
+			case "in flight":
+				_, err := r.boss.Box.TakeForPaste(r.now.Add(2*time.Minute), false)
+				r.must(err)
+			case "held", "received":
+				bt, err := r.boss.Box.Take()
+				r.must(err)
+				if stage == "received" {
+					r.must(r.boss.Box.got(bt.id))
+					r.must(r.boss.pull(r.now))
+				}
+			}
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] == "display-message" {
+					return r.boss.Box.session, nil
+				}
+				return "", errors.New("unexpected tmux call")
+			})
+			want := stage == "queued"
+			pending, err := readPending(r.path)
+			r.must(err)
+			if want {
+				if len(pending) != 2 || pending[0].HandoffID != h.ID || pending[1].HandoffID != "H10" {
+					t.Fatalf("unexpected pending records: %+v", pending)
+				}
+				pending = pending[1:]
+			}
+			if got := StoppableHandoffs(c, sock, []Handoff{h})[h.ID]; got != want {
+				t.Errorf("stoppable = %v, want %v", got, want)
+			}
+			res, err := StopHandoff(c, sock, h.ID, "/stop", r.now)
+			r.must(err)
+			if res.CancelledQueued != want || (res.CancelState == CancelConfirmed) != want {
+				t.Errorf("stop = %s, queued = %v, want %v", res.Message, res.CancelledQueued, want)
+			}
+			if got, err := readPending(r.path); err != nil || !slices.Equal(got, pending) {
+				t.Errorf("pending after stop = %+v, %v, want %+v", got, err, pending)
+			}
+			r.must(r.boss.pull(r.now))
+			s := r.state()
+			if want && (len(s.Notes) != 1 || s.Notes[0].HandoffID != "H10") {
+				t.Errorf("remaining queue = %+v, want only H10", s.Notes)
+			}
+			if !want && len(s.Notes) != 0 {
+				t.Errorf("unexpected redelivery: %+v", s.Notes)
+			}
+			if stage == "held" && (s.Held == nil || len(s.Held.Notes) != 1 || s.Held.Notes[0].HandoffID != h.ID) {
+				t.Errorf("held batch changed: %+v", s.Held)
+			}
+			if stage == "in flight" && (s.InFlight == nil || len(s.InFlight.Notes) != 1 || s.InFlight.Notes[0].HandoffID != h.ID || s.InFlight.Notes[0].Gone) {
+				t.Errorf("in-flight batch changed: %+v", s.InFlight)
+			}
+		})
 	}
-	if _, err := liveBox.Add(Note{Key: "msg-h1", Kind: Message, Worker: Manager, HandoffID: "H1", Text: "queued"}, now); err != nil {
-		t.Fatal(err)
-	}
-	staleBox, err := Open(sock, "$2-100")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := staleBox.Add(Note{Key: "msg-h2", Kind: Message, Worker: Manager, HandoffID: "H2", Text: "stale"}, now); err != nil {
-		t.Fatal(err)
-	}
+}
+
+func TestStoppableHandoffs(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	sock, now := r.boss.socket, r.now
+
+	placeQueuedHandoff(t, r, "m1", "H1")
+	oldSession := r.boss.Box.session
+	r.restart()
+	placeQueuedHandoff(t, r, "m2", "H2")
 
 	c := tmux.NewFake(func(args []string) (string, error) {
 		if len(args) >= 4 && args[0] == "display-message" && args[1] == "-p" && args[2] == "-t" {
 			switch args[3] {
-			case tmux.SessionTarget("boss-q"):
-				return "$1-100\n", nil
-			case tmux.SessionTarget("boss-dead"):
-				return "$2-999\n", nil // restarted under new session
+			case tmux.SessionTarget(r.boss.Name):
+				return r.boss.Box.session + "\n", nil
 			case tmux.SessionTarget("boss-active"):
 				return "$3-100\n", nil
 			case tmux.SessionTarget("boss-idle"):
@@ -1028,8 +1111,8 @@ func TestStoppableHandoffs(t *testing.T) {
 
 	hs := []Handoff{
 		{ID: "", Kind: TypedGo, Boss: "boss-active", Line: "pre-v0.126 legacy", Session: "$3-100", At: now.Unix()},
-		{ID: "H1", Kind: TypedGo, Boss: "boss-q", Line: "queued live", Session: "$1-100", Delivery: "message", MessageID: "msg-h1", At: now.Unix()},
-		{ID: "H2", Kind: TypedGo, Boss: "boss-dead", Line: "pre-restart stale queue", Session: "$2-100", Delivery: "message", MessageID: "msg-h2", At: now.Unix()},
+		{ID: "H1", Kind: TypedGo, Boss: r.boss.Name, Line: "transferred queue", Session: oldSession, Delivery: "message", MessageID: "m1", At: now.Unix()},
+		{ID: "H2", Kind: TypedGo, Boss: r.boss.Name, Line: "queued live", Session: r.boss.Box.session, Delivery: "message", MessageID: "m2", At: now.Unix()},
 		{ID: "H3", Kind: TypedGo, Boss: "boss-active", Line: "active boss turn", Session: "$3-100", BossConv: "conv-3", At: now.Unix()},
 		{ID: "H4", Kind: TypedGo, Boss: "boss-active", Line: "wrong conv", Session: "$3-100", BossConv: "conv-old", At: now.Unix()},
 		{ID: "H5", Kind: TypedGo, Boss: "boss-idle", Line: "completed turn", Session: "$4-100", BossConv: "conv-4", At: now.Unix()},
@@ -1042,8 +1125,8 @@ func TestStoppableHandoffs(t *testing.T) {
 	}
 
 	got := StoppableHandoffs(c, sock, hs)
-	wantTrue := []string{"H1", "H3", "H6", "H8"}
-	wantFalse := []string{"", "H2", "H4", "H5", "H7", "H9", "H10", "H11"}
+	wantTrue := []string{"H1", "H2", "H3", "H6", "H8"}
+	wantFalse := []string{"", "H4", "H5", "H7", "H9", "H10", "H11"}
 	for _, id := range wantTrue {
 		if !got[id] {
 			t.Errorf("StoppableHandoffs[%q] = false, want true", id)
