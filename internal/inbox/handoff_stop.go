@@ -1,7 +1,6 @@
 package inbox
 
 import (
-	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -720,7 +719,7 @@ func (s Handoffs) RateNoCard(id, verdict, whyNot, actor, via, device string, now
 // either a retryable CancelRequested stop, or an unstopped / CancelUnverified handoff with a valid ID that is still live
 // (queued in its live boss session's inbox, actively executing on its boss pane with matching @dev_active_handoff
 // and exact @agent_prompts, or running on a Working child worker tagged with @dev_handoff_id).
-// Pre-v0.126.0 ID-less entries, completed turns, pre-restart sessions, and confirmed/inactive stops (or unverified stops
+// Pre-v0.126.0 ID-less entries, completed turns, pre-restart turns, and confirmed/inactive stops (or unverified stops
 // not proven live) are false.
 func StoppableHandoffs(c *tmux.Client, socket string, hs []Handoff) map[string]bool {
 	out := make(map[string]bool, len(hs))
@@ -765,28 +764,25 @@ func StoppableHandoffs(c *tmux.Client, socket string, hs []Handoff) map[string]b
 		return s
 	}
 
-	// Step 1: check queued inbox notes (only when session matches live boss session, or when c == nil in queue-only tests).
+	// Queued notes can follow a restart. Active turns and workers must still match the original session.
 	var remaining []Handoff
 	for _, h := range liveCandidates {
 		id := NormalizeHandoffID(h.ID)
 		if h.Session == "" {
 			continue
 		}
+		var current string
 		if c != nil {
-			if h.Boss == "" || getCurSession(h.Boss) != h.Session {
+			current = getCurSession(h.Boss)
+			if current == "" {
 				continue
 			}
 		}
-		if socket != "" && (h.MessageID != "" || h.Delivery == "message") {
-			if box, err := Open(socket, h.Session); err == nil {
-				key := cmp.Or(h.MessageID, id)
-				if queued, qerr := box.HasPendingNote(key); qerr == nil && queued {
-					out[id] = true
-					continue
-				}
-			}
+		if socket != "" && (h.MessageID != "" || h.Delivery == "message") && queuedHandoff(socket, current, h) {
+			out[id] = true
+			continue
 		}
-		if c != nil && h.Boss != "" {
+		if current == h.Session {
 			remaining = append(remaining, h)
 		}
 	}
@@ -909,8 +905,7 @@ func StopHandoff(c *tmux.Client, socket, id, by string, now time.Time) (StopResu
 // StopHandoffWithRequestID stops a misunderstood no-card handoff safely and idempotently:
 //  1. Atomically resolves the target and persists FalseStart=true, CancelState="requested", and every accepted
 //     requestID together in handoffs.json so a retry never retargets a newer handoff, and derives auto-fallback durably.
-//  2. If the handoff is still queued in that boss session's inbox (MessageID or HandoffID), removes the pending note
-//     directly before delivery (CancelState="confirmed", no Escape needed).
+//  2. Removes a queued note by HandoffID because Place stamps its message key (CancelState="confirmed", no Escape needed).
 //  3. Otherwise verifies live tmux session, conversation, explicit @dev_active_handoff containing h.ID at exact
 //     @agent_prompts == expectedPrompt, and explicit @dev_handoff_id containing h.ID on working child workers before
 //     sending Escape and queuing a stop note. Worker lookup errors stay retryable (never masked as confirmed/inactive).
@@ -971,17 +966,9 @@ func StopHandoffWithRequestID(c *tmux.Client, socket, requestID, id, by string, 
 func cancelLiveHandoff(c *tmux.Client, socket string, h Handoff, now time.Time) (cancelState string, cancelledQueued bool, interrupted []string, noteSent bool, err error) {
 	// Step 1: If this handoff is still pending in the boss session's inbox queue, remove it directly before delivery.
 	if h.Session != "" && (h.MessageID != "" || h.Delivery == "message") {
-		box, oerr := Open(socket, h.Session)
-		if oerr != nil {
-			return CancelRequested, false, nil, false, fmt.Errorf("opening inbox for queued handoff #%s: %w", h.ID, oerr)
-		}
-		key := h.MessageID
-		if key == "" {
-			key = h.ID
-		}
-		removed, rerr := box.RemoveNote(key)
+		removed, rerr := withdrawQueuedHandoff(socket, h)
 		if rerr != nil {
-			return CancelRequested, false, nil, false, fmt.Errorf("removing queued handoff %s: %w", key, rerr)
+			return CancelRequested, false, nil, false, fmt.Errorf("removing queued handoff %s: %w", h.ID, rerr)
 		}
 		if removed {
 			return CancelConfirmed, true, nil, false, nil
