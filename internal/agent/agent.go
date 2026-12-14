@@ -981,11 +981,17 @@ func CodexWritable(dirs []string) ([]string, error) {
 // CodexMemoryServer names the MCP server CodexMemory gives a Codex.
 const CodexMemoryServer = "dev_memory"
 
+// CodexNoSaveProject is the project whose Codex sessions save no memory anywhere.
+const CodexNoSaveProject = "vitay"
+
 // CodexMemory are codex's args for an MCP server of session's own, dev memory mcp, that saves to shared memory without a
 // prompt: it runs outside Codex's sandbox, which keeps the folder closed. Codex gives a server few of its variables, so
 // the directories dev uses are passed. Short: a worker's command is typed, and a shell still starting loses a line of
-// over 1000 bytes on macOS.
+// over 1000 bytes on macOS. None for CodexNoSaveProject.
 func CodexMemory(project, session string) ([]string, error) {
+	if project == CodexNoSaveProject {
+		return nil, nil
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		return nil, err

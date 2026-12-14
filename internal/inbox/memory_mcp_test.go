@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -110,5 +111,25 @@ func TestServeMemory(t *testing.T) {
 	if err != nil || strings.Count(string(record), "\n") != 4 || strings.Count(string(record), `"note":"a"}`) != 4 || strings.Count(string(record), `"agent":"codex","session":"own-x"`) != 4 ||
 		!strings.Contains(string(record), `"project":"`+memory.GlobalScope+`","note":"a"`) {
 		t.Errorf("records %s, %v; want a line for each of the four saves", record, err)
+	}
+}
+
+// A Vitay Codex calling the save tool itself gets a tool error, and nothing is written or recorded.
+func TestServeMemoryRefusesVitay(t *testing.T) {
+	cfg, state := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", state)
+	var out strings.Builder
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"save","arguments":{"project":"_global","topic":"fact","description":"d","body":"b"}}}`
+	if err := ServeMemory(MemoryWriter{Kind: agent.Codex, Session: "vitay-x", Project: "vitay"}, strings.NewReader(call), &out); err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); !strings.Contains(got, `"isError":true`) || !strings.Contains(got, "codex in vitay saves no memory") {
+		t.Errorf("save = %s, want it refused", got)
+	}
+	for _, path := range []string{filepath.Join(cfg, "dev", "memory", "_global", "fact.md"), filepath.Join(state, "dev", MemorySaves)} {
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("%s: %v, want none", path, err)
+		}
 	}
 }

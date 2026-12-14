@@ -401,3 +401,13 @@ func TestRunCodexRules(t *testing.T) {
 		t.Errorf("the user's own start = %v, rules asked for %q; want none", err, dirs)
 	}
 }
+
+// The worker's and the plain session's Codex launch in vitay carry no save server.
+func TestCodexCommandVitayNoSaveServer(t *testing.T) {
+	for _, worker := range []bool{false, true} {
+		got, err := agentCommand("codex", "vitay", "vitay-x", t.TempDir(), worker, "", agent.Start{})
+		if err != nil || !strings.Contains(got, "codex") || strings.Contains(got, "mcp_servers") {
+			t.Errorf("worker %t: %q, %v; want codex with no save server", worker, got, err)
+		}
+	}
+}

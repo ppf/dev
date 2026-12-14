@@ -1242,3 +1242,12 @@ func TestCodexMemory(t *testing.T) {
 		t.Errorf("CodexMemory = %q, %v; want %q", got, err, want)
 	}
 }
+
+// A Codex started for vitay, a worker or a boss, gets no save server.
+func TestCodexMemoryNoneForVitay(t *testing.T) {
+	for _, session := range []string{"vitay-fix", "boss-vitay"} {
+		if got, err := CodexMemory("vitay", session); err != nil || got != nil {
+			t.Errorf("CodexMemory(vitay, %s) = %q, %v; want none", session, got, err)
+		}
+	}
+}
