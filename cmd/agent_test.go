@@ -695,22 +695,22 @@ func TestAgentKind(t *testing.T) {
 	)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	withConfig(t, `[[project]]
+	withConfig(t, fmt.Sprintf(`[[project]]
 name = "app"
-path = "/app"
+path = %q
 [[project]]
 name = "pilot"
-path = "/pilot"
+path = %q
 agents = ["codex", "agy"]
 [[project]]
 name = "vendor"
-path = "/vendor"
+path = %q
 agents = ["codex:drafts"]
 [[project]]
 name = "plan"
-path = "/plan"
+path = %q
 agents = ["opencode"]
-`)
+`, t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()))
 	for _, tt := range []struct {
 		project, want string
 	}{
@@ -812,6 +812,10 @@ agents = ["opencode"]
 	}
 
 	// The fallback from codex to agy (no effort) must not fail the validation of --effort.
+	agyStubs := t.TempDir()
+	writeFakeAgyModels(t, agyStubs, "gemini-4-neon-medium\tGemini 4 Neon (Medium)")
+	writeFakeNoGit(t, agyStubs)
+	t.Setenv("PATH", agyStubs+string(os.PathListSeparator)+os.Getenv("PATH"))
 	_, stderrFB, errFB := execute(t, "", "agent", "start", "pilot", "w1", "--kind", "scoped-code", "--agent", "codex", "--effort", "medium")
 	if errFB != nil && strings.Contains(errFB.Error(), "unknown --effort") {
 		t.Errorf("start fallback tripped effort check: %v", errFB)
@@ -902,7 +906,7 @@ func TestAgentAllowedModelsAndCap(t *testing.T) {
 	)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	withConfig(t, `[selector]
+	withConfig(t, fmt.Sprintf(`[selector]
 max_codex_workers = 3
 max_codex_high = 1
 
@@ -912,16 +916,16 @@ agy = ["gemini-4-neon", "gemini-4-hydrogen"]
 
 [[project]]
 name = "pilot"
-path = "/pilot"
+path = %q
 agents = ["codex", "agy"]
 
 [[project]]
 name = "hydrogen"
-path = "/hydrogen"
+path = %q
 agents = ["codex", "agy"]
 [project.models]
 agy = ["gemini-4-hydrogen"]
-`)
+`, t.TempDir(), t.TempDir()))
 
 	// Unknown model in [selector.models] warns on stderr without stopping.
 	out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
@@ -957,6 +961,13 @@ agy = ["gemini-4-hydrogen"]
 			{Session: "pilot-c", Label: "Codex", Model: "gpt-6.3-astra", Effort: "low"},
 		}, nil
 	}
+	stubs := t.TempDir()
+	writeFakeAgyModels(t, stubs, "gemini-4-neon-medium\tGemini 4 Neon (Medium)", "gemini-4-neon-high\tGemini 4 Neon (High)")
+	writeFakeNoGit(t, stubs)
+	if err := os.WriteFile(filepath.Join(stubs, "codex"), []byte("#!/bin/sh\necho '"+`{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"medium"}]}]}`+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// Start --kind --agent codex over 3/3 cap falls back to Gemini and names running workers on stderr.
 	_, stderrCap, _ := execute(t, "", "agent", "start", "pilot", "w4", "--kind", "scoped-code", "--agent", "codex")
 	if !strings.Contains(stderrCap, "picked agy gemini-4-neon-medium") || !strings.Contains(stderrCap, "pilot-a, pilot-b, pilot-c") {
@@ -971,11 +982,6 @@ agy = ["gemini-4-hydrogen"]
 		t.Errorf("pick over 3/3 cap = %q, %v; want what start would take", out, err)
 	}
 	// Start without --kind over 3/3 cap refuses and names running workers.
-	stubs := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stubs, "codex"), []byte("#!/bin/sh\necho '"+`{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"medium"}]}]}`+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", stubs+":"+os.Getenv("PATH"))
 	if _, _, err := execute(t, "", "agent", "start", "pilot", "w4", "--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "medium"); err == nil ||
 		!strings.Contains(err.Error(), "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
 		t.Errorf("start without --kind over 3/3 cap err = %v", err)
@@ -996,6 +1002,34 @@ agy = ["gemini-4-hydrogen"]
 	capExcl, err := readCodexCap(tmux.New(), config.SelectorConfig{}, "pilot-hi")
 	if err != nil || len(capExcl.Workers) != 0 || len(capExcl.HighWorkers) != 0 {
 		t.Errorf("readCodexCap excluding pilot-hi and boss = %+v; want 0 workers", capExcl)
+	}
+}
+
+func writeFakeAgyModels(t *testing.T, dir string, lines ...string) {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\nif [ \"$1\" = \"models\" ]; then\n")
+	for _, l := range lines {
+		b.WriteString("  printf '%s\\n' ")
+		b.WriteString(shSingleQuote(l))
+		b.WriteByte('\n')
+	}
+	b.WriteString("  exit 0\nfi\nexec ")
+	b.WriteString(shSingleQuote(filepath.Join(cmdTestTrapBin, "agy")))
+	b.WriteString(" \"$@\"\n")
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte(b.String()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFakeNoGit(t *testing.T, dir string) {
+	t.Helper()
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"} {
+		t.Setenv(k, "")
+	}
+	script := "#!/bin/sh\necho 'fatal: not a git repository (or any of the parent directories): .git' >&2\nexit 128\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
 	}
 }
 

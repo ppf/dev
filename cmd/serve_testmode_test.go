@@ -118,6 +118,8 @@ func TestIsolateTestEnvScrubsAllXDGAndShellStartup(t *testing.T) {
 	t.Setenv("HOME", filepath.Join(tmp, "orig-home"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "orig-state"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "orig-config"))
+	t.Setenv("XDG_DATA_HOME", filepath.Join(tmp, "orig-data"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "orig-cache"))
 	t.Setenv("CODEX_HOME", filepath.Join(tmp, "orig-codex"))
 	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(tmp, "orig-claude"))
 	t.Setenv("DEV_PROOF", "")
