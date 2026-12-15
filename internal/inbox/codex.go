@@ -66,9 +66,15 @@ func CodexHook(c *tmux.Client, pane, state string, input []byte) (coordinator bo
 		return false, err
 	}
 	if state == agent.Clear {
-		_, err = c.Run("set-option", "-pu", "-t", pane, OptCodexThread, ";", "set-option", "-pu", "-t", pane, OptCodexTranscript,
-			";", "set-option", "-pu", "-t", pane, OptCodexSaved)
-		return true, err
+		var args []string
+		name, readErr := c.Run("display-message", "-p", "-t", pane, "#{?"+OptCodexThread+",#{session_name},}")
+		if strings.TrimSpace(name) == Manager {
+			args = []string{"set-option", "-pF", "-t", pane, agent.OptEndedSession, "#{" + OptCodexThread + "}", ";",
+				"set-option", "-pF", "-t", pane, agent.OptEndedTranscript, "#{" + OptCodexTranscript + "}", ";"}
+		}
+		_, err = c.Run(append(args, "set-option", "-pu", "-t", pane, OptCodexThread, ";", "set-option", "-pu", "-t", pane, OptCodexTranscript,
+			";", "set-option", "-pu", "-t", pane, OptCodexSaved)...)
+		return true, errors.Join(readErr, err)
 	}
 	s := agent.HookSession(input)
 	if s.ID == "" {
