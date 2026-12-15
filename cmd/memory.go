@@ -55,11 +55,17 @@ func newMemoryListCmd() *cobra.Command {
 			var scopes []string
 			switch {
 			case all:
+				if err := refuseCodexManager(tmux.New(), "dev memory list --all"); err != nil {
+					return err
+				}
 				scopes, err = memory.ListScopes(memRoot)
 				if err != nil {
 					return err
 				}
 			case global:
+				if err := checkCodexManagerMemoryRead(tmux.New(), memory.GlobalScope); err != nil {
+					return err
+				}
 				scopes = []string{memory.GlobalScope}
 			default:
 				explicit := ""
@@ -68,6 +74,9 @@ func newMemoryListCmd() *cobra.Command {
 				}
 				scope, err := resolveMemoryScope(cmd, explicit)
 				if err != nil {
+					return err
+				}
+				if err := checkCodexManagerMemoryRead(tmux.New(), scope); err != nil {
 					return err
 				}
 				scopes = []string{scope}
@@ -124,6 +133,9 @@ func newMemoryShowCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			scope, topicArg, err := parseScopeAndTopic(cmd, args, global)
 			if err != nil {
+				return err
+			}
+			if err := checkCodexManagerMemoryRead(tmux.New(), scope); err != nil {
 				return err
 			}
 			memRoot, err := config.MemoryDir()
@@ -324,15 +336,49 @@ func newMemorySearchCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			scope := project
-			if !all && scope == "" {
-				if resolved, err := resolveMemoryScope(cmd, ""); err == nil {
-					scope = resolved
+			var hits []memory.SearchHit
+			if !all && (project == memory.ManagerScope || project == memory.GlobalScope) {
+				if err := checkCodexManagerMemoryRead(tmux.New(), project); err != nil {
+					return err
 				}
-			}
-			hits, err := memory.Search(memRoot, scope, args[0])
-			if err != nil {
-				return err
+				hits, err = memory.Search(memRoot, project, args[0])
+				if err != nil {
+					return err
+				}
+			} else {
+				isCodexMgr, cerr := callerIsCodexManager(tmux.New(), "dev memory search")
+				if cerr != nil {
+					return cerr
+				}
+				if isCodexMgr {
+					if all {
+						return errors.New("refused in the Codex manager: dev memory search --all is outside the manager's role")
+					}
+					if project != "" {
+						return fmt.Errorf("refused in the Codex manager: memory scope %q is outside allowed read scopes (%s, %s)", project, memory.ManagerScope, memory.GlobalScope)
+					}
+					for _, s := range []string{memory.ManagerScope, memory.GlobalScope} {
+						if err := memory.CheckScopeContained(memRoot, s); err != nil {
+							return err
+						}
+						scopeHits, serr := memory.Search(memRoot, s, args[0])
+						if serr != nil {
+							return serr
+						}
+						hits = append(hits, scopeHits...)
+					}
+				} else {
+					scope := project
+					if !all && scope == "" {
+						if resolved, err := resolveMemoryScope(cmd, ""); err == nil {
+							scope = resolved
+						}
+					}
+					hits, err = memory.Search(memRoot, scope, args[0])
+					if err != nil {
+						return err
+					}
+				}
 			}
 			if asJSON {
 				return writeJSON(cmd.OutOrStdout(), hits)
@@ -372,6 +418,14 @@ func newMemoryContextCmd() *cobra.Command {
 				var err error
 				scope, err = resolveMemoryScope(cmd, explicit)
 				if err != nil {
+					return err
+				}
+			}
+			if err := checkCodexManagerMemoryRead(tmux.New(), scope); err != nil {
+				return err
+			}
+			if !noGlobal && scope != memory.GlobalScope {
+				if err := checkCodexManagerMemoryRead(tmux.New(), memory.GlobalScope); err != nil {
 					return err
 				}
 			}
@@ -416,6 +470,9 @@ func newMemoryMigrateCmd() *cobra.Command {
 		Short: "Migrate Claude project memories to ~/.config/dev/memory (preview/dry-run by default)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev memory migrate"); err != nil {
+				return err
+			}
 			effectiveDryRun := !apply || dryRun
 			if !effectiveDryRun {
 				writer, err := inbox.CurrentMemoryWriter(tmux.New(), os.Getenv("TMUX_PANE"))
@@ -545,6 +602,9 @@ func newMemoryDoctorCmd() *cobra.Command {
 		Short: "Check cross-model memory, Claude linking, secret guard, and rules alignment (read-only)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev memory doctor"); err != nil {
+				return err
+			}
 			claudeDir, err := config.ClaudeConfigDir()
 			if err != nil {
 				return err

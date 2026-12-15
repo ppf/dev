@@ -7,42 +7,82 @@ import (
 	"strings"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// refuseCodexManager refuses action when called from a Codex manager session (or a Codex caller whose tmux pane
-// cannot be verified), while preserving user, project boss (Claude/Codex/agy), Claude manager, and agy manager paths.
-func refuseCodexManager(c *tmux.Client, action string) error {
+// callerIsCodexManager reports whether the caller is the Codex manager, failing closed when a Codex or manager
+// caller's tmux pane cannot be verified.
+func callerIsCodexManager(c *tmux.Client, action string) (bool, error) {
 	if os.Getenv(agent.CodexManagerEnv) != "" {
-		return fmt.Errorf("refused in the Codex manager: %s is outside the manager's role", action)
+		return true, nil
 	}
 	pane := os.Getenv("TMUX_PANE")
 	markedCodex := os.Getenv(agent.MarkerEnv) == agent.Codex
 	if pane == "" {
 		if markedCodex {
-			return fmt.Errorf("refused in the Codex manager check: %s requires TMUX_PANE to verify non-manager Codex role", action)
+			return false, fmt.Errorf("refused in the Codex manager check: %s requires TMUX_PANE to verify non-manager Codex role", action)
 		}
-		return nil
+		return false, nil
 	}
 	w, err := inbox.CurrentMemoryWriter(c, pane)
 	if err != nil {
 		if markedCodex {
-			return fmt.Errorf("refused in the Codex manager check: cannot verify pane %s for %s: %w", pane, action, err)
+			return false, fmt.Errorf("refused in the Codex manager check: cannot verify pane %s for %s: %w", pane, action, err)
 		}
 		// User or non-Codex caller with no tmux server or a stale pane from another server.
 		if tmux.IsNoServer(err) || errors.Is(err, tmux.ErrNoSocket) || strings.Contains(err.Error(), "can't find pane") {
-			return nil
+			return false, nil
 		}
 		if inManager(c, pane) {
-			return fmt.Errorf("refused in the Codex manager check: cannot verify manager pane %s for %s: %w", pane, action, err)
+			return false, fmt.Errorf("refused in the Codex manager check: cannot verify manager pane %s for %s: %w", pane, action, err)
 		}
-		return nil
+		return false, nil
 	}
-	if w.IsCodexManager() {
+	return w.IsCodexManager(), nil
+}
+
+// refuseCodexManager refuses action when called from a Codex manager session (or a Codex caller whose tmux pane
+// cannot be verified), while preserving user, project boss (Claude/Codex/agy), Claude manager, and agy manager paths.
+func refuseCodexManager(c *tmux.Client, action string) error {
+	isMgr, err := callerIsCodexManager(c, action)
+	if err != nil {
+		return err
+	}
+	if isMgr {
 		return fmt.Errorf("refused in the Codex manager: %s is outside the manager's role", action)
 	}
 	return nil
+}
+
+func checkAllowedScopeContained(scope string) error {
+	memRoot, err := config.MemoryDir()
+	if err != nil {
+		return err
+	}
+	return memory.CheckScopeContained(memRoot, scope)
+}
+
+// checkCodexManagerMemoryRead limits Codex manager memory reads to unredirected manager and _global scopes
+// while preserving legitimate reads for all other roles.
+func checkCodexManagerMemoryRead(c *tmux.Client, scope string) error {
+	isAllowedScope := scope == memory.ManagerScope || scope == memory.GlobalScope
+	isMgr, err := callerIsCodexManager(c, "dev memory")
+	if err != nil {
+		if isAllowedScope {
+			return checkAllowedScopeContained(scope)
+		}
+		return err
+	}
+	if !isMgr {
+		return nil
+	}
+	if !isAllowedScope {
+		return fmt.Errorf("refused in the Codex manager: memory scope %q is outside allowed read scopes (%s, %s)", scope, memory.ManagerScope, memory.GlobalScope)
+	}
+	return checkAllowedScopeContained(scope)
 }
 
 type managerAgentRow struct {

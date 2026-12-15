@@ -110,8 +110,10 @@ echo "$STUB_PID 1 codex"
 	if !ok || !strings.Contains(args, "read-only") || strings.Contains(args, "dev-boss") || strings.Contains(args, "dev_memory") || strings.Contains(args, "opus") || strings.Contains(args, "model_reasoning_effort") {
 		t.Fatalf("manager args %q", args)
 	}
-	if strings.Count(args, "shell_environment_policy.") != 1 || !strings.Contains(args, "-c\nshell_environment_policy.set.DEV_AGENT=codex\n") {
-		t.Fatal("expected only the fixed agent marker in the manager shell policy")
+	if strings.Count(args, "shell_environment_policy.") != 2 || strings.Contains(args, "shell_environment_policy.inherit") ||
+		!strings.Contains(args, "-c\nshell_environment_policy.set.DEV_AGENT=codex\n") ||
+		!strings.Contains(args, "-c\nshell_environment_policy.set.DEV_CODEX_MANAGER=manager\n") {
+		t.Fatal("expected only the fixed agent and manager markers in the manager shell policy")
 	}
 	var rules struct {
 		Text string `toml:"developer_instructions"`

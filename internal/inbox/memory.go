@@ -159,6 +159,10 @@ func codexManagerContext() (string, error) {
 	}
 	parts := []string{rules}
 	for _, scope := range []string{Manager, memory.GlobalScope} {
+		if cerr := memory.CheckScopeContained(root, scope); cerr != nil {
+			readErr = errors.Join(readErr, cerr)
+			continue
+		}
 		data, err := os.ReadFile(filepath.Join(root, scope, memory.IndexFile))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue

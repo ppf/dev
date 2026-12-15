@@ -422,18 +422,25 @@ func checkCodexHooks(cmd *cobra.Command, c *tmux.Client, dir string) error {
 	return nil
 }
 
-func prepareManager(cmd *cobra.Command, c *tmux.Client, kind string) (string, error) {
+func prepareManager(cmd *cobra.Command, c *tmux.Client, kind string) (string, *string, error) {
 	dir, err := config.ManagerDir()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if kind == agent.Codex {
-		return dir, checkManagerHooks(c, dir)
+		verifiedHome, err := checkManagerShellPolicy(c, dir)
+		if err != nil {
+			return dir, nil, err
+		}
+		if err := checkManagerHooks(c, dir, verifiedHome); err != nil {
+			return dir, nil, err
+		}
+		return dir, &verifiedHome, nil
 	}
-	return dir, checkManagerStart(kind)
+	return dir, nil, checkManagerStart(kind)
 }
 
 func awaitManager(c *tmux.Client, began time.Time, timeout time.Duration) error {
@@ -451,7 +458,7 @@ func awaitManager(c *tmux.Client, began time.Time, timeout time.Duration) error 
 // openManager is bare dev boss: the manager attached, or without a terminal started detached when missing and
 // printed, never switching a client.
 func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration) error {
-	dir, err := prepareManager(cmd, c, kind)
+	dir, codexHome, err := prepareManager(cmd, c, kind)
 	if err != nil {
 		return err
 	}
@@ -459,10 +466,10 @@ func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.St
 		if err := open.RestoreOnce(c, os.Getenv("HOME"), cmd.OutOrStdout()); err != nil {
 			return err
 		}
-		return herd.OpenManager(c, dir, kind, start)
+		return herd.OpenManagerWithCodexHome(c, dir, kind, codexHome, start)
 	}
 	began := time.Now()
-	if _, _, err := herd.OpenManagerBackground(c, dir, kind, start); err != nil {
+	if _, _, err := herd.OpenManagerBackgroundWithCodexHome(c, dir, kind, codexHome, start); err != nil {
 		return err
 	}
 	// An existing one too: "running" only once its agent is
@@ -477,12 +484,12 @@ func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.St
 // auto-started with control.OptAutoStartedManager only when newly created with autoStarted=true),
 // waits for its coordinator to register, and prints its session name.
 func openManagerBackground(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration, autoStarted bool) error {
-	dir, err := prepareManager(cmd, c, kind)
+	dir, codexHome, err := prepareManager(cmd, c, kind)
 	if err != nil {
 		return err
 	}
 	began := time.Now()
-	created, ident, err := herd.OpenManagerBackground(c, dir, kind, start)
+	created, ident, err := herd.OpenManagerBackgroundWithCodexHome(c, dir, kind, codexHome, start)
 	if err != nil {
 		return err
 	}

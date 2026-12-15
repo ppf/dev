@@ -414,22 +414,31 @@ func Open(c *tmux.Client, project, dir, kind string, start agent.Start, fresh *a
 
 // OpenManager is Open for the Manager in dir, a new Claude one on opus · medium unless start says otherwise (an agy or Codex one keeps start as given).
 func OpenManager(c *tmux.Client, dir, kind string, start agent.Start) error {
+	return OpenManagerWithCodexHome(c, dir, kind, nil, start)
+}
+
+// OpenManagerWithCodexHome is OpenManager with an explicit CODEX_HOME bound after login-shell init when non-nil.
+func OpenManagerWithCodexHome(c *tmux.Client, dir, kind string, codexHome *string, start agent.Start) error {
 	fresh := start
 	if kind == "" || kind == agent.Claude {
 		fresh = managerStart(start)
 	}
-	return openBoss(c, Manager, Manager, dir, kind, start, &fresh)
+	return openBossWithCodexHome(c, Manager, Manager, dir, kind, codexHome, start, &fresh)
 }
 
 // openBoss is Open of session, checked against kind and start when it exists, else created with fresh.
 func openBoss(c *tmux.Client, session, project, dir, kind string, start agent.Start, fresh *agent.Start) error {
+	return openBossWithCodexHome(c, session, project, dir, kind, nil, start, fresh)
+}
+
+func openBossWithCodexHome(c *tmux.Client, session, project, dir, kind string, codexHome *string, start agent.Start, fresh *agent.Start) error {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err == nil {
 		if err := checkExisting(c, session, kind, start); err != nil {
 			return err
 		}
 		return withSidebar(c, session, sidebar.Origin{})
 	}
-	claude, _, err := create(c, session, project, dir, kind, fresh)
+	claude, _, err := createWithCodexHome(c, session, project, dir, kind, codexHome, fresh)
 	if err != nil {
 		return err
 	}
@@ -453,17 +462,26 @@ func OpenBackground(c *tmux.Client, project, dir, kind string, start agent.Start
 
 // OpenManagerBackground is OpenBackground for the Manager, as OpenManager makes it.
 func OpenManagerBackground(c *tmux.Client, dir, kind string, start agent.Start) (created bool, ident SessionIdentity, err error) {
+	return OpenManagerBackgroundWithCodexHome(c, dir, kind, nil, start)
+}
+
+// OpenManagerBackgroundWithCodexHome is OpenManagerBackground with an explicit CODEX_HOME bound after login-shell init when non-nil.
+func OpenManagerBackgroundWithCodexHome(c *tmux.Client, dir, kind string, codexHome *string, start agent.Start) (created bool, ident SessionIdentity, err error) {
 	fresh := start
 	if kind == "" || kind == agent.Claude {
 		fresh = managerStart(start)
 	}
-	return openDetached(c, Manager, Manager, dir, kind, start, &fresh)
+	return openDetachedWithCodexHome(c, Manager, Manager, dir, kind, codexHome, start, &fresh)
 }
 
 // openDetached is OpenBackground of session, checked against kind and start when it exists, else created with fresh.
 func openDetached(c *tmux.Client, session, project, dir, kind string, start agent.Start, fresh *agent.Start) (created bool, ident SessionIdentity, err error) {
+	return openDetachedWithCodexHome(c, session, project, dir, kind, nil, start, fresh)
+}
+
+func openDetachedWithCodexHome(c *tmux.Client, session, project, dir, kind string, codexHome *string, start agent.Start, fresh *agent.Start) (created bool, ident SessionIdentity, err error) {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err != nil {
-		_, ident, err = create(c, session, project, dir, kind, fresh)
+		_, ident, err = createWithCodexHome(c, session, project, dir, kind, codexHome, fresh)
 		return err == nil, ident, err
 	}
 	return false, SessionIdentity{}, checkExisting(c, session, kind, start)
@@ -515,8 +533,8 @@ func withSidebar(c *tmux.Client, session string, from sidebar.Origin) error {
 	return ensureErr
 }
 
-// create builds the boss layout and returns the coordinator's pane and the created session's immutable identity.
-func create(c *tmux.Client, session, project, dir, kind string, start *agent.Start) (string, SessionIdentity, error) {
+// createWithCodexHome builds the boss layout and returns the coordinator's pane and the created session's immutable identity.
+func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, codexHome *string, start *agent.Start) (string, SessionIdentity, error) {
 	if start == nil {
 		return "", SessionIdentity{}, fmt.Errorf("session %s closed during the start: run it again", session)
 	}
@@ -533,7 +551,7 @@ func create(c *tmux.Client, session, project, dir, kind string, start *agent.Sta
 	if kind == agent.Codex {
 		args = start.CodexArgs()
 	}
-	coordinator, err := coordinatorCmd(c, session, dir, kind, nil, args...)
+	coordinator, err := coordinatorCmd(c, session, dir, kind, codexHome, args...)
 	if err != nil {
 		return "", SessionIdentity{}, err
 	}
@@ -700,7 +718,9 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 		var argv []string
 		if session == Manager {
 			argv, err = codexCommand("manager-codex", prompt, args...)
-			argv = append(argv, "--sandbox", "read-only", "-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex)
+			argv = append(argv, "--sandbox", "read-only",
+				"-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex,
+				"-c", "shell_environment_policy.set."+agent.CodexManagerEnv+"="+Manager)
 		} else {
 			memory, memErr := agent.CodexMemory(strings.TrimPrefix(session, "boss-"), session)
 			if memErr != nil {

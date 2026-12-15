@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -506,6 +508,492 @@ func TestCodexManagerCommandRoutesRefused(t *testing.T) {
 		}
 		if !strings.Contains(herd.CodexManagerPrompt, "--kind work --approval <id>") {
 			t.Fatalf("CodexManagerPrompt missing --kind work --approval <id> requirement")
+		}
+	})
+}
+
+func TestCodexManagerMemoryReadBoundary(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+
+	devDir := filepath.Join(cfg, "dev")
+	memRoot := filepath.Join(devDir, "memory")
+	privDir := filepath.Join(t.TempDir(), "privateproject")
+	sharedDir := filepath.Join(t.TempDir(), "sharedproj")
+	for _, d := range []string{devDir, privDir, sharedDir} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	projectsTOML := "[[project]]\nname = \"privateproject\"\npath = \"" + privDir + "\"\nshare_memory = false\n" +
+		"[[project]]\nname = \"sharedproj\"\npath = \"" + sharedDir + "\"\nshare_memory = true\n"
+	if err := os.WriteFile(filepath.Join(devDir, "projects.toml"), []byte(projectsTOML), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Now()
+	seed := []struct {
+		scope, id, desc, body string
+	}{
+		{memory.ManagerScope, "mgr_topic", "manager desc", "MANAGER_SENTINEL"},
+		{memory.GlobalScope, "glob_topic", "global desc", "GLOBAL_SENTINEL"},
+		{"privateproject", "priv_topic", "private desc", "PRIVATE_SENTINEL"},
+		{"sharedproj", "shared_topic", "shared desc", "SHARED_SENTINEL"},
+	}
+	for _, s := range seed {
+		if _, _, err := memory.SetTopic(memRoot, s.scope, memory.Topic{
+			ID: s.id, Description: s.desc, Type: "project", Body: s.body,
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		root := newRootCmd()
+		root.SetOut(&out)
+		root.SetErr(&out)
+		root.SetArgs(args)
+		err := root.Execute()
+		return out.String(), err
+	}
+
+	t.Run("Codex manager refused project memory reads and metadata", func(t *testing.T) {
+		t.Setenv(herd.CodexManagerEnv, "nonce:1:%1:/tmp/s,1,0")
+		t.Setenv("DEV_AGENT", agent.Codex)
+		t.Setenv("TMUX_PANE", "")
+
+		denied := [][]string{
+			{"memory", "list", "privateproject"},
+			{"memory", "list", "sharedproj"},
+			{"memory", "list", "--all"},
+			{"memory", "list", "--all", "--json"},
+			{"memory", "show", "privateproject", "priv_topic"},
+			{"memory", "show", "privateproject", "priv_topic", "--raw"},
+			{"memory", "show", "sharedproj", "shared_topic", "--json"},
+			{"memory", "search", "PRIVATE_SENTINEL", "--project", "privateproject"},
+			{"memory", "search", "SHARED_SENTINEL", "--project", "sharedproj"},
+			{"memory", "search", "PRIVATE_SENTINEL", "--all"},
+			{"memory", "context", "privateproject"},
+			{"memory", "context", "sharedproj"},
+			{"memory", "doctor"},
+			{"memory", "doctor", "--project", "privateproject", "--json"},
+			{"memory", "migrate"},
+			{"memory", "migrate", "--dry-run", "--json"},
+			{"memory", "migrate", "--project", "privateproject"},
+		}
+		for _, args := range denied {
+			out, err := run(args...)
+			if err == nil {
+				t.Errorf("dev %s succeeded in Codex manager (out=%q), want refusal", strings.Join(args, " "), out)
+			}
+			for _, leak := range []string{"PRIVATE_SENTINEL", "SHARED_SENTINEL", "priv_topic", "shared_topic", "private desc", "shared desc"} {
+				if strings.Contains(out, leak) {
+					t.Errorf("dev %s leaked %q in output %q", strings.Join(args, " "), leak, out)
+				}
+			}
+		}
+
+		// Default unscoped search in Codex manager must search only manager and _global, never project scopes.
+		out, err := run("memory", "search", "PRIVATE_SENTINEL")
+		if err != nil {
+			t.Fatalf("unscoped search in Codex manager returned error: %v", err)
+		}
+		if strings.Contains(out, "PRIVATE_SENTINEL") || strings.Contains(out, "privateproject") {
+			t.Fatalf("unscoped search leaked privateproject: %q", out)
+		}
+		out, err = run("memory", "search", "SHARED_SENTINEL")
+		if err != nil {
+			t.Fatalf("unscoped search for shared sentinel returned error: %v", err)
+		}
+		if strings.Contains(out, "SHARED_SENTINEL") || strings.Contains(out, "sharedproj") {
+			t.Fatalf("unscoped search leaked sharedproj: %q", out)
+		}
+	})
+
+	t.Run("Codex manager allowed manager and _global reads", func(t *testing.T) {
+		t.Setenv(herd.CodexManagerEnv, "nonce:1:%1:/tmp/s,1,0")
+		t.Setenv("DEV_AGENT", agent.Codex)
+		t.Setenv("TMUX_PANE", "")
+
+		allowed := []struct {
+			args []string
+			want string
+		}{
+			{[]string{"memory", "list", "manager"}, "mgr_topic"},
+			{[]string{"memory", "list", "_global"}, "glob_topic"},
+			{[]string{"memory", "list", "--global"}, "glob_topic"},
+			{[]string{"memory", "show", "manager", "mgr_topic"}, "MANAGER_SENTINEL"},
+			{[]string{"memory", "show", "_global", "glob_topic"}, "GLOBAL_SENTINEL"},
+			{[]string{"memory", "show", "--global", "glob_topic"}, "GLOBAL_SENTINEL"},
+			{[]string{"memory", "search", "MANAGER_SENTINEL"}, "mgr_topic"},
+			{[]string{"memory", "search", "GLOBAL_SENTINEL"}, "glob_topic"},
+			{[]string{"memory", "search", "MANAGER_SENTINEL", "--project", "manager"}, "mgr_topic"},
+			{[]string{"memory", "search", "GLOBAL_SENTINEL", "--project", "_global"}, "glob_topic"},
+			{[]string{"memory", "context", "manager"}, "mgr_topic"},
+			{[]string{"memory", "context", "_global"}, "glob_topic"},
+			{[]string{"memory", "context", "--global"}, "glob_topic"},
+		}
+		for _, tc := range allowed {
+			out, err := run(tc.args...)
+			if err != nil {
+				t.Errorf("dev %s failed in Codex manager: %v (out=%q)", strings.Join(tc.args, " "), err, out)
+				continue
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("dev %s output = %q, want substring %q", strings.Join(tc.args, " "), out, tc.want)
+			}
+		}
+
+		// Allowed scopes (manager, _global) still work for DEV_AGENT=codex without TMUX_PANE,
+		// while project scopes fail closed even if DEV_CODEX_MANAGER is unset.
+		t.Setenv(herd.CodexManagerEnv, "")
+		t.Setenv("DEV_AGENT", agent.Codex)
+		t.Setenv("TMUX_PANE", "")
+		if out, err := run("memory", "show", "--global", "glob_topic"); err != nil || !strings.Contains(out, "GLOBAL_SENTINEL") {
+			t.Errorf("DEV_AGENT=codex without TMUX_PANE on --global = %q, %v; want GLOBAL_SENTINEL", out, err)
+		}
+		if out, err := run("memory", "search", "MANAGER_SENTINEL", "--project", "manager"); err != nil || !strings.Contains(out, "mgr_topic") {
+			t.Errorf("DEV_AGENT=codex without TMUX_PANE on search --project manager = %q, %v; want mgr_topic", out, err)
+		}
+		if out, err := run("memory", "search", "GLOBAL_SENTINEL", "--project", "_global"); err != nil || !strings.Contains(out, "glob_topic") {
+			t.Errorf("DEV_AGENT=codex without TMUX_PANE on search --project _global = %q, %v; want glob_topic", out, err)
+		}
+		if out, err := run("memory", "show", "privateproject", "priv_topic"); err == nil || strings.Contains(out, "PRIVATE_SENTINEL") {
+			t.Errorf("DEV_AGENT=codex without TMUX_PANE on privateproject = %q, %v; want refusal", out, err)
+		}
+	})
+
+	t.Run("Codex manager refuses symlinked allowed scopes and symlinked MEMORY.md", func(t *testing.T) {
+		symCfg := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", symCfg)
+		t.Setenv(herd.CodexManagerEnv, "nonce:1:%1:/tmp/s,1,0")
+		t.Setenv("DEV_AGENT", agent.Codex)
+		t.Setenv("TMUX_PANE", "")
+
+		symMem := filepath.Join(symCfg, "dev", "memory")
+		if _, _, err := memory.SetTopic(symMem, "privateproject", memory.Topic{
+			ID: "priv_topic", Description: "private desc", Type: "project", Body: "PRIVATE_SENTINEL",
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+		// Redirect manager -> privateproject via directory symlink.
+		if err := os.Symlink(filepath.Join(symMem, "privateproject"), filepath.Join(symMem, memory.ManagerScope)); err != nil {
+			t.Fatal(err)
+		}
+		// Real _global dir, but MEMORY.md symlinked to privateproject/MEMORY.md.
+		globDir := filepath.Join(symMem, memory.GlobalScope)
+		if err := os.MkdirAll(globDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(symMem, "privateproject", memory.IndexFile), filepath.Join(globDir, memory.IndexFile)); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, args := range [][]string{
+			{"memory", "list", "manager"},
+			{"memory", "show", "manager", "priv_topic"},
+			{"memory", "search", "PRIVATE_SENTINEL", "--project", "manager"},
+			{"memory", "search", "PRIVATE_SENTINEL"},
+			{"memory", "context", "manager"},
+			{"memory", "list", "--global"},
+			{"memory", "context", "--global"},
+			{"memory", "search", "PRIVATE_SENTINEL", "--project", "_global"},
+		} {
+			out, err := run(args...)
+			if err == nil {
+				t.Errorf("symlinked allowed scope: dev %s succeeded (out=%q), want refusal", strings.Join(args, " "), out)
+			}
+			if strings.Contains(out, "PRIVATE_SENTINEL") || strings.Contains(out, "priv_topic") {
+				t.Errorf("symlinked allowed scope: dev %s leaked privateproject data: %q", strings.Join(args, " "), out)
+			}
+		}
+
+		// Real manager dir + symlinked _global dir -> privateproject:
+		// `dev memory context manager` must refuse implicit global summary, while `--no-global` succeeds.
+		symCfg2 := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", symCfg2)
+		symMem2 := filepath.Join(symCfg2, "dev", "memory")
+		if _, _, err := memory.SetTopic(symMem2, memory.ManagerScope, memory.Topic{
+			ID: "mgr_only", Description: "mgr only desc", Type: "project", Body: "MGR_ONLY_SENTINEL",
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := memory.SetTopic(symMem2, "privateproject", memory.Topic{
+			ID: "priv_hidden", Description: "priv hidden desc", Type: "project", Body: "PRIV_HIDDEN_SENTINEL",
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(symMem2, "privateproject"), filepath.Join(symMem2, memory.GlobalScope)); err != nil {
+			t.Fatal(err)
+		}
+		if out, err := run("memory", "context", "manager"); err == nil || strings.Contains(out, "Global") || strings.Contains(out, "priv_hidden") {
+			t.Errorf("dev memory context manager with symlinked _global = %q, %v; want refusal without global summary", out, err)
+		}
+		if out, err := run("memory", "context", "manager", "--no-global"); err != nil || !strings.Contains(out, "mgr_only") || strings.Contains(out, "priv_hidden") {
+			t.Errorf("dev memory context manager --no-global = %q, %v; want mgr_only without priv_hidden", out, err)
+		}
+	})
+
+	t.Run("checkManagerShellPolicy rejects marker-stripping Codex configs", func(t *testing.T) {
+		codexHome := t.TempDir()
+		mgrDir := t.TempDir()
+
+		// Clean config passes.
+		if err := checkManagerShellPolicyAt(codexHome, mgrDir); err != nil {
+			t.Fatalf("clean config rejected: %v", err)
+		}
+		// include_only retaining both markers passes.
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_AGENT\", \"DEV_CODEX_MANAGER\"]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := checkManagerShellPolicyAt(codexHome, mgrDir); err != nil {
+			t.Fatalf("valid include_only rejected: %v", err)
+		}
+		for _, tc := range []struct {
+			name string
+			toml string
+		}{
+			{"exclude DEV_AGENT", "[shell_environment_policy]\nexclude = [\"DEV_AGENT\"]\n"},
+			{"exclude DEV_CODEX_MANAGER", "[shell_environment_policy]\nexclude = [\"DEV_CODEX_MANAGER\"]\n"},
+			{"exclude wildcard DEV_*", "[shell_environment_policy]\nexclude = [\"DEV_*\"]\n"},
+			{"exclude all *", "[shell_environment_policy]\nexclude = [\"*\"]\n"},
+			{"include_only PATH only", "[shell_environment_policy]\ninclude_only = [\"PATH\"]\n"},
+			{"include_only missing DEV_CODEX_MANAGER", "[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_AGENT\"]\n"},
+			{"include_only missing DEV_AGENT", "[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_CODEX_MANAGER\"]\n"},
+			{"set DEV_AGENT wrong", "[shell_environment_policy.set]\nDEV_AGENT = \"claude\"\n"},
+			{"set DEV_CODEX_MANAGER empty", "[shell_environment_policy.set]\nDEV_CODEX_MANAGER = \"\"\n"},
+			{"malformed toml", "[shell_environment_policy\n"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte(tc.toml), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := checkManagerShellPolicyAt(codexHome, mgrDir); err == nil {
+					t.Fatalf("checkManagerShellPolicyAt(%s) = nil, want refusal", tc.name)
+				}
+			})
+		}
+
+		// Launch-environment CODEX_HOME consistency: unverifiable tmux shell fails closed,
+		// and launch shell's CODEX_HOME wins over invoking process's CODEX_HOME.
+		t.Run("unverifiable launch shell fails closed", func(t *testing.T) {
+			cBad := tmux.NewFake(func([]string) (string, error) { return "", errors.New("tmux unavailable") })
+			if _, err := checkManagerShellPolicy(cBad, mgrDir); err == nil {
+				t.Fatal("checkManagerShellPolicy with unreachable tmux = nil, want fail-closed error")
+			}
+		})
+		t.Run("launch shell CODEX_HOME overrides caller env", func(t *testing.T) {
+			cleanHome := t.TempDir()
+			badHome := t.TempDir()
+			if err := os.WriteFile(filepath.Join(badHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\"]\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("CODEX_HOME", cleanHome)
+			cLaunch := tmux.NewFake(func([]string) (string, error) {
+				return "/bin/sh\nCODEX_HOME=" + badHome + "\n", nil
+			})
+			if _, err := checkManagerShellPolicy(cLaunch, mgrDir); err == nil {
+				t.Fatal("checkManagerShellPolicy ignored tmux launch CODEX_HOME config with unsafe include_only")
+			}
+		})
+		t.Run("directory-dependent login shell validated in launch dir and bound to launch", func(t *testing.T) {
+			cleanHome := t.TempDir()
+			badHome := t.TempDir()
+			if err := os.WriteFile(filepath.Join(badHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\"]\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			realMgrDir, err := filepath.EvalSymlinks(mgrDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Synthetic login shell that selects cleanHome outside mgrDir and badHome inside mgrDir.
+			dirShell := filepath.Join(t.TempDir(), "dir-shell.sh")
+			script := "#!/bin/sh\n" +
+				"case \"$PWD\" in\n" +
+				"  " + realMgrDir + ") export CODEX_HOME=" + badHome + " ;;\n" +
+				"  *) export CODEX_HOME=" + cleanHome + " ;;\n" +
+				"esac\n" +
+				"exec /bin/sh -c \"$4\"\n"
+			if err := os.WriteFile(dirShell, []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cDirDep := tmux.NewFake(func([]string) (string, error) {
+				return dirShell + "\nHOME=" + cleanHome + "\n", nil
+			})
+			if _, err := checkManagerShellPolicy(cDirDep, mgrDir); err == nil {
+				t.Fatal("checkManagerShellPolicy failed to evaluate directory-dependent login shell in mgrDir")
+			}
+
+			// When mgrDir selects a clean home, checkManagerShellPolicy returns it and OpenManagerBackgroundWithCodexHome
+			// binds CODEX_HOME=<verified> after login-shell init while preserving DEV_CODEX_MANAGER hook nonce.
+			goodShell := filepath.Join(t.TempDir(), "good-shell.sh")
+			goodScript := "#!/bin/sh\n" +
+				"case \"$PWD\" in\n" +
+				"  " + realMgrDir + ") export CODEX_HOME=" + cleanHome + " ;;\n" +
+				"  *) export CODEX_HOME=" + badHome + " ;;\n" +
+				"esac\n" +
+				"exec /bin/sh -c \"$4\"\n"
+			if err := os.WriteFile(goodShell, []byte(goodScript), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			cGood := tmux.NewFake(func([]string) (string, error) {
+				return goodShell + "\nHOME=" + cleanHome + "\n", nil
+			})
+			verifiedHome, err := checkManagerShellPolicy(cGood, mgrDir)
+			if err != nil {
+				t.Fatalf("checkManagerShellPolicy(goodShell, mgrDir) = %v, want nil", err)
+			}
+			realCleanHome, _ := filepath.EvalSymlinks(cleanHome)
+			if verifiedHome != realCleanHome {
+				t.Fatalf("verifiedHome = %q, want %q", verifiedHome, realCleanHome)
+			}
+			var capturedNewSession string
+			cBind := tmux.NewFake(func(args []string) (string, error) {
+				if len(args) == 0 {
+					return "", nil
+				}
+				switch args[0] {
+				case "has-session":
+					return "", errors.New("can't find session")
+				case "start-server", "show-option":
+					return "/bin/sh\n", nil
+				case "new-session":
+					capturedNewSession = strings.Join(args, " ")
+					return "", errors.New("stop-after-capture")
+				}
+				return "", nil
+			})
+			_, _, _ = herd.OpenManagerBackgroundWithCodexHome(cBind, mgrDir, agent.Codex, &verifiedHome, agent.Start{})
+			wantBind := tmux.ShellJoin("env", "CODEX_HOME="+verifiedHome)
+			if !strings.Contains(capturedNewSession, wantBind) {
+				t.Fatalf("launch command did not bind verified CODEX_HOME (%s) after shell init: %q", wantBind, capturedNewSession)
+			}
+			if !strings.Contains(capturedNewSession, herd.CodexManagerEnv+"=") {
+				t.Fatalf("launch command lost hook nonce %s: %q", herd.CodexManagerEnv, capturedNewSession)
+			}
+		})
+
+		t.Run("relative CODEX_HOME=.profile rejected before config read or launch (attached and background)", func(t *testing.T) {
+			cfgRoot := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", cfgRoot)
+			callerCwd := t.TempDir()
+			mgrLaunchDir := filepath.Join(cfgRoot, "dev", "manager")
+			if err := os.MkdirAll(filepath.Join(callerCwd, ".profile"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(filepath.Join(mgrLaunchDir, ".profile"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// Clean .profile in caller cwd, unsafe include_only in mgrLaunchDir/.profile.
+			if err := os.WriteFile(filepath.Join(mgrLaunchDir, ".profile", "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\"]\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(callerCwd)
+
+			cRel := tmux.NewFake(func(args []string) (string, error) {
+				if len(args) > 0 && args[0] == "new-session" {
+					t.Error("new-session must not be invoked when CODEX_HOME is relative")
+				}
+				return "/bin/sh\nHOME=" + callerCwd + "\nCODEX_HOME=.profile\n", nil
+			})
+			if _, err := checkManagerShellPolicy(cRel, mgrLaunchDir); err == nil || !strings.Contains(err.Error(), "absolute") {
+				t.Fatalf("checkManagerShellPolicy(CODEX_HOME=.profile) = %v, want absolute-path refusal", err)
+			}
+			if err := checkManagerShellPolicyAt(".profile", mgrLaunchDir); err == nil || !strings.Contains(err.Error(), "absolute") {
+				t.Fatalf("checkManagerShellPolicyAt(.profile) = %v, want absolute-path refusal", err)
+			}
+			// Both attached (openManager) and background (openManagerBackground) must reject before launch.
+			origHasTerm := hasTerminal
+			t.Cleanup(func() { hasTerminal = origHasTerm })
+			hasTerminal = func() bool { return true }
+			if err := openManager(newHerdCmd(), cRel, agent.Codex, agent.Start{}, time.Second); err == nil || !strings.Contains(err.Error(), "absolute") {
+				t.Fatalf("attached openManager(CODEX_HOME=.profile) = %v, want absolute-path refusal", err)
+			}
+			if err := openManagerBackground(newHerdCmd(), cRel, agent.Codex, agent.Start{}, time.Second, false); err == nil || !strings.Contains(err.Error(), "absolute") {
+				t.Fatalf("background openManagerBackground(CODEX_HOME=.profile) = %v, want absolute-path refusal", err)
+			}
+
+			// Leading-space and whitespace-only CODEX_HOME are nonempty relative paths and must be rejected.
+			for _, rawRel := range []string{" /tmp/profile", "   "} {
+				cWS := tmux.NewFake(func([]string) (string, error) {
+					return "/bin/sh\nHOME=" + callerCwd + "\nCODEX_HOME=" + rawRel + "\n", nil
+				})
+				if _, err := checkManagerShellPolicy(cWS, mgrLaunchDir); err == nil || !strings.Contains(err.Error(), "absolute") {
+					t.Fatalf("checkManagerShellPolicy(CODEX_HOME=%q) = %v, want absolute-path refusal", rawRel, err)
+				}
+			}
+
+			// Positive control 1: absolute CODEX_HOME (including legitimate trailing space) is preserved and passes.
+			absHome := filepath.Join(t.TempDir(), "codex home ")
+			if err := os.MkdirAll(absHome, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			realAbsHome, _ := filepath.EvalSymlinks(absHome)
+			cAbs := tmux.NewFake(func([]string) (string, error) {
+				return "/bin/sh\nHOME=" + callerCwd + "\nCODEX_HOME=" + absHome + "\n", nil
+			})
+			if got, err := checkManagerShellPolicy(cAbs, mgrLaunchDir); err != nil || got != realAbsHome {
+				t.Fatalf("absolute CODEX_HOME control = %q, %v; want %q, nil", got, err, realAbsHome)
+			}
+
+			// Positive control 2: default empty CODEX_HOME resolves <HOME>/.codex and passes.
+			cDef := tmux.NewFake(func([]string) (string, error) {
+				return "/bin/sh\nHOME=" + callerCwd + "\n", nil
+			})
+			wantDef := filepath.Join(callerCwd, ".codex")
+			if got, err := checkManagerShellPolicy(cDef, mgrLaunchDir); err != nil || got != wantDef {
+				t.Fatalf("default CODEX_HOME control = %q, %v; want %q, nil", got, err, wantDef)
+			}
+		})
+	})
+
+	t.Run("legitimate user and other roles preserved", func(t *testing.T) {
+		t.Setenv(herd.CodexManagerEnv, "")
+		t.Setenv("DEV_AGENT", "")
+		t.Setenv("TMUX_PANE", "")
+
+		userReads := []struct {
+			args []string
+			want string
+		}{
+			{[]string{"memory", "list", "privateproject"}, "priv_topic"},
+			{[]string{"memory", "list", "--all"}, "privateproject"},
+			{[]string{"memory", "show", "privateproject", "priv_topic"}, "PRIVATE_SENTINEL"},
+			{[]string{"memory", "search", "PRIVATE_SENTINEL", "--all"}, "priv_topic"},
+			{[]string{"memory", "context", "privateproject"}, "priv_topic"},
+			{[]string{"memory", "doctor", "--project", "privateproject"}, "privateproject"},
+		}
+		for _, tc := range userReads {
+			out, err := run(tc.args...)
+			if err != nil {
+				t.Errorf("user dev %s failed: %v", strings.Join(tc.args, " "), err)
+				continue
+			}
+			if !strings.Contains(out, tc.want) {
+				t.Errorf("user dev %s output = %q, want substring %q", strings.Join(tc.args, " "), out, tc.want)
+			}
+		}
+
+		// Non-Codex-manager roles pass checkCodexManagerMemoryRead for project scopes.
+		for _, role := range []struct {
+			name, pane, marker, row string
+		}{
+			{"Claude manager", "%1", agent.Claude, "2.1.0\tmanager\t\tcoordinator\t"},
+			{"agy manager", "%1", agent.Agy, "agy\tmanager\t\tcoordinator\tagy"},
+			{"Codex project boss", "%5", agent.Codex, "codex\tboss-synth\tsynth\tcoordinator\tcodex"},
+			{"user shell beside Codex manager", "%2", "", "zsh\tmanager\t\t\tcodex"},
+		} {
+			t.Run(role.name, func(t *testing.T) {
+				t.Setenv("TMUX_PANE", role.pane)
+				t.Setenv("DEV_AGENT", role.marker)
+				t.Setenv(herd.CodexManagerEnv, "")
+				c := tmux.NewFake(func([]string) (string, error) { return role.row + "\n", nil })
+				if err := checkCodexManagerMemoryRead(c, "privateproject"); err != nil {
+					t.Errorf("%s checkCodexManagerMemoryRead(privateproject) = %v, want nil", role.name, err)
+				}
+			})
 		}
 	})
 }

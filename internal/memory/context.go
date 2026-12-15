@@ -179,6 +179,9 @@ func collectContextItems(root, scope, dir string) ([]indexItem, error) {
 	seen := make(map[string]bool, len(topics))
 
 	idxPath := filepath.Join(dir, IndexFile)
+	if _, ok := safeSubpath(dir, idxPath); !ok {
+		return nil, fmt.Errorf("memory: %s index escapes scope directory", scope)
+	}
 	if data, err := os.ReadFile(idxPath); err == nil {
 		for line := range strings.Lines(strings.ReplaceAll(string(data), "\r\n", "\n")) {
 			trimmed := strings.TrimSpace(line)

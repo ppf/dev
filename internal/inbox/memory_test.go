@@ -435,3 +435,40 @@ func TestCodexManagerUnreadableIndex(t *testing.T) {
 		t.Errorf("expected refusal without partial snapshot: %q", out)
 	}
 }
+
+func TestCodexManagerContextRefusesSymlinkedAllowedScopes(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Join(cfg, "dev", "manager"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "dev", "manager", "CLAUDE.md"), []byte("rules"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	memRoot := filepath.Join(cfg, "dev", "memory")
+	privDir := filepath.Join(memRoot, "privateproject")
+	if err := os.MkdirAll(privDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(privDir, memory.IndexFile), []byte("PRIVATE_INDEX_SENTINEL"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(privDir, filepath.Join(memRoot, Manager)); err != nil {
+		t.Fatal(err)
+	}
+	globDir := filepath.Join(memRoot, memory.GlobalScope)
+	if err := os.MkdirAll(globDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(privDir, memory.IndexFile), filepath.Join(globDir, memory.IndexFile)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := codexManagerContext()
+	if err == nil {
+		t.Fatalf("codexManagerContext = nil error, want symlink containment refusal")
+	}
+	if strings.Contains(got, "PRIVATE_INDEX_SENTINEL") {
+		t.Fatalf("codexManagerContext leaked PRIVATE_INDEX_SENTINEL: %q", got)
+	}
+}
