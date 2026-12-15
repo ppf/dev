@@ -55,6 +55,10 @@ func appendLine(path string, v any) {
 }
 
 func main() {
+	if len(os.Args) == 3 && os.Args[1] == "debug" && os.Args[2] == "models" {
+		fmt.Println("{\"models\":[{\"slug\":\"gpt-6.3-astra\"}]}")
+		return
+	}
 	dir := os.Getenv("CODEX_STUB_DIR")
 	if len(os.Args) > 1 && os.Args[1] == "queue" {
 		for i, a := range os.Args {
@@ -203,11 +207,11 @@ func TestCodexBoss(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listed := "[selector.models]\ncodex = [\"gpt-6.2-sol\"]\n\n" + string(open)
+	listed := "[selector.models]\ncodex = [\"gpt-6.2-sol\", \"gpt-6.3-astra\"]\n\n" + string(open)
 	writeFile(t, projects, listed)
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve")
-	check(t, "a listed agent without a model", status+" "+errOut, "1 ❌ p: codex requires --model from the allowed models list (gpt-6.2-sol in "+projects+")\n")
-	writeFile(t, projects, string(open))
+	check(t, "several allowed models need a choice", status+" "+errOut, "1 ❌ p: codex requires --model from the allowed models list (gpt-6.2-sol, gpt-6.3-astra in "+projects+")\n")
+	writeFile(t, projects, "[selector.models]\ncodex = [\"gpt-6.3-astra\"]\n\n"+string(open))
 
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s")
 	check(t, "codex boss", status+" "+errOut, "0 ")
@@ -224,6 +228,7 @@ func TestCodexBoss(t *testing.T) {
 	}
 	started := strings.Split(read("env"), "\n")
 	check(t, "marker", started[0], "codex")
+	check(t, "sole allowed model in argv", arg(started, "-m"), "gpt-6.3-astra")
 	if !slices.Contains(started, `default_permissions="dev-boss"`) || !slices.ContainsFunc(started, func(a string) bool { return strings.HasPrefix(a, "developer_instructions=") }) {
 		t.Errorf("❌ codex argv %q lacks its sandbox or rules", started)
 	}
@@ -311,7 +316,7 @@ func TestCodexBoss(t *testing.T) {
 	askAnswered("Release?")
 	waitFor(t, "the next batch still goes", func() bool { return strings.Contains(read("rollout.jsonl"), `batch b2,`) })
 
-	writeFile(t, projects, listed)
+	writeFile(t, projects, "[selector.models]\ncodex = [\"gpt-6.2-sol\"]\n\n"+string(open))
 	_, errOut, status = runDev(env, "", "boss", "p", "--background", "--agent", "codex", "--no-serve", "--timeout", "30s")
 	check(t, "a running boss keeps its model", status+" "+errOut, "0 ")
 
