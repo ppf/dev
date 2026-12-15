@@ -325,6 +325,19 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	if due, err := b.Box.Due(clk.Now(), hold); !due || err != nil {
 		return hold && err == nil, lookup, errors.Join(expiredErr, err)
 	}
+	if b.Name == Manager {
+		dispatch, err := b.Box.lockDispatch()
+		if errors.Is(err, errDayBusy) {
+			return true, lookup, expiredErr
+		}
+		if err != nil {
+			return false, lookup, errors.Join(expiredErr, err)
+		}
+		defer dispatch.Close()
+		if same, err := sameSession(c, a.Pane, b); !same || err != nil {
+			return false, lookup, errors.Join(expiredErr, err)
+		}
+	}
 	done, sendErr := send(c, clk, b, a, hold)
 	if done {
 		return false, lookup, expiredErr

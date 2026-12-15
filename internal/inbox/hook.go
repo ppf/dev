@@ -123,12 +123,24 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 		return "", false, nil
 	}
 	var actionNote string
+	var day *dayTarget
 	if e.Name == "UserPromptSubmit" {
 		b, ok, err := Coordinator(c, pane)
 		if !ok || err != nil {
 			return "", false, err
 		}
-		if err := b.Box.Arrived(e.Prompt, time.Now()); err != nil {
+		if b.Name == Manager && strings.HasPrefix(e.Prompt, dayPrefix) {
+			day = &dayTarget{b, pane, e.Session}
+			if err := day.accept(c, e.Prompt); err != nil {
+				var list string
+				_, ownerErr := day.checkOwner(c)
+				if ownerErr == nil {
+					list, ownerErr = openList(c, pane, e.Session)
+				}
+				out, encErr := PromptContext(strings.TrimSpace(dayRejected + "\n" + list))
+				return out, false, errors.Join(err, ownerErr, encErr)
+			}
+		} else if err := b.Box.Arrived(e.Prompt, time.Now()); err != nil {
 			return "", false, err
 		}
 		// Explicit manager commands only: /stop or /stop <id> (never plain "stop"/"anuluj"/"cofnij" in sentences, m1910),
@@ -168,6 +180,9 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 		return "", false, errors.Join(werr, err)
 	}
 	take := b.Box.Take
+	if day != nil {
+		take = func() (Batch, error) { return day.takeWithDay(c, b.Box) }
+	}
 	if e.Name == "Stop" {
 		take = b.Box.TakeAwake
 	}

@@ -31,6 +31,10 @@ func clearing(c *tmux.Client, pane string) (conversation, path string, held bool
 	if v = strings.TrimSpace(v); err != nil || v == "" {
 		return "", "", false, err
 	}
+	return clearStatus(v)
+}
+
+func clearStatus(v string) (conversation, path string, held bool, err error) {
 	f := strings.SplitN(v, " ", 4)
 	if len(f) != 4 {
 		return "", "", false, fmt.Errorf("%s %q: want <pid> <until> <session> <path>", OptHandoff, v)
