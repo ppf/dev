@@ -22,10 +22,10 @@ func newAgentPickCmd() *cobra.Command {
 		Use:   "pick <project> (--kind <kind> [--reason \"<why>\"] | --review-of <author>) [--change <level>]",
 		Short: "Show the agent, model and effort a worker or cross-model reviewer starts with; starts nothing",
 		Long: `Show what dev agent start <project> --kind <kind> starts, or with --review-of <claude|codex|gemini|agent:model> the best
-allowed cross-model reviewer whose quota pool meets the threshold (unless --no-quota), honoring [selector.models]
+allowed cross-model reviewer with positive Codex quota or the minimum for other pools (unless --no-quota), honoring [selector.models]
 (and per-project [project.models]) and, for --kind, the Codex worker cap, falling back automatically Codex -> Google (Antigravity's Gemini) -> Claude
 while keeping the table's first picks when quota is left. For --review-of, the author's own model family is always
-excluded (for agy authors, pass agy:<model>); when every cross-model pool is below threshold, dev refuses and reports
+excluded (for agy authors, pass agy:<model>); when no cross-model pool has enough quota, dev refuses and reports
 when the first pool resets. --change says how hard the reviewed change is, which sets the review's effort: simple low,
 normal medium (the default), hard high, but medium at most on Codex; a fallback to another agent keeps the level. ` + kindEffortHelp + ` Kinds: ` + kindList() + `.`,
 		Args:              cobra.ExactArgs(1),
