@@ -88,7 +88,7 @@ A brief for work that ends in a PR or a task comment also says what needs no que
 When a brief passes on a user's remark about facts or their reading of them (what a system can do, what a requirement means, what was agreed), word it "check this against the sources, then apply", never a bare "apply"; the worker reports what confirms, contradicts or is unknown, and says what a resulting change removes from the deliverable.
 Every brief to a worker also says how it knows it is done and when to stop:
 
-> Done when: <checks you can run yourself: tests, a build, a script, a file that exists; for research or mockups: the result file and what it must contain>. If blocked, or the same error comes twice with nothing changed: stop and say what you tried, don't guess. Your final note quotes the output of those checks (short: the passing line, not the whole log).
+> Done when: <observable result and how to check it. For research, name the questions and evidence. For mockups, name the states and viewports>. Follow the standing retry and review rules. If the same error repeats without new evidence, stop repeating that approach. Investigate the cause and try another authorized approach if available. Finish independent work and checks. Ask before substituting a materially different result. In your final note, quote brief check results and report any blocker, what you tried and what remains unverified.
 <!-- /boss-core:brief -->
 
 Every brief to a worker also carries the network rule (the Preconditions paragraph below has the general form):
