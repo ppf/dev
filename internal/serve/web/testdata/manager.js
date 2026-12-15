@@ -6,7 +6,7 @@ function node() {
   const n = {
     children: [], dataset: {}, hidden: false, disabled: false, scrollTop: 0, scrollHeight: 0, clientHeight: 0,
     className: '', textContent: '', value: '', attrs: {}, on: {},
-    classList: { set: new Set(), add(c) { this.set.add(c); }, toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, remove(c) { this.set.delete(c); }, contains(c) { return this.set.has(c); } },
+    classList: { set: new Set(), add(c) { this.set.add(c); }, toggle(c, on) { const next = on === undefined ? !this.set.has(c) : !!on; next ? this.set.add(c) : this.set.delete(c); return next; }, remove(c) { this.set.delete(c); }, contains(c) { return this.set.has(c); } },
     setAttribute(k, v) { n.attrs[k] = v; if (k.startsWith('data-')) n.dataset[k.slice(5).replace(/-(.)/g, (_, c) => c.toUpperCase())] = v; },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(n.attrs, k) ? n.attrs[k] : null; },
     removeAttribute(k) { delete n.attrs[k]; },
@@ -1113,8 +1113,12 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   heights.m3 = 250;
   resize(300);
   check('a late image and a smaller window keep that message’s end in view', onScreen('m3') === 16 && onScreen('dialog:d1') === 284);
+  ctx.narrowMatch = true;
+  els['sidebar-open'].on.click();
+  els['sidebar-close'].on.click();
+  ctx.narrowMatch = false;
   dialogs(['d1', 350], ['d2', 100]);
-  check('where the page stopped for a message, a new card is followed', atEnd());
+  check('where the page stopped for a message, a new card is followed even after a mobile drawer round-trip', atEnd());
   dialogs(['d2', 100]);
   dialogs();
   check('the last card gone, the reader is at the bottom again', atEnd() && sbBtn.hidden === true);
@@ -1149,6 +1153,13 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('scrolled up: a card moves nothing and shows the dot', still() && dot());
   sbBtn.on.click();
   check('the dot leads to the start of a tall card', onScreen('dialog:d1') === 16 && !dot());
+  ctx.narrowMatch = true;
+  els['sidebar-open'].on.click();
+  els['sidebar-close'].on.click();
+  ctx.narrowMatch = false;
+  resize(300);
+  resize(400);
+  check('mobile drawer round-trip preserves tall card hold and anchor', onScreen('dialog:d1') === 16 && !dot());
   scrollAt(500);
   arrive('u3');
   dialogs(['d1', 900], ['d2', 900]);
@@ -3077,6 +3088,221 @@ const check = (name, ok) => { if (!ok) console.log(name); };
 
   ctx.queue = [];
   ctx.queueWaitReason = '';
+
+  // Mobile sidebar scroll isolation, exact chat restore, Escape, resize, and single-scroll preservation (#1121)
+  {
+    if (!ctx.document.body) ctx.document.body = node();
+    const sb = ctx.document.getElementById('sidebar');
+    const sbScroll = ctx.document.getElementById('sidebar-scroll');
+    const sbHead = node();
+    const sbChild = node();
+    sb.append(sbHead, sbScroll);
+    sbScroll.append(sbChild);
+    sbScroll.clientHeight = 500;
+    sbScroll.scrollHeight = 1400;
+
+    const laneEl = els['scroll-lane'];
+    const shellEl = els.shell;
+    const scrimEl = els.scrim;
+    const openBtn = els['sidebar-open'];
+    const closeBtn = els['sidebar-close'];
+
+    ctx.narrowMatch = true;
+    laneEl.hidden = false;
+    laneEl.scrollTop = 345;
+    openBtn.on.click();
+    check('opening mobile drawer locks body, shows scrim, sets aria-expanded and focuses close button',
+      shellEl.classList.contains('mobile-open') &&
+      ctx.document.body.classList.contains('drawer-open') &&
+      scrimEl.hidden === false &&
+      openBtn.attrs['aria-expanded'] === 'true' &&
+      ctx.document.activeElement === closeBtn);
+
+    // Touch scroll inside #sidebar-scroll, nested [data-decision-scroll], and TEXTAREA
+    const touchMove = (el, target, y0, y1) => {
+      let prevented = false;
+      el.on.touchstart?.({ touches: [{ clientY: y0 }], target });
+      el.on.touchmove?.({ touches: [{ clientY: y1 }], target, cancelable: true, preventDefault() { prevented = true; } });
+      el.on.touchend?.();
+      return prevented;
+    };
+    sbScroll.scrollTop = 0;
+    check('top overscroll pull-down inside sidebar-scroll is prevented', touchMove(sb, sbChild, 200, 260) === true);
+    check('scrolling down inside sidebar-scroll with room is allowed', touchMove(sb, sbChild, 260, 200) === false);
+    sbScroll.scrollTop = 900;
+    check('bottom overscroll pull-up inside sidebar-scroll is prevented', touchMove(sb, sbChild, 260, 200) === true);
+    check('scrolling up from bottom inside sidebar-scroll is allowed', touchMove(sb, sbChild, 200, 260) === false);
+    check('dragging on non-scrollable sidebar header is prevented', touchMove(sb, sbHead, 50, 120) === true);
+    let scrimPrevented = false;
+    scrimEl.on.touchmove?.({ cancelable: true, preventDefault() { scrimPrevented = true; } });
+    check('dragging on mobile scrim is prevented', scrimPrevented === true);
+
+    const nestedDecision = node();
+    nestedDecision.setAttribute('data-decision-scroll', 'brief');
+    nestedDecision.clientHeight = 100;
+    nestedDecision.scrollHeight = 300;
+    nestedDecision.scrollTop = 50;
+    sbScroll.append(nestedDecision);
+    sbScroll.scrollTop = 0;
+    check('nested data-decision-scroll allows touch scroll when it has room even at outer top boundary',
+      touchMove(sb, nestedDecision, 200, 250) === false);
+    nestedDecision.scrollTop = 0;
+    check('nested data-decision-scroll prevents overscroll when both nested and outer are at top',
+      touchMove(sb, nestedDecision, 200, 250) === true);
+
+    const whyTextarea = node();
+    whyTextarea.tagName = 'TEXTAREA';
+    whyTextarea.clientHeight = 40;
+    whyTextarea.scrollHeight = 120;
+    whyTextarea.scrollTop = 20;
+    sbScroll.append(whyTextarea);
+    check('textarea inside sidebar allows vertical touch scroll when it has room',
+      touchMove(sb, whyTextarea, 200, 230) === false);
+
+    // Boss list refresh explicitly writes back #sidebar-scroll scrollTop
+    let writtenScrollTop = null;
+    const origScrollTopDesc = Object.getOwnPropertyDescriptor(sbScroll, 'scrollTop');
+    let sbScrollVal = 412;
+    Object.defineProperty(sbScroll, 'scrollTop', {
+      configurable: true,
+      get: () => sbScrollVal,
+      set: v => { sbScrollVal = v; writtenScrollTop = v; },
+    });
+    ctx.bosses = [{ name: 'b-scroll', state: 'working', line: { kind: 'working', text: 'Working' } }];
+    await run('refreshAll(false)');
+    Object.defineProperty(sbScroll, 'scrollTop', origScrollTopDesc);
+    check('renderBosses restores #sidebar-scroll scrollTop across updates', writtenScrollTop === 412);
+
+    // Simulate background drift and close via close button: exact chat scrollTop & focus restored
+    laneEl.scrollTop = 10;
+    closeBtn.on.click();
+    check('closing mobile drawer restores exact chat scrollTop, unlocks body, hides scrim and restores focus',
+      !shellEl.classList.contains('mobile-open') &&
+      !ctx.document.body.classList.contains('drawer-open') &&
+      scrimEl.hidden === true &&
+      openBtn.attrs['aria-expanded'] === 'false' &&
+      laneEl.scrollTop === 345 &&
+      ctx.document.activeElement === openBtn);
+
+    // Scrim click closes drawer and restores exact chat scrollTop
+    laneEl.scrollTop = 380;
+    openBtn.on.click();
+    laneEl.scrollTop = 5;
+    scrimEl.on.click();
+    check('clicking scrim closes mobile drawer and restores chat scrollTop',
+      !shellEl.classList.contains('mobile-open') &&
+      scrimEl.hidden === true &&
+      laneEl.scrollTop === 380);
+
+    // Programmatic moveLane while drawer is open syncs drawerSavedScrollTop (e.g. Load fuller history / SSE)
+    laneEl.scrollTop = 300;
+    openBtn.on.click();
+    run('moveLane(550)');
+    closeBtn.on.click();
+    check('intentional programmatic moveLane while drawer is open is preserved on close',
+      laneEl.scrollTop === 550);
+
+    // Decisions inbox chip opens mobile drawer and Escape restores focus to it
+    const decChip = els['decisions-inbox-chip'];
+    laneEl.scrollTop = 420;
+    decChip.on.click();
+    laneEl.scrollTop = 0;
+    let escPrevented = false;
+    ctx.document.on.keydown?.({ key: 'Escape', preventDefault() { escPrevented = true; } });
+    check('Escape closes open mobile drawer and restores chat scrollTop and chip focus',
+      escPrevented === true &&
+      !shellEl.classList.contains('mobile-open') &&
+      !ctx.document.body.classList.contains('drawer-open') &&
+      scrimEl.hidden === true &&
+      laneEl.scrollTop === 420 &&
+      ctx.document.activeElement === decChip);
+
+    // Escape prioritizes lightbox over open mobile drawer
+    openBtn.on.click();
+    run(`openLightbox([{ id: ${JSON.stringify(w1)} }], 0, null)`);
+    check('lightbox opened over mobile drawer', lb.hidden === false && shellEl.classList.contains('mobile-open'));
+    ctx.document.on.keydown?.({ key: 'Escape', preventDefault() {} });
+    check('first Escape closes lightbox while keeping mobile drawer open',
+      lb.hidden === true && shellEl.classList.contains('mobile-open'));
+    ctx.document.on.keydown?.({ key: 'Escape', preventDefault() {} });
+    check('second Escape closes mobile drawer',
+      !shellEl.classList.contains('mobile-open') && scrimEl.hidden === true);
+
+    // setView(board -> chat) from open mobile drawer preserves pre-drift chat scrollTop
+    laneEl.scrollTop = 460;
+    openBtn.on.click();
+    laneEl.scrollTop = 20;
+    els['nav-view-board'].on.click();
+    check('switching to Board from mobile drawer closes drawer',
+      !shellEl.classList.contains('mobile-open') && scrimEl.hidden === true);
+    els['nav-view-chat'].on.click();
+    check('returning from Board restores pre-drift chat scrollTop', laneEl.scrollTop === 460);
+
+    // jumpToCard closes drawer without overwriting the jump with saved scrollTop
+    laneEl.scrollTop = 480;
+    openBtn.on.click();
+    laneEl.scrollTop = 900;
+    run('jumpToCard("card-missing")');
+    check('jumpToCard closes drawer without reverting scrollTop',
+      !shellEl.classList.contains('mobile-open') && laneEl.scrollTop === 900);
+
+    // Escape respects defaultPrevented from inline decision forms: first Escape cancels form, second closes drawer
+    openBtn.on.click();
+    const esc1 = { key: 'Escape', defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    // Simulate inline form listener consuming Escape first before bubbling to document
+    esc1.preventDefault();
+    ctx.document.on.keydown?.(esc1);
+    check('first Escape consumed by inline form keeps mobile drawer open',
+      shellEl.classList.contains('mobile-open') && scrimEl.hidden === false);
+    const esc2 = { key: 'Escape', defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    ctx.document.on.keydown?.(esc2);
+    check('second Escape closes mobile drawer and restores focus',
+      esc2.defaultPrevented === true &&
+      !shellEl.classList.contains('mobile-open') &&
+      scrimEl.hidden === true &&
+      ctx.document.activeElement === openBtn);
+
+    // Desktop long boss list preserves #bosses-list scrollTop independently of #sidebar-scroll
+    ctx.narrowMatch = false;
+    let desktopBossWritten = null;
+    const bossesListEl = els['bosses-list'];
+    const origBossScrollDesc = Object.getOwnPropertyDescriptor(bossesListEl, 'scrollTop');
+    let bossScrollVal = 180;
+    Object.defineProperty(bossesListEl, 'scrollTop', {
+      configurable: true,
+      get: () => bossScrollVal,
+      set: v => { bossScrollVal = v; desktopBossWritten = v; },
+    });
+    ctx.bosses = Array.from({ length: 12 }, (_, i) => ({ name: `desk-boss-${i}`, state: 'idle', line: { kind: 'idle', text: 'Idle' } }));
+    await run('refreshAll(false)');
+    Object.defineProperty(bossesListEl, 'scrollTop', origBossScrollDesc);
+    check('desktop renderBosses preserves #bosses-list scrollTop', desktopBossWritten === 180);
+    ctx.narrowMatch = true;
+
+    // Resize from narrow to desktop closes open mobile drawer cleanly, clears scrim and updates aria-expanded
+    laneEl.scrollTop = 510;
+    openBtn.on.click();
+    laneEl.scrollTop = 100;
+    ctx.narrowMatch = false;
+    ctx.resizeLimits?.();
+    check('resizing from narrow to desktop closes mobile drawer, hides scrim, updates aria-expanded and restores chat scrollTop',
+      !shellEl.classList.contains('mobile-open') &&
+      !ctx.document.body.classList.contains('drawer-open') &&
+      scrimEl.hidden === true &&
+      openBtn.attrs['aria-expanded'] === 'true' &&
+      laneEl.scrollTop === 510);
+
+    // Desktop collapse toggle still works and keeps aria-expanded in sync without setting mobile-open/drawer-open
+    const wasCollapsed = shellEl.classList.contains('collapsed');
+    openBtn.on.click();
+    check('desktop sidebar-open toggles collapsed and aria-expanded without mobile-open or drawer-open',
+      shellEl.classList.contains('collapsed') === !wasCollapsed &&
+      openBtn.attrs['aria-expanded'] === String(wasCollapsed) &&
+      !shellEl.classList.contains('mobile-open') &&
+      !ctx.document.body.classList.contains('drawer-open'));
+    openBtn.on.click();
+    ctx.bosses = [];
+  }
 
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

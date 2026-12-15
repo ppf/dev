@@ -92,10 +92,12 @@ code, pre { font-family: var(--f-mono); }
   flex-direction: column;
   padding: calc(12px + env(safe-area-inset-top)) 10px calc(12px + env(safe-area-inset-bottom));
   gap: 12px;
+  overscroll-behavior: contain;
 }
 .app-shell.collapsed .sidebar { display: none; }
 
 .sb-head {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -135,17 +137,24 @@ code, pre { font-family: var(--f-mono); }
 }
 .sb-icon-link:hover { background: var(--well); color: var(--ink); border-color: var(--edge); }
 
-.sb-section { display: flex; flex-direction: column; gap: 6px; }
+.sb-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.sb-section { flex: none; display: flex; flex-direction: column; gap: 6px; }
 .sb-scroll {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 14px;
   padding-right: 2px;
 }
-.sb-open-wrap { flex: none; }
 .sb-label-row { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 0 6px; }
 .sb-label {
   padding: 0 6px;
@@ -220,6 +229,7 @@ code, pre { font-family: var(--f-mono); }
   gap: 4px;
   max-height: 40dvh;
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .sb-boss-item {
   flex: none;
@@ -330,6 +340,7 @@ button.sb-boss-head:focus-visible { outline: 2px solid var(--act); outline-offse
 .sb-quiet { margin: 2px 8px; font-size: 12px; color: var(--meta); }
 
 .sb-foot {
+  flex: none;
   border-top: 1px solid var(--edge);
   padding: 10px 6px 0;
   display: flex;
@@ -366,7 +377,7 @@ button.sb-boss-head:focus-visible { outline: 2px solid var(--act); outline-offse
 .conn-line.down::before { background: var(--hot); }
 
 .mobile-only { display: none; }
-.scrim { position: fixed; inset: 0; background: rgba(15, 23, 42, .32); z-index: 30; }
+.scrim { position: fixed; inset: 0; background: rgba(15, 23, 42, .32); z-index: 30; touch-action: none; overscroll-behavior: contain; }
 
 /* Main Column */
 .main-col {
@@ -563,8 +574,9 @@ button.sb-boss-head:focus-visible { outline: 2px solid var(--act); outline-offse
 .scroll-lane.is-locked {
   overflow: hidden;
 }
-body.lb-open {
+body.lb-open, body.drawer-open {
   overflow: hidden;
+  overscroll-behavior: none;
 }
 .center-lane {
   width: 100%;
@@ -2299,7 +2311,11 @@ body.lb-open {
     box-shadow: 0 12px 32px rgba(0, 0, 0, .24);
   }
   .app-shell.mobile-open .sidebar { transform: translateX(0); visibility: visible; pointer-events: auto; }
+  .app-shell.mobile-open .scroll-lane { overflow: hidden; touch-action: none; }
   .app-shell.collapsed .sidebar { display: flex; }
+  .sb-body { overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; padding-right: 2px; }
+  .sb-bosses-list { max-height: none; overflow-y: visible; }
+  .sb-scroll { flex: none; overflow-y: visible; padding-right: 0; }
   .crumb-bar { height: calc(48px + env(safe-area-inset-top)); padding-left: 12px; padding-right: 12px; border-bottom-color: var(--edge); }
   .sb-toggle { width: 44px; height: 44px; }
   .crumb-root { display: none; }
