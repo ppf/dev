@@ -151,7 +151,7 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 	if err := open.RestoreOnce(c, os.Getenv("HOME"), cmd.OutOrStdout()); err != nil {
 		return err
 	}
-	return herd.Open(c, res.Project.Name, dir, "", res.Project.BossEffort, start)
+	return herd.Open(c, res.Project.Name, dir, "", start, new(herd.BossStart("", res.Project.BossEffort, start)))
 }
 
 // openProject opens project name, or its worktree wt (created when missing) when wt is set; detach

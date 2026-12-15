@@ -37,6 +37,29 @@ func TestBossProject(t *testing.T) {
 	}
 }
 
+func TestBossModelChoice(t *testing.T) {
+	withConfig(t, `[[project]]
+name = "app"
+path = "/app"
+agents = ["codex"]
+boss_effort = "high"
+[project.models]
+claude = ["opus", "sonnet"]
+`)
+	if _, _, err := execute(t, "", "boss", "app", "--agent", "codex", "--background"); !errors.Is(err, tmux.ErrNoSocket) {
+		t.Errorf("Codex without a model should reach hook checks, got %v", err)
+	}
+	if _, _, err := execute(t, "", "boss", "app", "--agent", "codex", "--effort", "high"); err == nil || !strings.Contains(err.Error(), "needs --model") {
+		t.Errorf("explicit Codex effort without a model: %v", err)
+	}
+	if _, _, err := execute(t, "", "boss", "app"); err == nil || !strings.Contains(err.Error(), "claude requires --model from the allowed models list (opus, sonnet") {
+		t.Errorf("plain Claude boss should require a choice, got %v", err)
+	}
+	if !strings.Contains(newHerdCmd().Long, "For any project agent with several allowed models, specify --model") {
+		t.Error("boss help must explain the choice for every project agent")
+	}
+}
+
 func TestBossManagerAgentFlags(t *testing.T) {
 	withConfig(t, projectsTOML)
 	orig := hasTerminal

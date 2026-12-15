@@ -1080,7 +1080,7 @@ func TestOpenExistingBossRefusesStart(t *testing.T) {
 		}
 		return "1\n", nil
 	})
-	err := Open(c, "p", "/p", "", "", agent.Start{Model: "opus", Effort: "low"})
+	err := Open(c, "p", "/p", "", agent.Start{Model: "opus", Effort: "low"}, nil)
 	if want := "session boss-p was started with --effort medium, not low: --model and --effort only apply to a new session"; err == nil || err.Error() != want {
 		t.Errorf("Open = %v, want %q", err, want)
 	}
@@ -1285,7 +1285,7 @@ func TestManagerAsksThroughCards(t *testing.T) {
 	plain := strings.NewReplacer("**", "", "`", "")
 	for name, text := range map[string]string{"the manager's start prompt": string(prompt), "skill manager section": managerPart} {
 		text = plain.Replace(text)
-		for _, want := range []string{cardRule, relayRule, `with "Permission: `, "--hand-on boss-<project> --brief-file <file>", "--kind work --approval <id> < <file>"} {
+		for _, want := range []string{cardRule, relayRule, "For any project boss, dev selects the sole allowed model. If several are allowed, report the choice needed. A Codex boss uses boss_effort only with a resolved model, otherwise Codex settings.", `with "Permission: `, "--hand-on boss-<project> --brief-file <file>", "--kind work --approval <id> < <file>"} {
 			if !strings.Contains(text, want) {
 				t.Errorf("❌ %s: missing %q", name, want)
 			}
@@ -1330,8 +1330,23 @@ func TestHandOnBriefRules(t *testing.T) {
 	}
 }
 
-// A new Claude project boss starts on medium effort by default, overridden by boss_effort in projects.toml and --effort
-// in that order; Codex and agy bosses get nothing new, and attaching an existing boss without --effort still works.
+func TestBossClosedDuringStart(t *testing.T) {
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] != "has-session" {
+			t.Fatalf("unexpected command after boss closed: %v", args)
+		}
+		return "", errors.New("no session")
+	})
+	const want = "boss-pilot closed during the start"
+	if err := Open(c, "pilot", "/pilot", agent.Codex, agent.Start{}, nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("Open: want retry, got %v", err)
+	}
+	if _, created, _, err := OpenBackground(c, "pilot", "/pilot", agent.Codex, agent.Start{}, nil); created || err == nil || !strings.Contains(err.Error(), want) {
+		t.Errorf("OpenBackground: want retry, got created=%v, err=%v", created, err)
+	}
+}
+
+// Project defaults apply only at creation.
 func TestBossEffort(t *testing.T) {
 	cfg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
@@ -1345,10 +1360,13 @@ func TestBossEffort(t *testing.T) {
 		{"claude default", "", "", agent.Start{}, agent.Start{Effort: "medium"}},
 		{"claude boss_effort", agent.Claude, "high", agent.Start{}, agent.Start{Effort: "high"}},
 		{"--effort beats boss_effort", "", "high", agent.Start{Effort: "low"}, agent.Start{Effort: "low"}},
-		{"codex untouched", agent.Codex, "high", agent.Start{}, agent.Start{}},
+		{"codex default", agent.Codex, "", agent.Start{}, agent.Start{}},
+		{"codex no model", agent.Codex, "high", agent.Start{}, agent.Start{}},
+		{"codex boss_effort", agent.Codex, "medium", agent.Start{Model: "gpt-6.3-astra"}, agent.Start{Model: "gpt-6.3-astra", Effort: "medium"}},
+		{"codex flag", agent.Codex, "medium", agent.Start{Model: "gpt-6.3-astra", Effort: "low"}, agent.Start{Model: "gpt-6.3-astra", Effort: "low"}},
 		{"agy untouched", agent.Agy, "high", agent.Start{}, agent.Start{}},
 	} {
-		if got := bossStart(tt.kind, tt.bossEffort, tt.start); got != tt.want {
+		if got := BossStart(tt.kind, tt.bossEffort, tt.start); got != tt.want {
 			t.Errorf("%s: bossStart = %+v, want %+v", tt.name, got, tt.want)
 		}
 	}
@@ -1388,9 +1406,9 @@ func TestBossEffort(t *testing.T) {
 		})
 		var err error
 		if tt.attach {
-			err = Open(c, tt.project, "/"+tt.project, "", tt.bossEffort, tt.start)
+			err = Open(c, tt.project, "/"+tt.project, "", tt.start, new(BossStart("", tt.bossEffort, tt.start)))
 		} else {
-			_, _, _, err = OpenBackground(c, tt.project, "/"+tt.project, "", tt.bossEffort, tt.start)
+			_, _, _, err = OpenBackground(c, tt.project, "/"+tt.project, "", tt.start, new(BossStart("", tt.bossEffort, tt.start)))
 		}
 		if err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
@@ -1417,10 +1435,10 @@ func TestBossEffort(t *testing.T) {
 		}
 		return "", nil
 	})
-	if _, created, _, err := OpenBackground(c, "hi", "/hi", "", "high", agent.Start{}); err != nil || created {
+	if _, created, _, err := OpenBackground(c, "hi", "/hi", "", agent.Start{}, &agent.Start{Model: "opus", Effort: "high"}); err != nil || created {
 		t.Errorf("existing boss OpenBackground = created=%v, err=%v; want false, nil", created, err)
 	}
-	if err := Open(c, "hi", "/hi", "", "high", agent.Start{}); err != nil {
+	if err := Open(c, "hi", "/hi", "", agent.Start{}, &agent.Start{Model: "opus", Effort: "high"}); err != nil {
 		t.Errorf("existing boss Open = %v; want nil", err)
 	}
 }
