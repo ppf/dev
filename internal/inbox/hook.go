@@ -284,12 +284,13 @@ func drainPending(c *tmux.Client, pane string) error {
 		return err
 	}
 	now := time.Now()
-	var carryErr error
 	if v.Name == Manager && v.ID != "" && v.Created != "" {
-		carryErr = carryPriorManager(v.Socket, sessionKey)
+		if err := carryPriorManager(v.Socket, sessionKey); err != nil {
+			return err
+		}
 	}
 	b := Boss{Name: v.Name, Box: box, socket: v.Socket}
-	return errors.Join(carryErr, b.pull(now), b.recoverRelays(v.Socket, now))
+	return errors.Join(b.pull(now), b.recoverRelays(v.Socket, now))
 }
 
 // drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
@@ -381,6 +382,20 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 	}
 	last, lerr := lastSession(c, pane, source, time.Now())
 	memCtx := ""
+	var memErr error
+	if includeMem && kind == agent.Codex && source == "startup" {
+		var name string
+		name, memErr = c.Run("display-message", "-p", "-t", pane, "#{session_name}")
+		if memErr != nil || strings.TrimSpace(name) == Manager {
+			includeMem = false
+			if memErr == nil {
+				memCtx, memErr = codexManagerContext()
+			}
+			if memErr != nil {
+				memCtx += "\n[dev] Startup context is incomplete. Report the error before acting: " + memErr.Error()
+			}
+		}
+	}
 	if includeMem {
 		memCtx = memoryContextForPane(c, pane, kind)
 	}
@@ -390,9 +405,9 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 		// The boss still gets what it owes and its handoff, and why its list is missing
 		data, jerr := json.Marshal(hookContext("SessionStart", strings.TrimSpace(owed+"\n"+handoff)+
 			"\ndev couldn't give your list and notes ("+err.Error()+"): run dev todo and dev todo note."))
-		return string(data), errors.Join(verr, eerr, oerr, herr, lerr, err, jerr)
+		return string(data), errors.Join(verr, eerr, oerr, herr, lerr, memErr, err, jerr)
 	}
-	return out, errors.Join(verr, eerr, oerr, herr, lerr, err)
+	return out, errors.Join(verr, eerr, oerr, herr, lerr, memErr, err)
 }
 
 // lastSession writes a coordinator's last-session files on a fresh start or /clear, a boss's starting a new session in

@@ -143,12 +143,15 @@ func newStateCmd() *cobra.Command {
 			if codex {
 				if pane, ok, err = agent.CodexPane(c, input, os.Getenv("TMUX_PANE")); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
-					return nil
 				}
-				if !ok {
+				if inbox.ManagerBatch(input) {
+					if !ok || err != nil {
+						pane = ""
+					}
+					codexBoss = true
+				} else if !ok || err != nil {
 					return nil
-				}
-				if codexBoss, err = inbox.CodexHook(c, pane, state, input); err != nil {
+				} else if codexBoss, err = inbox.CodexHook(c, pane, state, input); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
 				}
 				if codexBoss {

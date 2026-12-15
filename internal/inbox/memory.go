@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -147,6 +148,28 @@ func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 		return ""
 	}
 	return text
+}
+
+// Codex receives the manager's local rules and both complete indexes only at startup.
+func codexManagerContext() (string, error) {
+	rules, readErr := readManagerClaudeMD(true)
+	root, err := config.MemoryDir()
+	if err != nil {
+		return rules, errors.Join(readErr, err)
+	}
+	parts := []string{rules}
+	for _, scope := range []string{Manager, memory.GlobalScope} {
+		data, err := os.ReadFile(filepath.Join(root, scope, memory.IndexFile))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			readErr = errors.Join(readErr, err)
+			continue
+		}
+		parts = append(parts, "[dev] Read-only memory index ("+scope+"):\n"+string(data))
+	}
+	return strings.Join(parts, "\n\n"), readErr
 }
 
 // workerRules is the standing rules for pane's agent when dev started it (agent.MarkerEnv) as a coordinator's worker

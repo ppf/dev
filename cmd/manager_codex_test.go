@@ -1,0 +1,254 @@
+//go:build integration
+
+package cmd
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/BurntSushi/toml"
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerwake"
+	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
+)
+
+func TestCodexManagerStartup(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(home, "config")
+	for k, v := range map[string]string{
+		"HOME": home, "CODEX_HOME": home, "XDG_CONFIG_HOME": cfg,
+		"XDG_STATE_HOME": filepath.Join(home, "state"), "XDG_CACHE_HOME": filepath.Join(home, "cache"),
+		"TMUX": "", "TMUX_PANE": "", "DEV_NO_SERVE": "1", "DEV_MANAGER_AUTO_START": "0",
+	} {
+		t.Setenv(k, v)
+	}
+	dir := filepath.Join(cfg, "dev", "manager")
+	writeTestFile(t, filepath.Join(cfg, "dev", "projects.toml"), "")
+	local := strings.Repeat("fictional manager rule\n", 600) + "LOCAL-RULE-END"
+	writeTestFile(t, filepath.Join(dir, "CLAUDE.md"), local)
+	indexes := map[string]string{}
+	for _, scope := range []string{"manager", "_global", "privateproject"} {
+		var index strings.Builder
+		for i := 1; i <= 40; i++ {
+			fmt.Fprintf(&index, "- [%s_%02d](topic_%02d.md) — %s\n", scope, i, i, strings.Repeat(" example", 10))
+		}
+		indexes[scope] = index.String()
+		writeTestFile(t, filepath.Join(cfg, "dev", "memory", scope, "MEMORY.md"), index.String())
+	}
+	// The test executable isn't dev. Keep its previews pane inert and skip login files.
+	shell := filepath.Join(home, "fake", "sh")
+	writeTestFile(t, shell, `#!/bin/sh
+case "$*" in *--previews*) exec /bin/sleep 120 ;; esac
+export PATH="$HOME:/usr/bin:/bin"
+exec /bin/sh -c "$4"
+`)
+	if err := os.Chmod(shell, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Give the hook only the fake process tree, never the host's process list.
+	ps := filepath.Join(home, "ps")
+	writeTestFile(t, ps, `#!/bin/sh
+echo "$PPID $STUB_PID dev"
+echo "$STUB_PID 1 codex"
+`)
+	if err := os.Chmod(ps, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.Command("go", "build", "-o", filepath.Join(home, "codex"), "testdata/manager_codex.go")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	if out, err := exec.Command("go", "build", "-o", filepath.Join(home, "dev"), "..").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	bin, err := exec.LookPath("tmux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(bin, filepath.Join(home, "tmux")); err != nil {
+		t.Fatal(err)
+	}
+	conf := filepath.Join(home, "tmux.conf")
+	writeTestFile(t, conf, "set -g @sidebar_hidden 1\nset -g base-index 1\nset -g default-shell "+shell+"\nset -g @dev_notify off\n")
+	c := tmux.NewIsolated(fmt.Sprintf("manager998-%d-%d", os.Getpid(), time.Now().UnixNano()), conf)
+	t.Cleanup(func() { c.Run("kill-server") })
+	cmd := newHerdCmd()
+	start := func() error { return openManagerBackground(cmd, c, agent.Codex, agent.Start{}, 8*time.Second, false) }
+	if err := start(); err == nil || !strings.Contains(err.Error(), "SessionStart") {
+		t.Fatalf("missing hooks: %v", err)
+	}
+	hooks, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hooks = filepath.Join(hooks, "hooks.json")
+	var events []string
+	var trust strings.Builder
+	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
+		events = append(events, fmt.Sprintf(`"%s":[{"hooks":[{"command":"dev state --codex idle"}]}]`, ev))
+		fmt.Fprintf(&trust, "[hooks.state.\"%s:%s:0:0\"]\ntrusted_hash=\"fixture\"\n", hooks, snakeCase(ev))
+	}
+	writeTestFile(t, hooks, `{"hooks":{`+strings.Join(events, ",")+`}}`)
+	writeTestFile(t, filepath.Join(home, "config.toml"), trust.String())
+	if err := openManagerBackground(cmd, c, agent.Codex, agent.Start{}, time.Second, false); err == nil || !strings.Contains(err.Error(), "fixture waiting") {
+		t.Fatalf("unready screen: %v", err)
+	}
+	if _, err := c.Run("send-keys", "-t", "=manager:", "ready", "Enter"); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	a, err := control.Resolve(c, herd.Manager)
+	if err != nil || a.State != agent.Idle || a.Model != "" || a.Effort != "" {
+		t.Fatalf("coordinator %+v %v", a, err)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, "argv"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, settings, ok := strings.Cut(string(raw), "developer_instructions=")
+	if !ok || !strings.Contains(args, "read-only") || strings.Contains(args, "dev-boss") || strings.Contains(args, "dev_memory") || strings.Contains(args, "opus") || strings.Contains(args, "model_reasoning_effort") {
+		t.Fatalf("manager args %q", args)
+	}
+	var rules struct {
+		Text string `toml:"developer_instructions"`
+	}
+	if _, err := toml.Decode("developer_instructions="+settings, &rules); err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range []string{"You are the manager", "You run on Codex", "--hand-on", "Your own memory scope in dev memory is manager"} {
+		if !strings.Contains(rules.Text, part) {
+			t.Errorf("missing %q", part)
+		}
+	}
+	for _, part := range []string{"--go", "--command", "--screenshot", "--chat", "relay with AskUserQuestion", "send-keys", "dev memory set"} {
+		if strings.Contains(rules.Text, part) {
+			t.Errorf("unexpected %q", part)
+		}
+	}
+	s, err := todo.ForPane(c, a.Pane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(todo.Item{Text: "fictional open item"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AddNote(todo.Note{Kind: todo.NoteDecided, Text: "fictional note"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	socket, err := inbox.Socket(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, err := inbox.LastSessionPath(socket, "boss-example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, path, "# boss-example\nfictional summary")
+	if _, err := c.Run("send-keys", "-t", a.Pane, "startup", "Enter"); err != nil {
+		t.Fatal(err)
+	}
+	var out []byte
+	for deadline := time.Now().Add(8 * time.Second); time.Now().Before(deadline); time.Sleep(50 * time.Millisecond) {
+		out, err = os.ReadFile(filepath.Join(home, "context"))
+		if err == nil {
+			break
+		}
+		if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+	}
+	if err != nil {
+		screen, _ := c.Run("capture-pane", "-p", "-t", a.Pane)
+		t.Fatalf("%v %s", err, screen)
+	}
+	var hook struct {
+		HookSpecificOutput struct{ AdditionalContext string }
+	}
+	if err := json.Unmarshal(out, &hook); err != nil {
+		t.Fatalf("%v %.400s", err, out)
+	}
+	ctx := hook.HookSpecificOutput.AdditionalContext
+	for _, part := range []string{local, indexes["manager"], indexes["_global"], "fictional open item", "fictional note", "boss-example"} {
+		if !strings.Contains(ctx, strings.TrimSuffix(part, "\n")) {
+			t.Errorf("missing %.32q", part)
+		}
+	}
+	for _, part := range []string{"privateproject", "save with", "dev memory set"} {
+		if strings.Contains(ctx, part) {
+			t.Errorf("unexpected %q", part)
+		}
+	}
+
+	old := hasTerminal
+	t.Cleanup(func() { hasTerminal = old })
+	hasTerminal = func() bool { return false }
+	if err := openManager(cmd, c, "", agent.Start{}, time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(); err != nil {
+		t.Fatal(err)
+	}
+	switched := false
+	terminal := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "switch-client" {
+			switched = true
+			return "", nil
+		}
+		return c.Run(args...)
+	})
+	t.Setenv("TMUX", socket+",1,0")
+	if err := herd.OpenManager(terminal, dir, "", agent.Start{}); err != nil || !switched {
+		t.Fatalf("terminal reuse: %v", err)
+	}
+	for _, kind := range []string{agent.Claude, agent.Agy} {
+		if err := herd.OpenManager(c, dir, kind, agent.Start{}); err == nil || !strings.Contains(err.Error(), "runs codex") {
+			t.Fatalf("terminal conflict: %v", err)
+		}
+	}
+	t.Run("stale manager batch cannot register its thread", func(t *testing.T) {
+		pid, err := c.Run("display-message", "-p", "-t", a.Pane, "#{pane_pid}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		input, err := json.Marshal(map[string]string{
+			"hook_event_name": "UserPromptSubmit", "session_id": "stale-thread", "cwd": dir,
+			"prompt": inbox.Header + " batch bm0123456789abcdef-1, stale",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hook := exec.Command(filepath.Join(home, "dev"), "state", "--codex", "working")
+		hook.Env = append(os.Environ(), "TMUX_PANE="+a.Pane, "STUB_PID="+strings.TrimSpace(pid), "PATH="+home+":/usr/bin:/bin")
+		hook.Stdin = strings.NewReader(string(input))
+		out, err := hook.CombinedOutput()
+		var reply struct{ Decision string }
+		if err != nil || json.Unmarshal(out, &reply) != nil || reply.Decision != "block" {
+			t.Fatalf("stale batch: %s %v", out, err)
+		}
+	})
+	owners, err := c.Run("list-panes", "-a", "-F", "#{pane_id} #{@dev_boss_pane} #{@dev_codex_thread}")
+	if err != nil || strings.Count(owners, "coordinator") != 1 || !strings.Contains(owners, a.Pane+" coordinator fixture-thread") {
+		t.Fatalf("owners %q %v", owners, err)
+	}
+	if managerwake.DefaultCanStartAgent(agent.Codex) == nil {
+		t.Fatal("automatic Codex wake allowed")
+	}
+	for _, args := range [][]string{{"boss", "--agent", "codex"}, {"boss", "manager", "--background", "--agent", "codex"}} {
+		if _, _, err := execute(t, "", args...); err == nil || !strings.Contains(err.Error(), "--agent codex needs a project") {
+			t.Fatalf("public %v: %v", args, err)
+		}
+	}
+	t.Logf("rules %d bytes, CLAUDE.md %d, indexes %d + %d, hook %d, panes %q", len(rules.Text), len(local), len(indexes["manager"]), len(indexes["_global"]), len(ctx), owners)
+}

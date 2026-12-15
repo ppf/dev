@@ -162,12 +162,8 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				running, noBoss := control.Resolve(c, herd.SessionName(p.Name))
 				if noBoss != nil || running.State == "" {
 					// Before the boss starts: one without them would run with no inbox or start list
-					unhooked, err := codexUnhooked(c, cmd.ErrOrStderr(), dir, "UserPromptSubmit", "Stop", "SessionStart")
-					if err != nil {
+					if err := checkCodexHooks(cmd, c, dir); err != nil {
 						return err
-					}
-					if unhooked != "" {
-						return errors.New(unhooked + ": a Codex boss gets no inbox or start list without them")
 					}
 				}
 			case agent.Agy:
@@ -412,17 +408,48 @@ func checkManagerStart(kind string) error {
 	return nil
 }
 
-// openManager is bare dev boss: the manager attached, or without a terminal started detached when missing and
-// printed, never switching a client.
-func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration) error {
-	dir, err := config.ManagerDir()
+func checkCodexHooks(cmd *cobra.Command, c *tmux.Client, dir string) error {
+	unhooked, err := codexUnhooked(c, cmd.ErrOrStderr(), dir, "UserPromptSubmit", "Stop", "SessionStart")
 	if err != nil {
 		return err
 	}
+	if unhooked != "" {
+		return errors.New(unhooked + ": a Codex boss gets no inbox or start list without them")
+	}
+	return nil
+}
+
+func prepareManager(cmd *cobra.Command, c *tmux.Client, kind string) (string, error) {
+	dir, err := config.ManagerDir()
+	if err != nil {
+		return "", err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	if kind == agent.Codex {
+		return dir, checkCodexHooks(cmd, c, dir)
+	}
+	return dir, checkManagerStart(kind)
+}
+
+func awaitManager(c *tmux.Client, began time.Time, timeout time.Duration) error {
+	a, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout)
+	if err != nil {
 		return err
 	}
-	if err := checkManagerStart(kind); err != nil {
+	left := max(timeout-time.Since(began), 0)
+	if a.Label == "Codex" {
+		return codexBossReady(c, herd.Manager, left)
+	}
+	return agyBossReady(c, herd.Manager, left)
+}
+
+// openManager is bare dev boss: the manager attached, or without a terminal started detached when missing and
+// printed, never switching a client.
+func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration) error {
+	dir, err := prepareManager(cmd, c, kind)
+	if err != nil {
 		return err
 	}
 	if hasTerminal() {
@@ -436,10 +463,7 @@ func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.St
 		return err
 	}
 	// An existing one too: "running" only once its agent is
-	if _, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout); err != nil {
-		return err
-	}
-	if err := agyBossReady(c, herd.Manager, max(timeout-time.Since(began), 0)); err != nil {
+	if err := awaitManager(c, began, timeout); err != nil {
 		return err
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "manager running: dev goto "+herd.Manager)
@@ -450,14 +474,8 @@ func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.St
 // auto-started with control.OptAutoStartedManager only when newly created with autoStarted=true),
 // waits for its coordinator to register, and prints its session name.
 func openManagerBackground(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration, autoStarted bool) error {
-	dir, err := config.ManagerDir()
+	dir, err := prepareManager(cmd, c, kind)
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := checkManagerStart(kind); err != nil {
 		return err
 	}
 	began := time.Now()
@@ -478,10 +496,7 @@ func openManagerBackground(cmd *cobra.Command, c *tmux.Client, kind string, star
 		}
 		marked = true
 	}
-	if _, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout); err != nil {
-		return cleanup(err)
-	}
-	if err := agyBossReady(c, herd.Manager, max(timeout-time.Since(began), 0)); err != nil {
+	if err := awaitManager(c, began, timeout); err != nil {
 		return cleanup(err)
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), herd.Manager)

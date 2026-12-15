@@ -12,6 +12,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 func setupMemoryHookEnv(t *testing.T, shareMemory, linkClaude bool) (cfgRoot, projDir, claudeDir, sock string) {
@@ -401,5 +402,38 @@ func TestAgyWorkerSessionStartNoDuplicate(t *testing.T) {
 	out, err = AgyWorkerHook(c, "%2", []byte(`{"hookEventName":"PreInvocation","invocationNum":0,"conversationId":"c-ss"}`))
 	if err != nil || out != "" {
 		t.Fatalf("PreInvocation #0 after SessionStart = %q, %v; want empty", out, err)
+	}
+}
+
+func TestCodexManagerUnreadableIndex(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := filepath.Join(cfg, "dev", "memory")
+	if err := os.MkdirAll(filepath.Join(dir, Manager, memory.IndexFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, memory.GlobalScope), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, memory.GlobalScope, memory.IndexFile), []byte("healthy global index"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := fakeMemoryTmux(filepath.Join(cfg, "sock"), Manager, Manager, "coordinator", agent.Codex, nil, nil, nil)
+	s, err := todo.ForPane(c, "%1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(todo.Item{Text: "healthy list item"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := BossHookFor(c, "%1", agent.Codex, []byte(`{"hook_event_name":"SessionStart","source":"startup"}`), noHint)
+	if err == nil || !strings.Contains(err.Error(), memory.IndexFile) {
+		t.Fatalf("missing index error: %v", err)
+	}
+	for _, part := range []string{"incomplete", "healthy list item", "healthy global index"} {
+		if !strings.Contains(out, part) {
+			t.Errorf("missing %q in %q", part, out)
+		}
 	}
 }
