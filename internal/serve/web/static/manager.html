@@ -28,63 +28,65 @@
       </div>
     </div>
 
-    <div class="sb-section">
-      <div class="sb-label">Views</div>
-      <div class="sb-views">
-        <button id="nav-view-chat" class="sb-view-btn is-active" type="button">Manager Chat</button>
-        <button id="nav-view-board" class="sb-view-btn" type="button">Kanban Board</button>
-      </div>
-    </div>
-
-    <div class="sb-section">
-      <div class="sb-label">Running</div>
-      <div class="sb-manager-row is-active">
-        <div class="sb-row-top">
-          <span id="state-pill" class="state-badge state-offline">offline</span>
-          <span class="sb-manager-title">Manager</span>
-        </div>
-        <div class="sb-row-sub">
-          <span id="agent-meta" class="sb-meta" hidden></span>
-          <span id="bosses-pill" class="sb-bosses">0 active bosses</span>
+    <div id="sidebar-scroll" class="sb-body">
+      <div class="sb-section">
+        <div class="sb-label">Views</div>
+        <div class="sb-views">
+          <button id="nav-view-chat" class="sb-view-btn is-active" type="button">Manager Chat</button>
+          <button id="nav-view-board" class="sb-view-btn" type="button">Kanban Board</button>
         </div>
       </div>
 
-      <div id="bosses-box" class="sb-bosses-box" aria-label="Działające bossy (tylko podgląd)" hidden>
-        <div class="sb-bosses-head">
-          <span class="sb-bosses-title">Działające bossy · read-only</span>
-          <span id="bosses-count" class="sb-count">0</span>
+      <div class="sb-section">
+        <div class="sb-label">Running</div>
+        <div class="sb-manager-row is-active">
+          <div class="sb-row-top">
+            <span id="state-pill" class="state-badge state-offline">offline</span>
+            <span class="sb-manager-title">Manager</span>
+          </div>
+          <div class="sb-row-sub">
+            <span id="agent-meta" class="sb-meta" hidden></span>
+            <span id="bosses-pill" class="sb-bosses">0 active bosses</span>
+          </div>
         </div>
-        <ul id="bosses-list" class="sb-bosses-list" hidden></ul>
-        <p id="bosses-empty" class="sb-boss-empty" hidden>Brak działających bossów.</p>
-      </div>
-    </div>
 
-    <div class="sb-scroll">
-      <div class="sb-section sb-open-wrap">
-        <div class="sb-label-row">
-          <span class="sb-label">Open questions</span>
-          <span id="decisions-pill" class="sb-count" hidden>0 decisions</span>
+        <div id="bosses-box" class="sb-bosses-box" aria-label="Działające bossy (tylko podgląd)" hidden>
+          <div class="sb-bosses-head">
+            <span class="sb-bosses-title">Działające bossy · read-only</span>
+            <span id="bosses-count" class="sb-count">0</span>
+          </div>
+          <ul id="bosses-list" class="sb-bosses-list" hidden></ul>
+          <p id="bosses-empty" class="sb-boss-empty" hidden>Brak działających bossów.</p>
         </div>
-        <nav id="nav-decisions" class="nav-decisions" aria-label="Open questions"></nav>
-        <p id="nav-empty" class="sb-quiet" hidden>All clear</p>
       </div>
 
-      <section id="decisions-inbox" class="sb-section decisions-inbox" aria-label="Skrzynka decyzji" hidden>
-        <div class="sb-label-row">
-          <span class="sb-label">Skrzynka decyzji</span>
-          <span id="decisions-inbox-count" class="sb-count" hidden></span>
+      <div class="sb-scroll">
+        <div class="sb-section sb-open-wrap">
+          <div class="sb-label-row">
+            <span class="sb-label">Open questions</span>
+            <span id="decisions-pill" class="sb-count" hidden>0 decisions</span>
+          </div>
+          <nav id="nav-decisions" class="nav-decisions" aria-label="Open questions"></nav>
+          <p id="nav-empty" class="sb-quiet" hidden>All clear</p>
         </div>
-        <div class="decisions-filters" role="tablist" aria-label="Filtr skrzynki decyzji">
-          <button id="decisions-filter-unrated" class="decisions-filter-btn is-active" type="button" role="tab" aria-selected="true">Do oceny</button>
-          <button id="decisions-filter-all" class="decisions-filter-btn" type="button" role="tab" aria-selected="false">Historia</button>
-        </div>
-        <div id="decisions-policy" class="decisions-policy" hidden></div>
-        <p id="decisions-hidden" class="banner warn" role="status" hidden></p>
-        <p id="decisions-inbox-banner" class="banner err" role="alert" hidden></p>
-        <div id="decisions-inbox-list" class="decisions-inbox-list"></div>
-        <p id="decisions-inbox-empty" class="sb-quiet" hidden></p>
-        <button id="decisions-show-all" class="btn small subtle decisions-show-all" type="button" hidden></button>
-      </section>
+
+        <section id="decisions-inbox" class="sb-section decisions-inbox" aria-label="Skrzynka decyzji" hidden>
+          <div class="sb-label-row">
+            <span class="sb-label">Skrzynka decyzji</span>
+            <span id="decisions-inbox-count" class="sb-count" hidden></span>
+          </div>
+          <div class="decisions-filters" role="tablist" aria-label="Filtr skrzynki decyzji">
+            <button id="decisions-filter-unrated" class="decisions-filter-btn is-active" type="button" role="tab" aria-selected="true">Do oceny</button>
+            <button id="decisions-filter-all" class="decisions-filter-btn" type="button" role="tab" aria-selected="false">Historia</button>
+          </div>
+          <div id="decisions-policy" class="decisions-policy" hidden></div>
+          <p id="decisions-hidden" class="banner warn" role="status" hidden></p>
+          <p id="decisions-inbox-banner" class="banner err" role="alert" hidden></p>
+          <div id="decisions-inbox-list" class="decisions-inbox-list"></div>
+          <p id="decisions-inbox-empty" class="sb-quiet" hidden></p>
+          <button id="decisions-show-all" class="btn small subtle decisions-show-all" type="button" hidden></button>
+        </section>
+      </div>
     </div>
 
     <div class="sb-foot">
@@ -102,7 +104,7 @@
     <div id="test-banner" class="test-banner" role="status" hidden>TEST SERVER — isolated test data, no pairing</div>
     <header class="crumb-bar">
       <div class="crumb-left">
-        <button id="sidebar-open" class="sb-toggle" type="button" aria-label="Toggle sidebar">☰</button>
+        <button id="sidebar-open" class="sb-toggle" type="button" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="false">☰</button>
         <span class="crumb-path"><span class="crumb-root">dev / </span><strong>Manager</strong></span>
       </div>
       <div class="crumb-right">
