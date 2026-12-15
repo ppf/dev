@@ -43,6 +43,19 @@ type Approval struct {
 	IssuedAt    int64  `json:"issued_at"`
 	ExpiresAt   int64  `json:"expires_at"`
 	ConsumedAt  int64  `json:"consumed_at,omitempty"`
+	SentAt      int64  `json:"sent_at,omitempty"`
+	RevokedAt   int64  `json:"revoked_at,omitempty"`
+}
+
+// ErrApprovalRevoked is returned when a hand-on approval is revoked before the order is queued or pasted.
+var ErrApprovalRevoked = errors.New("approval revoked before delivery")
+
+// RevokeStatus reports what RevokeApprovalWithStatus found when revoking an approval.
+type RevokeStatus struct {
+	Found       bool
+	Consumed    bool
+	AlreadySent bool
+	TargetBoss  string
 }
 
 func (s Handoffs) approvalsPath() string {
@@ -99,7 +112,9 @@ func (s Handoffs) IssueApproval(targetBoss, brief string, askID, revision int, v
 	cutoff := now.Add(-approvalPruneAge).Unix()
 	kept := make([]Approval, 0, len(all)+1)
 	for _, x := range all {
-		if x.ExpiresAt >= cutoff {
+		// Never prune a claimed, unrevoked approval that has not yet been delivered or still sits in pending.json
+		// (e.g. an uncertain delivery to a closed boss).
+		if x.ExpiresAt >= cutoff || (x.ConsumedAt > 0 && x.RevokedAt == 0 && (x.SentAt == 0 || pendingHasApproval(s.socket, x.TargetBoss, x.ID))) {
 			kept = append(kept, x)
 		}
 	}
@@ -132,6 +147,8 @@ func (s Handoffs) ClaimApproval(id, targetBoss, brief string, now time.Time) (Ap
 	}
 	a := all[i]
 	switch {
+	case a.RevokedAt > 0:
+		return Approval{}, fmt.Errorf("--approval %s: %w", id, ErrApprovalRevoked)
 	case a.ConsumedAt > 0:
 		return Approval{}, fmt.Errorf("--approval %s: already used", id)
 	case now.Unix() >= a.ExpiresAt:
@@ -166,7 +183,7 @@ func (s Handoffs) ReleaseApproval(id string) error {
 		return err
 	}
 	i := slices.IndexFunc(all, func(a Approval) bool { return a.ID == id })
-	if i < 0 || all[i].ConsumedAt == 0 {
+	if i < 0 || all[i].ConsumedAt == 0 || all[i].RevokedAt > 0 {
 		return nil
 	}
 	all[i].ConsumedAt = 0
@@ -175,6 +192,52 @@ func (s Handoffs) ReleaseApproval(id string) error {
 
 // RevokeApproval removes the exact approval of a withdrawn answer, even if a send has already claimed it.
 func (s Handoffs) RevokeApproval(id string) error {
+	_, err := s.RevokeApprovalWithStatus(id)
+	return err
+}
+
+// RevokeApprovalWithStatus removes the exact approval under the approvals lock and reports whether it had already
+// been claimed or irreversibly sent.
+func (s Handoffs) RevokeApprovalWithStatus(id string) (RevokeStatus, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return RevokeStatus{}, nil
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return RevokeStatus{}, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return RevokeStatus{}, err
+	}
+	i := slices.IndexFunc(all, func(a Approval) bool { return a.ID == id })
+	if i < 0 || all[i].RevokedAt > 0 {
+		return RevokeStatus{}, nil
+	}
+	a := all[i]
+	st := RevokeStatus{
+		Found:       true,
+		Consumed:    a.ConsumedAt > 0,
+		AlreadySent: a.SentAt > 0,
+		TargetBoss:  a.TargetBoss,
+	}
+	all[i].RevokedAt = time.Now().Unix()
+	if err := writeJSON(p, all); err != nil {
+		return RevokeStatus{}, err
+	}
+	return st, nil
+}
+
+// WithApprovalLock holds the approvals file lock across the final consent check and the irreversible send fn.
+// If fn reports sent=true, SentAt is recorded before releasing the lock so any subsequent revoke sees AlreadySent.
+func (s Handoffs) WithApprovalLock(id, targetBoss, brief string, now time.Time, fn func() (sent bool, err error)) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return errors.New("empty --approval id")
+	}
 	p := s.approvalsPath()
 	lock, err := lockPath(p)
 	if err != nil {
@@ -185,14 +248,141 @@ func (s Handoffs) RevokeApproval(id string) error {
 	if err != nil {
 		return err
 	}
-	n := len(all)
-	all = slices.DeleteFunc(all, func(a Approval) bool {
-		return a.ID == id
-	})
-	if len(all) == n {
+	i := slices.IndexFunc(all, func(a Approval) bool { return a.ID == id })
+	if i < 0 {
+		return fmt.Errorf("--approval %s: %w", id, ErrApprovalRevoked)
+	}
+	a := all[i]
+	switch {
+	case a.RevokedAt > 0:
+		return fmt.Errorf("--approval %s: %w", id, ErrApprovalRevoked)
+	case a.ConsumedAt == 0:
+		return fmt.Errorf("--approval %s: not claimed", id)
+	case a.SentAt > 0:
+		return fmt.Errorf("--approval %s: already sent", id)
+	case now.Unix() >= a.ExpiresAt:
+		return fmt.Errorf("--approval %s: expired: %s again", id, PutUpCard)
+	case !strings.EqualFold(a.TargetBoss, targetBoss):
+		return fmt.Errorf("--approval %s: approved for %s, not %s", id, a.TargetBoss, targetBoss)
+	case ExactSum(brief) != a.BriefSHA256:
+		return fmt.Errorf("--approval %s: brief changed since the user approved ask #%d (rev %d): send that brief unchanged, or %s with the new one", id, a.AskID, a.Revision, PutUpCard)
+	}
+	sent, sendErr := fn()
+	if sent {
+		all[i].SentAt = now.Unix()
+		if werr := writeJSON(p, all); werr != nil {
+			return errors.Join(sendErr, werr)
+		}
+	}
+	return sendErr
+}
+
+// ApprovalExists reports whether approval id is still present (not revoked) in approvals.json.
+func (s Handoffs) ApprovalExists(id string) (bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, nil
+	}
+	revoked, err := s.revokedApprovalSet([]string{id})
+	if err != nil {
+		return false, err
+	}
+	return !revoked[id], nil
+}
+
+func (s Handoffs) revokedApprovalSet(ids []string) (map[string]bool, error) {
+	want := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		if id := strings.TrimSpace(raw); id != "" {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		return nil, nil
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return nil, err
+	}
+	// Fail closed: an approval is valid for delivery ONLY when present, claimed, and not revoked.
+	// Never equate missing proof with permission.
+	valid := make(map[string]bool, len(all))
+	for _, a := range all {
+		if a.ConsumedAt > 0 && a.RevokedAt == 0 {
+			valid[a.ID] = true
+		}
+	}
+	revoked := make(map[string]bool)
+	for id := range want {
+		if !valid[id] {
+			revoked[id] = true
+		}
+	}
+	return revoked, nil
+}
+
+// MarkApprovalsSent records SentAt on delivered approvals so they can be pruned normally after approvalPruneAge.
+func (s Handoffs) MarkApprovalsSent(ids []string, now time.Time) error {
+	want := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		if id := strings.TrimSpace(raw); id != "" {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		return nil
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for i := range all {
+		if want[all[i].ID] && all[i].SentAt == 0 {
+			all[i].SentAt = now.Unix()
+			changed = true
+		}
+	}
+	if !changed {
 		return nil
 	}
 	return writeJSON(p, all)
+}
+
+// HasSentApprovalHandoff reports whether handoffs.json already holds a completed (non-Pending) record for approval id.
+func (s Handoffs) HasSentApprovalHandoff(id string) (bool, error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, nil
+	}
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return false, err
+	}
+	wantGo := "approval:" + id
+	for _, h := range all {
+		if !h.Pending && h.Go == wantGo {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // GetApproval returns an approval record by id without claiming it.
@@ -208,7 +398,7 @@ func (s Handoffs) GetApproval(id string) (Approval, bool, error) {
 		return Approval{}, false, err
 	}
 	i := slices.IndexFunc(all, func(a Approval) bool { return a.ID == id })
-	if i < 0 {
+	if i < 0 || all[i].RevokedAt > 0 {
 		return Approval{}, false, nil
 	}
 	return all[i], true, nil

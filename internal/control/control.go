@@ -900,6 +900,12 @@ func PromptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout tim
 
 // PromptWaitSent is PromptWait calling sent once the text reached the pane, before it waits.
 func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout time.Duration, sent func()) (Status, error) {
+	return PromptWaitWithLock(c, clk, pane, text, stall, timeout, nil, sent)
+}
+
+// PromptWaitWithLock is PromptWaitSent, wrapping only the irreversible paste step in wrapSend when non-nil
+// (releasing any lock before sent() and before the wait poll loop).
+func PromptWaitWithLock(c *tmux.Client, clk Clock, pane, text string, stall, timeout time.Duration, wrapSend func(func() error) error, sent func()) (Status, error) {
 	before, err := ReadChecked(c, pane)
 	if err != nil {
 		return before, notSent{err}
@@ -926,10 +932,21 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 	if reset && (before.Session == "" || agent.AgyCommand(before.Command)) {
 		return before, notSent{errors.New("--wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, agy): send it without --wait")}
 	}
-	if agent.OpenCodeCommand(before.Command) {
-		err = openCodePrompt(c, pane, text)
+	called := false
+	doSend := func() error {
+		called = true
+		if agent.OpenCodeCommand(before.Command) {
+			return openCodePrompt(c, pane, text)
+		}
+		return paste(c, clk, pane, text, agent.AgyCommand(before.Command))
+	}
+	if wrapSend != nil {
+		err = wrapSend(doSend)
+		if err != nil && !called {
+			err = notSent{err}
+		}
 	} else {
-		err = paste(c, clk, pane, text, agent.AgyCommand(before.Command))
+		err = doSend()
 	}
 	if !NotSent(err) {
 		sent()

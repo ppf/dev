@@ -223,11 +223,15 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, appr
 			if g.h.IsNoCardWork() && g.h.ID != "" {
 				msg.HandoffID = g.h.ID
 			}
+			if g.approvalID != "" {
+				msg.ApprovalID = g.approvalID
+			}
 		}
 		return msg, b, perr
 	}, func(to string) string { return g.receipt(to) })
 	derr := g.done(queued, at)
 	if queued {
+		g.reconcileStoppedAfterSend(c, stderr, at)
 		printBlock(out, block)
 		g.printNotice(out)
 	}

@@ -163,7 +163,22 @@ func (cfg Config) reopen(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, func() string { return anyItem(req.Boss, req.ID, req.Text) }) {
 		return
 	}
-	act(w, cfg.Reopen(req.Boss, req.ID, req.Text, pairedDevice(r)))
+	var note string
+	var err error
+	if cfg.ReopenNote != nil {
+		note, err = cfg.ReopenNote(req.Boss, req.ID, req.Text, pairedDevice(r))
+	} else {
+		err = cfg.Reopen(req.Boss, req.ID, req.Text, pairedDevice(r))
+	}
+	if err != nil {
+		act(w, err)
+		return
+	}
+	if note != "" {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "note": note})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (cfg Config) overrule(w http.ResponseWriter, r *http.Request) {

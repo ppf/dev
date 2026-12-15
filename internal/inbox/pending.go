@@ -980,21 +980,34 @@ func pendingHandoff(all []Note, path, socket string, h Handoff) (Box, int) {
 	return Box{}, -1
 }
 
-func queuedHandoff(socket, session string, h Handoff) bool {
+// waitingHandoff reports whether h is still queued in s.Notes (queued) or already taken into s.InFlight/s.Held
+// without being marked Gone (taken) in its owning session's inbox.
+func waitingHandoff(socket, session string, h Handoff) (queued, taken bool) {
 	path, err := pendingPath(socket, h.Boss)
-	if err != nil {
-		return false
+	if err == nil {
+		if all, rerr := readPending(path); rerr == nil {
+			if box, i := pendingHandoff(all, path, socket, h); i >= 0 {
+				if session != "" && box.Base() != boxFileName(socket, session) {
+					return false, false
+				}
+				if q, qerr := box.HasPendingNote(all[i].Key); qerr == nil && q {
+					return true, false
+				}
+				if tk, terr := box.hasTakenHandoff(all[i].Key, h.ID); terr == nil && tk {
+					return false, true
+				}
+				return false, false
+			}
+		}
 	}
-	all, err := readPending(path)
-	if err != nil {
-		return false
+	if h.Session != "" && (session == "" || session == h.Session) {
+		if box, oerr := Open(socket, h.Session); oerr == nil {
+			if tk, terr := box.hasTakenHandoff(h.MessageID, h.ID); terr == nil && tk {
+				return false, true
+			}
+		}
 	}
-	box, i := pendingHandoff(all, path, socket, h)
-	if i < 0 || (session != "" && box.Base() != boxFileName(socket, session)) {
-		return false
-	}
-	queued, err := box.HasPendingNote(all[i].Key)
-	return err == nil && queued
+	return false, false
 }
 
 func withdrawQueuedHandoff(socket string, h Handoff) (bool, error) {
@@ -1017,6 +1030,129 @@ func withdrawQueuedHandoff(socket string, h Handoff) (bool, error) {
 		return slices.Delete(all, i, i+1)
 	}, nil)
 	return removed, errors.Join(err, boxErr)
+}
+
+// withdrawTakenHandoff marks an already-taken handoff note (in s.Held or s.InFlight) as Gone in its owning box
+// and removes it from pending.json so expire/restore/restart cannot redeliver it.
+func withdrawTakenHandoff(socket string, h Handoff) (taken bool, owner Box, err error) {
+	if h.Boss != "" {
+		path, perr := pendingPath(socket, h.Boss)
+		if perr != nil {
+			return false, Box{}, perr
+		}
+		var boxErr error
+		err = changePending(path, func(all []Note) []Note {
+			box, i := pendingHandoff(all, path, socket, h)
+			if i < 0 {
+				return all
+			}
+			taken, boxErr = box.markHandoffGone(all[i].Key, h.ID)
+			if boxErr != nil || !taken {
+				return all
+			}
+			owner = box
+			return slices.Delete(all, i, i+1)
+		}, nil)
+		if err != nil || boxErr != nil || taken {
+			return taken, owner, errors.Join(err, boxErr)
+		}
+	}
+	if h.Session != "" {
+		box, oerr := Open(socket, h.Session)
+		if oerr != nil {
+			return false, Box{}, oerr
+		}
+		taken, boxErr := box.markHandoffGone(h.MessageID, h.ID)
+		if taken {
+			owner = box
+		}
+		return taken, owner, boxErr
+	}
+	return false, Box{}, nil
+}
+
+// WithdrawApproval removes a queued note carrying approvalID from targetBoss's pending.json and owning inbox
+// (cancelledQueued=true), or marks an already-taken Held/InFlight note Gone and removes it from pending.json
+// (taken=true, owner set) so expire/restore/restart cannot redeliver it.
+func WithdrawApproval(socket, targetBoss, approvalID string) (cancelledQueued, taken bool, owner Box, err error) {
+	approvalID = strings.TrimSpace(approvalID)
+	if socket == "" || targetBoss == "" || approvalID == "" {
+		return false, false, Box{}, nil
+	}
+	path, err := pendingPath(socket, targetBoss)
+	if err != nil {
+		return false, false, Box{}, err
+	}
+	if !havePending(path) {
+		return false, false, Box{}, nil
+	}
+	var boxErr error
+	err = changePending(path, func(all []Note) []Note {
+		for i := len(all) - 1; i >= 0; i-- {
+			n := all[i]
+			if n.ApprovalID != approvalID || n.Socket != socket || !strings.EqualFold(n.Boss, targetBoss) {
+				continue
+			}
+			if n.Box != "" && boxMatchesSocket(n.Box, socket, "") {
+				box := Box{path: filepath.Join(filepath.Dir(path), filepath.Base(n.Box))}
+				rem, tk, berr := box.WithdrawApprovalNote(approvalID)
+				if berr != nil {
+					boxErr = errors.Join(boxErr, berr)
+					continue
+				}
+				if rem {
+					cancelledQueued = true
+				}
+				if tk {
+					taken = true
+					owner = box
+				}
+				if rem || tk {
+					all = slices.Delete(all, i, i+1)
+				}
+			} else {
+				// Queued in pending for a closed boss's next session (not yet in any box): removing from pending cancels it.
+				cancelledQueued = true
+				all = slices.Delete(all, i, i+1)
+			}
+		}
+		return all
+	}, nil)
+	return cancelledQueued, taken, owner, errors.Join(err, boxErr)
+}
+
+// pendingHasApproval reports whether targetBoss's pending.json still holds an unacknowledged note for approvalID.
+// Uses a lock-free atomic snapshot read (preserving lock order); unexpected read errors return true (fail safe).
+func pendingHasApproval(socket, targetBoss, approvalID string) bool {
+	if socket == "" || targetBoss == "" || approvalID == "" {
+		return false
+	}
+	path, err := pendingPath(socket, targetBoss)
+	if err != nil {
+		return true
+	}
+	all, err := readPending(path)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return slices.ContainsFunc(all, func(n Note) bool {
+		return n.ApprovalID == approvalID && n.Socket == socket && strings.EqualFold(n.Boss, targetBoss)
+	})
+}
+
+func (b Boss) dropPendingKeys(keys []string) error {
+	if len(keys) == 0 || b.socket == "" || b.Name == "" {
+		return nil
+	}
+	path := b.pendingPath()
+	if !havePending(path) {
+		return nil
+	}
+	return changePending(path, func(all []Note) []Note {
+		return slices.DeleteFunc(all, func(n Note) bool {
+			return slices.Contains(keys, n.Key)
+		})
+	}, nil)
 }
 
 // pull brings b's pending notes into its inbox (keep).
