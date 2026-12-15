@@ -1322,7 +1322,8 @@ func TestSnapshotTimeout(t *testing.T) {
 func TestSnapshotSignal(t *testing.T) {
 	home := t.TempDir()
 	pidFile := filepath.Join(home, "child.pid")
-	saveScript(t, home, "sleep 30 &\necho $! > '"+pidFile+".tmp'\nmv '"+pidFile+".tmp' '"+pidFile+"'\nsleep 30\n")
+	// exec avoids forking a second sleep after pidFile appears, which would race with SIGKILL on the group
+	saveScript(t, home, "sleep 30 &\necho $! > '"+pidFile+".tmp'\nmv '"+pidFile+".tmp' '"+pidFile+"'\nexec sleep 30\n")
 	f := &fakeServer{}
 	done := make(chan error, 1)
 	go func() { done <- Snapshot(f.client()) }()
