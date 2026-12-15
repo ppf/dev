@@ -242,6 +242,10 @@ func newStateCmd() *cobra.Command {
 			if agy && hook.Event == "SessionStart" {
 				return nil
 			}
+			input, err = inbox.CallNotification(c, pane, hook, input)
+			if err != nil {
+				return err
+			}
 			if err := notify.Run(c, pane, input, os.Getenv("__CFBundleIdentifier")); err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
 			}

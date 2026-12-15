@@ -35,6 +35,11 @@ func AgyPermission(c *tmux.Client, clk control.Clock, pane string, st control.St
 	if !ok {
 		return false, nil
 	}
+	if call, err := CallPane(c, pane); err != nil {
+		return false, err
+	} else if call {
+		tool, what, title = "private call", "", "approval required"
+	}
 	q, recorded, err := agent.AgyPermission(c, pane, st.Since, st.Prompts, st.Active, tool, what, title)
 	if !recorded || err != nil {
 		return false, err
