@@ -308,16 +308,16 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 		Pools: map[string]PoolQuota{
 			"agy-gemini": {RemainingPct: 2, Known: true},
 			"agy-claude": {RemainingPct: 1, Known: true},
-			"codex":      {RemainingPct: 7, Known: true},
-			"claude":     {RemainingPct: 0, Known: true},
+			"codex":      {RemainingPct: 0, Known: true},
+			"claude":     {RemainingPct: 7, Known: true},
 		},
 	}
 	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Quota: qAllLow, Now: now})
 	if err != nil {
 		t.Fatalf("all low: %v", err)
 	}
-	if res.Pick != codexAstra || res.QuotaNote == "" {
-		t.Fatalf("all low pick = %v, note=%q; want %v", res.Pick, res.QuotaNote, codexAstra)
+	if res.Pick != sonnetMedium || res.QuotaNote == "" {
+		t.Fatalf("all low pick = %v, note=%q; want %v", res.Pick, res.QuotaNote, sonnetMedium)
 	}
 
 	// Explicit --model without --agent falls back when its pool is out, unless --override is passed;
@@ -334,6 +334,39 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 	res, err = Resolve(Request{Kind: Hardest, Agents: both, Effort: "medium", Quota: qClaudeLow, Now: now})
 	if err == nil || !strings.Contains(err.Error(), "claude opus medium is outside the hardest row") {
 		t.Fatalf("explicit --effort medium alone should stay against unfiltered claude opus: got %v, %v", res, err)
+	}
+}
+
+func TestCodexQuotaEligibility(t *testing.T) {
+	now := time.Now()
+	agents := []string{"codex", "claude"}
+	for _, tt := range []struct {
+		pct, min float64
+		want     Option
+	}{
+		{0, 0, sonnetMedium},
+		{0.01, 0, codexAstra},
+		{9, 0, codexAstra},
+		{10, 0, codexAstra},
+		{12, 30, codexAstra},
+		{0, -1, codexAstra},
+	} {
+		q := &QuotaSnapshot{Pools: map[string]PoolQuota{"codex": {RemainingPct: tt.pct, Known: true}}}
+		res, err := Resolve(Request{Kind: ScopedCode, Agents: agents, Agent: "codex", Quota: q, MinRemainingPct: tt.min, Now: now})
+		if err != nil || res.Pick != tt.want || res.Start != tt.want {
+			t.Errorf("remaining %g min %g: pick/start = %v/%v, %v; want %v", tt.pct, tt.min, res.Pick, res.Start, err, tt.want)
+		}
+		review, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: agents, Quota: q, MinRemainingPct: tt.min, Now: now})
+		if tt.want != codexAstra {
+			if err == nil || !strings.Contains(err.Error(), "no cross-model reviewer") {
+				t.Errorf("exhausted Codex: want reviewer refusal, got %v, %v", review.Start, err)
+			}
+		} else if err != nil || review.Start != codexAstra {
+			t.Errorf("remaining %g min %g: reviewer = %v, %v", tt.pct, tt.min, review.Start, err)
+		}
+		if got := NextFallback("agy-gemini", agents, nil, q, tt.min, now); got != tt.want.Agent {
+			t.Errorf("remaining %g min %g: fallback = %s, want %s", tt.pct, tt.min, got, tt.want.Agent)
+		}
 	}
 }
 
@@ -400,7 +433,7 @@ func TestSelectorFallbackOrder(t *testing.T) {
 			name:      "codex first table: codex out falls back to gemini before claude",
 			req:       Request{Kind: ScopedCode, Agents: both, Table: codexFirstTbl, Quota: qCodexOut, Now: now},
 			wantStart: agyNeonMed,
-			wantSkip:  "codex",
+			wantSkip:  "codex 0% remaining",
 		},
 		{
 			name:      "codex first table: codex and gemini out falls back to claude",
@@ -524,7 +557,7 @@ func TestResolveReviewer(t *testing.T) {
 	qCodexLow := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
-			"codex":      {RemainingPct: 3, Known: true},
+			"codex":      {RemainingPct: 0, Known: true},
 			"agy-claude": {RemainingPct: 100, Known: true},
 			"agy-gemini": {RemainingPct: 80, Known: true},
 		},
@@ -553,7 +586,7 @@ func TestResolveReviewer(t *testing.T) {
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
 			"claude":     {RemainingPct: 2, Known: true},
-			"codex":      {RemainingPct: 4, Known: true},
+			"codex":      {RemainingPct: 0, Known: true},
 			"agy-claude": {RemainingPct: 100, Known: true},
 			"agy-gemini": {RemainingPct: 9, Known: true},
 		},
@@ -573,7 +606,7 @@ func TestResolveReviewer(t *testing.T) {
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
 			"claude":     {RemainingPct: 0, Known: true},
-			"codex":      {RemainingPct: 3, Known: true},
+			"codex":      {RemainingPct: 0, Known: true},
 			"agy-claude": {RemainingPct: 0, Known: false}, // unknown -> treated as healthy
 		},
 	}
@@ -658,7 +691,7 @@ func TestReviewChange(t *testing.T) {
 		for _, p := range []string{"claude", "codex", "agy-claude", "agy-gemini"} {
 			q.Pools[p] = PoolQuota{RemainingPct: 90, Known: true}
 		}
-		q.Pools[pool] = PoolQuota{RemainingPct: 1, Known: true}
+		q.Pools[pool] = PoolQuota{RemainingPct: 0, Known: true}
 		return q
 	}
 	for change, effort := range map[string]string{"": "medium", Simple: "low", Normal: "medium", Hard: "high"} {

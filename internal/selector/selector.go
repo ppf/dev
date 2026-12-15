@@ -441,9 +441,8 @@ func AuthorFamily(author string) (string, error) {
 	}
 }
 
-// ResolveReviewer picks the highest-ranked allowed reviewer whose ModelFamily differs from r.Author and whose quota pool
-// meets r.MinRemainingPct. When every cross-model candidate pool is below threshold, it refuses (never falling back to
-// the author's own model family) and reports when the first pool resets.
+// ResolveReviewer picks the highest-ranked allowed reviewer outside the author's family with sufficient quota.
+// If none qualify, it refuses and reports the first known reset.
 func ResolveReviewer(r ReviewRequest) (Result, error) {
 	authorFam, err := AuthorFamily(r.Author)
 	if err != nil {
@@ -504,8 +503,9 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	return res, nil
 }
 
-// Resolve picks r's start: with no --agent, --model or --effort the row's first option r's project allows (and above
-// quota threshold when Quota is provided); else the first allowed option matching each one given (no --agent: the pick's
+// Resolve picks r's start. Quota filtering accepts any positive Codex balance and uses the minimum for other pools.
+// With no --agent, --model or --effort it picks the row's first eligible option. Otherwise it matches
+// the given flags (no --agent: the pick's
 // agent; no --agent or --model: the pick's model). One outside the row needs an override's reason, and starts with the
 // flags given, the rest from the row's first option of that agent (when none, --model is needed). A --model
 // that is another agent's is refused, and so is an agent the project doesn't allow, override or not.
@@ -688,6 +688,13 @@ func resolve(r Request, codexEffort string) (Result, error) {
 	return res, nil
 }
 
+func quotaLow(pool string, pct, minPct float64) bool {
+	if pool == "codex" {
+		return pct <= 0
+	}
+	return pct < minPct
+}
+
 func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRemainingPct float64, cap *CodexCap, now time.Time) (map[int]SkippedOption, []Option) {
 	useQuota := quota != nil && minRemainingPct >= 0
 	if !useQuota && cap == nil {
@@ -708,8 +715,11 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 	for idx, o := range opts {
 		pool := Pool(o.Agent, o.Model)
 		if useQuota {
-			if pct, known := quota.Remaining(pool, now); known && pct < minPct {
+			if pct, known := quota.Remaining(pool, now); known && quotaLow(pool, pct, minPct) {
 				reason := fmt.Sprintf("%s %.0f%% < %.0f%%", pool, pct, minPct)
+				if pool == "codex" {
+					reason = "codex 0% remaining"
+				}
 				var resetAt *time.Time
 				if pq, ok := quota.Pools[pool]; ok && pq.ResetAt != nil && !pq.ResetAt.IsZero() && pq.ResetAt.After(now) {
 					resetAt = pq.ResetAt
@@ -869,7 +879,7 @@ func NextFallback(exhaustedPool string, allowed []string, models map[string][]st
 		if !slices.Contains(allowed, agentName) || !poolAllowedByModels(models, agentName, pool) {
 			continue
 		}
-		if pct, known := quota.Remaining(pool, now); known && minPct > 0 && pct < minPct {
+		if pct, known := quota.Remaining(pool, now); known && minPct > 0 && quotaLow(pool, pct, minPct) {
 			continue
 		}
 		if shared {
