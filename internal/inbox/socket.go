@@ -90,6 +90,16 @@ func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool)
 		// A batch in flight, or nothing due
 		return true, nil
 	}
+	bt, droppedIDs, droppedAny, ferr := b.filterStoppedBatch(bt)
+	if ferr != nil {
+		return false, errors.Join(ferr, b.Box.Unsend())
+	}
+	if droppedAny {
+		confirmStoppedHandoffs(b.socket, droppedIDs)
+		if len(bt.Notes) == 0 {
+			return true, b.Box.clearInFlight()
+		}
+	}
 	hids := BatchHandoffIDs(bt)
 	if len(hids) > 0 {
 		if curP, pok := readPanePrompts(c, a.Pane); pok {
@@ -102,5 +112,6 @@ func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool)
 		}
 		return false, errors.Join(fmt.Errorf("inbox: send to %s: %w", sock, err), b.Box.Unsend())
 	}
+	markApprovalsSent(b.socket, BatchApprovalIDs(bt), clk.Now())
 	return true, nil
 }

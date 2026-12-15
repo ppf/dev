@@ -136,6 +136,8 @@ type Note struct {
 	Gone bool `json:"gone,omitempty"`
 	// HandoffID carries the no-card handoff ID ("H<n>") through queued inbox delivery to the boss's active turn.
 	HandoffID string `json:"handoff_id,omitempty"`
+	// ApprovalID carries the hand-on card approval ID through queued inbox delivery so revoked cards are never delivered.
+	ApprovalID string `json:"approval_id,omitempty"`
 	// TransferID uniquely identifies a note placed in or carried through the pending queue
 	// without mutating Key (so semantic parsers such as doingKey still match).
 	TransferID string `json:"transfer_id,omitempty"`
@@ -794,7 +796,12 @@ func Open(socket, session string) (Box, error) {
 func (b Box) Session() string { return b.session }
 
 // Base returns the basename of b's inbox file on disk.
-func (b Box) Base() string { return filepath.Base(b.path) }
+func (b Box) Base() string {
+	if b.path == "" {
+		return ""
+	}
+	return filepath.Base(b.path)
+}
 
 // HasDelivery reports whether deliveryID was already accepted into b (recorded in Delivered, Notes, or InFlight).
 func (b Box) HasDelivery(deliveryID string) (bool, error) {
@@ -986,6 +993,214 @@ func (b Box) HasPendingNote(key string) (bool, error) {
 	return slices.ContainsFunc(s.Notes, func(q Note) bool {
 		return q.Key == key || (q.HandoffID != "" && strings.EqualFold(q.HandoffID, key))
 	}), nil
+}
+
+func noteMatchesHandoff(q Note, key, handoffID string) bool {
+	if handoffID != "" && q.HandoffID != "" && strings.EqualFold(q.HandoffID, handoffID) {
+		return true
+	}
+	return key != "" && (q.Key == key || (q.HandoffID != "" && strings.EqualFold(q.HandoffID, key)))
+}
+
+// hasTakenHandoff reports whether a non-Gone note matching key or handoffID is currently in s.Held or s.InFlight.
+func (b Box) hasTakenHandoff(key, handoffID string) (bool, error) {
+	if strings.TrimSpace(key) == "" && strings.TrimSpace(handoffID) == "" {
+		return false, nil
+	}
+	if _, err := os.Stat(b.path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	lock, err := b.lock()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	s, err := b.read()
+	if err != nil {
+		return false, err
+	}
+	for _, f := range []*flight{s.Held, s.InFlight} {
+		if f == nil {
+			continue
+		}
+		if slices.ContainsFunc(f.Notes, func(q Note) bool {
+			return !q.Gone && noteMatchesHandoff(q, key, handoffID)
+		}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *state) markTakenGone(match func(Note) bool) bool {
+	taken := false
+	for _, f := range []*flight{s.Held, s.InFlight} {
+		if f == nil {
+			continue
+		}
+		for i := range f.Notes {
+			if match(f.Notes[i]) {
+				f.Notes[i].Gone = true
+				taken = true
+			}
+		}
+	}
+	if taken {
+		s.withdrawFlight(match)
+	}
+	return taken
+}
+
+// markHandoffGone marks any matching note in s.Held or s.InFlight as Gone so expire/restore/unhold never redelivers it,
+// and updates any pending Codex resend batch.
+func (b Box) markHandoffGone(key, handoffID string) (taken bool, err error) {
+	if strings.TrimSpace(key) == "" && strings.TrimSpace(handoffID) == "" {
+		return false, nil
+	}
+	if _, err := os.Stat(b.path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	err = b.update(func(s *state) error {
+		taken = s.markTakenGone(func(q Note) bool { return noteMatchesHandoff(q, key, handoffID) })
+		return nil
+	})
+	return taken, err
+}
+
+// WithdrawApprovalNote removes a queued note carrying approvalID from s.Notes (removed=true), or marks a
+// matching note in s.Held / s.InFlight as Gone so it cannot be redelivered (taken=true).
+func (b Box) WithdrawApprovalNote(approvalID string) (removed, taken bool, err error) {
+	approvalID = strings.TrimSpace(approvalID)
+	if approvalID == "" {
+		return false, false, nil
+	}
+	if _, err := os.Stat(b.path); errors.Is(err, fs.ErrNotExist) {
+		return false, false, nil
+	}
+	err = b.update(func(s *state) error {
+		match := func(q Note) bool { return q.ApprovalID == approvalID }
+		n := len(s.Notes)
+		s.Notes = slices.DeleteFunc(s.Notes, match)
+		removed = len(s.Notes) < n
+		taken = s.markTakenGone(match)
+		return nil
+	})
+	return removed, taken, err
+}
+
+// dropBatchNotes removes notes matching drop from the active Held or InFlight batch (identified by batchID when non-empty)
+// before delivery so Arrived/Restore see only the notes actually delivered.
+func (b Box) dropBatchNotes(batchID string, drop func(Note) bool) error {
+	return b.update(func(s *state) error {
+		clean := func(slot **flight) {
+			f := *slot
+			if f == nil || (batchID != "" && f.ID != batchID) {
+				return
+			}
+			f.Notes = slices.DeleteFunc(f.Notes, drop)
+			if len(f.Notes) == 0 {
+				*slot = nil
+			}
+		}
+		clean(&s.Held)
+		clean(&s.InFlight)
+		return nil
+	})
+}
+
+func (b Box) clearInFlight() error {
+	return b.update(func(s *state) error {
+		s.InFlight = nil
+		return nil
+	})
+}
+
+// BatchApprovalIDs returns all unique non-empty ApprovalIDs carried by bt's notes.
+func BatchApprovalIDs(bt Batch) []string {
+	var out []string
+	for _, n := range bt.Notes {
+		if id := strings.TrimSpace(n.ApprovalID); id != "" && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func splitWithdrawnNotes(notes []Note, stoppedHandoffs, revokedApprovals map[string]bool) (kept []Note, droppedHandoffs, droppedKeys []string, droppedAny bool) {
+	for _, n := range notes {
+		hid := NormalizeHandoffID(n.HandoffID)
+		aid := strings.TrimSpace(n.ApprovalID)
+		if (hid != "" && stoppedHandoffs[hid]) || (aid != "" && revokedApprovals[aid]) {
+			droppedAny = true
+			if hid != "" && stoppedHandoffs[hid] && !slices.Contains(droppedHandoffs, hid) {
+				droppedHandoffs = append(droppedHandoffs, hid)
+			}
+			if n.Key != "" {
+				droppedKeys = append(droppedKeys, n.Key)
+			}
+			continue
+		}
+		kept = append(kept, n)
+	}
+	return kept, droppedHandoffs, droppedKeys, droppedAny
+}
+
+// filterStoppedBatch removes notes whose HandoffID has been marked FalseStart or whose ApprovalID has been revoked
+// from bt, its Held/InFlight batch slot, and pending.json before delivery.
+func (b Boss) filterStoppedBatch(bt Batch) (filtered Batch, droppedHandoffs []string, droppedAny bool, err error) {
+	if len(bt.Notes) == 0 || b.socket == "" {
+		return bt, nil, false, nil
+	}
+	hids := BatchHandoffIDs(bt)
+	aids := BatchApprovalIDs(bt)
+	if len(hids) == 0 && len(aids) == 0 {
+		return bt, nil, false, nil
+	}
+	store, err := OpenHandoffs(b.socket)
+	if err != nil {
+		return bt, nil, false, err
+	}
+	stopped, err := store.stoppedSet(hids)
+	if err != nil {
+		return bt, nil, false, err
+	}
+	revoked, err := store.revokedApprovalSet(aids)
+	if err != nil {
+		return bt, nil, false, err
+	}
+	if len(stopped) == 0 && len(revoked) == 0 {
+		return bt, nil, false, nil
+	}
+	kept, droppedHandoffs, droppedKeys, droppedAny := splitWithdrawnNotes(bt.Notes, stopped, revoked)
+	if !droppedAny {
+		return bt, nil, false, nil
+	}
+	bt.Notes = kept
+	dropMatch := func(n Note) bool {
+		hid := NormalizeHandoffID(n.HandoffID)
+		aid := strings.TrimSpace(n.ApprovalID)
+		return (hid != "" && stopped[hid]) || (aid != "" && revoked[aid])
+	}
+	err = errors.Join(b.dropPendingKeys(droppedKeys), b.Box.dropBatchNotes(bt.id, dropMatch))
+	return bt, droppedHandoffs, true, err
+}
+
+func confirmStoppedHandoffs(socket string, ids []string) {
+	if socket == "" || len(ids) == 0 {
+		return
+	}
+	if store, err := OpenHandoffs(socket); err == nil {
+		_ = store.ConfirmStoppedBeforeDelivery(ids...)
+	}
+}
+
+func markApprovalsSent(socket string, ids []string, now time.Time) {
+	if socket == "" || len(ids) == 0 {
+		return
+	}
+	if store, err := OpenHandoffs(socket); err == nil {
+		_ = store.MarkApprovalsSent(ids, now)
+	}
 }
 
 // health is worker's entry, added when missing.

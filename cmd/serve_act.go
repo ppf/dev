@@ -145,15 +145,27 @@ func pageReopen(stderr io.Writer) func(boss string, id int, text string, device 
 }
 
 func pageReopenWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string, device *openbot.Device) error {
-	if err := clearTold(c, boss); err != nil {
-		return err
+	_, err := pageReopenNoteWith(c, stderr, boss, id, text, device)
+	return err
+}
+
+// pageReopenNote is pageReopen returning any user-facing hand-on withdrawal notice (e.g. "already sent").
+func pageReopenNote(stderr io.Writer) func(boss string, id int, text string, device *openbot.Device) (string, error) {
+	return func(boss string, id int, text string, device *openbot.Device) (string, error) {
+		return pageReopenNoteWith(tmux.New(), stderr, boss, id, text, device)
 	}
-	_, err := reopenItemWith(c, boss, id, text, todo.ViaPage, device, stderr)
+}
+
+func pageReopenNoteWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string, device *openbot.Device) (string, error) {
+	if err := clearTold(c, boss); err != nil {
+		return "", err
+	}
+	_, note, err := reopenItemDetailed(c, boss, id, text, todo.ViaPage, device, stderr)
 	if errors.As(err, new(noReopenList)) && !errors.As(err, new(unreadList)) && !running(c, boss) {
 		log.Printf("dev serve: %v", err)
-		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with a ticked item", boss)}
+		return "", serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with a ticked item", boss)}
 	}
-	return refused(err)
+	return note, refused(err)
 }
 
 // pageOverrule is dev todo overrule --question from the web page: its boss must run, to be told.

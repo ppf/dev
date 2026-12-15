@@ -136,6 +136,16 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 		return true, nil
 	}
 	same := func(f *flight) bool { return f.ID == q.ID && f.Sends == q.Sends }
+	q, droppedIDs, droppedAny, ferr := b.filterStoppedCodex(q)
+	if ferr != nil {
+		return false, errors.Join(ferr, b.Box.unsendIf(same))
+	}
+	if droppedAny {
+		confirmStoppedHandoffs(b.socket, droppedIDs)
+		if q.Text == "" {
+			return true, nil
+		}
+	}
 	if b.Name == Manager {
 		if !strings.HasPrefix(q.ID, managerBatchPrefix(b.Box.session, thread)) {
 			return true, errors.Join(errors.New("inbox: manager queue thread changed"), b.Box.unsendIf(same))
@@ -148,7 +158,71 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 		// Only this attempt: another delivery may have put the next batch in flight meanwhile
 		return false, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, err), b.Box.unsendIf(same))
 	}
+	if s, serr := b.Box.locked(); serr == nil && s.InFlight != nil && s.InFlight.ID == q.ID {
+		markApprovalsSent(b.socket, BatchApprovalIDs(s.InFlight.batch()), clk.Now())
+	}
 	return true, nil
+}
+
+// filterStoppedCodex removes notes whose HandoffID has been marked FalseStart or whose ApprovalID has been revoked
+// from the in-flight Codex batch q before codexQueue sends it, updating q.Text (or clearing it if no awake notes remain)
+// and pending.json.
+func (b Boss) filterStoppedCodex(q attempt) (attempt, []string, bool, error) {
+	if q.Text == "" || b.socket == "" {
+		return q, nil, false, nil
+	}
+	s, err := b.Box.locked()
+	if err != nil || s.InFlight == nil || s.InFlight.ID != q.ID {
+		return q, nil, false, err
+	}
+	bt := s.InFlight.batch()
+	hids := BatchHandoffIDs(bt)
+	aids := BatchApprovalIDs(bt)
+	if len(hids) == 0 && len(aids) == 0 {
+		return q, nil, false, nil
+	}
+	store, err := OpenHandoffs(b.socket)
+	if err != nil {
+		return q, nil, false, err
+	}
+	stopped, err := store.stoppedSet(hids)
+	if err != nil {
+		return q, nil, false, err
+	}
+	revoked, err := store.revokedApprovalSet(aids)
+	if err != nil {
+		return q, nil, false, err
+	}
+	if len(stopped) == 0 && len(revoked) == 0 {
+		return q, nil, false, nil
+	}
+	var droppedIDs []string
+	var droppedKeys []string
+	droppedAny := false
+	err = b.Box.update(func(st *state) error {
+		f := st.InFlight
+		if f == nil || f.ID != q.ID {
+			return nil
+		}
+		kept, ids, keys, anyDropped := splitWithdrawnNotes(f.Notes, stopped, revoked)
+		if !anyDropped {
+			return nil
+		}
+		droppedAny = true
+		droppedIDs, droppedKeys = ids, keys
+		f.Notes = kept
+		if slices.ContainsFunc(f.Notes, func(n Note) bool { return !n.quiet() }) {
+			f.Text = codexText(f.batch(), f.ID)
+			q.Text = f.Text
+			return nil
+		}
+		st.abandon(f)
+		st.restore(f.batch())
+		st.InFlight = nil
+		q.Text = ""
+		return nil
+	})
+	return q, droppedIDs, droppedAny, errors.Join(err, b.dropPendingKeys(droppedKeys))
 }
 
 // unsendIf is Unsend for a batch in flight that match takes.

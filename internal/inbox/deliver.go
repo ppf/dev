@@ -338,6 +338,19 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	if err != nil || len(bt.Notes) == 0 {
 		return false, lookup, errors.Join(sendErr, err)
 	}
+	bt, droppedIDs, droppedAny, ferr := b.filterStoppedBatch(bt)
+	if ferr != nil {
+		return false, lookup, errors.Join(sendErr, ferr, b.Box.Restore(bt))
+	}
+	if droppedAny {
+		confirmStoppedHandoffs(b.socket, droppedIDs)
+		if len(bt.Notes) == 0 {
+			if bt.id != "" {
+				err = b.Box.got(bt.id)
+			}
+			return false, lookup, errors.Join(sendErr, err)
+		}
+	}
 	// The user may have started typing while the inbox was locked
 	ok, err := ready()
 	hids := BatchHandoffIDs(bt)
@@ -354,8 +367,11 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 			ClearBossActiveHandoff(c, a.Pane)
 		}
 		err = errors.Join(err, b.Box.Restore(bt))
-	} else if bt.id != "" {
-		err = b.Box.got(bt.id)
+	} else {
+		markApprovalsSent(b.socket, BatchApprovalIDs(bt), clk.Now())
+		if bt.id != "" {
+			err = b.Box.got(bt.id)
+		}
 	}
 	return false, lookup, errors.Join(sendErr, err)
 }

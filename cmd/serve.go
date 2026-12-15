@@ -424,6 +424,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		Start:                 pageStart(stderr),
 		Doing:                 pageDoing(stderr),
 		Reopen:                pageReopen(stderr),
+		ReopenNote:            pageReopenNote(stderr),
 		Overrule:              pageOverrule(stderr),
 		Schedule:              pageSchedule(stderr),
 		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },

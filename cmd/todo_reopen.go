@@ -43,15 +43,19 @@ todo start is.`,
 			if err != nil {
 				return fmt.Errorf("item number %q: %w", args[1], err)
 			}
-			it, err := reopenItem(args[0], id, question, "cli", nil, cmd.ErrOrStderr())
+			it, note, err := reopenItemDetailed(tmux.New(), args[0], id, question, "cli", nil, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
+			suffix := ""
+			if note != "" {
+				suffix = " (" + note + ")"
+			}
 			if it.ID != id {
-				fmt.Fprintf(cmd.OutOrStdout(), "#%d reopened as #%d: #%d is another item now\n", id, it.ID, id)
+				fmt.Fprintf(cmd.OutOrStdout(), "#%d reopened as #%d: #%d is another item now%s\n", id, it.ID, id, suffix)
 				return nil
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "#%d reopened\n", id)
+			fmt.Fprintf(cmd.OutOrStdout(), "#%d reopened%s\n", id, suffix)
 			return nil
 		},
 	}
@@ -65,13 +69,9 @@ type noReopenList struct{ error }
 
 func (e noReopenList) Unwrap() error { return e.error }
 
-// reopenItem reopens the user's ticked item id of boss name's list, a closed boss's too, while it reads text; a queued
-// answer or settled note of it goes, as does an answer waiting for the boss's next start, and its owner is told.
-func reopenItem(name string, id int, text, via string, device *openbot.Device, warn io.Writer) (todo.Item, error) {
-	return reopenItemWith(tmux.New(), name, id, text, via, device, warn)
-}
-
-func reopenItemWith(c *tmux.Client, name string, id int, text, via string, device *openbot.Device, warn io.Writer) (todo.Item, error) {
+// reopenItemDetailed reopens the user's ticked item id of boss name's list, a closed boss's too, while it reads text;
+// a queued answer or settled note of it goes, as does an answer waiting for the boss's next start, and its owner is told.
+func reopenItemDetailed(c *tmux.Client, name string, id int, text, via string, device *openbot.Device, warn io.Writer) (todo.Item, string, error) {
 	s, closed, err := listStoreOf(name, false, true, warn)
 	if err != nil && !errors.Is(err, errDesktopWorker) {
 		// Any list dev bot todo done closes on reopens too: a closed boss's while tmux runs no session, an app
@@ -84,21 +84,28 @@ func reopenItemWith(c *tmux.Client, name string, id int, text, via string, devic
 		}
 	}
 	if err != nil {
-		return todo.Item{}, noReopenList{err}
+		return todo.Item{}, "", noReopenList{err}
 	}
 	var orig todo.Item
+	var revStatus inbox.RevokeStatus
+	var revErr error
 	it, err := s.WithJournalActor("user", via).WithJournalDevice(device).
 		ReopenWith(id, text, time.Now(), func(was todo.Item) {
 			orig = was
-			handOnReopened(c, warn)(was)
+			revStatus, revErr = revokeHandOnStatus(c, was)
+			if revErr != nil {
+				fmt.Fprintf(warn, "⚠ dev todo: the manager may still hand #%d on: %v\n", was.ID, revErr)
+			}
 		})
+	var note string
 	if err == nil || errors.As(err, new(todo.StillDone)) {
+		note = handleReopenedHandOn(c, warn, orig, revStatus, revErr)
 		withdrawAnswerItem(c, warn, name, orig)
 		// Started meanwhile, it may have the answer already: it is told, not the manager
 		closed = closed && !running(c, name)
 		tellReopened(c, name, closed, id, it, warn)
 	}
-	return it, err
+	return it, note, err
 }
 
 // reopenBotList is the list named exactly name on this server's lists dev bot todo done takes (botNamed).
@@ -119,18 +126,108 @@ func handOnReopened(c *tmux.Client, warn io.Writer) func(todo.Item) {
 }
 
 func revokeHandOn(c *tmux.Client, it todo.Item) error {
+	_, err := revokeHandOnStatus(c, it)
+	return err
+}
+
+func revokeHandOnStatus(c *tmux.Client, it todo.Item) (inbox.RevokeStatus, error) {
 	if it.HandOn == nil || it.HandOn.ApprovalID == "" {
-		return nil
+		return inbox.RevokeStatus{}, nil
 	}
 	socket, err := inbox.Socket(c)
 	if err != nil {
-		return err
+		return inbox.RevokeStatus{}, err
 	}
 	store, err := inbox.OpenHandoffs(socket)
 	if err != nil {
-		return err
+		return inbox.RevokeStatus{}, err
 	}
-	return store.RevokeApproval(it.HandOn.ApprovalID)
+	return store.RevokeApprovalWithStatus(it.HandOn.ApprovalID)
+}
+
+// handleReopenedHandOn withdraws any queued/taken order for a reopened hand-on card and reports "already sent"
+// (with a stop note to the target boss) when the order had already been sent before reopen.
+func handleReopenedHandOn(c *tmux.Client, warn io.Writer, orig todo.Item, st inbox.RevokeStatus, revErr error) string {
+	if orig.HandOn == nil || orig.HandOn.ApprovalID == "" || revErr != nil {
+		return ""
+	}
+	approvalID := orig.HandOn.ApprovalID
+	targetBoss := st.TargetBoss
+	if targetBoss == "" {
+		targetBoss = orig.HandOn.TargetBoss
+	}
+	socket, serr := inbox.Socket(c)
+	var cancelledQueued, taken bool
+	var owner inbox.Box
+	if serr == nil && targetBoss != "" {
+		var werr error
+		cancelledQueued, taken, owner, werr = inbox.WithdrawApproval(socket, targetBoss, approvalID)
+		if werr != nil {
+			fmt.Fprintf(warn, "⚠ dev todo: withdrawing queued order for #%d (%s): %v\n", orig.ID, targetBoss, werr)
+		}
+		if !cancelledQueued && !taken {
+			if box, ok, berr := inbox.BossBox(c, targetBoss); berr == nil && ok {
+				rem, tk, berr := box.WithdrawApprovalNote(approvalID)
+				if berr != nil {
+					fmt.Fprintf(warn, "⚠ dev todo: withdrawing inbox order for #%d (%s): %v\n", orig.ID, targetBoss, berr)
+				} else {
+					cancelledQueued = rem
+					taken = tk
+					if tk {
+						owner = box
+					}
+				}
+			}
+		}
+	}
+	sentInHandoffs := false
+	if serr == nil && !st.AlreadySent && !cancelledQueued && (st.Consumed || !st.Found) {
+		if store, oerr := inbox.OpenHandoffs(socket); oerr == nil {
+			sentInHandoffs, _ = store.HasSentApprovalHandoff(approvalID)
+		}
+	}
+	alreadySent := st.AlreadySent || taken || sentInHandoffs
+	if alreadySent {
+		noteSent := queueApprovalStopNote(c, targetBoss, owner, orig.ID, approvalID, time.Now())
+		if targetBoss != "" {
+			if noteSent {
+				fmt.Fprintf(warn, "⚠ dev todo: #%d was already sent to %s; stop note queued\n", orig.ID, targetBoss)
+				return fmt.Sprintf("already sent to %s; stop note queued", targetBoss)
+			}
+			fmt.Fprintf(warn, "⚠ dev todo: #%d was already sent to %s\n", orig.ID, targetBoss)
+			return fmt.Sprintf("already sent to %s", targetBoss)
+		}
+		fmt.Fprintf(warn, "⚠ dev todo: #%d was already sent\n", orig.ID)
+		return "already sent"
+	}
+	if cancelledQueued && targetBoss != "" {
+		return fmt.Sprintf("queued order to %s cancelled before delivery", targetBoss)
+	}
+	return ""
+}
+
+func queueApprovalStopNote(c *tmux.Client, targetBoss string, owner inbox.Box, itemID int, approvalID string, now time.Time) bool {
+	if targetBoss == "" {
+		return false
+	}
+	n := inbox.Note{
+		Key:    "stop:approval:" + approvalID,
+		Kind:   inbox.Message,
+		Worker: inbox.Manager,
+		Text:   fmt.Sprintf("[dev stop] User reopened hand-on card #%d (approval %s was already sent). Stop work on it immediately and leave any uncommitted or unpushed local branch/worktree paused without touching main.", itemID, approvalID),
+		At:     now.Unix(),
+	}
+	if owner.Base() != "" {
+		if _, err := owner.Add(n, now); err == nil {
+			return true
+		}
+	}
+	if box, ok, err := inbox.BossBox(c, targetBoss); err == nil && ok {
+		if _, err := box.Add(n, now); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // withdrawAnswer drops the answer to item id, text from boss name's pending notes and, when not already cleaned there

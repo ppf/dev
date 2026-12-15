@@ -191,6 +191,21 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}
+	if len(bt.Notes) > 0 {
+		var droppedIDs []string
+		var droppedAny bool
+		var ferr error
+		bt, droppedIDs, droppedAny, ferr = b.filterStoppedBatch(bt)
+		if ferr != nil {
+			return "", false, errors.Join(werr, ferr, b.Box.Restore(bt))
+		}
+		if droppedAny {
+			confirmStoppedHandoffs(b.socket, droppedIDs)
+			if len(bt.Notes) == 0 && bt.id != "" {
+				werr = errors.Join(werr, b.Box.got(bt.id))
+			}
+		}
+	}
 	// Track active no-card handoff on this boss pane across turn boundaries:
 	// - Stop with no pending notes ends the turn -> clear @dev_active_handoff.
 	// - Stop blocking on a batch carrying a handoff -> stamp @dev_active_handoff at curPrompts.
@@ -255,6 +270,7 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 		}
 		return "", false, err
 	}
+	markApprovalsSent(b.socket, BatchApprovalIDs(bt), time.Now())
 	return string(data), e.Name == "Stop", listErr
 }
 
