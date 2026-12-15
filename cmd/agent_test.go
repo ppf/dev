@@ -860,6 +860,34 @@ agents = ["opencode"]
 	}
 }
 
+func TestSoleAllowedModel(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(`#!/bin/sh
+echo '{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"low"}]}]}'
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+":/bin:/usr/bin")
+	withConfig(t, fmt.Sprintf(`[selector.models]
+codex = ["other", "gpt-6.3-astra"]
+[[project]]
+name = "pilot"
+path = %q
+agents = ["codex"]
+boss_effort = "medium"
+[project.models]
+codex = ["gpt-6.3-astra"]
+`, dir))
+	for _, args := range [][]string{
+		{"boss", "pilot", "--agent", "codex", "--background"},
+		{"agent", "start", "pilot", "--agent", "codex", "--effort", "medium"},
+	} {
+		if _, _, err := execute(t, "", args...); err == nil || !strings.Contains(err.Error(), "--model gpt-6.3-astra doesn't take --effort medium") {
+			t.Errorf("%v: want catalog check of resolved model and effort, got %v", args, err)
+		}
+	}
+}
+
 func TestAgentAllowedModelsAndCap(t *testing.T) {
 	stateDir := t.TempDir()
 	t.Setenv("XDG_STATE_HOME", stateDir)

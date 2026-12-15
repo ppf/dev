@@ -237,7 +237,7 @@ const managerPrompt = `You are the manager of the user's dev bosses, in the dev 
 	`boss-<project> #<n>" note for a closed boss's item is that ask: reopen it; its start list asks it to start #<n>, ` +
 	`so don't prompt it to; a "the user ticked boss-<project> #<n>" note for a closed boss's item is their word that it is done, ticked already: ` +
 	`take it as theirs, unverified), never with --model or ` +
-	`--effort (a Claude boss runs on its project's model and boss_effort, default medium); projects are ` + "`dev list`" + `. Every open boss on this tmux server is automatically under your supervision (no --adopt needed, unless it has @dev_boss_inbox=off; read ` + "`dev todo --boss boss-<project>`" + ` when you need its list). ` +
+	`--effort (a Claude boss uses boss_effort, default medium). For any project boss, dev selects the sole allowed model. If several are allowed, report the choice needed. A Codex boss uses boss_effort only with a resolved model, otherwise Codex settings. Projects are ` + "`dev list`" + `. Every open boss on this tmux server is automatically under your supervision (no --adopt needed, unless it has @dev_boss_inbox=off; read ` + "`dev todo --boss boss-<project>`" + ` when you need its list). ` +
 	`When a boss ticks a completed item (` + "`dev todo done`" + `), dev queues a ` + "`boss-<project> work done: #<n> <title> — <result>`" + ` note (non-urgent notes batch over 10m; urgent notes arrive at once): update roll-ups, tell the user what matters, and start or prompt the next already-agreed step (no new scope without approval). ` +
 	`Hand a boss work with ` +
 	"`dev agent prompt boss-<project> --kind <kind> \"...\"`" + `, check it with dev agent read or get. A feature request goes to its boss as the user's own words plus "contract first"; don't scope it yourself. ` +
@@ -361,13 +361,12 @@ func managerStart(start agent.Start) agent.Start {
 	return start
 }
 
-// bossStart is start with a new Claude project boss's default effort (bossEffort from projects.toml,
-// else "medium") where start leaves it unset; Codex and agy bosses are left unchanged.
-func bossStart(kind, bossEffort string, start agent.Start) agent.Start {
-	if kind == agent.Codex || kind == agent.Agy || start.Effort != "" {
+// BossStart applies project effort only to a new coordinator. Only Claude defaults to medium.
+func BossStart(kind, bossEffort string, start agent.Start) agent.Start {
+	if kind == agent.Agy || start.Effort != "" || (kind == agent.Codex && start.Model == "") {
 		return start
 	}
-	if bossEffort == "" {
+	if bossEffort == "" && kind != agent.Codex {
 		bossEffort = "medium"
 	}
 	start.Effort = bossEffort
@@ -375,12 +374,9 @@ func bossStart(kind, bossEffort string, start agent.Start) agent.Start {
 }
 
 // Open attaches to project's boss session, creating it in dir when missing: the sidebar (unless sidebars
-// are hidden), the coordinator (kind: agent.Codex, else Claude) with start's model and effort (default medium for a
-// new Claude boss unless bossEffort says otherwise), then the previews. A
-// session of that name that isn't a boss is refused, and so is a start or kind other than the one a boss that exists
-// was started with.
-func Open(c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start) error {
-	return openBoss(c, SessionName(project), project, dir, kind, start, bossStart(kind, bossEffort, start))
+// are hidden), the coordinator with fresh's settings, then the previews. A nil fresh permits attachment only.
+func Open(c *tmux.Client, project, dir, kind string, start agent.Start, fresh *agent.Start) error {
+	return openBoss(c, SessionName(project), project, dir, kind, start, fresh)
 }
 
 // OpenManager is Open for the Manager in dir, a new Claude one on opus · medium unless start says otherwise (an agy one keeps start as given).
@@ -389,11 +385,11 @@ func OpenManager(c *tmux.Client, dir, kind string, start agent.Start) error {
 	if kind != agent.Agy {
 		fresh = managerStart(start)
 	}
-	return openBoss(c, Manager, Manager, dir, kind, start, fresh)
+	return openBoss(c, Manager, Manager, dir, kind, start, &fresh)
 }
 
 // openBoss is Open of session, checked against kind and start when it exists, else created with fresh.
-func openBoss(c *tmux.Client, session, project, dir, kind string, start, fresh agent.Start) error {
+func openBoss(c *tmux.Client, session, project, dir, kind string, start agent.Start, fresh *agent.Start) error {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err == nil {
 		if err := checkExisting(c, session, kind, start); err != nil {
 			return err
@@ -415,10 +411,10 @@ type SessionIdentity struct {
 
 // OpenBackground makes project's boss session without attaching or switching any client, and returns its name
 // and (when created is true) the immutable session identity captured at creation time.
-// An existing boss is only checked against kind and start; created reports a new one.
-func OpenBackground(c *tmux.Client, project, dir, kind, bossEffort string, start agent.Start) (session string, created bool, ident SessionIdentity, err error) {
+// A nil fresh requires an existing boss, checked only against kind and start.
+func OpenBackground(c *tmux.Client, project, dir, kind string, start agent.Start, fresh *agent.Start) (session string, created bool, ident SessionIdentity, err error) {
 	session = SessionName(project)
-	created, ident, err = openDetached(c, session, project, dir, kind, start, bossStart(kind, bossEffort, start))
+	created, ident, err = openDetached(c, session, project, dir, kind, start, fresh)
 	return session, created, ident, err
 }
 
@@ -428,11 +424,11 @@ func OpenManagerBackground(c *tmux.Client, dir, kind string, start agent.Start) 
 	if kind != agent.Agy {
 		fresh = managerStart(start)
 	}
-	return openDetached(c, Manager, Manager, dir, kind, start, fresh)
+	return openDetached(c, Manager, Manager, dir, kind, start, &fresh)
 }
 
 // openDetached is OpenBackground of session, checked against kind and start when it exists, else created with fresh.
-func openDetached(c *tmux.Client, session, project, dir, kind string, start, fresh agent.Start) (created bool, ident SessionIdentity, err error) {
+func openDetached(c *tmux.Client, session, project, dir, kind string, start agent.Start, fresh *agent.Start) (created bool, ident SessionIdentity, err error) {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err != nil {
 		_, ident, err = create(c, session, project, dir, kind, fresh)
 		return err == nil, ident, err
@@ -487,7 +483,10 @@ func withSidebar(c *tmux.Client, session string, from sidebar.Origin) error {
 }
 
 // create builds the boss layout and returns the coordinator's pane and the created session's immutable identity.
-func create(c *tmux.Client, session, project, dir, kind string, start agent.Start) (string, SessionIdentity, error) {
+func create(c *tmux.Client, session, project, dir, kind string, start *agent.Start) (string, SessionIdentity, error) {
+	if start == nil {
+		return "", SessionIdentity{}, fmt.Errorf("session %s closed during the start: run it again", session)
+	}
 	// A relative project path is the caller's, not the server's (started from home) or the pane's
 	dir, err := filepath.Abs(dir)
 	if err != nil {

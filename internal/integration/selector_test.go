@@ -138,28 +138,30 @@ func TestSelectorStart(t *testing.T) {
 		"close plain-w3     pick= item=0 reused=false delivered=true",
 	}, "\n"))
 
-	// Codex's models listed since: a running session keeps its own, a new one needs one of them
+	// A running session keeps its model. A new one must choose when several are allowed.
 	projects := filepath.Join(config, "dev/projects.toml")
 	entries, err := os.ReadFile(projects)
 	if err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, projects, "[selector]\nmax_codex_workers = 1\n\n[selector.models]\ncodex = [\"gpt-6.3-astra\"]\n\n"+string(entries))
+	const capped = "[selector]\nmax_codex_workers = 1\n\n"
+	writeFile(t, projects, capped+"[selector.models]\ncodex = [\"gpt-6.3-astra\", \"gpt-6.2-sol\"]\n\n"+string(entries))
 	start("pilot", "w1", "--agent", "codex")
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w4", "--agent", "codex")
-	check(t, "a new session without a model", status+" "+errOut, "1 ❌ pilot: codex requires --model from the allowed models list (gpt-6.3-astra in "+projects+")\n")
+	check(t, "several models require a choice", status+" "+errOut, "1 ❌ pilot: codex requires --model from the allowed models list (gpt-6.3-astra, gpt-6.2-sol in "+projects+")\n")
 
-	// A wrong command line is named before the list and the cap
-	for _, tt := range []struct {
-		want string
-		args []string
-	}{
-		{"--effort for --agent codex needs --model: each model takes its own efforts", []string{"pilot", "w4", "--agent", "codex", "--effort", "high"}},
-		{"--effort for --agent codex needs --model: each model takes its own efforts", []string{"--from", "pilot-w1", "--agent", "codex", "--effort", "high"}},
-		{"--model gpt-6.3-astra doesn't take --effort high, want medium", []string{"pilot", "w4", "--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "high"}},
+	sole := "[selector.models]\ncodex = [\"gpt-6.3-astra\"]\n\n" + string(entries)
+	writeFile(t, projects, capped+sole)
+	_, errOut, status = devAgent(env, "", "start", "pilot", "w4", "--agent", "codex")
+	check(t, "sole model still subject to the cap", status+" "+errOut, "1 ❌ pilot: codex cap 1/1 reached (pilot-w1) (wait for one to finish or pass --kind to fall back automatically)\n")
+
+	for _, args := range [][]string{
+		{"pilot", "w4", "--agent", "codex", "--effort", "high"},
+		{"--from", "pilot-w1", "--agent", "codex", "--effort", "high"},
+		{"pilot", "w4", "--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "high"},
 	} {
-		_, errOut, status = devAgent(env, "", append([]string{"start"}, tt.args...)...)
-		check(t, fmt.Sprint("usage error of ", tt.args), status+" "+errOut, "1 ❌ "+tt.want+"\n")
+		_, errOut, status = devAgent(env, "", append([]string{"start"}, args...)...)
+		check(t, fmt.Sprint("effort validation for ", args), status+" "+errOut, "1 ❌ --model gpt-6.3-astra doesn't take --effort high, want medium\n")
 	}
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w4", "--agent", "codex", "--boss", "nosuch")
 	if status != "1" || !strings.Contains(errOut, "nosuch") {
@@ -210,6 +212,10 @@ func TestSelectorStart(t *testing.T) {
 		}
 	}
 	check(t, "takeover within the cap", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Codex gpt-6.3-astra medium")
+
+	writeFile(t, projects, sole)
+	w4 := start("pilot", "w4", "--agent", "codex")
+	check(t, "sole model in worker argv", arg(strings.Fields(agentArgs(t, d, fmt.Sprint(w4["pane"]))), "-m"), "gpt-6.3-astra")
 }
 
 // dev agent start --review-of starts the reviewer at the change's level, Codex on medium at most; high needs a reason,

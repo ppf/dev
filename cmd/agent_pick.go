@@ -292,9 +292,8 @@ func (p startPick) resolve(cmd *cobra.Command, project string, start agent.Start
 	return &res, nil
 }
 
-// checkProjectAllowed checks project's allowed agents and models, and returns its SelectorConfig for the cap check. A running
-// session keeps its own model, so only a new one needs a model where the agent's are listed.
-func checkProjectAllowed(cmd *cobra.Command, project, agentCmd, model string, running bool) (config.SelectorConfig, error) {
+// checkProjectAllowed fills a new plain start's sole allowed model and returns the config for the cap check.
+func checkProjectAllowed(cmd *cobra.Command, project, agentCmd string, start *agent.Start, running bool) (config.SelectorConfig, error) {
 	projects, path, err := loadProjects(cmd)
 	if err != nil {
 		// Plain Claude starts without a projects.toml still let openProject report missing config as before.
@@ -320,17 +319,29 @@ func checkProjectAllowed(cmd *cobra.Command, project, agentCmd, model string, ru
 			return config.SelectorConfig{}, fmt.Errorf("%s: %w", project, err)
 		}
 		if !slices.Contains(allowed, agentCmd) {
-			return config.SelectorConfig{}, fmt.Errorf("%s: the project doesn't allow %s (its agents entry in projects.toml allows %s)", project, agentCmd, strings.Join(allowed, ", "))
+			subject := project + ": the project"
+			if cmd.Name() == "boss" {
+				subject = "project " + project
+			}
+			return config.SelectorConfig{}, fmt.Errorf("%s doesn't allow %s (its agents entry in projects.toml allows %s)", subject, agentCmd, strings.Join(allowed, ", "))
 		}
 	}
 	_, models, err := tableAndModels(cmd, path, cfg, p)
 	if err != nil {
 		return config.SelectorConfig{}, err
 	}
-	if running && model == "" {
-		return cfg, nil
+	if start.Model == "" {
+		if running {
+			return cfg, nil
+		}
+		if list := models[agentCmd]; len(list) == 1 {
+			start.Model = list[0]
+			if err := checkModelName(start.Model); err != nil {
+				return config.SelectorConfig{}, fmt.Errorf("%s: %w", project, err)
+			}
+		}
 	}
-	if err := selector.CheckModelAllowed(models, agentCmd, model, path); err != nil {
+	if err := selector.CheckModelAllowed(models, agentCmd, start.Model, path); err != nil {
 		return config.SelectorConfig{}, fmt.Errorf("%s: %w", project, err)
 	}
 	return cfg, nil

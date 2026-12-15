@@ -557,9 +557,16 @@ func checkStart(cmd *cobra.Command, start agent.Start, efforts []string) error {
 	if cmd.Flags().Changed("effort") && !slices.Contains(efforts, start.Effort) {
 		return fmt.Errorf("unknown --effort %q, want %s", start.Effort, strings.Join(efforts, ", "))
 	}
+	if cmd.Flags().Changed("model") {
+		return checkModelName(start.Model)
+	}
+	return nil
+}
+
+func checkModelName(m string) error {
 	blank := func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }
-	if m := start.Model; cmd.Flags().Changed("model") && (m == "" || strings.ContainsFunc(m, blank) || strings.HasPrefix(m, "-") || strings.HasSuffix(m, ";")) {
-		return fmt.Errorf("invalid --model %q, want a model alias or id", start.Model)
+	if m == "" || strings.ContainsFunc(m, blank) || strings.HasPrefix(m, "-") || strings.HasSuffix(m, ";") {
+		return fmt.Errorf("invalid --model %q, want a model alias or id", m)
 	}
 	return nil
 }
@@ -587,7 +594,8 @@ a Claude keeps them when dev restarts it); agy's --model must be one agy models 
 they are an error unless they equal what it was started with. With --agent codex
 they start codex with -m and -c model_reasoning_effort= (efforts: ` + strings.Join(agent.CodexEfforts, ", ") + `);
 --model must be one codex debug models lists, and --effort one that model takes (a new Codex session's --effort
-needs --model).
+needs --model unless only one model is allowed). Without --kind or --review-of a new session uses the sole
+allowed model when --model is omitted.
 
 --from <worker> hands a worker's half-done branch to a fresh agent (--agent or --kind): refused unless this session
 (or --boss's) started the worker, it is idle (or waiting only because it sat idle) or its agent has exited, and no
@@ -678,11 +686,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return err
 			}
 			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
-			if missing != nil && !pick.given() && agentCmd == agent.Codex {
-				if err := checkCodexEffort(start); err != nil {
-					return err
-				}
-			}
+
 			var sel *selector.Result
 			var plainCfg config.SelectorConfig
 			if pick.given() {
@@ -701,7 +705,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 				agentCmd, start = sel.Start.Agent, agent.Start{Model: sel.Start.Model, Effort: sel.Start.Effort}
-			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, start.Model, missing == nil); err != nil {
+			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, &start, missing == nil); err != nil {
 				return err
 			}
 			// Again: reading the limits took seconds
@@ -713,8 +717,8 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			agentChosen := cmd.Flags().Changed("agent") || sel != nil
 			// Before openProject, which would fetch for the worktree first
 			if missing == nil {
-				if sel != nil && reviewOf == "" {
-					// The row fills no flag for a session that runs: compared are only those given; the agent is checked below.
+				if reviewOf == "" {
+					// Compare only explicit flags, even if the session appeared during selection.
 					// A review's are all compared: its model may be the author's family, its effort over the limit
 					if !cmd.Flags().Changed("model") {
 						start.Model = ""
@@ -1090,15 +1094,8 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 			return err
 		}
 		agentCmd, start = sel.Start.Agent, agent.Start{Model: sel.Start.Model, Effort: sel.Start.Effort}
-	} else {
-		if agentCmd == agent.Codex {
-			if err := checkCodexEffort(start); err != nil {
-				return err
-			}
-		}
-		if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, start.Model, false); err != nil {
-			return err
-		}
+	} else if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, &start, false); err != nil {
+		return err
 	}
 	// Validate target agent flags before TakeOver kills the worker session.
 	switch agentCmd {

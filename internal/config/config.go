@@ -79,7 +79,7 @@ type Project struct {
 	// BotTodoDone false opts the project out of dev bot todo done (bot_todo_done_agents); unset or true: in.
 	BotTodoDone *bool `toml:"bot_todo_done,omitempty"`
 	botAll      bool
-	// BossEffort overrides the default medium effort for a new Claude boss of this project.
+	// BossEffort sets effort for a new Claude boss or a new Codex boss with a resolved model.
 	BossEffort string `toml:"boss_effort,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
 	Models map[string][]string `toml:"models,omitempty"`
