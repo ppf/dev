@@ -496,10 +496,10 @@ func Nested(c *tmux.Client, pane, pid string) (bool, error) {
 	return descends(string(out), pid, registered)
 }
 
-// codexBelow reports this process, a hook, run by the codex in front in pane (ownCodex), not by a codex exec its shell
+// CodexBelow reports this process, a hook, run by the codex in front in pane (ownCodex), not by a codex exec its shell
 // runs nor the shared app-server daemon, which runs other panes' hooks. A codex nested in another agent (a Claude's
 // codex review) is that agent's, not its pane's. A pane gone is false.
-func codexBelow(c *tmux.Client, pane string) (bool, error) {
+func CodexBelow(c *tmux.Client, pane string) (bool, error) {
 	out, err := c.Run("display-message", "-p", "-t", pane, "#{pane_pid}\t#{pane_current_command}")
 	pid, command, _ := strings.Cut(strings.TrimRight(out, "\n"), "\t")
 	// A pane gone: the shared app-server daemon keeps the TMUX_PANE of the pane that started it
@@ -1238,7 +1238,7 @@ type codexPane struct {
 }
 
 // CodexPane finds the pane of the Codex session a hook reports on. envPane, the hook's TMUX_PANE, when its own codex runs
-// the hook (codexBelow) in its directory: a codex running embedded (any -c, as a Codex boss's) runs its hooks itself. Else the
+// the hook (CodexBelow) in its directory: a codex running embedded (any -c, as a Codex boss's) runs its hooks itself. Else the
 // only pane running codex whose directory is the hook's cwd, a boss's panes left out (its coordinator is embedded): Codex
 // runs hooks in its shared app-server daemon, whose TMUX_PANE is the pane that started it, so the hook's environment
 // can't say. ok=false: no tmux server or session, no such pane (e.g. Codex's background memory agent) or several in
@@ -1262,7 +1262,7 @@ func CodexPane(c *tmux.Client, input []byte, envPane string) (pane string, ok bo
 		return "", false, fmt.Errorf("agent: hook cwd: %w", err)
 	}
 	if envPane != "" {
-		below, err := codexBelow(c, envPane)
+		below, err := CodexBelow(c, envPane)
 		if err != nil {
 			return "", false, err
 		}

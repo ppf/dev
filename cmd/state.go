@@ -37,7 +37,9 @@ func newStateCmd() *cobra.Command {
 			return nil
 		}),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if os.Getenv("GROK_HOOK_EVENT") != "" { // Ignore legacy hooks, including those imported from Claude.
+			launch := os.Getenv(herd.CodexManagerEnv)
+			manager := codex && launch != ""
+			if !manager && os.Getenv("GROK_HOOK_EVENT") != "" { // Ignore legacy hooks, including those imported from Claude.
 				return nil
 			}
 			state := args[0]
@@ -46,6 +48,16 @@ func newStateCmd() *cobra.Command {
 				return nil
 			}
 			input, err := io.ReadAll(cmd.InOrStdin())
+			if manager && (err != nil || !validManagerInput(state, input)) {
+				if state == agent.Working {
+					refuseManager(cmd, "UserPromptSubmit")
+				} else {
+					invalidateErr := invalidateManagerStart(tmux.New(), launch, pane)
+					fmt.Fprintln(cmd.ErrOrStderr(), errors.Join(errors.New("invalid Codex manager hook input"), err, invalidateErr))
+					refuseManager(cmd, "SessionStart")
+				}
+				return nil
+			}
 			if err != nil && agy {
 				// agy's hooks report an error only on stderr, never through the exit status: how agy takes one is unknown
 				fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
@@ -141,8 +153,23 @@ func newStateCmd() *cobra.Command {
 			}
 			// A Codex boss's coordinator: its inbox goes through its hooks as a Claude's does
 			codexBoss := false
+			var gate managerContext
 			if codex {
-				if pane, ok, err = agent.CodexPane(c, input, os.Getenv("TMUX_PANE")); err != nil {
+				if manager {
+					gate, err = managerPane(c, launch, pane, hook.Event, input)
+					if gate.ready != nil {
+						defer func() {
+							if closeErr := gate.ready.Close(); closeErr != nil {
+								fmt.Fprintln(cmd.ErrOrStderr(), closeErr)
+							}
+						}()
+					}
+					if err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), err)
+						refuseManager(cmd, hook.Event)
+						return nil
+					}
+				} else if pane, ok, err = agent.CodexPane(c, input, pane); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
 				}
 				if inbox.ManagerBatch(input) {
@@ -155,10 +182,22 @@ func newStateCmd() *cobra.Command {
 				} else if codexBoss, err = inbox.CodexHook(c, pane, state, input); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
 				}
+				if manager && (!codexBoss || err != nil) {
+					refuseManager(cmd, hook.Event)
+					return nil
+				}
+				if manager && hook.Event == "SessionStart" {
+					gate.start(cmd, c, pane, hook)
+					return nil
+				}
 				if codexBoss {
 					block, err := inbox.RepeatBlock(c, pane, input)
 					if err != nil {
 						fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
+					}
+					if manager && err != nil && block == "" {
+						refuseManager(cmd, hook.Event)
+						return nil
 					}
 					if block != "" {
 						fmt.Fprintln(cmd.OutOrStdout(), block)

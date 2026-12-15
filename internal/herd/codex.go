@@ -1,6 +1,7 @@
 package herd
 
 import (
+	"crypto/rand"
 	"maps"
 	"os"
 	"path/filepath"
@@ -36,6 +37,8 @@ func Kind(c *tmux.Client, session string) (string, error) {
 	}
 	return agent.Claude, nil
 }
+
+const CodexManagerEnv = "DEV_CODEX_MANAGER"
 
 const CodexManagerPrompt = managerRole +
 	`You run on Codex. Coordinate only through dev. Never work on a project, start workers, change Git or configuration, use project connectors or write memory. Read only the manager and _global memory indexes. ` +
@@ -84,7 +87,11 @@ func codexCommand(role, prompt string, args ...string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	argv := []string{"sh", "-c", `r=$(cat "$0") || exit; exec codex "$@" -c "developer_instructions=$r"`, file}
+	script := `r=$(cat "$0") || exit; exec codex "$@" -c "developer_instructions=$r"`
+	if role == "manager-codex" {
+		script = `export ` + CodexManagerEnv + `="` + rand.Text() + `:$$:$TMUX_PANE:$TMUX"; ` + script
+	}
+	argv := []string{"sh", "-c", script, file}
 	return append(argv, args...), nil
 }
 

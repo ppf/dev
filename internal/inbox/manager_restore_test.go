@@ -4,6 +4,7 @@ package inbox
 
 import (
 	"errors"
+	"io"
 	"os"
 	"strings"
 	"testing"
@@ -15,7 +16,7 @@ import (
 )
 
 func TestCodexManagerRestore(t *testing.T) {
-	for _, source := range []string{"compact", "resume", "clear"} {
+	for _, source := range []string{"startup", "compact", "resume", "clear"} {
 		t.Run(source, func(t *testing.T) {
 			r := newSwitchRig(t)
 			b := r.start(agent.Codex)
@@ -58,7 +59,7 @@ func TestCodexManagerRestore(t *testing.T) {
 			}
 			s, err := b.Box.locked()
 			r.check(err)
-			if busy || s.InFlight != nil || len(s.Notes) != 0 || (len(s.Asking) > 0) != (source == "compact") || (s.Prompt == nil) != (source == "clear") || (s.Pick == nil) != (source == "clear") {
+			if busy || s.InFlight != nil || len(s.Notes) != 0 || (len(s.Asking) > 0) != (source == "compact") || (s.Prompt == nil) != (source == "clear" || source == "startup") || (s.Pick == nil) != (source == "clear" || source == "startup") {
 				t.Fatalf("unexpected state after %s", source)
 			}
 			if block, err := r.submit(batch, "fixture"); err != nil || block == "" {
@@ -162,7 +163,7 @@ func TestCodexManagerContextLimit(t *testing.T) {
 			r.check(os.WriteFile(dir+"/CLAUDE.md", []byte("updated rule"), 0600))
 			out, err = run()
 			r.check(err)
-			if !strings.Contains(out, "updated rule") || source != "startup" && !strings.Contains(out, "pending-question") {
+			if !strings.Contains(out, "updated rule") || !strings.Contains(out, "pending-question") {
 				t.Errorf("missing restored data %.200s", out)
 			}
 			if block, err := r.submit("retry", "fixture"); err != nil || block != "" {
@@ -238,5 +239,55 @@ func TestCodexManagerUnknownPane(t *testing.T) {
 	block, err := RepeatBlock(c, "%1", []byte(`{"hook_event_name":"UserPromptSubmit","prompt":"ordinary"}`))
 	if err == nil || block != "" {
 		t.Fatalf("manager block on unidentified pane: %q %v", block, err)
+	}
+}
+
+func TestCodexManagerStartupKeepsReceipt(t *testing.T) {
+	r := newSwitchRig(t)
+	b := r.start(agent.Codex)
+	msg := r.post("pending original")
+	r.check(b.pull(time.Now()))
+	text := r.queue(b)
+	m, err := OpenMessages(r.sock)
+	r.check(err)
+	_, err = m.Reply("boss-example", msg.ID, "pending detail", false, time.Now(), nil)
+	r.check(err)
+	out, _, err := BossHookFor(r.client(agent.Codex), r.pane, agent.Codex, []byte(`{"hook_event_name":"SessionStart","source":"startup","session_id":"fixture"}`), noHint)
+	r.check(err)
+	if strings.Count(out, "pending original") != 1 || strings.Count(out, "pending detail") != 1 || strings.Contains(out, Header) {
+		t.Fatalf("bad startup snapshot %.500s", out)
+	}
+	if block, err := r.submit(text, "fixture"); err != nil || block != "" {
+		t.Fatal("receipt lost", block, err)
+	}
+	if block, err := r.submit(text, "fixture"); err != nil || block == "" {
+		t.Fatal("replay", err)
+	}
+}
+
+func TestCodexManagerBrokenOutput(t *testing.T) {
+	r := newSwitchRig(t)
+	b := r.start(agent.Codex)
+	now := time.Now()
+	r.check(b.Box.SetAsking([]Asking{{Boss: "boss-example", ID: 5, Text: "pending-question", At: now.Unix()}}))
+	r.check(b.Box.Arrived("later correction", now))
+	c := r.client(agent.Codex)
+	s, err := todo.ForPane(c, r.pane)
+	r.check(err)
+	_, err = s.Add(todo.Item{Text: "tick-example", On: todo.Boss, Until: now.Add(-time.Hour).Unix()}, now.Add(-2*time.Hour))
+	r.check(err)
+	reader, writer := io.Pipe()
+	r.check(reader.Close())
+	defer writer.Close()
+	if sent, err := WriteCodexManagerStart(writer, c, r.pane, "startup", "fixture", "rules", noHint); sent || !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("broken output %t %v", sent, err)
+	}
+	var out strings.Builder
+	sent, err := WriteCodexManagerStart(&out, c, r.pane, "resume", "fixture", "rules", noHint)
+	r.check(err)
+	for _, part := range []string{"pending-question", "later correction", "tick-example"} {
+		if !sent || strings.Count(out.String(), part) != 1 {
+			t.Errorf("missing %s after output failure: %s", part, out.String())
+		}
 	}
 }

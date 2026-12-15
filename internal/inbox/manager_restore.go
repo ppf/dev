@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"strconv"
@@ -28,107 +29,132 @@ func managerContextBlock(c *tmux.Client, pane string, manager bool) (string, err
 	return "", nil
 }
 
+func BlockManagerContext(c *tmux.Client, pane string) error {
+	_, err := c.Run("set-option", "-p", "-t", pane, contextBlocked, "1")
+	return err
+}
+
 func restoreCodexManager(c *tmux.Client, pane string, v sessionView, e bossEvent, rules string, hint Hint) (string, error) {
 	role, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}")
 	if err != nil || strings.TrimSpace(role) != "coordinator" {
 		return "", err
 	}
-	text, err := managerStartText(c, pane, v, e, rules, hint)
-	if err != nil && text == "" {
-		_, markErr := c.Run("set-option", "-p", "-t", pane, contextBlocked, "1")
-		reason := "dev: manager context incomplete. Stop before acting. Correct the problem and resume the session."
-		if errors.Is(err, errManagerSize) {
-			reason = errManagerSize.Error()
-		}
-		data, jerr := json.Marshal(map[string]any{"continue": false, "stopReason": reason})
-		return string(data), errors.Join(err, markErr, jerr)
+	var buf strings.Builder
+	_, err = writeManagerStart(&buf, c, pane, v, e, rules, hint)
+	return strings.TrimSuffix(buf.String(), "\n"), err
+}
+
+// WriteCodexManagerStart reports a complete write independently of late bookkeeping errors.
+func WriteCodexManagerStart(w io.Writer, c *tmux.Client, pane, source, thread, rules string, hint Hint) (bool, error) {
+	v, err := view(c, pane)
+	if err != nil || v.Name != Manager {
+		jerr := json.NewEncoder(w).Encode(map[string]any{"continue": false, "stopReason": "dev: manager session unavailable. Resume before acting."})
+		return false, errors.Join(err, jerr)
 	}
-	data, jerr := json.Marshal(hookContext("SessionStart", text))
-	return string(data), errors.Join(err, jerr)
+	return writeManagerStart(w, c, pane, v, bossEvent{Name: "SessionStart", Source: source, Session: thread}, rules, hint)
+}
+
+func writeManagerStart(w io.Writer, c *tmux.Client, pane string, v sessionView, e bossEvent, rules string, hint Hint) (bool, error) {
+	attempted, delivered := false, false
+	emit := func(text string) error {
+		attempted = true
+		err := json.NewEncoder(w).Encode(hookContext("SessionStart", text))
+		delivered = err == nil
+		return err
+	}
+	err := managerStartText(c, pane, v, e, rules, hint, emit)
+	if attempted {
+		return delivered, err
+	}
+	markErr := BlockManagerContext(c, pane)
+	reason := "dev: manager context incomplete. Stop before acting. Correct the problem and resume the session."
+	if errors.Is(err, errManagerSize) {
+		reason = errManagerSize.Error()
+	}
+	jerr := json.NewEncoder(w).Encode(map[string]any{"continue": false, "stopReason": reason})
+	return false, errors.Join(err, markErr, jerr)
 }
 
 // Codex estimates one token per four UTF-8 bytes before spilling hook output to disk.
 var errManagerSize = fmt.Errorf("dev: manager context exceeds %d bytes. Reduce it and resume before acting.", 4*ManagerContextTokens)
 
-func managerStartText(c *tmux.Client, pane string, v sessionView, e bossEvent, rules string, hint Hint) (string, error) {
+func managerStartText(c *tmux.Client, pane string, v sessionView, e bossEvent, rules string, hint Hint, emit func(string) error) error {
 	if coordinatorKind(c, pane) != agent.Codex {
-		return "", errors.New("cannot identify Codex manager")
+		return errors.New("cannot identify Codex manager")
 	}
 	if v.ID == "" || v.Created == "" || v.Socket == "" || v.Herd == "" {
-		return "", errors.New("incomplete manager session identity")
+		return errors.New("incomplete manager session identity")
 	}
 	// Like Coordinator, restore context even when delivery is switched off.
 	v.Off = ""
 	b, _, err := v.boss()
 	if err != nil {
-		return "", err
+		return err
 	}
 	now := time.Now()
 	if e.Source != "compact" {
 		if err := drainPending(c, pane); err != nil {
-			return "", err
+			return err
 		}
 	}
 	if err := expirePane(c, pane, now); err != nil {
-		return "", err
+		return err
 	}
 	prior, err := b.Box.locked()
 	if err != nil {
-		return "", err
+		return err
 	}
 	mem, err := codexManagerContext()
 	if err != nil {
-		return "", err
+		return err
 	}
 	triage, _, err := triageOwed(c, pane)
 	if err != nil {
-		return "", err
+		return err
 	}
-	var history, dialog string
+	var history string
+	dialog := dialogContext(prior, b.socket, now)
 	if e.Source == "startup" {
 		rules = ""
 		_, err = c.Run("set-option", "-p", "-t", pane, todo.OptVersion, strconv.FormatInt(now.Unix(), 10)+" "+startVersion())
 		if err != nil {
-			return "", err
-		}
-		history, err = managerLastLine(c, now)
-	} else {
-		dialog = dialogContext(prior, b.socket, now)
-		if e.Source == "clear" {
-			history, err = managerHistory(c, now, restoreThreads)
-		} else {
-			var open []Thread
-			open, err = OpenThreads(c, Manager, now)
-			history = restoreThreads(open, nil, now)
+			return err
 		}
 	}
+	if e.Source == "startup" || e.Source == "clear" {
+		history, err = managerHistory(c, now, restoreThreads)
+	} else {
+		var open []Thread
+		open, err = OpenThreads(c, Manager, now)
+		history = restoreThreads(open, nil, now)
+	}
 	if err != nil {
-		return "", err
+		return err
 	}
 	parts := []string{rules, mem, "[dev] Current manager snapshot. It supersedes earlier snapshots. Never repeat an action because an item appears again.", dialog, history, triage}
-	return b.Box.managerListContext(c, pane, e, prior, parts, hint, now)
+	return b.Box.managerListContext(c, pane, e, prior, parts, hint, now, emit)
 }
 
-func (b Box) managerListContext(c *tmux.Client, pane string, e bossEvent, prior state, parts []string, hint Hint, now time.Time) (string, error) {
+func (b Box) managerListContext(c *tmux.Client, pane string, e bossEvent, prior state, parts []string, hint Hint, now time.Time, emit func(string) error) error {
 	s, err := todo.ForPane(c, pane)
 	if err != nil {
-		return "", err
+		return err
 	}
 	l, err := s.Read(now)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if err = l.MarkGone(func() ([]todo.Session, error) { return todo.Workers(c, pane) }); err != nil {
-		return "", err
+		return err
 	}
 	notes, err := s.Notes(now)
 	if err != nil {
-		return "", err
+		return err
 	}
 	var ticks []todo.Ticked
 	_, err = s.TakeTicked(now, func(t todo.Ticked) bool { ticks = append(ticks, t); return false }, nil)
 	if err != nil {
-		return "", err
+		return err
 	}
 	age := "just now"
 	if d := now.Sub(time.Unix(l.Updated, 0)); d >= time.Minute {
@@ -138,22 +164,29 @@ func (b Box) managerListContext(c *tmux.Client, pane string, e bossEvent, prior 
 	parts = append(parts, list, todo.NotesText(notes, now), hint(s))
 	text := strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), "\n\n")
 	if !utf8.ValidString(text) {
-		return "", errors.New("invalid UTF-8 in manager context")
+		return errors.New("invalid UTF-8 in manager context")
 	}
 	if len(text) > 4*ManagerContextTokens {
-		return "", errManagerSize
+		return errManagerSize
 	}
 
 	if _, err = s.StartRemind(l, e.Source == "startup", age, ticks, e.Session, now); err != nil {
-		return "", err
+		return err
 	}
 	if _, err = c.Run("set-option", "-pu", "-t", pane, contextBlocked); err != nil {
-		return "", err
+		return err
 	}
-	if e.Source != "compact" {
+	if e.Source == "compact" {
+		if err := emit(text); err != nil {
+			return err
+		}
+	} else {
 		err = b.update(func(current *state) error {
 			if current.Prompts != prior.Prompts || !slices.Equal(current.Asking, prior.Asking) || !reflect.DeepEqual(current.Pick, prior.Pick) || !reflect.DeepEqual(current.Prompt, prior.Prompt) {
 				return errors.New("manager dialog changed during restore")
+			}
+			if err := emit(text); err != nil {
+				return err
 			}
 			current.Asking = nil
 			if e.Source != "resume" {
@@ -162,11 +195,10 @@ func (b Box) managerListContext(c *tmux.Client, pane string, e bossEvent, prior 
 			return nil
 		})
 		if err != nil {
-			return "", err
+			return err
 		}
 	}
 	if len(ticks) > 0 {
-		// Once the dialog resets, deliver the complete snapshot even if recording the ticks fails.
 		i := 0
 		_, err = s.TakeTicked(now, func(t todo.Ticked) bool {
 			if i >= len(ticks) || t != ticks[i] {
@@ -176,7 +208,7 @@ func (b Box) managerListContext(c *tmux.Client, pane string, e bossEvent, prior 
 			return true
 		}, nil)
 	}
-	return text, err
+	return err
 }
 
 func restoreThreads(open []Thread, running map[string]bool, _ time.Time) string {

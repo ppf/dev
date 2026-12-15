@@ -58,6 +58,7 @@ exec /bin/sh -c "$4"
 	// Give the hook only the fake process tree, never the host's process list.
 	ps := filepath.Join(home, "ps")
 	writeTestFile(t, ps, `#!/bin/sh
+if test -f "$HOME/deny-ps"; then exit 1; fi
 echo "$PPID $STUB_PID dev"
 echo "$STUB_PID 1 codex"
 `)
@@ -205,7 +206,15 @@ echo "$STUB_PID 1 codex"
 			t.Fatalf("terminal conflict: %v", err)
 		}
 	}
-	runHook := func(t *testing.T, event map[string]string) []byte {
+	launch, err := os.ReadFile(filepath.Join(home, "launch"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.SplitN(string(launch), ":", 4)
+	if len(parts) != 4 || parts[2] != a.Pane || !strings.HasPrefix(parts[3], socket+",") {
+		t.Fatal("manager launch missing hook identity")
+	}
+	runHook := func(t *testing.T, event map[string]string, overrides ...string) []byte {
 		t.Helper()
 		pid, err := c.Run("display-message", "-p", "-t", a.Pane, "#{pane_pid}")
 		if err != nil {
@@ -222,6 +231,8 @@ echo "$STUB_PID 1 codex"
 		}
 		hook := exec.Command(filepath.Join(home, "dev"), "state", "--codex", state)
 		hook.Env = append(os.Environ(), "TMUX_PANE="+a.Pane, "STUB_PID="+strings.TrimSpace(pid), "PATH="+home+":/usr/bin:/bin")
+		hook.Env = append(hook.Env, "TMUX="+parts[3], herd.CodexManagerEnv+"="+string(launch))
+		hook.Env = append(hook.Env, overrides...)
 		hook.Stdin = strings.NewReader(string(input))
 		out, err := hook.Output()
 		if err != nil {
@@ -249,6 +260,84 @@ echo "$STUB_PID 1 codex"
 			}
 		})
 	}
+	t.Run("ownership failure", func(t *testing.T) {
+		start := map[string]string{"hook_event_name": "SessionStart", "session_id": "fixture-thread", "source": "compact"}
+		prompt := map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "fixture-thread", "prompt": "fictional input"}
+		deny := filepath.Join(home, "deny-ps")
+		stopped := func(out []byte) {
+			t.Helper()
+			if !strings.Contains(string(out), `"continue":false`) || !strings.Contains(string(out), "stopReason") || strings.Contains(string(out), "additionalContext") {
+				t.Errorf("expected explicit stop, got %.120s", out)
+			}
+		}
+		blocked := func(out []byte) {
+			t.Helper()
+			if !strings.Contains(string(out), `"decision":"block"`) {
+				t.Errorf("allowed prompt %.120s", out)
+			}
+		}
+		prompts := func() string {
+			t.Helper()
+			n, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_prompts}")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return strings.TrimSpace(n)
+		}
+		before := prompts()
+		bad := map[string]string{"hook_event_name": "SessionStart", "source": "unexpected", "session_id": "fixture-thread"}
+		stopped(runHook(t, bad, "XDG_STATE_HOME="+filepath.Join(home, "launch")))
+		blocked(runHook(t, prompt))
+		if out := runHook(t, start); !strings.Contains(string(out), "LOCAL-RULE-END") {
+			t.Fatal("failed to restore after storage outage")
+		}
+		stopped(runHook(t, bad))
+		blocked(runHook(t, prompt))
+		blocked(runHook(t, map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "fixture-thread", "agent_id": "nested"}))
+		for _, source := range []string{"startup", "resume", "compact", "clear"} {
+			start["source"] = source
+			writeTestFile(t, deny, "")
+			stopped(runHook(t, start))
+			blocked(runHook(t, prompt))
+			if err := os.Remove(deny); err != nil {
+				t.Fatal(err)
+			}
+			blocked(runHook(t, prompt))
+			batch := map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "fixture-thread", "prompt": inbox.Header + " batch bm0123456789abcdef-1, example"}
+			if out := runHook(t, batch); !strings.Contains(string(out), "context unverified") {
+				t.Errorf("reached receipt before context: %s", out)
+			}
+			if out := runHook(t, start); !strings.Contains(string(out), "LOCAL-RULE-END") {
+				t.Fatalf("restore failed %.120s", out)
+			}
+		}
+		writeTestFile(t, deny, "")
+		blocked(runHook(t, prompt))
+		if err := os.Remove(deny); err != nil {
+			t.Fatal(err)
+		}
+		if prompts() != before {
+			t.Fatal("blocked prompt recorded")
+		}
+		if out := runHook(t, prompt); strings.Contains(string(out), `"decision":"block"`) {
+			t.Errorf("still blocked %s", out)
+		}
+		if prompts() != "1" {
+			t.Fatalf("expected one recorded prompt, got %q", prompts())
+		}
+		prompt["session_id"] = "different-thread"
+		blocked(runHook(t, prompt))
+		prompt["session_id"] = "fixture-thread"
+		stopped(runHook(t, start, herd.CodexManagerEnv+"="+parts[0]+":0:"+parts[2]+":"+parts[3]))
+		stopped(runHook(t, start, "TMUX="+filepath.Join(home, "missing")+",1,0"))
+		blocked(runHook(t, prompt))
+		stopped(runHook(t, start, "TMUX_PANE="))
+		blocked(runHook(t, prompt))
+		start["source"] = "resume"
+		if out := runHook(t, start); !strings.Contains(string(out), "LOCAL-RULE-END") {
+			t.Fatal("resume failed")
+		}
+	})
 	t.Run("oversize stops before retry", func(t *testing.T) {
 		path := filepath.Join(dir, "CLAUDE.md")
 		defer writeTestFile(t, path, local)
@@ -289,6 +378,31 @@ echo "$STUB_PID 1 codex"
 	if err != nil || strings.Count(owners, "coordinator") != 1 || !strings.Contains(owners, a.Pane+" coordinator fixture-thread") {
 		t.Fatalf("owners %q %v", owners, err)
 	}
+	t.Run("unmarked Codex panes", func(t *testing.T) {
+		run := func(args ...string) {
+			t.Helper()
+			if _, err := c.Run(args...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		run("rename-session", "-t", a.Pane, "boss-example")
+		defer run("rename-session", "-t", a.Pane, herd.Manager)
+		deny := filepath.Join(home, "deny-ps")
+		writeTestFile(t, deny, "")
+		for _, role := range []string{"coordinator", ""} {
+			run("set-option", "-p", "-t", a.Pane, herd.OptPane, role)
+			for _, event := range []string{"SessionStart", "UserPromptSubmit"} {
+				out := runHook(t, map[string]string{"hook_event_name": event, "session_id": "ordinary", "source": "startup", "prompt": "ordinary"}, herd.CodexManagerEnv+"=")
+				if len(out) != 0 {
+					t.Errorf("%s %s manager output on unidentified ordinary pane %.120s", role, event, out)
+				}
+			}
+		}
+		run("set-option", "-p", "-t", a.Pane, herd.OptPane, herd.RoleCoordinator)
+		if err := os.Remove(deny); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if managerwake.DefaultCanStartAgent(agent.Codex) == nil {
 		t.Fatal("automatic Codex wake allowed")
 	}

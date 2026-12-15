@@ -44,6 +44,9 @@ func main() {
 	if err := os.WriteFile(os.Getenv("HOME")+"/argv", []byte(strings.Join(os.Args[1:], "\n")), 0o600); err != nil {
 		panic(err)
 	}
+	if err := os.WriteFile(os.Getenv("HOME")+"/launch", []byte(os.Getenv("DEV_CODEX_MANAGER")), 0o600); err != nil {
+		panic(err)
+	}
 	fmt.Println("fixture waiting")
 	var line string
 	fmt.Scanln(&line)
