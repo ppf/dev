@@ -167,6 +167,9 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	}
 	b, ok, err := Self(c, pane)
 	if !ok || err != nil {
+		if day != nil {
+			return interruptedMorning(err)
+		}
 		if actionNote != "" && e.Name == "UserPromptSubmit" {
 			if data, jerr := json.Marshal(promptContext(actionNote)); jerr == nil {
 				return string(data), false, err
@@ -176,6 +179,9 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	}
 	werr := errors.Join(drainPending(c, pane), b.backAndCheck(c, time.Now()))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
+		if day != nil {
+			return interruptedMorning(errors.Join(werr, err))
+		}
 		// Its notes wait for the clear's end (dev agent clear starts with none but quiet ones waiting)
 		return "", false, errors.Join(werr, err)
 	}
@@ -183,8 +189,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if day != nil {
 		actionNote, err = day.prepareMorning(c, e.Prompt, time.Now())
 		if err != nil || actionNote == dayReplay {
-			out, encErr := PromptContext(dayReplay)
-			return out, false, errors.Join(werr, err, encErr)
+			return interruptedMorning(errors.Join(werr, err))
 		}
 		take = func() (Batch, error) { return day.takeWithDay(c, b.Box) }
 	}
@@ -193,8 +198,7 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	}
 	bt, err := take()
 	if err != nil && day != nil {
-		out, encErr := PromptContext(dayReplay)
-		return out, false, errors.Join(werr, err, encErr)
+		return interruptedMorning(errors.Join(werr, err))
 	}
 	if err != nil {
 		return "", false, errors.Join(werr, err)
@@ -663,6 +667,11 @@ func StartContext(s todo.Store, workers func() ([]todo.Session, error), hint Hin
 // hookContext is a hook event's output adding text to Claude's context.
 func hookContext(event, text string) any {
 	return map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": event, "additionalContext": text}}
+}
+
+func interruptedMorning(err error) (string, bool, error) {
+	out, encErr := PromptContext(dayReplay)
+	return out, false, errors.Join(err, encErr)
 }
 
 // promptContext is a UserPromptSubmit hook's output adding text to the prompt.

@@ -320,3 +320,77 @@ func TestManagerDayAttachAtInput(t *testing.T) {
 		})
 	}
 }
+
+func TestManagerDayInterruptedAfterReceipt(t *testing.T) {
+	for _, kind := range []string{agent.Claude, agent.Agy, agent.Codex} {
+		for _, fail := range []string{"off", "self error", "held", "clear error"} {
+			t.Run(kind+"/"+fail, func(t *testing.T) {
+				f := dayFixtureFor(t, kind)
+				now := time.Now()
+				b := f.boss.Box
+				p, err := b.claimManagerDay(f.pane, f.conversation, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if ok, err := b.Add(Note{Kind: Message, Text: "OTHER_NOTE"}, now); err != nil || !ok {
+					t.Fatal(err)
+				}
+				switch fail {
+				case "held":
+					f.handoff = ClearValue(f.conversation, "fixture", now.Add(time.Hour))
+				case "clear error":
+					f.handoff = "malformed"
+				}
+				unavailable := errors.New("session lookup failed")
+				accepted := false
+				c := tmux.NewFake(func(args []string) (string, error) {
+					format := args[len(args)-1]
+					if accepted && format == tmux.Format[sessionView]() {
+						switch fail {
+						case "off":
+							return tmux.FormatRow("$1", "100", Manager, "1", "off", b.socket), nil
+						case "self error":
+							return "", unavailable
+						}
+					}
+					if format == tmux.Format[control.Status]() {
+						accepted = true
+					}
+					return f.client.Run(args...)
+				})
+				var out string
+				if kind == agent.Agy {
+					out, _, err = AgyBossHook(c, f.pane, []byte(`{"hookEventName":"PreInvocation","conversationId":"fake","invocationNum":0,"lastUserInput":"`+p+`"}`), nil)
+				} else {
+					out, _, err = BossHookFor(c, f.pane, kind, []byte(`{"hook_event_name":"UserPromptSubmit","session_id":"fake","prompt":"`+p+`"}`), noHint)
+				}
+				switch fail {
+				case "self error":
+					if !errors.Is(err, unavailable) {
+						t.Fatal("lost lookup error", err)
+					}
+				case "clear error":
+					if err == nil || !strings.Contains(err.Error(), OptHandoff) {
+						t.Fatal("lost clear error", err)
+					}
+				default:
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				date := now.Format(time.DateOnly)
+				d, err := readDay(b.dayPath(date), date)
+				if err != nil || !d.Received || d.Plan != nil || d.Effect != "pending" {
+					t.Fatal(d, err)
+				}
+				state, err := b.locked()
+				if err != nil || len(state.Notes) != 1 || state.Held != nil || state.Notes[0].Text != "OTHER_NOTE" {
+					t.Fatal("lost unrelated note", err)
+				}
+				if strings.Count(out, dayReplay) != 1 || strings.Contains(out, "Morning review") || strings.Contains(out, "OTHER_NOTE") {
+					t.Fatalf("missing safe interruption context: %q", out)
+				}
+			})
+		}
+	}
+}

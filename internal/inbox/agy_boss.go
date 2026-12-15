@@ -203,14 +203,22 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 	}
 
 	var bt Batch
-	if sb, okSelf, serr := Self(c, pane); serr != nil {
+	sb, okSelf, serr := Self(c, pane)
+	if day && (serr != nil || !okSelf) {
+		return agyInitOutput(append(parts, dayReplay), append(errs, serr))
+	}
+	if serr != nil {
 		errs = append(errs, serr)
 	} else if okSelf {
 		werr := sb.backAndCheck(c, time.Now())
 		if werr != nil {
 			errs = append(errs, werr)
 		}
-		if _, _, held, cerr := clearing(c, pane); cerr != nil {
+		_, _, held, cerr := clearing(c, pane)
+		if day && (held || cerr != nil) {
+			return agyInitOutput(append(parts, dayReplay), append(errs, cerr))
+		}
+		if cerr != nil {
 			errs = append(errs, cerr)
 		} else if !held {
 			var terr error

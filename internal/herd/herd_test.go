@@ -1137,13 +1137,16 @@ func TestPromptSessionRules(t *testing.T) {
 		"before you close or are cleared, list the questions you left unanswered in your state note",
 		"with --more, since a reply closes its thread",
 	}
+	startRule := "or on your own only if you did not close that boss today and either the work is already agreed (a picked contract's next step) or an open item explicitly names today"
 	closeNote := `On a "may be closed" note, close that boss yourself with the command it names (`
 	closeRule := "--if-free <stretch>"
 	closeRule2 := ": refused when the boss worked since or its close would lose something) and report it in one line; never force a refusal (say why in one line). Close any other boss of yours only when the user asks, with "
 	manager := []string{
 		"send anything outside dev (a send to people waits for the user's explicit send)",
 		"sent back with",
-		"or on your own for already-agreed work (a picked contract's next step, or an open item whose text names today when you did not close that boss today; say so in one line; none: only when asked)",
+		startRule,
+		"For “kończymy” and the morning review (Rano YYYY-MM-DD), run dev agent skill dev-agents-manager",
+		"start bosses only under the start rule above",
 		closeNote, closeRule, closeRule2,
 	}
 	skillBoss := []string{
@@ -1156,7 +1159,7 @@ func TestPromptSessionRules(t *testing.T) {
 		"a send to people waits for the user's explicit send",
 		"once per boss for batch orders such as `\"Musimy kontynuować wszystkie prace.\"`",
 		"sent back with",
-		"or on your own for already-agreed work (a picked contract's next step, or an open item whose text names today when you did not close that boss today; say so in one line; none: only when asked)",
+		startRule,
 		closeNote, closeRule, closeRule2,
 		"a plain message, as it acts on these (a `--fyi` waits for its next turn, so only for what it needs nothing from)",
 	}
