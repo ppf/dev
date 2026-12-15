@@ -327,7 +327,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	}
 	done, sendErr := send(c, clk, b, a, hold)
 	if done {
-		return false, lookup, expiredErr
+		return false, lookup, errors.Join(expiredErr, sendErr)
 	}
 	sendErr = errors.Join(expiredErr, sendErr)
 	if ok, err := ready(); !ok || err != nil {

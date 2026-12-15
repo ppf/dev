@@ -284,12 +284,13 @@ func drainPending(c *tmux.Client, pane string) error {
 		return err
 	}
 	now := time.Now()
-	var carryErr error
 	if v.Name == Manager && v.ID != "" && v.Created != "" {
-		carryErr = carryPriorManager(v.Socket, sessionKey)
+		if err := carryPriorManager(v.Socket, sessionKey); err != nil {
+			return err
+		}
 	}
 	b := Boss{Name: v.Name, Box: box, socket: v.Socket}
-	return errors.Join(carryErr, b.pull(now), b.recoverRelays(v.Socket, now))
+	return errors.Join(b.pull(now), b.recoverRelays(v.Socket, now))
 }
 
 // drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,

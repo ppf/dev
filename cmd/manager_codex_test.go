@@ -217,6 +217,27 @@ echo "$STUB_PID 1 codex"
 			t.Fatalf("terminal conflict: %v", err)
 		}
 	}
+	t.Run("stale manager batch cannot register its thread", func(t *testing.T) {
+		pid, err := c.Run("display-message", "-p", "-t", a.Pane, "#{pane_pid}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		input, err := json.Marshal(map[string]string{
+			"hook_event_name": "UserPromptSubmit", "session_id": "stale-thread", "cwd": dir,
+			"prompt": inbox.Header + " batch bm0123456789abcdef-1, stale",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hook := exec.Command(filepath.Join(home, "dev"), "state", "--codex", "working")
+		hook.Env = append(os.Environ(), "TMUX_PANE="+a.Pane, "STUB_PID="+strings.TrimSpace(pid), "PATH="+home+":/usr/bin:/bin")
+		hook.Stdin = strings.NewReader(string(input))
+		out, err := hook.CombinedOutput()
+		var reply struct{ Decision string }
+		if err != nil || json.Unmarshal(out, &reply) != nil || reply.Decision != "block" {
+			t.Fatalf("stale batch: %s %v", out, err)
+		}
+	})
 	owners, err := c.Run("list-panes", "-a", "-F", "#{pane_id} #{@dev_boss_pane} #{@dev_codex_thread}")
 	if err != nil || strings.Count(owners, "coordinator") != 1 || !strings.Contains(owners, a.Pane+" coordinator fixture-thread") {
 		t.Fatalf("owners %q %v", owners, err)
