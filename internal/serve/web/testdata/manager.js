@@ -93,7 +93,11 @@ const ctx = {
   managerStateName: 'idle', queue: [], queueWaitReason: '', queueOnSend: false, queueSeq: 0, queueDeletes: [], queueClears: [],
   stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
-  matchMedia: q => ({ get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; } }), innerWidth: 390, innerHeight: 800, addEventListener() {},
+  matchMedia: q => ({
+    addEventListener(event, f) { if (q === '(max-width: 860px)' && event === 'change') ctx.resizeLimits = f; },
+    get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; },
+  }),
+  innerWidth: 390, innerHeight: 800, addEventListener() {},
   fetch: async (p, opts) => {
     if (p === '/v1/manager/state' || p.startsWith('/v1/manager/state?')) {
       ctx.stateRequests.push(p);
@@ -482,6 +486,31 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('the timer asks again, then every minute', ctx.limitsAsked === asked + 1 && ctx.limitsTimer.ms === 60000);
 
   const pools = ctx.limits;
+  ctx.limits = [
+    { pool: 'opencode', name: 'Gemini (OpenCode, Ultra plan)', five_hour: none, week: none, error: 'no meter' },
+    { pool: 'agy-claude', name: 'Claude/GPT (agy)', five_hour: none, week: win('low', 5, far) },
+    { pool: 'agy-gemini', name: 'Gemini (agy)', five_hour: win('ok', 100), week: win('low', 1, far) },
+    { pool: 'claude', name: 'Claude', five_hour: none, week: win('ok', 19, far, 'claude-statusline', 40) },
+    { pool: 'codex', name: 'Codex', five_hour: none, week: win('ok', 33, far, 'codex-live') },
+  ];
+  await run('fetchLimits()');
+  const summary = () => textOf(els['limits-line']);
+  check('desktop retains both agy pools only', summary().includes('Gemini (agy)') && summary().includes('Claude/GPT (agy)') && !summary().includes('OpenCode'));
+  ctx.narrowMatch = true;
+  ctx.resizeLimits();
+  checkEqual('phone summary including accessible status', summary(), 'Claude 19%, changed 40m ago · Codex 33% · Gemini 1% low');
+  const [claude, , gemini] = els['limits-line'].children;
+  check('low stays colored', gemini.children[1].className === 'wait');
+  check('age and low are screen reader text', [claude, gemini].every(item => item.children[2].className === 'sr-only'));
+  check('expanded keeps agy and omits OpenCode', els['limits-rows'].children.length === 4 && textOf(els['limits-rows']).includes('Claude/GPT (agy)') && !textOf(els['limits-rows']).includes('OpenCode'));
+  ctx.limits[3].week = win('ok', 100, far);
+  ctx.limits[4].week = none;
+  ctx.limits[2].out = true;
+  await run('fetchLimits()');
+  checkEqual('phone refresh', summary(), 'Claude 100% · Codex — unknown · Gemini out');
+  ctx.narrowMatch = false;
+  ctx.limits = pools;
+  await run('fetchLimits()');
   ctx.limits = 'down';
   await run('fetchLimits()');
   check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 14);
