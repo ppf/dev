@@ -20,8 +20,7 @@ import (
 	"time"
 )
 
-// DefaultMinRemainingPct is the default minimum remaining quota percentage required to pick a pool before
-// falling back to another allowed option.
+// DefaultMinRemainingPct is the default low-quota threshold. Any positive Codex balance remains eligible.
 const DefaultMinRemainingPct = 10
 
 const (
