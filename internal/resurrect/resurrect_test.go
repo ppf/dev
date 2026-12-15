@@ -635,6 +635,37 @@ func TestRestore(t *testing.T) {
 	}
 }
 
+func TestWorkerTrimpathRestore(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	writeFile(t, filepath.Join(dir, "dev/projects.toml"), "[[project]]\nname='app'\npath='/repo'\nworker_go_trimpath=true\n")
+	for _, tt := range []struct {
+		session, path string
+		want          bool
+	}{
+		{"app-w", "/repo/.claude/worktrees/w", true},
+		{"app-w", "/repo-other", false},
+		{"boss-app", "/repo", false}, // manager-started boss falling back to a plain agent
+	} {
+		var line string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				return "sh" + tmux.Sep + "%1" + tmux.Sep + tt.path, nil
+			case "send-keys":
+				line = args[4]
+			}
+			return "", nil
+		})
+		a := agentEntry{Session: tt.session, Pos: "1.2", Kind: agent.Claude, Path: "/repo"}
+		err := resumeAgents(c, []agentEntry{a}, []entry{{Session: tt.session, Project: "app"}},
+			[]startedByEntry{{Session: tt.session, Boss: "manager"}}, nil, nil, "sh")
+		if err != nil || line == "" || strings.Contains(line, "GOFLAGS") != tt.want {
+			t.Errorf("%s at %s: %q, %v", tt.session, tt.path, line, err)
+		}
+	}
+}
+
 func TestRestoreAgents(t *testing.T) {
 	stagger = 0
 	t.Cleanup(func() { stagger = 100 * time.Millisecond })

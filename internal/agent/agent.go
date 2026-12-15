@@ -856,8 +856,19 @@ func BotCaller() bool { return InOpenBot() || (os.Getenv(BotMarkerEnv) != "" && 
 
 // Marked is the shell line running cmd with MarkerEnv set for it alone: the shell's own is emptied first, as a tmux
 // server an agent started hands every pane its marker (export, not unset, is fish's too).
-func Marked(kind, cmd string) string {
-	return "export " + MarkerEnv + "= && " + MarkerEnv + "=" + kind + " " + cmd
+func Marked(kind, cmd string, trimpath bool) string {
+	line := MarkerEnv + "=" + kind + " " + cmd
+	if trimpath {
+		const flags = `-trimpath${_dev_go_flags:+ $_dev_go_flags}`
+		if kind == Codex {
+			// Codex filters its shells' environment. A trailing space protects a final quote in the raw value.
+			line += ` -c "shell_environment_policy.set.GOFLAGS=` + flags + ` "`
+		}
+		// A subshell hides the agent from tmux. Keep the command in the foreground and GOFLAGS local to it.
+		line = `_dev_go_flags=$(command go env GOFLAGS) && GOFLAGS="` + flags + `" ` + line +
+			` && unset _dev_go_flags || { unset _dev_go_flags; false; }`
+	}
+	return "export " + MarkerEnv + "= && " + line
 }
 
 // VersionEnv holds, in a boss coordinator's environment, the version of the dev that started it and wrote its prompt.
