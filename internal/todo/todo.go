@@ -708,6 +708,15 @@ func Snapshot(c *tmux.Client, pane string, now time.Time) (List, error) {
 	return s.Read(now)
 }
 
+// CardSnapshot checks finished history too and retries a concurrent list replacement.
+func CardSnapshot(c *tmux.Client, pane string, now time.Time) (List, error) {
+	s, err := forPane(c, pane, false)
+	if err != nil {
+		return List{}, err
+	}
+	return s.readCardList(now)
+}
+
 func forPane(c *tmux.Client, pane string, migrate bool) (Store, error) {
 	s, err := paneSession(c, pane)
 	if err != nil {

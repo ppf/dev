@@ -215,7 +215,15 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 		} else if !held {
 			var terr error
 			if day {
+				review, err := target.prepareMorning(c, e.Prompt, time.Now())
+				if err != nil || review == dayReplay {
+					return agyInitOutput(append(parts, dayReplay), append(errs, err))
+				}
 				bt, terr = target.takeWithDay(c, sb.Box)
+				if terr != nil {
+					return agyInitOutput(append(parts, dayReplay), append(errs, terr))
+				}
+				parts = append(parts, review)
 			} else {
 				bt, terr = sb.Box.Take()
 			}

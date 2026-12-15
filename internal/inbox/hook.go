@@ -181,12 +181,21 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	}
 	take := b.Box.Take
 	if day != nil {
+		actionNote, err = day.prepareMorning(c, e.Prompt, time.Now())
+		if err != nil || actionNote == dayReplay {
+			out, encErr := PromptContext(dayReplay)
+			return out, false, errors.Join(werr, err, encErr)
+		}
 		take = func() (Batch, error) { return day.takeWithDay(c, b.Box) }
 	}
 	if e.Name == "Stop" {
 		take = b.Box.TakeAwake
 	}
 	bt, err := take()
+	if err != nil && day != nil {
+		out, encErr := PromptContext(dayReplay)
+		return out, false, errors.Join(werr, err, encErr)
+	}
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}

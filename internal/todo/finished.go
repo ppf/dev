@@ -28,6 +28,7 @@ const (
 type Finished struct {
 	UID            string   `json:"uid,omitempty"`
 	Created        int64    `json:"-"`
+	Added          int64    `json:"-"`
 	ID             int      `json:"id"`
 	Text           string   `json:"text"`
 	Link           string   `json:"link,omitempty"`
@@ -179,7 +180,7 @@ func shownFinished(items []Item, boss string) []Finished {
 	out := make([]Finished, 0, len(items))
 	for _, it := range items {
 		by := o.stored(Shown{On: it.On, Session: it.Session}, Own(it.On, it.Session, boss)).Assignee
-		out = append(out, Finished{UID: it.UID, Created: cmp.Or(it.Created, it.Added), ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due})
+		out = append(out, Finished{UID: it.UID, Added: it.Added, Created: cmp.Or(it.Created, it.Added), ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due})
 	}
 	return out
 }

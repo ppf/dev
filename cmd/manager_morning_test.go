@@ -32,7 +32,7 @@ func TestManagerMorning(t *testing.T) {
 	}
 	slots := make(chan struct{}, 3)
 	for _, kind := range []string{"agy", "claude"} {
-		for _, scene := range []string{"existing", "exited", "concurrent", "switch-agent", "interactive", "background", "nonterminal", "draft", "suggestion", "dialog", "missing", "no-id", "wake", "attached", "no-start"} {
+		for _, scene := range []string{"plan", "existing", "exited", "concurrent", "switch-agent", "interactive", "background", "nonterminal", "draft", "suggestion", "dialog", "missing", "no-id", "wake", "attached", "no-start"} {
 			if scene == "no-start" && kind != "agy" {
 				continue
 			}
@@ -253,6 +253,12 @@ exec /bin/sh "$@"
 		_, after, ok := strings.Cut(events(), "before-hook 0::0")
 		return ok && strings.Contains(after, "Stop rules")
 	})
+	if scene == "plan" {
+		status, err := run().CombinedOutput()
+		if err != nil || !strings.Contains(string(status), "completion pending: result present on #1, author and effects unverified") {
+			t.Fatal(err, string(status), events())
+		}
+	}
 	if scene == "switch-agent" {
 		tm("kill-session", "-t", "=manager:")
 		args[1] = map[string]string{"agy": "claude", "claude": "agy"}[kind]
@@ -271,7 +277,7 @@ exec /bin/sh "$@"
 	if scene == "no-start" && !strings.Contains(events(), "PreInvocation rules true") {
 		t.Fatal("missing startup context", events())
 	}
-	if strings.Count(events(), "PASTED true") != 1 || strings.Count(events(), "INPUT ") != 2 || strings.Contains(events(), "ERROR") {
+	if strings.Count(events(), "REVIEW") != 1 || strings.Count(events(), "PASTED true") != 1 || strings.Count(events(), "INPUT ") != 2 || strings.Contains(events(), "ERROR") {
 		t.Fatal(events())
 	}
 }

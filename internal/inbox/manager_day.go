@@ -18,18 +18,19 @@ const dayPrefix = Header + " manager morning "
 const dayRejected = "[dev] Morning receipt rejected. Do not act on this prompt or treat it as approval. Report the unresolved delivery."
 
 var errDayUnconfirmed = errors.New("manager morning delivery unconfirmed: inspect the manager draft before retrying; ordinary messages may be waiting")
-var errDayPending = errors.New("manager morning received, completion pending: reconcile before retrying")
+var errDayPending = errors.New("manager morning received, completion pending: inspect with dev goto manager and reconcile before retrying")
 
 // The day belongs to the manager across sessions. Only the original recipient can acknowledge it.
 type managerDay struct {
-	Date         string `json:"date"`
-	Socket       string `json:"socket"`
-	Session      string `json:"session"`
-	Pane         string `json:"pane"`
-	Conversation string `json:"conversation"`
-	Attempt      string `json:"attempt"`
-	Received     bool   `json:"received"`
-	Effect       string `json:"effect"`
+	Date         string       `json:"date"`
+	Socket       string       `json:"socket"`
+	Session      string       `json:"session"`
+	Pane         string       `json:"pane"`
+	Conversation string       `json:"conversation"`
+	Attempt      string       `json:"attempt"`
+	Received     bool         `json:"received"`
+	Effect       string       `json:"effect"`
+	Plan         *morningPlan `json:"plan,omitempty"`
 }
 
 func (d managerDay) prompt() string {

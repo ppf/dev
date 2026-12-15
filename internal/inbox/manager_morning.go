@@ -27,7 +27,7 @@ func MorningUnavailable(c *tmux.Client, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("manager not ready: %w", err)
 	}
-	return errors.New("manager not ready, morning already complete: inspect with dev goto manager")
+	return errors.New("manager not ready, morning marked complete but effects unverified: inspect with dev goto manager")
 }
 
 // ManagerMorning may submit only to the original fresh pane. An existing manager is status-only.
@@ -46,8 +46,9 @@ func ManagerMorning(c *tmux.Client, clk control.Clock, pane, session string, dea
 	if session != "" && b.Box.session != session {
 		return "", errDayOwner
 	}
-	if available, err := b.Box.dayStatus(clk.Now().Format(time.DateOnly)); !available {
-		return morningStatus(err)
+	now := clk.Now()
+	if available, err := b.Box.dayStatus(now.Format(time.DateOnly)); !available {
+		return b.Box.priorMorning(c, a.Pane, now, err)
 	}
 	if session == "" {
 		return "", errors.New("manager morning not sent to an existing session: run dev goto manager and request the plan manually only if it has not started")
@@ -105,7 +106,7 @@ func morningStatus(err error) (string, error) {
 	case errors.Is(err, errDayPending):
 		return errDayPending.Error(), nil
 	case err == nil:
-		return "manager morning already complete", nil
+		return "manager morning marked complete, effects unverified: inspect with dev goto manager", nil
 	default:
 		return "", err
 	}

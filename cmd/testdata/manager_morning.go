@@ -17,6 +17,9 @@ func main() {
 	prefix := ">"
 	if claude {
 		prefix = "❯"
+		if err := os.Setenv("CLAUDECODE", "1"); err != nil {
+			panic(err)
+		}
 	}
 	mode := os.Getenv("SCENE")
 	log, e := os.OpenFile(d+"/events", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
@@ -35,6 +38,27 @@ func main() {
 		}
 		time.Sleep(30 * time.Millisecond)
 	}
+	todo := func(args ...string) string {
+		out, err := exec.Command(d+"/bin/dev", append([]string{"todo"}, args...)...).CombinedOutput()
+		if err != nil {
+			fmt.Fprintln(log, "ERROR todo", args, err, string(out))
+			os.Exit(1)
+		}
+		return string(out)
+	}
+	title := "Rano " + time.Now().Format(time.DateOnly)
+	if mode == "plan" {
+		todo("note", "risk", "KEEP")
+		todo("add", title, "--on", "boss", "--details", "First A then B")
+		todo("note", "state", "A first")
+		todo("add", "--replaces", "1", "--details", "B at 09:00 then A by 12:00. Question #3?")
+		todo("note", "state", "B first")
+		notes := todo("note")
+		if !strings.Contains(notes, "KEEP") || !strings.Contains(notes, "B first") || strings.Contains(notes, "A first") || strings.Count(todo("--json"), title) != 1 {
+			fmt.Fprintln(log, "ERROR evening readback", notes)
+			os.Exit(1)
+		}
+	}
 	hook := func(event, state, input string) {
 		raw, _ := json.Marshal(map[string]any{"hookEventName": event, "conversationId": "fake1034", "cwd": os.Getenv("PWD"), "transcriptPath": d + "/fake.jsonl", "invocationNum": 0, "lastUserInput": input, "fullyIdle": true, "terminationReason": "NO_TOOL_CALL"})
 		c := exec.Command(d+"/bin/dev", "state", "--agy", state)
@@ -52,6 +76,16 @@ func main() {
 		if err != nil || errbuf.Len() > 0 {
 			fmt.Fprintln(log, "ERROR", event, err, errbuf.String())
 			os.Exit(1)
+		}
+		if bytes.Contains(out, []byte("Morning review ")) {
+			fmt.Fprintln(log, "REVIEW")
+			if mode == "plan" {
+				if !bytes.Contains(out, []byte("dev todo show --print manager 1")) || !strings.Contains(todo("show", "--print", "manager", "1", "--question", title), "B at 09:00 then A by 12:00. Question #3?") {
+					fmt.Fprintln(log, "ERROR plan", string(out))
+					os.Exit(1)
+				}
+				todo("done", "1", "--result", "Reviewed B then A, question #3 open")
+			}
 		}
 		fmt.Fprintln(log, event, "rules", bytes.Contains(out, []byte("FIXTURE1034")))
 	}

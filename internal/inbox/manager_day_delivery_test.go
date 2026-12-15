@@ -298,19 +298,20 @@ func TestManagerDayRefusesInvalidEffect(t *testing.T) {
 }
 
 func TestManagerDayLateHookLeavesNewOwnersNotes(t *testing.T) {
-	for _, kind := range []string{"agy", "claude", "agy-switch", "claude-switch"} {
+	for _, kind := range []string{"agy", "claude", "agy-switch", "claude-switch", "agy-take", "claude-take"} {
 		t.Run(kind, func(t *testing.T) {
-			f := dayFixtureFor(t, strings.TrimSuffix(kind, "-switch"))
+			f := dayFixtureFor(t, strings.Split(kind, "-")[0])
 			now := time.Now()
 			b := f.boss.Box
 			p, err := b.claimManagerDay("%1", "fake", now)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if strings.HasSuffix(kind, "-switch") {
+			if strings.Contains(kind, "-") {
 				original := f.client
 				f.client = tmux.NewFake(func(args []string) (string, error) {
-					if args[len(args)-1] == "#{@dev_handoff}" {
+					format := args[len(args)-1]
+					if (strings.HasSuffix(kind, "-switch") && format == "#{@dev_handoff}") || (strings.HasSuffix(kind, "-take") && format == tmux.Format[dayStamp]()) {
 						f.current = "other"
 					}
 					return original.Run(args...)
@@ -327,7 +328,10 @@ func TestManagerDayLateHookLeavesNewOwnersNotes(t *testing.T) {
 			} else {
 				out, _, err = BossHook(f.client, "%1", []byte(`{"hook_event_name":"UserPromptSubmit","session_id":"fake","prompt":"`+p+`"}`), noHint)
 			}
-			if strings.Contains(out, "new-owner-note") || !errors.Is(err, errDayOwner) {
+			if strings.HasSuffix(kind, "-take") && !strings.Contains(out, "Do not repeat") {
+				t.Fatal("missing reconciliation warning", out)
+			}
+			if strings.Contains(out, "Morning review") || strings.Contains(out, "new-owner-note") || !errors.Is(err, errDayOwner) {
 				t.Fatal("late hook reached new owner's inbox", err)
 			}
 			date := now.Format(time.DateOnly)
@@ -387,4 +391,51 @@ func TestManagerDaySerializesOrdinaryDelivery(t *testing.T) {
 	if err != nil || s.Held != nil || len(s.Notes) != 0 || s.InFlight != nil {
 		t.Fatal("ordinary message still pending", err)
 	}
+}
+
+// Synthetic effect only. Real manager outcomes cannot be inferred from a hook return.
+func (t dayTarget) runEffect(c *tmux.Client, now time.Time, prompt string, effect func() error) error {
+	b := t.boss.Box
+	date := now.Format(time.DateOnly)
+	path := b.dayPath(date)
+	advance := func(from, to string) error {
+		lock, err := lockPath(path)
+		if err != nil {
+			return err
+		}
+		defer lock.Close()
+		d, err := readDay(path, date)
+		if err != nil {
+			return err
+		}
+		if !d.matches(b, t.pane, t.conversation, prompt) {
+			return errDayOwner
+		}
+		if !d.Received {
+			return errDayUnconfirmed
+		}
+		if d.Effect == "done" {
+			return errDayDone
+		}
+		if d.Effect != from {
+			return errDayEffectUnknown
+		}
+		d.Effect = to
+		return writeDurableJSON(path, d)
+	}
+	if err := t.boss.underActivity(func() error {
+		if _, err := t.checkOwner(c); err != nil {
+			return err
+		}
+		return advance("pending", "started")
+	}); err != nil {
+		return err
+	}
+	if err := effect(); err != nil {
+		return errors.Join(errDayEffectUnknown, err)
+	}
+	if err := advance("started", "done"); err != nil {
+		return errors.Join(errDayEffectUnknown, err)
+	}
+	return nil
 }
