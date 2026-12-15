@@ -332,6 +332,10 @@ func PreRestore(c *tmux.Client) error {
 // restored zooms and rebuilds the sidebar of each session in the last snapshot's .dev file that the restore created,
 // preserving its active window and focus, and records again the model and effort its agent started with.
 func Restore(c *tmux.Client) error {
+	return restore(c, nil)
+}
+
+func restore(c *tmux.Client, checkManager managerPreflight) error {
 	last, err := helper("last_resurrect_file")
 	if err != nil {
 		return fail(c, "last snapshot unknown, sidebars not rebuilt", err)
@@ -370,6 +374,14 @@ func Restore(c *tmux.Client) error {
 	liveSessions := strings.Split(string(liveData), "\n")
 	entries, agents, startedBy, bosses, starts, waits := parseState(string(data))
 	var errs []error
+	if !slices.Contains(liveSessions, herd.Manager) && hasCodexManager(bosses) {
+		// A refused or competing manager must also be left alone by every later pass.
+		liveSessions = append(liveSessions, herd.Manager)
+		if err := restoreManager(c, bosses, entries, starts[herd.Manager], shell, checkManager); err != nil {
+			warn(c, herd.Manager+": "+err.Error())
+			errs = append(errs, err)
+		}
+	}
 	// First: rebuilding a sidebar renumbers its window's panes, and agents and bosses are saved by position.
 	// A coordinator restarts with its boss, or as a plain agent when the saved agent can resume on its own.
 	type slot struct{ session, pos string }
@@ -423,7 +435,7 @@ func Restore(c *tmux.Client) error {
 		if slices.Contains(liveSessions, e.Session) {
 			continue
 		}
-		if err := restoreSession(c, e, shell); err != nil {
+		if err := restoreSession(c, e, shell, shellIdentity{}); err != nil {
 			warn(c, e.Session+": "+err.Error())
 			errs = append(errs, err)
 		}
@@ -452,7 +464,7 @@ func Restore(c *tmux.Client) error {
 
 // restoreSession sets e's @project, undoes its zooms and rebuilds its sidebar. The problems bash
 // warned about are warned here; it returns the tmux failures bash didn't check.
-func restoreSession(c *tmux.Client, e entry, shell string) error {
+func restoreSession(c *tmux.Client, e entry, shell string, expected shellIdentity) error {
 	target := tmux.SessionTarget(e.Session)
 	// Resurrect didn't create it (it existed or failed to restore): nothing to rebuild
 	if _, err := c.Run("has-session", "-t", "="+e.Session); err != nil {
@@ -483,11 +495,11 @@ func restoreSession(c *tmux.Client, e entry, shell string) error {
 	if e.Pos == "" {
 		return nil
 	}
-	return rebuildSidebar(c, e, shell)
+	return rebuildSidebar(c, e, shell, expected)
 }
 
 // rebuildSidebar replaces the bare shell resurrect restored in e's sidebar slot with a live sidebar.
-func rebuildSidebar(c *tmux.Client, e entry, shell string) error {
+func rebuildSidebar(c *tmux.Client, e entry, shell string, expected shellIdentity) error {
 	target := tmux.SessionTarget(e.Session)
 	index, _, _ := strings.Cut(e.Pos, ".")
 	window, slot := target+index, target+e.Pos
@@ -507,6 +519,13 @@ func rebuildSidebar(c *tmux.Client, e entry, shell string) error {
 	}
 	if focus == slotID {
 		focus = ""
+	}
+	if expected.id != "" {
+		current, err := display(c, slot, "#{pane_id}"+tmux.Sep+"#{pane_pid}"+tmux.Sep+"#{pane_current_command}")
+		if err != nil || current != expected.id+tmux.Sep+expected.pid+tmux.Sep+shell {
+			return errors.New("sidebar shell changed during manager restore")
+		}
+		slot = expected.id
 	}
 	if _, err := c.Run("kill-pane", "-t", slot); err != nil {
 		return &stepError{"kill-pane " + slot, err}
@@ -852,17 +871,21 @@ func parseState(data string) ([]entry, []agentEntry, []startedByEntry, []bossEnt
 			continue
 		}
 		if session == bossPrefix {
-			if f := strings.Split(rest, "\t"); (len(f) == 3 || len(f) == 4 || len(f) == 8) && f[0] != "" && f[1] != "" && f[2] != "" {
+			f := strings.Split(rest, "\t")
+			// Keep malformed Codex manager records from falling through to plain agent restore.
+			manager := len(f) >= 4 && f[0] == herd.Manager && f[3] == agent.Codex
+			if manager || (len(f) == 3 || len(f) == 4 || len(f) == 8) && f[0] != "" && f[1] != "" && f[2] != "" {
 				b := bossEntry{Session: f[0], Coordinator: f[1], Previews: f[2]}
 				if len(f) >= 4 {
 					b.Agent = f[3]
 				}
 				if len(f) == 8 {
 					home, err := strconv.Unquote(f[7])
-					if b.Agent != agent.Codex || err != nil {
+					if b.Agent == agent.Codex && err == nil {
+						b.CodexThread, b.CodexFile, b.CodexPath, b.CodexHome = f[4], f[5], f[6], &home
+					} else if !manager {
 						continue
 					}
-					b.CodexThread, b.CodexFile, b.CodexPath, b.CodexHome = f[4], f[5], f[6], &home
 				}
 				bosses = append(bosses, b)
 			}

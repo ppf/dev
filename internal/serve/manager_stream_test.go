@@ -349,3 +349,90 @@ func jsonMarshalString(v any) (string, error) {
 	b, err := json.Marshal(v)
 	return string(b), err
 }
+
+func TestReadManagerFeedCodex(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	path := filepath.Join(dir, "transcript.jsonl")
+	event := func(kind, text string) string {
+		return `{"timestamp":"2026-12-15T10:00:00Z","type":"event_msg","payload":{"type":"` + kind + `","message":"` + text + `"}}` + "\n"
+	}
+	shot := dir + "/dev/screenshots/web-0123456789abcdef0123456789abcdef-1.png"
+	rows := event("user_message", "Hello") + event("agent_message", "Hi "+dir+"/file") +
+		event("exec_command_end", strings.Repeat("x", maxFeedReadBytes)) +
+		`{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Hi"}]}}` + "\n" +
+		event("agent_reasoning", "private") + event("exec_command_end", "private") + event("hook_completed", "private") +
+		event("user_message", "[dev boss inbox] batch bm1, private") + event("user_message", "<system-reminder>private") +
+		event("user_message", "check\\n"+shot) + event("user_message", shot) + event("agent_message", "again") + event("agent_message", "again")
+	if err := os.WriteFile(path, []byte(rows+`{"type":"event_msg"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sessions := []ManagerSession{{SessionID: "old"}, {Agent: "codex", SessionID: "live", TranscriptPath: path}}
+	read := func(cursor string, limit int) ManagerFeed {
+		t.Helper()
+		f, err := ReadManagerFeed(sessions, cursor, limit, dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return f
+	}
+	f := read("", 20)
+	m := f.Messages
+	if len(m) != 6 || m[0].Role != "user" || m[0].Text != "Hello" || m[1].Role != "manager" || m[1].Text != "Hi ~/file" || m[1].Timestamp == 0 || m[2].Text != "check" || m[3].Text != "" || m[4].ID == m[5].ID {
+		t.Fatalf("feed %+v", f)
+	}
+	for _, msg := range m[2:4] {
+		if len(msg.Images) != 1 || msg.Images[0].ID != filepath.Base(shot) {
+			t.Fatalf("images %+v", msg)
+		}
+	}
+	if f.NextCursor != "live:"+strconv.Itoa(len(rows)) || len(read(f.NextCursor, 20).Messages) != 0 {
+		t.Fatal("partial line advanced or replayed")
+	}
+	cursor := "old:0"
+	var ids []string
+	for range 8 {
+		page := read(cursor, 2)
+		for _, msg := range page.Messages {
+			ids = append(ids, msg.ID)
+		}
+		cursor = page.NextCursor
+		if !page.HasMore {
+			break
+		}
+	}
+	want := []string{"divider:live"}
+	for _, msg := range m {
+		want = append(want, msg.ID)
+	}
+	if !slices.Equal(ids, want) {
+		t.Errorf("reconnect %v, want %v", ids, want)
+	}
+}
+
+func TestCodexFeedImagePrivacy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout")
+	rows := `{"type":"event_msg","payload":{"type":"user_message","images":["private-data"],"local_images":["/private/file.png"]}}
+{"type":"event_msg","payload":{"type":"agent_message","message":"Read \"/private/a b.png\" here. report.png is ready"}}
+`
+	if err := os.WriteFile(path, []byte(rows), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := ReadManagerFeed([]ManagerSession{{SessionID: "thread", Agent: "codex", TranscriptPath: path}}, "", 5, "")
+	if err != nil || len(f.Messages) != 2 || f.Messages[0].Text != "[image] [image]" || f.Messages[1].Text != "Read [image] here. report.png is ready" {
+		t.Errorf("images %+v %v", f, err)
+	}
+}
+
+func TestCodexFeedStopsAtFullPage(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "rollout")
+	row := `{"type":"event_msg","payload":{"type":"agent_message","message":"test"}}` + "\n"
+	if err := os.WriteFile(path, []byte(row), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := ReadManagerFeed([]ManagerSession{{SessionID: "thread", Agent: "codex", TranscriptPath: path}, {SessionID: "later", Agent: "codex", TranscriptPath: path + "/invalid"}}, "thread:0", 1, "")
+	if err != nil || !f.HasMore || len(f.Messages) != 1 {
+		t.Errorf("page %+v %v", f, err)
+	}
+}

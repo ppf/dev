@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -112,7 +113,7 @@ func (d *managerDrainer) WaitReason() string {
 	return r.WaitReason()
 }
 
-// LastWarning returns the latest uncertain-delivery warning recorded by this drainer.
+// LastWarning returns the latest delivery warning recorded by this drainer.
 func (d *managerDrainer) LastWarning() string {
 	managerSendMu.Lock()
 	defer managerSendMu.Unlock()
@@ -210,6 +211,12 @@ func (d *managerDrainer) drainLocked(ctx context.Context, actions *atomic.Int64,
 		head.ClientMsgID, head.Text, head.ImagePaths(), head.ImageHashes(),
 		head.Device, nil,
 	)
+	for _, warning := range []error{errManagerPicture, errCodexThread} {
+		if errors.Is(err, warning) && d.lastWarn != warning.Error() {
+			d.lastWarn = warning.Error()
+			log.Printf("dev serve: %s", d.lastWarn)
+		}
+	}
 	if res.alreadyRecorded {
 		// Crash-idempotency: already recorded in user-sends before a restart; drop from queue without duplicating.
 		_, _, _ = q.Consume(head.ID)
@@ -353,6 +360,30 @@ type deliveryOutcome struct {
 	barrier         *turnBarrier
 }
 
+var errManagerPicture = errors.New("manager image changed or unavailable")
+var errCodexThread = errors.New("Codex manager thread unavailable")
+
+func checkManagerPictures(id string, paths, hashes []string) error {
+	exts := make([]string, len(paths))
+	for i, path := range paths {
+		exts[i] = filepath.Ext(path)
+	}
+	want, err := inbox.WebPicturePaths(id, exts)
+	if err != nil || len(paths) != len(hashes) {
+		return errManagerPicture
+	}
+	for i, path := range paths {
+		if path != want[i] {
+			return errManagerPicture
+		}
+		data, _, err := inbox.ReadWebScreenshot(filepath.Base(path))
+		if err != nil || fmt.Sprintf("%x", sha256.Sum256(data)) != hashes[i] {
+			return errManagerPicture
+		}
+	}
+	return nil
+}
+
 // deliverManagerMessage captures fresh delivery-time provenance (ConversationID, BeforeOffset,
 // PageNonce, deliveredText, At) right before pasting into the manager pane, calling
 // BeginUserSendFull + promptFn + FinishUserSend.
@@ -368,10 +399,32 @@ func deliverManagerMessage(
 	device inbox.PageDevice,
 	picsToSave []inbox.Picture,
 ) (deliveryOutcome, error) {
-	paneMeta, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}")
-	convRaw, transcriptRaw, _ := strings.Cut(strings.TrimSuffix(paneMeta, "\n"), "\x1f")
-	convID := strings.TrimSpace(convRaw)
-	transcriptPath := strings.TrimSpace(transcriptRaw)
+	var convID, transcriptPath string
+	if a.Label == "Codex" {
+		p, err := readManagerPane(c, a)
+		// The first prompt can precede SessionStart, and the rollout can follow the thread ID.
+		if err != nil || p.Agent != agent.Codex || (p.Thread == "" && p.Rollout != "") {
+			return deliveryOutcome{}, errCodexThread
+		}
+		convID, transcriptPath = p.Session, p.Transcript
+		if len(imagePaths) > 0 && len(picsToSave) == 0 {
+			if err := checkManagerPictures(clientMsgID, imagePaths, imageHashes); err != nil {
+				rec, found, lookupErr := inbox.LookupUserSend(socket, clientMsgID, text, imageHashes)
+				if lookupErr != nil {
+					return deliveryOutcome{}, errors.Join(err, lookupErr)
+				}
+				if found {
+					return deliveryOutcome{alreadyRecorded: true, existing: rec, state: rec.State}, nil
+				}
+				return deliveryOutcome{}, err
+			}
+		}
+	} else {
+		paneMeta, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}")
+		convRaw, transcriptRaw, _ := strings.Cut(strings.TrimSuffix(paneMeta, "\n"), "\x1f")
+		convID = strings.TrimSpace(convRaw)
+		transcriptPath = strings.TrimSpace(transcriptRaw)
+	}
 
 	pageDev := inbox.PageDevice{
 		ID:           strings.TrimSpace(device.ID),
@@ -433,6 +486,12 @@ func deliverManagerMessage(
 		defer savedPics.Keep()
 	}
 
+	if a.Label == "Codex" && savedPics != nil {
+		if err := checkManagerPictures(clientMsgID, imagePaths, imageHashes); err != nil {
+			savedPics.Remove()
+			return deliveryOutcome{}, errors.Join(err, inbox.FinishUserSend(socket, clientMsgID, "", true))
+		}
+	}
 	queued, err := promptFn(c, clk, a.Pane, deliveredText)
 	barrier := &turnBarrier{
 		pane:           a.Pane,

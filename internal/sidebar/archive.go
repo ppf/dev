@@ -25,7 +25,7 @@ type Ended struct {
 	Boss    bool   `json:"boss,omitempty"` // a dev boss session
 	Agent   string `json:"agent,omitempty"`
 	Path    string `json:"path,omitempty"`
-	// Conversation is its agent's last Claude conversation, to resume by hand (claude --resume)
+	// Conversation is the agent's last conversation or the Codex manager's thread.
 	Conversation    string `json:"conversation,omitempty"`
 	Transcript      string `json:"transcript,omitempty"`
 	Worktree        string `json:"worktree,omitempty"`
@@ -72,6 +72,9 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 		StartedBy       string `tmux:"@dev_started_by"`
 		Herd            string `tmux:"@dev_herd"`
 		BossAgent       string `tmux:"@dev_boss_agent"`
+		Role            string `tmux:"@dev_boss_pane"`
+		Thread          string `tmux:"@dev_codex_thread"`
+		Rollout         string `tmux:"@dev_codex_transcript"`
 		Command         string `tmux:"pane_current_command"`
 	}](c, "list-panes", "-s", "-t", tmux.SessionTarget(session))
 	if err != nil {
@@ -96,6 +99,13 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 			case agent.CodexCommand(p.Command):
 				e.Agent = agent.Codex
 			}
+		}
+		if session == Manager && e.Agent == agent.Codex {
+			if p.Role == "coordinator" {
+				e.Conversation, e.Transcript = p.Thread, p.Rollout
+				endedID, endedTranscript = p.EndedID, p.EndedTranscript
+			}
+			continue
 		}
 		if e.Conversation == "" && p.ID != "" {
 			e.Conversation, e.Transcript = p.ID, p.Transcript
