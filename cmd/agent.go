@@ -597,7 +597,7 @@ and --effort; its to do items stay linked to it. It takes no <project> or [workt
 
 --kind <kind> picks agent, model and effort from dev's one table (dev agent pick shows it): the first option of the
 kind's row the project allows (projects.toml's agents entry; none, Claude only) and its allowed models ([selector.models]
-and optional per-project [project.models]) whose quota pool meets the threshold (unless --no-quota) and is within the
+and optional per-project [project.models]) with positive Codex quota or the minimum for other pools (unless --no-quota) and within the
 Codex worker cap (default max_codex_workers = 3, max_codex_high = 1). When Codex is out or over cap, dev falls back
 automatically to Google (Antigravity's Gemini) and then Claude, printing one line on stderr naming what it skipped (or
 which running Codex workers fill the cap) and why; this also applies when --agent names an option in the row whose pool
