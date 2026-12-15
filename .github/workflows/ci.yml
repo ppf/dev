@@ -77,7 +77,20 @@ jobs:
           git -C ~/.tmux/plugins/tmux-resurrect checkout --quiet "$RESURRECT_SHA"
           sudo locale-gen en_US.UTF-8
       - run: test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - run: go test -tags integration -count=1 -timeout 20m -v ./internal/integration/ ./internal/selfreload/
+      - shell: bash
+        run: |
+          set -euo pipefail
+          base=$(go list -f '{{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./...)
+          tagged=$(go list -tags integration -f '{{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./...)
+          base=$(printf '%s\n' "$base" | LC_ALL=C sort)
+          tagged=$(printf '%s\n' "$tagged" | LC_ALL=C sort)
+          selected=$(LC_ALL=C comm -13 <(printf '%s\n' "$base") <(printf '%s\n' "$tagged") | awk '{print $1}')
+          pkgs=()
+          while IFS= read -r pkg; do
+            [ -n "$pkg" ] && pkgs+=("$pkg")
+          done <<< "$selected"
+          test "${#pkgs[@]}" -gt 0
+          go test -tags integration -count=1 -timeout 20m -v "${pkgs[@]}"
       # Every test server runs on its own -L socket: the default one must never have been started
       - if: always()
         run: test ! -S "/tmp/tmux-$(id -u)/default"
