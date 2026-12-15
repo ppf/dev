@@ -4,6 +4,7 @@ package integration
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -11,6 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/worktree"
 )
 
 const (
@@ -182,6 +186,60 @@ func TestCall(t *testing.T) {
 		if _, err := s.Try("has-session", "-t", "="+name+":"); err == nil || exists(trees[i]) != "absent" {
 			t.Errorf("close left %s or its worktree", name)
 		}
+	}
+}
+
+func TestCallWorkerGoTrimpath(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			t.Setenv("GOFLAGS", "-mod=readonly")
+			s := newCallServer(t, "")
+			s.T("set-environment", "-g", "CALL_RECORD_FLAGS", "1")
+			cfg := s.T("show-environment", "-g", "XDG_CONFIG_HOME")
+			writeFile(t, filepath.Join(strings.TrimPrefix(cfg, "XDG_CONFIG_HOME="), "dev/projects.toml"),
+				fmt.Sprintf("[[project]]\nname='demo'\npath=%q\nagents=['codex']\nworker_go_trimpath=%t\n", s.root, enabled))
+			result := <-s.start("codex", "", "15s", true)
+			match := callGoto.FindStringSubmatch(result.output)
+			if result.status != "0" || match == nil || strings.Contains(result.output, "private-demo-marker") {
+				t.Fatalf("call: %+v", result)
+			}
+			flags, err := os.ReadFile(filepath.Join(s.tmp, "codex.flags"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "-mod=readonly"
+			if enabled {
+				want = "-trimpath " + want
+			}
+			check(t, "worker GOFLAGS", string(flags), want)
+			argv, err := os.ReadFile(filepath.Join(s.tmp, "codex.args"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			args := strings.Split(string(argv), "\n")
+			const policy = "shell_environment_policy.set.GOFLAGS="
+			if enabled && !slices.Contains(args, policy+want+" ") || !enabled && strings.Contains(string(argv), policy) {
+				t.Error("unexpected Codex shell GOFLAGS override")
+			}
+			tree := s.T("display", "-t", "="+match[1]+":1.2", "-p", "#{pane_current_path}")
+			dirs, err := worktree.GitDirs(tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			notes := filepath.Join(s.tmp, "state/dev/calls", strings.TrimPrefix(match[1], "demo-"))
+			prompt := s.input("codex")
+			if !strings.HasPrefix(prompt, callRules+"\n\n"+callDetails) || !strings.Contains(prompt, "\nNotatka sesji: "+filepath.Join(notes, "notes.md")+"\n") {
+				t.Error("expected call rules, details and this call's private note")
+			}
+			roots, err := agent.TOMLValue(append(dirs, notes))
+			if err != nil {
+				t.Fatal(err)
+			}
+			const key = "sandbox_workspace_write.writable_roots="
+			if strings.Count(string(argv), key) != 1 || !slices.Contains(args, key+roots) || strings.Contains(string(argv), "--add-dir") {
+				t.Error("expected only Git directories and this call's private notes directory")
+			}
+		})
 	}
 }
 

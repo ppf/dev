@@ -35,7 +35,8 @@ type Options struct {
 	// Mark marks a session Run made, before its layout, as a coordinator's worker (dev agent start from a tmux pane or
 	// with --boss), whose claude starts without Remote Control; a session that exists by then is refused. nil for the
 	// user's own and a reused one.
-	Mark func(session string) error
+	Mark             func(session string) error
+	WorkerGoTrimpath bool
 	// CodexRules writes the file holding a Codex worker's developer_instructions, as a TOML value, for its directory.
 	CodexRules     func(dir string) (file string, err error)
 	CodexWriteDirs []string    // additional writable directories for this worker
@@ -112,7 +113,7 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 			return fmt.Errorf("codex worker rules: %w", err)
 		}
 	}
-	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), opts.Name, session, path, opts.Mark != nil, rules, opts.Start, opts.CodexWriteDirs...)
+	agentCmd, err := opts.agentCommand(session, path, rules)
 	if err != nil {
 		return err
 	}
@@ -286,12 +287,14 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 
 // agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv set for it alone: the
 // pane's shell runs user-only commands again once it exits or is suspended, and an alias for a bare codex applies.
-func agentCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start, writeDirs ...string) (string, error) {
-	cmd, err := bareCommand(kind, project, session, dir, worker, rules, start, writeDirs)
+func (opts Options) agentCommand(session, dir, rules string) (string, error) {
+	kind := cmp.Or(opts.Agent, agent.Claude)
+	worker := opts.Mark != nil
+	cmd, err := bareCommand(kind, opts.Name, session, dir, worker, rules, opts.Start, opts.CodexWriteDirs)
 	if err != nil {
 		return "", err
 	}
-	return agent.Marked(kind, cmd), nil
+	return agent.Marked(kind, cmd, worker && opts.WorkerGoTrimpath), nil
 }
 
 // bareCommand starts kind: claude, named session in Remote Control unless a worker's, with start's model and effort,

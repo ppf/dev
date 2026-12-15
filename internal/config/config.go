@@ -72,10 +72,11 @@ type Project struct {
 	Agents []string `toml:"agents,omitempty"`
 	// ShareMemory opts this project into automatic memory hook injection for non-Claude agents (codex, agy).
 	// Claude always uses project memory; default false prevents sending project memory to OpenAI/Google without opt-in.
-	ShareMemory   bool      `toml:"share_memory,omitempty"`
-	Bot           *bool     `toml:"bot,omitempty"`
-	BotTodo       bool      `toml:"bot_todo,omitempty"`
-	BotTodoAgents *[]string `toml:"bot_todo_agents,omitempty"`
+	ShareMemory      bool      `toml:"share_memory,omitempty"`
+	WorkerGoTrimpath bool      `toml:"worker_go_trimpath,omitempty"`
+	Bot              *bool     `toml:"bot,omitempty"`
+	BotTodo          bool      `toml:"bot_todo,omitempty"`
+	BotTodoAgents    *[]string `toml:"bot_todo_agents,omitempty"`
 	// BotTodoDone false opts the project out of dev bot todo done (bot_todo_done_agents); unset or true: in.
 	BotTodoDone *bool `toml:"bot_todo_done,omitempty"`
 	botAll      bool

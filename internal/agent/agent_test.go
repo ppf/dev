@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -14,6 +15,52 @@ import (
 
 	"github.com/ppf/dev/internal/tmux"
 )
+
+func TestMarkedLookup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	stub := "#!/bin/sh\n[ ! -f called ] || exit 1\ntouch called\necho -trimpath=false\n"
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", Marked(Agy, `sh -c 'echo "$GOFLAGS"'`, true))
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "-trimpath -trimpath=false\n" {
+		t.Errorf("single lookup: %q, %v", out, err)
+	}
+	cmd = exec.Command("sh", "-c", Marked(Codex, "echo launched", true))
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err == nil || len(out) > 0 {
+		t.Errorf("launched after lookup failed: %q, %v", out, err)
+	}
+}
+
+func TestMarkedGoFlags(t *testing.T) {
+	dir := t.TempDir()
+	const flags = `-mod=readonly --trimpath=false "-ldflags=-X main.v=$(false)"`
+	file := filepath.Join(dir, "goenv")
+	if err := os.WriteFile(file, []byte("GOFLAGS="+flags+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", file)
+	t.Setenv("GOFLAGS", "")
+	for _, kind := range []string{Claude, Agy, Codex, OpenCode} {
+		// Model Codex's filtered shell, which receives only its explicit override.
+		worker := tmux.ShellJoin("sh", "-c", `
+			if [ "$DEV_AGENT" = codex ]; then
+				[ "$1" = -c ] || exit 1
+				GOFLAGS="${2#shell_environment_policy.set.GOFLAGS=}" go env GOFLAGS
+			else
+				go env GOFLAGS
+			fi
+		`, "worker")
+		script := Marked(kind, worker, true) + ` && test -z "$GOFLAGS"`
+		out, err := exec.Command("sh", "-c", script).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "-trimpath "+flags {
+			t.Errorf("%s child or parent flags: %q, %v", kind, out, err)
+		}
+	}
+}
 
 func TestResolve(t *testing.T) {
 	tests := []struct {

@@ -38,6 +38,9 @@ func main() {
 	cwd, err := os.Getwd()
 	must(err)
 	must(os.WriteFile(base+".args", []byte(strings.Join(os.Args, "\n")), 0600))
+	if os.Getenv("CALL_RECORD_FLAGS") == "1" {
+		must(os.WriteFile(base+".flags", []byte(os.Getenv("GOFLAGS")), 0600))
+	}
 	if mode == "replace" || mode == "gone" || mode == "dead" {
 		for {
 			if _, err := os.Stat(base + ".continue"); err == nil {

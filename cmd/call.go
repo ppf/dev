@@ -163,8 +163,9 @@ func runCall(cmd *cobra.Command, project, kind, topic, details string, timeout t
 			_, err := c.Run("set-option", "-t", tmux.SessionTarget(name), "@dev_call", "1")
 			return err
 		},
-		CodexRules:     func(path string) (string, error) { return codexWorkerRules(c, cmd.ErrOrStderr(), path, project) },
-		CodexWriteDirs: []string{notes},
+		WorkerGoTrimpath: ctx.project.WorkerGoTrimpath,
+		CodexRules:       func(path string) (string, error) { return codexWorkerRules(c, cmd.ErrOrStderr(), path, project) },
+		CodexWriteDirs:   []string{notes},
 	}
 	if err := openCall(c, root, opts, cmd.ErrOrStderr(), timeout); err != nil {
 		if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil {
