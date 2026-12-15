@@ -431,9 +431,7 @@ func TestCodexManagerUnreadableIndex(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), memory.IndexFile) {
 		t.Fatalf("missing index error: %v", err)
 	}
-	for _, part := range []string{"incomplete", "healthy list item", "healthy global index"} {
-		if !strings.Contains(out, part) {
-			t.Errorf("missing %q in %q", part, out)
-		}
+	if !strings.Contains(out, `"continue":false`) || !strings.Contains(out, "incomplete") || strings.Contains(out, "additionalContext") {
+		t.Errorf("expected refusal without partial snapshot: %q", out)
 	}
 }

@@ -87,19 +87,7 @@ echo "$STUB_PID 1 codex"
 	if err := start(); err == nil || !strings.Contains(err.Error(), "SessionStart") {
 		t.Fatalf("missing hooks: %v", err)
 	}
-	hooks, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hooks = filepath.Join(hooks, "hooks.json")
-	var events []string
-	var trust strings.Builder
-	for _, ev := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
-		events = append(events, fmt.Sprintf(`"%s":[{"hooks":[{"command":"dev state --codex idle"}]}]`, ev))
-		fmt.Fprintf(&trust, "[hooks.state.\"%s:%s:0:0\"]\ntrusted_hash=\"fixture\"\n", hooks, snakeCase(ev))
-	}
-	writeTestFile(t, hooks, `{"hooks":{`+strings.Join(events, ",")+`}}`)
-	writeTestFile(t, filepath.Join(home, "config.toml"), trust.String())
+	writeTestFile(t, filepath.Join(home, "inventory"), "["+fixtureStartHook+fixtureTurnHooks+"]")
 	if err := openManagerBackground(cmd, c, agent.Codex, agent.Start{}, time.Second, false); err == nil || !strings.Contains(err.Error(), "fixture waiting") {
 		t.Fatalf("unready screen: %v", err)
 	}
@@ -235,7 +223,7 @@ echo "$STUB_PID 1 codex"
 		hook := exec.Command(filepath.Join(home, "dev"), "state", "--codex", state)
 		hook.Env = append(os.Environ(), "TMUX_PANE="+a.Pane, "STUB_PID="+strings.TrimSpace(pid), "PATH="+home+":/usr/bin:/bin")
 		hook.Stdin = strings.NewReader(string(input))
-		out, err := hook.CombinedOutput()
+		out, err := hook.Output()
 		if err != nil {
 			t.Fatalf("hook: %v %.400s", err, out)
 		}
@@ -261,6 +249,32 @@ echo "$STUB_PID 1 codex"
 			}
 		})
 	}
+	t.Run("oversize stops before retry", func(t *testing.T) {
+		path := filepath.Join(dir, "CLAUDE.md")
+		defer writeTestFile(t, path, local)
+		writeTestFile(t, path, strings.Repeat("ą", 32000))
+		input := map[string]string{"hook_event_name": "SessionStart", "session_id": "fixture-thread", "source": "compact"}
+		out := runHook(t, input)
+		var stop struct {
+			Continue   *bool
+			StopReason string
+		}
+		if err := json.Unmarshal(out, &stop); err != nil || stop.Continue == nil || *stop.Continue || !strings.Contains(stop.StopReason, "64000") || strings.Contains(string(out), "additionalContext") {
+			t.Fatalf("want explicit refusal, got %.200s", out)
+		}
+		prompt := map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "fixture-thread", "prompt": "synthetic retry"}
+		if out = runHook(t, prompt); !strings.Contains(string(out), `"decision":"block"`) {
+			t.Fatalf("unprotected retry %.200s", out)
+		}
+		for _, source := range []string{"resume", "compact", "resume"} {
+			writeTestFile(t, path, "updated rules "+source)
+			input["source"] = source
+			out = runHook(t, input)
+			if strings.Count(string(out), "updated rules "+source) != 1 || strings.Contains(string(out), "LOCAL-RULE-END") {
+				t.Fatalf("lost change after %s: %.200s", source, out)
+			}
+		}
+	})
 	t.Run("stale manager batch cannot register its thread", func(t *testing.T) {
 		out := runHook(t, map[string]string{
 			"hook_event_name": "UserPromptSubmit", "session_id": "stale-thread",

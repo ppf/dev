@@ -83,7 +83,7 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 		return "", false, nil
 	}
 	if e.Name == "SessionStart" {
-		if agentKind == agent.Codex && (e.Source == "compact" || e.Source == "resume" || e.Source == "clear") {
+		if agentKind == agent.Codex && (e.Source == "startup" || e.Source == "compact" || e.Source == "resume" || e.Source == "clear") {
 			v, err := view(c, pane)
 			if err != nil {
 				return "", false, err

@@ -90,7 +90,7 @@ Codex CLI hooks give Codex panes the same sidebar state and notifications (needs
 
 | Event | State |
 |---|---|
-| `SessionStart` (matcher `startup\|resume\|clear`) | `idle` |
+| `SessionStart` (matcher `^(startup\|resume\|clear\|compact)$`) | `idle` |
 | `UserPromptSubmit`, `PostToolUse` | `working` |
 | `PermissionRequest` | `waiting` |
 | `Stop`, `Interrupt` | `idle` |
@@ -99,6 +99,10 @@ Codex CLI hooks give Codex panes the same sidebar state and notifications (needs
 ```json
 {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "$HOME/go/bin/dev state --codex idle"}]}]}}
 ```
+
+Codex 0.177.4 runs the `compact` start hook before the next model request, including an automatic mid-turn continuation. Use one matching synchronous handler per source. A resumed conversation can retain earlier hook output. The CLI normally replaces context above 2,500 estimated tokens with a preview.
+
+The Codex manager remains disabled. Its isolated preflight checks the CLI's effective `hooks/list` for exactly one enabled, trusted synchronous command per required event and source. The manager requires the following literal commands and rejects executable paths. Use `dev state --codex idle` for `SessionStart` and `Stop`, and `dev state --codex working` for `UserPromptSubmit`. Use the explicit start matcher above and set `additionalContextLimit` to `16000` on the start command. The manager stops on incomplete context or more than 64,000 UTF-8 bytes. Correct the problem and resume before retrying.
 
 Codex runs hooks in its shared app-server daemon, whose `TMUX_PANE` is the pane that started it, so `--codex` picks the only pane running `codex` (or `codex-*`) whose directory is the hook's `cwd` (a Codex boss's coordinator left out). A codex started with any `-c` runs embedded, without that daemon, and runs its hooks itself: a hook running below its `TMUX_PANE`'s process is that pane's, so two such panes in one directory keep their own state. Nothing is recorded when no pane matches (Codex's background memory agent, a session started with `codex -C <other dir>`) or two or more Codex panes share a directory. A Codex session outside tmux (the desktop app) in a directory with a Codex pane counts as that pane's. Codex asks you to trust new hooks once (`/hooks`). Before a Codex start counts on them, dev checks that `UserPromptSubmit` and `Stop` (a boss also `SessionStart`) are listed in the `hooks.json` of `CODEX_HOME` (as tmux's `default-shell` sets it, else tmux's own value, else `~/.codex`) or of a trusted project (`.codex/`, a linked worktree reading the main checkout's), and that `config.toml` holds their trust, not turned off; else a worker gets no state and a boss doesn't start. With `approvals_reviewer = "guardian_subagent"` a reviewer, not you, answers approvals, so leave out `PermissionRequest`. Turn off Codex's own notifications (`[tui] notifications = false`) to avoid duplicates.
 

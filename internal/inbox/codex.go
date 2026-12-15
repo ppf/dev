@@ -375,6 +375,11 @@ func RepeatBlock(c *tmux.Client, pane string, input []byte) (out string, err err
 		return "", nil
 	}
 	if e.managerBatch() {
+		if pane != "" {
+			if block, err := managerContextBlock(c, pane, true); block != "" {
+				return block, err
+			}
+		}
 		ok, err := acceptManagerBatch(c, pane, agent.HookSession(input).ID, strings.TrimSpace(e.Prompt))
 		if !ok {
 			return `{"decision":"block","reason":"dev: manager batch already received or owner unconfirmed"}`, err
@@ -382,6 +387,11 @@ func RepeatBlock(c *tmux.Client, pane string, input []byte) (out string, err err
 		return "", nil
 	}
 	b, ok, err := Coordinator(c, pane)
+	if b.Name == Manager || !ok || err != nil {
+		if block, berr := managerContextBlock(c, pane, b.Name == Manager); block != "" {
+			return block, errors.Join(err, berr)
+		}
+	}
 	if !ok || err != nil {
 		return "", err
 	}

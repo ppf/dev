@@ -428,7 +428,7 @@ func prepareManager(cmd *cobra.Command, c *tmux.Client, kind string) (string, er
 		return "", err
 	}
 	if kind == agent.Codex {
-		return dir, checkCodexHooks(cmd, c, dir)
+		return dir, checkManagerHooks(c, dir)
 	}
 	return dir, checkManagerStart(kind)
 }

@@ -10,6 +10,37 @@ import (
 )
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "app-server" {
+		decoder := json.NewDecoder(os.Stdin)
+		request := func(method string, id int) {
+			var msg struct {
+				Method string
+				ID     int
+				Params struct {
+					Capabilities struct{ ExperimentalAPI bool }
+				}
+			}
+			if err := decoder.Decode(&msg); err != nil || msg.Method != method || msg.ID != id || method == "initialize" && !msg.Params.Capabilities.ExperimentalAPI {
+				panic("unexpected preflight request")
+			}
+		}
+		request("initialize", 1)
+		fmt.Println(`{"id":1,"result":{}}`)
+		request("initialized", 0)
+		request("hooks/list", 2)
+		cwd, err := os.Getwd()
+		if err != nil {
+			panic(err)
+		}
+		data, err := os.ReadFile(os.Getenv("HOME") + "/inventory")
+		if os.IsNotExist(err) {
+			data = []byte("[]")
+		} else if err != nil {
+			panic(err)
+		}
+		fmt.Printf(`{"id":2,"result":{"data":[{"cwd":%q,"hooks":%s}]}}`+"\n", cwd, data)
+		return
+	}
 	if err := os.WriteFile(os.Getenv("HOME")+"/argv", []byte(strings.Join(os.Args[1:], "\n")), 0o600); err != nil {
 		panic(err)
 	}
