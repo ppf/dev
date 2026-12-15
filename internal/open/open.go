@@ -323,7 +323,13 @@ func bareCommand(kind, project, session, dir string, worker bool, rules string, 
 	case agent.Codex:
 		// codex stays a bare word, so the user's shell alias for it still applies
 		args := append([]string{"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + kind}, start.CodexArgs()...)
-		memory, err := agent.CodexMemory(project, session)
+		var memory []string
+		var err error
+		if worker {
+			memory, err = agent.CodexWorkerMemory(project, session)
+		} else {
+			memory, err = agent.CodexMemory(project, session)
+		}
 		if err != nil {
 			return "", err
 		}

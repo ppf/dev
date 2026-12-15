@@ -1000,11 +1000,34 @@ const CodexMemoryServer = "dev_memory"
 // CodexNoSaveProject is the project whose Codex sessions save no memory anywhere.
 const CodexNoSaveProject = "vitay"
 
+// CodexMemoryWorkerEnv marks a dev_memory MCP server launched for a Codex worker (enabling read-only
+// list/show/search of its own allowed shared project). Never set for bosses, manager, or Vitay.
+const CodexMemoryWorkerEnv = "DEV_CODEX_MEMORY_WORKER"
+
 // CodexMemory are codex's args for an MCP server of session's own, dev memory mcp, that saves to shared memory without a
 // prompt: it runs outside Codex's sandbox, which keeps the folder closed. Codex gives a server few of its variables, so
 // the directories dev uses are passed. Short: a worker's command is typed, and a shell still starting loses a line of
 // over 1000 bytes on macOS. None for CodexNoSaveProject.
 func CodexMemory(project, session string) ([]string, error) {
+	return codexMemory(project, session, false)
+}
+
+// CodexWorkerMemory is CodexMemory for a Codex worker, adding CodexMemoryWorkerEnv so dev_memory exposes
+// read-only list/show/search for the worker's own allowed shared project. Returns nil for CodexNoSaveProject,
+// manager, _global, boss sessions, or mismatched/empty project and session names.
+func CodexWorkerMemory(project, session string) ([]string, error) {
+	if project == "" || session == "" ||
+		project == CodexNoSaveProject || session == CodexNoSaveProject || strings.HasPrefix(session, CodexNoSaveProject+"-") ||
+		project == "manager" || session == "manager" ||
+		project == "_global" ||
+		strings.HasPrefix(session, "boss-") ||
+		(session != project && !strings.HasPrefix(session, project+"-")) {
+		return nil, nil
+	}
+	return codexMemory(project, session, true)
+}
+
+func codexMemory(project, session string, worker bool) ([]string, error) {
 	if project == CodexNoSaveProject {
 		return nil, nil
 	}
@@ -1030,6 +1053,9 @@ func CodexMemory(project, session string) ([]string, error) {
 			}
 			env = append(env, name+"="+value)
 		}
+	}
+	if worker {
+		env = append(env, CodexMemoryWorkerEnv+`="1"`)
 	}
 	if env != nil {
 		server += ",env={" + strings.Join(env, ",") + "}"

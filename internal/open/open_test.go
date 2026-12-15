@@ -68,8 +68,13 @@ func TestAgentCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerMem, err := agent.CodexWorkerMemory("dev", "dev-x")
+	if err != nil {
+		t.Fatal(err)
+	}
 	codex := "export DEV_AGENT= && DEV_AGENT=codex codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
 	memory := " " + tmux.ShellJoin(mem...)
+	workerMemory := " " + tmux.ShellJoin(workerMem...)
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, false, "", agent.Start{}); got != codex+memory {
 		t.Errorf("codex = %q, want it with the marker and memory server alone", got)
 	}
@@ -79,10 +84,10 @@ func TestAgentCommand(t *testing.T) {
 	if got, _ := agentCommand("agy", "dev", "dev-x", plain, true, "", agent.Start{}); got != "export DEV_AGENT= && DEV_AGENT=agy "+tmux.ShellJoin("agy") {
 		t.Errorf("agy without a model or effort = %q, want it bare", got)
 	}
-	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "", agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'"+memory {
+	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "", agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'"+workerMemory {
 		t.Errorf("codex with a model and effort = %q", got)
 	}
-	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "/state/rules.toml", agent.Start{}); got != codex+memory+` -c "developer_instructions=$(command cat '/state/rules.toml')"` {
+	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "/state/rules.toml", agent.Start{}); got != codex+workerMemory+` -c "developer_instructions=$(command cat '/state/rules.toml')"` {
 		t.Errorf("codex worker with rules = %q", got)
 	}
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, false, "", agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'"+memory {
@@ -119,12 +124,12 @@ func TestAgentCommand(t *testing.T) {
 		worker bool
 		want   string
 	}{
-		{wt, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `", "` + git + `/worktrees/wt"]'`},
-		{repo, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `"]'`},
-		{wt, false, ""},
+		{wt, true, workerMemory + ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `", "` + git + `/worktrees/wt"]'`},
+		{repo, true, workerMemory + ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `"]'`},
+		{wt, false, memory},
 	} {
-		if got, err := agentCommand("codex", "dev", "dev-x", tt.dir, tt.worker, "", agent.Start{}); err != nil || got != codex+memory+tt.want {
-			t.Errorf("codex in %s, worker %v = %q, %v; want %q", tt.dir, tt.worker, got, err, tt.want)
+		if got, err := agentCommand("codex", "dev", "dev-x", tt.dir, tt.worker, "", agent.Start{}); err != nil || got != codex+tt.want {
+			t.Errorf("codex in %s, worker %v = %q, %v; want %q", tt.dir, tt.worker, got, err, codex+tt.want)
 		}
 	}
 

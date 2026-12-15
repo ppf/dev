@@ -487,7 +487,7 @@ func TestCodexWorkerRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got struct{ V string }
-		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(false)+"\n\n"+inbox.CodexMemoryRule("app") {
+		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(false)+"\n\n"+inbox.CodexWorkerMemoryRule("app") {
 			t.Errorf("%s: %q, %v; want %q before the rules", tt.name, got.V, err, tt.want)
 		}
 	}

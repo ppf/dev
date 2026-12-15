@@ -1298,3 +1298,33 @@ func TestCodexMemoryNoneForVitay(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexWorkerMemory(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "/c")
+	t.Setenv("XDG_STATE_HOME", "/s")
+	want := []string{"-c", `mcp_servers.dev_memory={command="` + exe + `",args=["memory", "mcp", "x", "x-fix"],default_tools_approval_mode="approve",env={XDG_CONFIG_HOME="/c",XDG_STATE_HOME="/s",DEV_CODEX_MEMORY_WORKER="1"}}`}
+	if got, err := CodexWorkerMemory("x", "x-fix"); err != nil || !slices.Equal(got, want) {
+		t.Errorf("CodexWorkerMemory = %q, %v; want %q", got, err, want)
+	}
+	for _, tc := range []struct{ project, session string }{
+		{"vitay", "vitay-fix"},
+		{"vitay", "vitay"},
+		{"vitay", "boss-vitay"},
+		{"manager", "manager"},
+		{"x", "manager"},
+		{"_global", "_global-fix"},
+		{"x", "boss-x"},
+		{"x", "other-fix"},
+		{"x", "x2"},
+		{"", "x-fix"},
+		{"x", ""},
+	} {
+		if got, err := CodexWorkerMemory(tc.project, tc.session); err != nil || got != nil {
+			t.Errorf("CodexWorkerMemory(%q, %q) = %q, %v; want nil", tc.project, tc.session, got, err)
+		}
+	}
+}
