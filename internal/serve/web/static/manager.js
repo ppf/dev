@@ -381,7 +381,8 @@ const limitHas = l => l.remaining_pct != null;
 const limitSays = l => l.state === 'out' || limitHas(l);
 const limitPool = p => p.out || p.error || limitSays(p.five_hour) || limitSays(p.week);
 // Rounded down: neither 0% with some left nor the threshold itself on a low one
-const limitPct = l => (l.remaining_pct > 0 && l.remaining_pct < 1 ? '<1%' : Math.floor(l.remaining_pct) + '%') + (l.state === 'low' ? ' low' : '');
+const limitNumber = l => l.remaining_pct > 0 && l.remaining_pct < 1 ? '<1%' : Math.floor(l.remaining_pct) + '%';
+const limitPct = l => limitNumber(l) + (l.state === 'low' ? ' low' : '');
 const limitTone = l => ({ out: 'hot', low: 'wait' })[l.state] || '';
 const limitOut = until => 'out' + (until ? ' until ' + limitClock(until) : ', reset unknown');
 
@@ -466,8 +467,22 @@ function limitRow(name) {
 
 const limitWarn = p => p.error && el('span', { class: 'wait' }, ' ⚠', el('span', { class: 'sr-only' }, p.error));
 
+function compactLimits(pools) {
+  return [['claude', 'Claude'], ['codex', 'Codex'], ['agy-gemini', 'Gemini']].map(([pool, name], i) => {
+    const p = pools.find(p => p.pool === pool);
+    const [, tone, figure] = p ? limitShort(p) : [];
+    const read = limitRead(figure);
+    const value = p?.out ? 'out' : figure ? limitNumber(figure) : '—';
+    const status = !figure ? ' unknown' : tone === 'wait' ? ' low' : '';
+    return el('span', null, (i ? ' · ' : '') + name + ' ',
+      el('b', { class: tone, title: read || null }, value),
+      el('span', { class: 'sr-only' }, status, read && ', ' + read),
+      p && limitWarn(p));
+  });
+}
+
 function renderLimits() {
-  const pools = (ui.limits || []).filter(limitPool);
+  const pools = (ui.limits || []).filter(p => p.pool !== 'opencode' && limitPool(p));
   byId('limits').hidden = !ui.paired || (!pools.length && !ui.limitsFailed);
   byId('limits-table').hidden = ui.limitsFailed;
   byId('limits-read').className = ui.limitsFailed ? 'wait' : '';
@@ -478,10 +493,11 @@ function renderLimits() {
     ui.limitRows = [];
     return;
   }
-  byId('limits-line').replaceChildren(...pools.map(p => {
+  const line = narrow.matches ? compactLimits(pools) : pools.map(p => {
     const [text, tone, figure] = limitShort(p), read = limitRead(figure);
     return el('span', null, p.name + ' ', el('b', { class: tone }, text), read && ', ' + read, limitWarn(p));
-  }));
+  });
+  byId('limits-line').replaceChildren(...line);
   if (ui.limitRows.map(r => r.name).join('\n') !== pools.map(p => p.name).join('\n')) {
     ui.limitRows = pools.map(p => limitRow(p.name));
     byId('limits-rows').replaceChildren(...ui.limitRows.map(r => r.tr));
@@ -4185,6 +4201,7 @@ byId('limits').addEventListener('toggle', hideLimitTips);
 addEventListener('resize', hideLimitTips);
 
 const narrow = matchMedia('(max-width: 860px)');
+narrow.addEventListener('change', renderLimits);
 byId('sidebar-open').addEventListener('click', () => {
   const shell = byId('shell');
   if (narrow.matches) {

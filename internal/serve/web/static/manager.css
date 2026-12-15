@@ -2281,6 +2281,8 @@ body.lb-open {
 .err { color: var(--hot); font-size: 13px; margin: 8px 0 0; }
 
 @media (max-width: 860px) {
+  .limits-line { display: block; word-spacing: 2px; }
+  .limits-line b[title] { text-decoration: underline dotted; text-underline-offset: 3px; }
   body { font-size: 16px; line-height: 1.6; }
   .mobile-only { display: inline-flex; }
   .sidebar {
