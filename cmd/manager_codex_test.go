@@ -214,6 +214,7 @@ echo "$STUB_PID 1 codex"
 	if len(parts) != 4 || parts[2] != a.Pane || !strings.HasPrefix(parts[3], socket+",") {
 		t.Fatal("manager launch missing hook identity")
 	}
+	var diagnostics strings.Builder
 	runHook := func(t *testing.T, event map[string]string, overrides ...string) []byte {
 		t.Helper()
 		pid, err := c.Run("display-message", "-p", "-t", a.Pane, "#{pane_pid}")
@@ -234,6 +235,8 @@ echo "$STUB_PID 1 codex"
 		hook.Env = append(hook.Env, "TMUX="+parts[3], herd.CodexManagerEnv+"="+string(launch))
 		hook.Env = append(hook.Env, overrides...)
 		hook.Stdin = strings.NewReader(string(input))
+		diagnostics.Reset()
+		hook.Stderr = &diagnostics
 		out, err := hook.Output()
 		if err != nil {
 			t.Fatalf("hook: %v %.400s", err, out)
@@ -260,6 +263,14 @@ echo "$STUB_PID 1 codex"
 			}
 		})
 	}
+	prompts := func(t *testing.T) string {
+		t.Helper()
+		n, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_prompts}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(n)
+	}
 	t.Run("ownership failure", func(t *testing.T) {
 		start := map[string]string{"hook_event_name": "SessionStart", "session_id": "fixture-thread", "source": "compact"}
 		prompt := map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "fixture-thread", "prompt": "fictional input"}
@@ -276,17 +287,13 @@ echo "$STUB_PID 1 codex"
 				t.Errorf("allowed prompt %.120s", out)
 			}
 		}
-		prompts := func() string {
-			t.Helper()
-			n, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_prompts}")
-			if err != nil {
-				t.Fatal(err)
-			}
-			return strings.TrimSpace(n)
-		}
-		before := prompts()
+		before := prompts(t)
 		bad := map[string]string{"hook_event_name": "SessionStart", "source": "unexpected", "session_id": "fixture-thread"}
-		stopped(runHook(t, bad, "XDG_STATE_HOME="+filepath.Join(home, "launch")))
+		single := runHook(t, bad, "XDG_STATE_HOME="+filepath.Join(home, "launch"))
+		stopped(single)
+		if strings.Contains(string(single), "may be stale") || !strings.Contains(string(single), "Confirm thread closure") {
+			t.Fatalf("wrong recovery %s", single)
+		}
 		blocked(runHook(t, prompt))
 		if out := runHook(t, start); !strings.Contains(string(out), "LOCAL-RULE-END") {
 			t.Fatal("failed to restore after storage outage")
@@ -316,14 +323,14 @@ echo "$STUB_PID 1 codex"
 		if err := os.Remove(deny); err != nil {
 			t.Fatal(err)
 		}
-		if prompts() != before {
+		if prompts(t) != before {
 			t.Fatal("blocked prompt recorded")
 		}
 		if out := runHook(t, prompt); strings.Contains(string(out), `"decision":"block"`) {
 			t.Errorf("still blocked %s", out)
 		}
-		if prompts() != "1" {
-			t.Fatalf("expected one recorded prompt, got %q", prompts())
+		if prompts(t) != "1" {
+			t.Fatalf("expected one recorded prompt, got %q", prompts(t))
 		}
 		prompt["session_id"] = "different-thread"
 		blocked(runHook(t, prompt))
@@ -336,6 +343,73 @@ echo "$STUB_PID 1 codex"
 		start["source"] = "resume"
 		if out := runHook(t, start); !strings.Contains(string(out), "LOCAL-RULE-END") {
 			t.Fatal("resume failed")
+		}
+	})
+	t.Run("double failure", func(t *testing.T) {
+		start := map[string]string{"hook_event_name": "SessionStart", "session_id": "fixture-thread", "source": "compact"}
+		prompt := map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "fixture-thread", "prompt": "fictional input"}
+		if out := runHook(t, start); !strings.Contains(string(out), "LOCAL-RULE-END") {
+			t.Fatal("no prior context")
+		}
+		path, err := managerReadyPath(string(launch), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		deny := filepath.Join(home, "deny-ps")
+		writeTestFile(t, deny, "")
+		// Point state at a regular file so even privileged tests cannot invalidate readiness.
+		for _, source := range []string{"compact", "unexpected"} {
+			start["source"] = source
+			out := runHook(t, start, "XDG_STATE_HOME="+filepath.Join(home, "launch"))
+			var stop struct {
+				Continue   *bool
+				StopReason string
+			}
+			if err := json.Unmarshal(out, &stop); err != nil || stop.Continue == nil || *stop.Continue || strings.Contains(string(out), "additionalContext") ||
+				!strings.Contains(stop.StopReason, "may be stale") || !strings.Contains(stop.StopReason, "Do not retry or reconnect") || !strings.Contains(stop.StopReason, "fresh verified launch") {
+				t.Fatalf("%s: missing stale warning %.350s", source, out)
+			}
+			if log := diagnostics.String(); !strings.Contains(log, "manager-context-") || !strings.Contains(log, "agent: ps:") {
+				t.Errorf("%s: missing failure cause %q", source, log)
+			}
+		}
+		if err := os.Remove(deny); err != nil {
+			t.Fatal(err)
+		}
+		stub := filepath.Join(home, "deny-block", "tmux")
+		writeTestFile(t, stub, `#!/bin/sh
+case "$*" in
+  *"set-option "*"@dev_manager_context_blocked 1") echo "fixture denied pane block" >&2; exit 1 ;;
+esac
+exec "$HOME/tmux" "$@"
+`)
+		if err := os.Chmod(stub, 0700); err != nil {
+			t.Fatal(err)
+		}
+		start["source"] = "compact"
+		out := runHook(t, start, "XDG_STATE_HOME="+filepath.Join(home, "launch"), "PATH="+filepath.Dir(stub)+":"+home+":/usr/bin:/bin")
+		if !strings.Contains(string(out), `"continue":false`) || !strings.Contains(string(out), "Do not retry or reconnect") || !strings.Contains(diagnostics.String(), "fixture denied pane block") {
+			t.Fatalf("unreported block write failure %.350s %s", out, diagnostics.String())
+		}
+		ready, err := os.ReadFile(path)
+		if err != nil || string(ready) != "fixture-thread\n" {
+			t.Fatal("expected old readiness", err)
+		}
+		flag, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@dev_manager_context_blocked}")
+		if err != nil || strings.TrimSpace(flag) != "" {
+			t.Fatalf("pane flag %q %v", flag, err)
+		}
+		before := prompts(t)
+		fresh := herd.CodexManagerEnv + "=new-launch:" + strings.Join(parts[1:], ":")
+		if out := runHook(t, prompt, fresh); !strings.Contains(string(out), `"decision":"block"`) || prompts(t) != before {
+			t.Fatalf("inherited stale readiness %.200s", out)
+		}
+		start["source"] = "resume"
+		if out := runHook(t, start, fresh); !strings.Contains(string(out), "LOCAL-RULE-END") || !strings.Contains(string(out), "fictional note") {
+			t.Fatalf("missing fresh context %.200s", out)
+		}
+		if out := runHook(t, prompt, fresh); len(out) != 0 || prompts(t) == before {
+			t.Fatalf("unexpected refusal %.200s", out)
 		}
 	})
 	t.Run("oversize stops before retry", func(t *testing.T) {

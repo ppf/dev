@@ -50,11 +50,11 @@ func newStateCmd() *cobra.Command {
 			input, err := io.ReadAll(cmd.InOrStdin())
 			if manager && (err != nil || !validManagerInput(state, input)) {
 				if state == agent.Working {
-					refuseManager(cmd, "UserPromptSubmit")
+					refuseManager(cmd, "UserPromptSubmit", err)
 				} else {
 					invalidateErr := invalidateManagerStart(tmux.New(), launch, pane)
 					fmt.Fprintln(cmd.ErrOrStderr(), errors.Join(errors.New("invalid Codex manager hook input"), err, invalidateErr))
-					refuseManager(cmd, "SessionStart")
+					refuseManager(cmd, "SessionStart", invalidateErr)
 				}
 				return nil
 			}
@@ -166,7 +166,7 @@ func newStateCmd() *cobra.Command {
 					}
 					if err != nil {
 						fmt.Fprintln(cmd.ErrOrStderr(), err)
-						refuseManager(cmd, hook.Event)
+						refuseManager(cmd, hook.Event, err)
 						return nil
 					}
 				} else if pane, ok, err = agent.CodexPane(c, input, pane); err != nil {
@@ -183,7 +183,7 @@ func newStateCmd() *cobra.Command {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
 				}
 				if manager && (!codexBoss || err != nil) {
-					refuseManager(cmd, hook.Event)
+					refuseManager(cmd, hook.Event, err)
 					return nil
 				}
 				if manager && hook.Event == "SessionStart" {
@@ -196,7 +196,7 @@ func newStateCmd() *cobra.Command {
 						fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
 					}
 					if manager && err != nil && block == "" {
-						refuseManager(cmd, hook.Event)
+						refuseManager(cmd, hook.Event, err)
 						return nil
 					}
 					if block != "" {

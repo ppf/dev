@@ -17,14 +17,18 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
+const ManagerReload = " Correct the fault. Reconnecting may skip SessionStart. Confirm thread closure, then reload and verify complete SessionStart context before acting."
 const ManagerContextTokens = 16000
 const contextBlocked = "@dev_manager_context_blocked"
 
 // A stopped SessionStart is consumed even if the user retries the prompt.
 func managerContextBlock(c *tmux.Client, pane string, manager bool) (string, error) {
 	flag, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}\t#{"+contextBlocked+"}")
-	if manager && err != nil || strings.TrimSpace(flag) == Manager+"\t1" {
-		return `{"decision":"block","reason":"dev: restore the manager context by resuming before sending another prompt"}`, err
+	if manager && err != nil {
+		return `{"decision":"block","reason":"dev: cannot verify the manager pane block. Check the coordinator pane and any prior restore failure before acting."}`, err
+	}
+	if strings.TrimSpace(flag) == Manager+"\t1" {
+		return `{"decision":"block","reason":"dev: manager context blocked.` + ManagerReload + `"}`, err
 	}
 	return "", nil
 }
@@ -48,7 +52,7 @@ func restoreCodexManager(c *tmux.Client, pane string, v sessionView, e bossEvent
 func WriteCodexManagerStart(w io.Writer, c *tmux.Client, pane, source, thread, rules string, hint Hint) (bool, error) {
 	v, err := view(c, pane)
 	if err != nil || v.Name != Manager {
-		jerr := json.NewEncoder(w).Encode(map[string]any{"continue": false, "stopReason": "dev: manager session unavailable. Resume before acting."})
+		jerr := json.NewEncoder(w).Encode(map[string]any{"continue": false, "stopReason": "dev: manager session unavailable." + ManagerReload})
 		return false, errors.Join(err, jerr)
 	}
 	return writeManagerStart(w, c, pane, v, bossEvent{Name: "SessionStart", Source: source, Session: thread}, rules, hint)
@@ -67,7 +71,7 @@ func writeManagerStart(w io.Writer, c *tmux.Client, pane string, v sessionView, 
 		return delivered, err
 	}
 	markErr := BlockManagerContext(c, pane)
-	reason := "dev: manager context incomplete. Stop before acting. Correct the problem and resume the session."
+	reason := "dev: manager context incomplete." + ManagerReload
 	if errors.Is(err, errManagerSize) {
 		reason = errManagerSize.Error()
 	}
@@ -76,7 +80,7 @@ func writeManagerStart(w io.Writer, c *tmux.Client, pane string, v sessionView, 
 }
 
 // Codex estimates one token per four UTF-8 bytes before spilling hook output to disk.
-var errManagerSize = fmt.Errorf("dev: manager context exceeds %d bytes. Reduce it and resume before acting.", 4*ManagerContextTokens)
+var errManagerSize = fmt.Errorf("dev: manager context exceeds %d bytes. Reduce it.%s", 4*ManagerContextTokens, ManagerReload)
 
 func managerStartText(c *tmux.Client, pane string, v sessionView, e bossEvent, rules string, hint Hint, emit func(string) error) error {
 	if coordinatorKind(c, pane) != agent.Codex {

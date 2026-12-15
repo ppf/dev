@@ -40,9 +40,15 @@ func managerReadyPath(launch string, invalidate bool) (string, error) {
 	return path, nil
 }
 
+var errManagerInvalidation = errors.New("cannot invalidate manager readiness")
+var errManagerStale = errors.New("manager readiness may be stale")
+
 func managerGate(launch, event string, input []byte) (managerContext, error) {
 	path, err := managerReadyPath(launch, event == "SessionStart")
 	if err != nil {
+		if event == "SessionStart" {
+			err = fmt.Errorf("%w: %w", errManagerInvalidation, err)
+		}
 		return managerContext{}, err
 	}
 	g := managerContext{thread: agent.HookSession(input).ID}
@@ -66,23 +72,30 @@ func managerGate(launch, event string, input []byte) (managerContext, error) {
 // The launch mark requires verification. It cannot authorize a cwd fallback or a different pane.
 func managerPane(c *tmux.Client, launch, pane, event string, input []byte) (managerContext, error) {
 	gate, gateErr := managerGate(launch, event, input)
+	paneErr := verifyManagerPane(c, launch, pane, input)
+	if gateErr != nil && event == "SessionStart" {
+		if paneErr == nil {
+			paneErr = inbox.BlockManagerContext(c, pane)
+		}
+		if errors.Is(gateErr, errManagerInvalidation) && paneErr != nil {
+			return gate, errors.Join(errManagerStale, gateErr, paneErr)
+		}
+	}
+	return gate, errors.Join(gateErr, paneErr)
+}
+
+func verifyManagerPane(c *tmux.Client, launch, pane string, input []byte) error {
 	if pane == "" || os.Getenv("TMUX") == "" {
-		return gate, errors.New("missing manager pane")
+		return errors.New("missing manager pane")
 	}
 	got, ok, err := agent.CodexPane(c, input, pane)
 	if err != nil {
-		return gate, err
+		return err
 	}
 	if !ok || got != pane {
-		return gate, errors.New("unverified manager pane")
+		return errors.New("unverified manager pane")
 	}
-	if err := managerOwner(c, launch, pane); err != nil {
-		return gate, err
-	}
-	if gateErr != nil && event == "SessionStart" {
-		gateErr = errors.Join(gateErr, inbox.BlockManagerContext(c, pane))
-	}
-	return gate, gateErr
+	return managerOwner(c, launch, pane)
 }
 
 func managerOwner(c *tmux.Client, launch, pane string) error {
@@ -109,24 +122,45 @@ func managerOwner(c *tmux.Client, launch, pane string) error {
 // Malformed hook input has no reliable cwd. Only a verified parent can latch a refusal on its own pane.
 func invalidateManagerStart(c *tmux.Client, launch, pane string) error {
 	_, err := managerReadyPath(launch, true)
-	if err == nil || pane == "" || os.Getenv("TMUX") == "" {
-		return err
+	if err == nil {
+		return nil
 	}
-	below, lookupErr := agent.CodexBelow(c, pane)
-	if lookupErr != nil || !below {
-		return errors.Join(err, lookupErr)
+	if blockErr := blockManagerParent(c, launch, pane); blockErr != nil {
+		return errors.Join(errManagerStale, err, blockErr)
 	}
-	if ownerErr := managerOwner(c, launch, pane); ownerErr != nil {
-		return errors.Join(err, ownerErr)
-	}
-	return errors.Join(err, inbox.BlockManagerContext(c, pane))
+	return err
 }
 
-func refuseManager(cmd *cobra.Command, event string) {
+func blockManagerParent(c *tmux.Client, launch, pane string) error {
+	if pane == "" || os.Getenv("TMUX") == "" {
+		return errors.New("missing manager pane")
+	}
+	below, err := agent.CodexBelow(c, pane)
+	if err != nil {
+		return err
+	}
+	if !below {
+		return errors.New("unverified manager parent")
+	}
+	if err := managerOwner(c, launch, pane); err != nil {
+		return err
+	}
+	return inbox.BlockManagerContext(c, pane)
+}
+
+func refuseManager(cmd *cobra.Command, event string, cause error) {
 	if event == "UserPromptSubmit" {
-		fmt.Fprintln(cmd.OutOrStdout(), `{"decision":"block","reason":"dev: manager context unverified. Resume before acting."}`)
-	} else {
-		fmt.Fprintln(cmd.OutOrStdout(), `{"continue":false,"stopReason":"dev: manager context unverified. Check the coordinator pane and resume before acting."}`)
+		fmt.Fprintln(cmd.OutOrStdout(), `{"decision":"block","reason":"dev: manager context unverified. Check the coordinator pane. If restoration failed, follow the original stop instructions before acting."}`)
+		return
+	}
+	reason := "dev: manager context unverified. Check the coordinator pane."
+	if errors.Is(cause, errManagerStale) {
+		reason = "dev: failed to invalidate manager readiness and confirm a pane block. Readiness may be stale. Do not retry or reconnect to this launch. Keep work stopped until confirmed teardown, a fresh verified launch and a successful SessionStart."
+	} else if event == "SessionStart" {
+		reason += inbox.ManagerReload
+	}
+	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"continue": false, "stopReason": reason}); err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), err)
 	}
 }
 

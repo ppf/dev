@@ -252,6 +252,10 @@ func TestCodexManagerStartupKeepsReceipt(t *testing.T) {
 	r.check(err)
 	_, err = m.Reply("boss-example", msg.ID, "pending detail", false, time.Now(), nil)
 	r.check(err)
+	r.check(BlockManagerContext(r.client(agent.Codex), r.pane))
+	if block, err := r.submit(text, "fixture"); err != nil || !strings.Contains(block, "Reconnecting may skip SessionStart") {
+		t.Fatal("missing restore block", block, err)
+	}
 	out, _, err := BossHookFor(r.client(agent.Codex), r.pane, agent.Codex, []byte(`{"hook_event_name":"SessionStart","source":"startup","session_id":"fixture"}`), noHint)
 	r.check(err)
 	if strings.Count(out, "pending original") != 1 || strings.Count(out, "pending detail") != 1 || strings.Contains(out, Header) {
