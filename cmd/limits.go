@@ -21,10 +21,10 @@ func newLimitsCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "limits",
-		Short: "Show usage limits and known reset times for Claude, Codex, Antigravity and OpenCode",
-		Long: `Show what is left of each usage limit, one line per pool, and when it resets: Claude, Codex, Antigravity's two
-(Gemini; Claude and GPT), and OpenCode's (the Google AI Ultra plan's monthly allowance for other apps, which Google
-gives no meter for yet: dev counts it out for an hour after a limit hit, and knows nothing else). It asks no model and spends no tokens. Each figure has its source and age;
+		Short: "Show usage limits and known reset times for Claude, Codex and Antigravity",
+		Long: `Show what is left of each usage limit and when it resets for Claude, Codex and Antigravity's two pools
+(Gemini and Claude/GPT). The JSON output also includes OpenCode's Google AI Ultra pool.
+It asks no model and spends no tokens. Each figure has its source and age;
 "low" is below min_remaining_pct. Codex's and agy's are those dev agent pick picks by. Claude's come from its status line
 (dev statusline), so they are as old as the last change a session of this account saw, and picks don't go by them, only
 by a Claude limit hit in the last 15 minutes.
@@ -72,6 +72,9 @@ func limitsReader() (selector.QuotaReader, error) {
 func printLimits(out io.Writer, limits []selector.PoolLimits, now time.Time) error {
 	w := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
 	for _, p := range limits {
+		if p.Pool == "opencode" {
+			continue
+		}
 		fmt.Fprintf(w, "%s\t5h %s\tweek %s\t%s\n", p.Name, limitText(p.FiveHour, now), limitText(p.Week, now), limitNotes(p, now))
 	}
 	return w.Flush()
