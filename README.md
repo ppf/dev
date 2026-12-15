@@ -145,6 +145,28 @@ Keep claude out of `@resurrect-processes` and `@resurrect-default-processes` (an
 
 A session you close with the sidebar's `x` or `×`, the boss previews' `x`, or `dev agent close` stays closed: once it's gone, dev saves a snapshot without it (`dev resurrect snapshot`; dev's saves take turns, each in a second of its own, as resurrect names snapshots by the second), so a restore after a reboot leaves it out. A save in the second of another (tmux-continuum's autosave or `prefix + C-s` right after one of dev's) rewrites that second's file, and resurrect would find it identical to `last` (itself) and delete it, leaving `last` dangling and a restore before the next save empty: the `dev resurrect save` hook above, which every save runs, unlinks such a `last` (after a dev snapshot in progress has linked it), so resurrect links it again. A save that waited there for dev's snapshot leaves `last` on it when it is the later one, so an autosave begun before a close can't bring the closed session back. No other config needed. Resurrect has no hook before it writes a snapshot, so two saves started at the same moment (both writing one file) or two saves outside dev ending together can still clash. The sidebar closes the last session too: dev turns tmux's `exit-empty` off until that save, then back on, so the server exits and the next `dev` restores nothing (with `exit-empty` already off, the server stays up empty). A session you only detach from (closing the terminal tab) stays in the snapshot; one that ends by itself (`exit` in its last pane) leaves it at the next save (tmux-continuum's autosave, every 15 minutes by default). A session whose Claude exits cleanly (`/exit`, Ctrl-D: status 0; dev starts it under `dev pty-wrap --close-on-exit`) closes like `×`, asking about its worktree on a client attached to it (with none attached, the worktree stays); a crash or a shutdown leaves it for the restore. Every close (the sidebar's `x`/`×`, the previews' `x`, `dev agent close`, such an exit) writes an archive record, `$XDG_STATE_HOME/dev/archive/<session>[.N]/session.json` (`.2`, `.3`, … for a reused name): project, path, the last Claude conversation and transcript (to resume by hand with `claude --resume`), the worktree and whether it was removed.
 
+## Call sessions
+
+Run this in a terminal or from the project's own boss. A manager hands the request to that boss. Start it with `dev boss demo` if needed.
+
+```sh
+dev call demo --agent codex --topic planning --details "$HOME/private/brief.md"
+```
+
+In the main checkout, put the complete instructions in `.dev/call/SKILL.md` and the topic lists in `.dev/call/topics.toml`. A minimal example follows.
+
+```toml
+planning = ["claude", "codex", "agy"]
+```
+
+The chosen agent must also be allowed by the project's agents and models for the selector's notes row. Calls never switch agents or apply worker-count caps. Known exhaustion blocks a start. Codex can start with any positive quota and warns at 10% or less. Other pools keep their configured threshold.
+
+The boss prepares the optional private Markdown brief outside the repository using only permitted sources. Include Temat, Rozmowa, Osoby, Notatka, Otwarte pytania, Pliki, które wolno czytać, Czego nie wolno, Gdzie zapisać notatki and Po „koniec”. dev checks only the topic heading. Include one matching `Temat: planning` line or a `## Temat` heading followed by the topic.
+
+The first turn carries the rules and then the full brief. Omitting `--details` gives `Brak szczegółów rozmowy`. Each invocation creates a worktree and assigns its own private `$XDG_STATE_HOME/dev/calls/call-*/notes.md` (by default under `~/.local/state`). This path takes precedence over a shared destination in the brief. The instruction to read only that note relies on the agent following it. Sessions under one account share filesystem permissions.
+
+Wait for `Gotowe, wklejaj` before pasting fragments separately into each session. dev checks the prompt hook and the assistant's Stop reply. If a dialog appears or confirmation times out (`--timeout`, default two minutes), use the printed `dev goto` command to inspect the session before sending anything else. The mobile link, when available, opens the existing tailnet board. The boss receives worker notifications and can use `dev agent close <session>` after checking the result. Notes survive closure.
+
 ## Driving agents from an agent
 
 `dev agent` lets one Claude session (a coordinator) drive the agents in other sessions. Targets are session names or pane ids (`%12`), never sidebar positions.

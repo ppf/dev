@@ -48,6 +48,7 @@ func clearEarlierPicks(c *tmux.Client, marks []Asking, picks []agent.Pick) error
 
 // bossEvent is the part of the coordinator's own hook input BossHook reads.
 type bossEvent struct {
+	Call       string          `json:"dev_call"`
 	Name       string          `json:"hook_event_name"`
 	StopActive bool            `json:"stop_hook_active"`
 	Prompt     string          `json:"prompt"`
@@ -688,7 +689,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		return nil
 	}
 	var askErr error
-	if n.Kind == Decision {
+	if n.Kind == Decision && e.Call != "1" {
 		// Claude's own message ("Claude needs your permission") doesn't say what it asks; it still goes out
 		// when the dialog can't be read
 		var text string
@@ -707,7 +708,8 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		ownRow = rows[own]
 		wt = wait.FromOptions(ownRow.WaitUntil, ownRow.WaitReason)
 	}
-	retry, outageErr := outageHook(c, clk.Now(), ownRow, e, ok, w.Herd != "")
+	firstCall := e.Call == "1" && (ownRow.Prompts == "" || ownRow.Prompts == "0" || ownRow.Prompts == "1")
+	retry, outageErr := outageHook(c, clk.Now(), ownRow, e, ok && !firstCall, w.Herd != "")
 	if retry != "" {
 		n.Text += "; " + retry
 	}
@@ -729,7 +731,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 			n.Kind, n.Text, n.Quiet = Waits, wt.Phrase(clk.Now())+", dev wakes it then", false
 			n.Key = n.Kind + "\x00" + n.Text
 		}
-	case e.Name == "StopFailure" && ok && agent.ClaudeCommand(ownRow.Command):
+	case e.Name == "StopFailure" && ok && !firstCall && agent.ClaudeCommand(ownRow.Command):
 		// Only a boss's Watch resumes a Claude worker
 		var resume string
 		if resume, resumeErr = scheduleResume(c, clk.Now(), pane, input); resume != "" {
