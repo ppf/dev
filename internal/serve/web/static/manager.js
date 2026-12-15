@@ -58,6 +58,8 @@ const ui = {
   laneTop: 0, // where the page itself last scrolled to
   laneHeight: 0, // the lane's scrollHeight then
   savedScrollTop: null,
+  drawerSavedScrollTop: null,
+  drawerTriggerEl: null,
   pendingScrollBottom: '', // '' | 'news' | 'card': came while the board covered the lane
   seenIDs: new Set(),
   cursor: '',
@@ -266,7 +268,13 @@ function setView(nextView) {
   const showBoard = ui.view === 'board';
   const lane = byId('scroll-lane');
   if (!wasBoard && showBoard) {
-    onLaneScroll();
+    if (isMobileDrawerOpen() && ui.drawerSavedScrollTop != null) {
+      lane.scrollTop = ui.drawerSavedScrollTop;
+      ui.laneTop = lane.scrollTop;
+      notePlace();
+    } else {
+      onLaneScroll();
+    }
     ui.savedScrollTop = lane.scrollTop;
   }
   byId('board-pane').hidden = !showBoard;
@@ -278,8 +286,7 @@ function setView(nextView) {
   toggle.textContent = showBoard ? 'Chat' : 'Board';
   byId('nav-view-chat').classList.toggle('is-active', !showBoard);
   byId('nav-view-board').classList.toggle('is-active', showBoard);
-  byId('shell').classList.remove('mobile-open');
-  byId('scrim').hidden = true;
+  closeMobileDrawer({ restoreScroll: !showBoard && !wasBoard });
 
   if (showBoard && !ui.boardLoaded) {
     byId('board-frame').src = '/?embed=1';
@@ -300,8 +307,7 @@ function setView(nextView) {
 
 function jumpToCard(id) {
   if (ui.view !== 'chat') setView('chat');
-  byId('shell').classList.remove('mobile-open');
-  byId('scrim').hidden = true;
+  closeMobileDrawer({ restoreScroll: false });
   document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
@@ -839,11 +845,13 @@ function renderBosses() {
 
   for (const name of ui.bossesOpen) if (!bosses.some(b => b?.name === name)) ui.bossesOpen.delete(name);
   const focused = document.activeElement?.getAttribute?.('data-boss');
-  const scrolled = listEl.scrollTop;
+  const scrollEl = narrow.matches ? (byId('sidebar-scroll') || listEl) : listEl;
+  const scrolled = scrollEl && typeof scrollEl.scrollTop === 'number' ? scrollEl.scrollTop : null;
   listEl.replaceChildren();
   if (bosses.length === 0) {
     listEl.hidden = true;
     emptyEl.hidden = false;
+    if (scrolled !== null && scrollEl) scrollEl.scrollTop = scrolled;
     return;
   }
 
@@ -856,7 +864,7 @@ function renderBosses() {
     if (button && focused === b.name) refocus = button;
   }
   refocus?.focus({ preventScroll: true });
-  listEl.scrollTop = scrolled;
+  if (scrolled !== null && scrollEl) scrollEl.scrollTop = scrolled;
 }
 
 function workerRow(w) {
@@ -2150,7 +2158,7 @@ function renderDecisionsInbox() {
 
   setDecisionsBanner(ui.decisionsError);
 
-  const sbScrollEl = panel.parentNode;
+  const sbScrollEl = narrow.matches ? (byId('sidebar-scroll') || panel.parentNode) : panel.parentNode;
   const savedSidebarScroll = sbScrollEl && typeof sbScrollEl.scrollTop === 'number' ? sbScrollEl.scrollTop : null;
 
   const findDecisionScrollEl = node => {
@@ -2623,6 +2631,7 @@ function moveLane(top) {
   const lane = byId('scroll-lane');
   if (Math.abs(lane.scrollTop - top) >= 1) lane.scrollTop = top; // setting it stops a touch scroll under way
   ui.laneTop = lane.scrollTop;
+  if (ui.drawerSavedScrollTop != null) ui.drawerSavedScrollTop = lane.scrollTop;
   notePlace();
 }
 
@@ -2636,7 +2645,7 @@ function noteReader() {
 
 function onLaneScroll() {
   const lane = byId('scroll-lane');
-  if (lane.hidden) return;
+  if (lane.hidden || (narrow.matches && isMobileDrawerOpen())) return;
   if (lane.scrollTop !== ui.laneTop) {
     ui.laneTop = lane.scrollTop;
     noteReader();
@@ -4201,22 +4210,98 @@ byId('limits').addEventListener('toggle', hideLimitTips);
 addEventListener('resize', hideLimitTips);
 
 const narrow = matchMedia('(max-width: 860px)');
-narrow.addEventListener('change', renderLimits);
+function isMobileDrawerOpen() { return byId('shell').classList.contains('mobile-open'); }
+function syncSidebarExpanded() {
+  const expanded = narrow.matches ? isMobileDrawerOpen() : !byId('shell').classList.contains('collapsed');
+  byId('sidebar-open')?.setAttribute?.('aria-expanded', String(expanded));
+}
+function openMobileDrawer(triggerEl) {
+  const shell = byId('shell');
+  if (!narrow.matches || shell.classList.contains('mobile-open')) return;
+  const lane = byId('scroll-lane');
+  if (lane && !lane.hidden) {
+    onLaneScroll();
+    ui.drawerSavedScrollTop = lane.scrollTop;
+  } else {
+    ui.drawerSavedScrollTop = null;
+  }
+  ui.drawerTriggerEl = triggerEl || document.activeElement || null;
+  shell.classList.add('mobile-open');
+  document.body?.classList?.add('drawer-open');
+  byId('scrim').hidden = false;
+  syncSidebarExpanded();
+  byId('sidebar-close')?.focus?.({ preventScroll: true });
+}
+function closeMobileDrawer({ restoreScroll = true, restoreFocus = false } = {}) {
+  const shell = byId('shell');
+  const wasOpen = shell.classList.contains('mobile-open');
+  shell.classList.remove('mobile-open');
+  document.body?.classList?.remove('drawer-open');
+  byId('scrim').hidden = true;
+  syncSidebarExpanded();
+  const saved = ui.drawerSavedScrollTop;
+  ui.drawerSavedScrollTop = null;
+  const trigger = ui.drawerTriggerEl;
+  ui.drawerTriggerEl = null;
+  if (wasOpen && restoreScroll && saved != null) {
+    const lane = byId('scroll-lane');
+    if (lane && !lane.hidden) {
+      lane.scrollTop = saved;
+      ui.laneTop = lane.scrollTop;
+      notePlace();
+      updateScrollBottomBtn();
+    }
+  }
+  if (wasOpen && restoreFocus && trigger && typeof trigger.focus === 'function') {
+    trigger.focus();
+  }
+}
+syncSidebarExpanded();
+narrow.addEventListener('change', () => {
+  renderLimits();
+  if (!narrow.matches && isMobileDrawerOpen()) closeMobileDrawer();
+  else syncSidebarExpanded();
+});
 byId('sidebar-open').addEventListener('click', () => {
   const shell = byId('shell');
   if (narrow.matches) {
-    const open = shell.classList.toggle('mobile-open');
-    byId('scrim').hidden = !open;
+    if (isMobileDrawerOpen()) closeMobileDrawer({ restoreFocus: true });
+    else openMobileDrawer(byId('sidebar-open'));
   } else {
     shell.classList.toggle('collapsed');
+    syncSidebarExpanded();
   }
 });
-const closeMobileDrawer = () => {
-  byId('shell').classList.remove('mobile-open');
-  byId('scrim').hidden = true;
-};
-byId('sidebar-close').addEventListener('click', closeMobileDrawer);
-byId('scrim').addEventListener('click', closeMobileDrawer);
+byId('sidebar-close').addEventListener('click', () => closeMobileDrawer({ restoreFocus: true }));
+byId('scrim').addEventListener('click', () => closeMobileDrawer());
+
+let drawerTouchY = null;
+byId('sidebar')?.addEventListener('touchstart', ev => {
+  drawerTouchY = isMobileDrawerOpen() && ev.touches?.length === 1 ? ev.touches[0].clientY : null;
+}, { passive: true });
+byId('sidebar')?.addEventListener('touchmove', ev => {
+  if (!isMobileDrawerOpen() || ev.touches?.length !== 1) return;
+  const y = ev.touches[0].clientY;
+  const dy = drawerTouchY == null ? 0 : y - drawerTouchY;
+  drawerTouchY = y;
+  if (dy === 0) return;
+  const sidebar = byId('sidebar');
+  const sbScroll = byId('sidebar-scroll');
+  if (!sbScroll) return;
+  for (let node = ev.target; node && node !== sidebar; node = node.parentNode) {
+    if (node !== sbScroll && node.tagName !== 'TEXTAREA' && !node.getAttribute?.('data-decision-scroll')) continue;
+    const canScrollY = node.scrollHeight > node.clientHeight + 1;
+    if (!canScrollY) continue;
+    if (dy > 0 && node.scrollTop > 0) return;
+    if (dy < 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1) return;
+  }
+  if (ev.cancelable !== false) ev.preventDefault?.();
+}, { passive: false });
+byId('sidebar')?.addEventListener('touchend', () => { drawerTouchY = null; }, { passive: true });
+byId('sidebar')?.addEventListener('touchcancel', () => { drawerTouchY = null; }, { passive: true });
+byId('scrim')?.addEventListener('touchmove', ev => {
+  if (isMobileDrawerOpen() && ev.cancelable !== false) ev.preventDefault?.();
+}, { passive: false });
 byId('decisions-filter-unrated').addEventListener('click', () => setDecisionsFilter('unrated'));
 byId('decisions-filter-all').addEventListener('click', () => setDecisionsFilter('all'));
 byId('decisions-show-all').addEventListener('click', () => {
@@ -4226,10 +4311,10 @@ byId('decisions-show-all').addEventListener('click', () => {
 byId('decisions-inbox-chip').addEventListener('click', () => {
   const shell = byId('shell');
   if (narrow.matches) {
-    shell.classList.add('mobile-open');
-    byId('scrim').hidden = false;
+    openMobileDrawer(byId('decisions-inbox-chip'));
   } else {
     shell.classList.remove('collapsed');
+    syncSidebarExpanded();
   }
   byId('decisions-inbox')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
@@ -4288,16 +4373,22 @@ byId('lightbox')?.addEventListener('click', ev => {
   }
 });
 document.addEventListener('keydown', ev => {
-  if (!ui.lightbox.open) return;
-  if (ev.key === 'Escape') {
+  if (ui.lightbox.open) {
+    if (ev.key === 'Escape') {
+      ev.preventDefault?.();
+      closeLightbox();
+    } else if (ev.key === 'ArrowLeft') {
+      ev.preventDefault?.();
+      stepLightbox(-1);
+    } else if (ev.key === 'ArrowRight') {
+      ev.preventDefault?.();
+      stepLightbox(1);
+    }
+    return;
+  }
+  if (ev.key === 'Escape' && !ev.defaultPrevented && isMobileDrawerOpen()) {
     ev.preventDefault?.();
-    closeLightbox();
-  } else if (ev.key === 'ArrowLeft') {
-    ev.preventDefault?.();
-    stepLightbox(-1);
-  } else if (ev.key === 'ArrowRight') {
-    ev.preventDefault?.();
-    stepLightbox(1);
+    closeMobileDrawer({ restoreFocus: true });
   }
 });
 
