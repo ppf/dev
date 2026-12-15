@@ -291,6 +291,8 @@ func TestGateHandOnWithApprovalAndAppUserSend(t *testing.T) {
 				fmtStr = args[len(args)-1]
 			}
 			switch {
+			case fmtStr == tmux.Format[managerAgentRow]():
+				return tmux.FormatRow("manager", "", "claude"), nil
 			case strings.Contains(fmtStr, "@agent_transcript"):
 				return transcript + "\x1fs1", nil
 			case strings.Contains(fmtStr, "session_id"):
@@ -549,6 +551,8 @@ func TestAgyManagerFallsBackToHandOnCard(t *testing.T) {
 			case "display-message":
 				fmtStr := args[len(args)-1]
 				switch {
+				case fmtStr == tmux.Format[managerAgentRow]():
+					return tmux.FormatRow("manager", "agy", agentCmd), nil
 				case strings.Contains(fmtStr, "@agent_transcript"):
 					return strings.Join([]string{transcript, "conv-agy", agentCmd, agentCmd, agyPrompt, ""}, "\x1f"), nil
 				case strings.Contains(fmtStr, "session_id"):
@@ -624,6 +628,8 @@ func TestGateHandOnAgyManagerRefusesTranscriptFlagsAllowsApproval(t *testing.T) 
 		joined := strings.Join(args, " ")
 		last := args[len(args)-1]
 		switch {
+		case args[0] == "display-message" && last == tmux.Format[managerAgentRow]():
+			return tmux.FormatRow("manager", "agy", "agy"), nil
 		case args[0] == "display-message" && last == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
 			return "manager\tagy\tagy\n", nil
 		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
@@ -687,6 +693,8 @@ func TestHandOnRefusesUploadedWebPicturesWithAndWithoutText(t *testing.T) {
 	c := tmux.NewFake(func(args []string) (string, error) {
 		joined := strings.Join(args, " ")
 		switch {
+		case args[0] == "display-message" && args[len(args)-1] == tmux.Format[managerAgentRow]():
+			return tmux.FormatRow("manager", "", "claude"), nil
 		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
 			return tmux.FormatRow("$1", "100", "manager", "1", "", sock), nil
 		case args[0] == "display-message" && strings.Contains(joined, "#{socket_path}"):
@@ -776,6 +784,8 @@ func TestHandOnRefusesUploadedWebPicturesWithAndWithoutText(t *testing.T) {
 	cAged := tmux.NewFake(func(args []string) (string, error) {
 		joined := strings.Join(args, " ")
 		switch {
+		case args[0] == "display-message" && args[len(args)-1] == tmux.Format[managerAgentRow]():
+			return tmux.FormatRow("manager", "", "claude"), nil
 		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
 			return tmux.FormatRow("$1", "100", "manager", "1", "", sockAged), nil
 		case args[0] == "display-message" && strings.Contains(joined, "#{socket_path}"):
@@ -853,6 +863,8 @@ func TestWithListStatePersistsAssembledBrief(t *testing.T) {
 			}
 			fmtStr := args[len(args)-1]
 			switch {
+			case fmtStr == tmux.Format[managerAgentRow]():
+				return tmux.FormatRow("manager", "", "claude"), nil
 			case strings.Contains(fmtStr, "@agent_transcript"):
 				return transcript + "\x1fs1", nil
 			case strings.Contains(fmtStr, "#{pane_id}\t"):
@@ -999,6 +1011,8 @@ func TestGateHandOnClaudeTextWithImage(t *testing.T) {
 			case "display-message":
 				fmtStr := args[len(args)-1]
 				switch {
+				case fmtStr == tmux.Format[managerAgentRow]():
+					return tmux.FormatRow("manager", "claude", "claude"), nil
 				case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
 					return "manager\tclaude\tclaude\n", nil
 				case strings.Contains(fmtStr, "@agent_transcript"):

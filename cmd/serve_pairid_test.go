@@ -120,6 +120,8 @@ func claudeManagerFake(sock, transcript, convID string) *tmux.Client {
 		case "display-message":
 			fmtStr := args[len(args)-1]
 			switch {
+			case fmtStr == tmux.Format[managerAgentRow]():
+				return tmux.FormatRow("manager", "claude", "claude"), nil
 			case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
 				return convID + "\x1f" + transcript + "\n", nil
 			case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":

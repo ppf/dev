@@ -83,6 +83,8 @@ func newAgyManagerFakeTmux(sock, transcript, convID, agentCmd, bossAgent string)
 		case "display-message":
 			fmtStr := args[len(args)-1]
 			switch {
+			case fmtStr == tmux.Format[managerAgentRow]():
+				return tmux.FormatRow("manager", bossAgent, agentCmd), nil
 			case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
 				return "manager\t" + bossAgent + "\t" + agentCmd + "\n", nil
 			case strings.Contains(fmtStr, "@agent_transcript"):
@@ -402,6 +404,8 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			case "display-message":
 				fmtStr := args[len(args)-1]
 				switch {
+				case fmtStr == tmux.Format[managerAgentRow]():
+					return tmux.FormatRow("manager", "codex", "codex"), nil
 				case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
 					return "manager\tcodex\tcodex\n", nil
 				case strings.Contains(fmtStr, "@agent_transcript"):
@@ -528,6 +532,8 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			case "display-message":
 				fmtStr := args[len(args)-1]
 				switch {
+				case fmtStr == tmux.Format[managerAgentRow]():
+					return tmux.FormatRow("manager", "agy", "agy"), nil
 				case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
 					return convID + "\x1f" + transcript + "\n", nil
 				case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
@@ -680,6 +686,8 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 					case "display-message":
 						fmtStr := args[len(args)-1]
 						switch {
+						case fmtStr == tmux.Format[managerAgentRow]():
+							return tmux.FormatRow("manager", "agy", "agy"), nil
 						case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
 							return convID + "\x1f" + transcript + "\n", nil
 						case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":

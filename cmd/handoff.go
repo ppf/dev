@@ -87,10 +87,12 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		return nil, errors.New("--why goes with --go or --command")
 	}
 	var self inbox.Boss
+	var coordErr error
 	manager := false
 	pane := os.Getenv("TMUX_PANE")
 	if pane != "" {
 		b, ok, err := inbox.Coordinator(c, pane)
+		coordErr = err
 		switch {
 		case err == nil:
 			self, manager = b, ok && b.Name == inbox.Manager
@@ -100,6 +102,9 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		case kind != "" || inManager(c, pane):
 			return nil, fmt.Errorf("checking for the manager's pane: %w", err)
 		}
+	}
+	if !manager && (os.Getenv(agent.CodexManagerEnv) != "" || (os.Getenv(agent.MarkerEnv) == agent.Codex && (pane == "" || coordErr != nil))) {
+		return nil, errors.New("refused in the Codex manager: cannot verify manager coordinator pane")
 	}
 	switch {
 	case !manager && kind == "":
@@ -129,6 +134,27 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 	}
 	g := &handOn{store: store, messages: messages, box: self.Box, h: inbox.Handoff{Kind: kind, Boss: boss, Line: inbox.FirstLine(text),
 		Brief: strings.TrimSpace(text), Sum: inbox.TextSum(text), Session: strings.TrimSpace(session)}}
+	codexManager, cerr := isCodexManagerHandoffPane(c, pane)
+	if cerr != nil {
+		return nil, cerr
+	}
+	if codexManager {
+		if kind != inbox.KindWork {
+			return nil, fmt.Errorf("--kind %s: refused in the Codex manager (free-form handoffs require a verified hand-on card): %s and use --kind work --approval <id>", kind, inbox.PutUpCard)
+		}
+		if approvalID == "" {
+			switch {
+			case command != "":
+				return nil, fmt.Errorf("--command: unavailable on %s (Claude transcript provenance doesn't apply): %s and use --approval <id>", agent.Codex, inbox.PutUpCard)
+			case words != "":
+				return nil, fmt.Errorf("--go: unavailable on %s (Claude transcript provenance doesn't apply): %s and use --approval <id>", agent.Codex, inbox.PutUpCard)
+			case screenshot:
+				return nil, fmt.Errorf("--screenshot: unavailable on %s (Claude transcript provenance doesn't apply): %s and use --approval <id>", agent.Codex, inbox.PutUpCard)
+			default:
+				return nil, fmt.Errorf("--kind work: refused in the Codex manager without a verified hand-on card: %s and use --approval <id>", inbox.PutUpCard)
+			}
+		}
+	}
 	if kind != inbox.KindWork {
 		return g, nil
 	}

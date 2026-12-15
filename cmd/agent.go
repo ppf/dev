@@ -564,6 +564,9 @@ allow once, 2 to reject, answered through its server (no "always": OpenCode woul
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c := tmux.New()
+			if err := refuseCodexManager(c, "dev agent send-keys"); err != nil {
+				return err
+			}
 			a, err := typeInto(c, args[0])
 			if err != nil {
 				return err
@@ -686,6 +689,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 		Args:              cobra.RangeArgs(0, 2),
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev agent start"); err != nil {
+				return err
+			}
 			if from != "" && len(args) > 0 {
 				return fmt.Errorf("--from takes no <project> or [worktree]: the new session takes %s's", from)
 			}
@@ -1432,6 +1438,11 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 				return errors.New("--if-free is for a boss, --local for a worker")
 			}
 			c := tmux.New()
+			if boss != "" {
+				if err := refuseCodexManager(c, "dev agent close --boss"); err != nil {
+					return err
+				}
+			}
 			pane, err := callerPane(c, boss)
 			if err != nil {
 				return err
@@ -1457,6 +1468,9 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 			}
 			if ifFree != "" {
 				return fmt.Errorf("--if-free is for a boss's close offer: %s is a worker", a.Session)
+			}
+			if err := refuseCodexManager(c, "dev agent close "+a.Session); err != nil {
+				return err
 			}
 			done, closeErr := control.Close(c, pane, a, local, force, func() error { return inbox.CheckFinished(c, a, stopped, time.Now()) })
 			if done.Killed {

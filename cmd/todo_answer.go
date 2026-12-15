@@ -312,6 +312,11 @@ func inManagerPane(c *tmux.Client) error {
 // agents) and returns its transcript path, conversation ID, and whether it runs on agy (which permits --chat ONLY
 // for authenticated /manager page messages with per-delivery correlation).
 func readChatManagerPane(c *tmux.Client, pane, flag string) (transcript, convID string, isAgy bool, err error) {
+	if codexMgr, cerr := isCodexManagerHandoffPane(c, pane); cerr != nil {
+		return "", "", false, cerr
+	} else if codexMgr {
+		return "", "", false, fmt.Errorf("%s: unavailable on %s (Claude transcript provenance doesn't apply): the card stays open", flag, agent.Codex)
+	}
 	isAgyPane := inbox.IsAgyManagerPane(c, pane)
 	rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}\x1f#{@agent_cmd}\x1f#{pane_current_command}\x1f#{"+inbox.OptAgyPrompt+"}\x1f#{"+inbox.OptAgyInit+"}")
 	if err != nil {

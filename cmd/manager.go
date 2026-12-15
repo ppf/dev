@@ -259,6 +259,7 @@ func neutralWakeEnv(base []string, socket string) []string {
 		return strings.HasPrefix(kv, "TMUX_PANE=") ||
 			strings.HasPrefix(kv, "CLAUDECODE=") ||
 			strings.HasPrefix(kv, agent.MarkerEnv+"=") ||
+			strings.HasPrefix(kv, agent.CodexManagerEnv+"=") ||
 			strings.HasPrefix(kv, agent.OpenBotMarkerEnv+"=") ||
 			strings.HasPrefix(kv, agent.BotMarkerEnv+"=") ||
 			(socket != "" && strings.HasPrefix(kv, "TMUX="))

@@ -101,6 +101,9 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if kind == agent.Codex && isManager {
 				return fmt.Errorf("the manager runs on Claude or agy: --agent %s needs a project", kind)
 			}
+			if err := refuseCodexManager(c, "dev boss"); err != nil {
+				return err
+			}
 			if isManager && kind == agent.Agy && start.Model != "" {
 				if err := checkAgyModel(start.Model, timeout); err != nil {
 					return err

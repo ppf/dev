@@ -836,6 +836,9 @@ const ProofEnv = "DEV_PROOF"
 // user may run refuses under it (InAgent), also for agents that set no $CLAUDECODE.
 const MarkerEnv = "DEV_AGENT"
 
+// CodexManagerEnv marks a Codex manager launch so role guards fail closed even without TMUX_PANE or MarkerEnv.
+const CodexManagerEnv = "DEV_CODEX_MANAGER"
+
 // OpenBotMarkerEnv is OpenBot's own bot marker; BotMarkerEnv is the neutral one.
 const OpenBotMarkerEnv = "OPENBOT_AGENT_PROCESS"
 
@@ -848,7 +851,9 @@ const BotMarkerEnv = "DEV_BOT_PROCESS"
 func InBot() bool { return os.Getenv(BotMarkerEnv) != "" || InOpenBot() }
 
 // InDevAgent reports running under Claude Code or an agent dev started.
-func InDevAgent() bool { return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != "" }
+func InDevAgent() bool {
+	return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != "" || os.Getenv(CodexManagerEnv) != ""
+}
 
 // BotCaller reports a caller that bot-only commands accept: OpenBot's marker anywhere, or BotMarkerEnv outside a dev
 // agent's session.

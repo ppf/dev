@@ -289,7 +289,9 @@ const managerKinds = `Check list clashes (dev todo --boss boss-<project>) before
 	`Every dev agent prompt, message or reply you send a boss carries --kind: work (new work, refused without an approval, --go, --command or --screenshot), question `
 
 const managerDecisions = `(state or a fact), pick (a follow-up to the user's answer on that boss's item, no new work) or own (your easy decision, clearing a boss by the procedure); an addition to work handed on is work, with its own card; dev lists them (dev agent ` +
-	`handoffs), so label truly. The boss ` +
+	`handoffs), so label truly. ` + managerDecisionsRest
+
+const managerDecisionsRest = `The boss ` +
 	`still gets the user's own words; you decide nothing for a project but the asks you settle (below); no debate ` +
 	`over trivia; once the user decides, follow it. Your own questions (the order and timing of your asks, clearing a boss ` +
 	`by the procedure) you decide yourself, record on your own list with dev todo ask … --type … --decided … --knew … --basis … --unless …, and report in one line; ask only on a conflict with something the user decided ` +

@@ -198,6 +198,8 @@ func (env *chatTestEnv) clientWithBossDev(overrideID, overrideCreated string) *t
 				return env.sock + "\n", nil
 			case fmtStr == "#{pane_id}\t#{@dev_herd}":
 				return sel.pane + "\t1\n", nil
+			case fmtStr == tmux.Format[managerAgentRow]():
+				return tmux.FormatRow(sel.name, bossAg, cmdName), nil
 			case strings.Contains(fmtStr, "@dev_boss_agent") && strings.Contains(fmtStr, "@agent_transcript"):
 				return strings.Join([]string{bossAg, "", env.transcript, ""}, "\x1f") + "\n", nil
 			case strings.Contains(fmtStr, "@dev_boss_agent"):
