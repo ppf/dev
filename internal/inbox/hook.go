@@ -74,11 +74,26 @@ func BossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string,
 // BossHookFor behaves like BossHook while passing the caller's known agentKind (e.g. agent.Claude or agent.Codex)
 // so SessionStart memory injection never falls back to a less strict privacy policy if tmux options are absent.
 func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint) (out string, busy bool, err error) {
+	return BossHookWithRules(c, pane, agentKind, "", input, hint)
+}
+
+// BossHookWithRules takes the Codex manager's launch rules from herd, which imports inbox.
+func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []byte, hint Hint) (out string, busy bool, err error) {
 	var e bossEvent
 	if json.Unmarshal(input, &e) != nil {
 		return "", false, nil
 	}
 	if e.Name == "SessionStart" {
+		if agentKind == agent.Codex && (e.Source == "startup" || e.Source == "compact" || e.Source == "resume" || e.Source == "clear") {
+			v, err := view(c, pane)
+			if err != nil {
+				return "", false, err
+			}
+			if v.Name == Manager {
+				out, err = restoreCodexManager(c, pane, v, e, rules, hint)
+				return out, false, err
+			}
+		}
 		var ferr error
 		switch e.Source {
 		case "clear", "startup":
@@ -285,12 +300,13 @@ func drainPending(c *tmux.Client, pane string) error {
 		return err
 	}
 	now := time.Now()
-	var carryErr error
 	if v.Name == Manager && v.ID != "" && v.Created != "" {
-		carryErr = carryPriorManager(v.Socket, sessionKey)
+		if err := carryPriorManager(v.Socket, sessionKey); err != nil {
+			return err
+		}
 	}
 	b := Boss{Name: v.Name, Box: box, socket: v.Socket}
-	return errors.Join(carryErr, b.pull(now), b.recoverRelays(v.Socket, now))
+	return errors.Join(b.pull(now), b.recoverRelays(v.Socket, now))
 }
 
 // drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
@@ -382,6 +398,20 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 	}
 	last, lerr := lastSession(c, pane, source, time.Now())
 	memCtx := ""
+	var memErr error
+	if includeMem && kind == agent.Codex && source == "startup" {
+		var name string
+		name, memErr = c.Run("display-message", "-p", "-t", pane, "#{session_name}")
+		if memErr != nil || strings.TrimSpace(name) == Manager {
+			includeMem = false
+			if memErr == nil {
+				memCtx, memErr = codexManagerContext()
+			}
+			if memErr != nil {
+				memCtx += "\n[dev] Startup context is incomplete. Report the error before acting: " + memErr.Error()
+			}
+		}
+	}
 	if includeMem {
 		memCtx = memoryContextForPane(c, pane, kind)
 	}
@@ -391,9 +421,9 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 		// The boss still gets what it owes and its handoff, and why its list is missing
 		data, jerr := json.Marshal(hookContext("SessionStart", strings.TrimSpace(owed+"\n"+handoff)+
 			"\ndev couldn't give your list and notes ("+err.Error()+"): run dev todo and dev todo note."))
-		return string(data), errors.Join(verr, eerr, oerr, herr, lerr, err, jerr)
+		return string(data), errors.Join(verr, eerr, oerr, herr, lerr, memErr, err, jerr)
 	}
-	return out, errors.Join(verr, eerr, oerr, herr, lerr, err)
+	return out, errors.Join(verr, eerr, oerr, herr, lerr, memErr, err)
 }
 
 // lastSession writes a coordinator's last-session files on a fresh start or /clear, a boss's starting a new session in
@@ -450,6 +480,10 @@ func lastSession(c *tmux.Client, pane, source string, now time.Time) (string, er
 // bosses the manager closed lately, the fyi sent it lately and its own open threads, still active or waiting on it; all
 // of this tmux server.
 func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
+	return managerHistory(c, now, managerThreads)
+}
+
+func managerHistory(c *tmux.Client, now time.Time, threads func([]Thread, map[string]bool, time.Time) string) (string, error) {
 	_, err := WriteGone(c, now)
 	var lines []string
 	dir, derr := LastSessionDir()
@@ -499,7 +533,7 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 			lines = append(lines, "Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one):\n- "+
 				strings.Join(fyis, "\n- "))
 		}
-		if line := managerThreads(m.openThreads(Manager, now), running, now); line != "" {
+		if line := threads(m.openThreads(Manager, now), running, now); line != "" {
 			lines = append(lines, line)
 		}
 	}

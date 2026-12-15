@@ -122,16 +122,24 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 		// Nowhere to queue it (its session ended): a batch due again goes back for the paste
 		return false, b.Box.unsendIf(func(f *flight) bool { return f.Resend })
 	}
-	q, paste, err := b.Box.TakeForCodex(clk.Now(), hold)
+	q, paste, err := b.Box.takeForCodex(clk.Now(), hold, thread)
 	if err != nil || paste {
 		return false, err
 	}
 	if q.Text == "" {
 		return true, nil
 	}
+	same := func(f *flight) bool { return f.ID == q.ID && f.Sends == q.Sends }
+	if b.Name == Manager {
+		if !strings.HasPrefix(q.ID, managerBatchPrefix(b.Box.session, thread)) {
+			return true, errors.Join(errors.New("inbox: manager queue thread changed"), b.Box.unsendIf(same))
+		}
+		if ok, err := b.codexOwner(c, a.Pane, thread); !ok || err != nil {
+			return true, errors.Join(errors.New("inbox: manager queue owner changed"), err, b.Box.unsendIf(same))
+		}
+	}
 	if err := codexQueue(bin, home, thread, q.Text); err != nil {
 		// Only this attempt: another delivery may have put the next batch in flight meanwhile
-		same := func(f *flight) bool { return f.ID == q.ID && f.Sends == q.Sends }
 		return false, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, err), b.Box.unsendIf(same))
 	}
 	return true, nil
@@ -170,8 +178,15 @@ func splitTab3(s string) (a, b, c string) {
 
 // TakeForCodex is TakeForSend for a Codex coordinator: q is the batch to queue, a new one or the one in flight
 // ExpireCodex marked for a resend, counted; no Text while one is in flight or none is due. paste reports pending notes
-// left to the paste after a batch was lost (PasteNext).
+// left to the paste after a batch was lost (PasteNext). Managers require sendCodex's thread.
 func (b Box) TakeForCodex(now time.Time, hold bool) (q attempt, paste bool, err error) {
+	if b.manager {
+		return attempt{}, false, errors.New("inbox: manager queue requires a thread")
+	}
+	return b.takeForCodex(now, hold, "")
+}
+
+func (b Box) takeForCodex(now time.Time, hold bool, thread string) (q attempt, paste bool, err error) {
 	err = b.update(func(s *state) error {
 		if s.Held != nil {
 			return nil
@@ -192,7 +207,11 @@ func (b Box) TakeForCodex(now time.Time, hold bool) (q attempt, paste bool, err 
 		}
 		bt := s.take()
 		s.Seq++
-		id := fmt.Sprintf("b%d", s.Seq)
+		prefix := "b"
+		if b.manager {
+			prefix = managerBatchPrefix(b.session, thread)
+		}
+		id := prefix + fmt.Sprint(s.Seq)
 		q = attempt{ID: id, Text: codexText(bt, id), Sends: 1}
 		s.InFlight = &flight{Notes: bt.Notes, Dropped: bt.Dropped, DroppedIn: bt.DroppedIn, At: now.Unix(), ID: id, Text: q.Text, Sends: 1}
 		return nil
@@ -214,7 +233,12 @@ func (b Box) ExpireCodex(now, rest time.Time, shown func(mark string) (bool, err
 		return false, nil
 	}
 	// A rollout it can't read counts as not shown, so the batch still goes again or to the paste
-	got, serr := shown(codexMark(f.ID))
+	var got bool
+	var serr error
+	// A rejected manager prompt can also appear in the rollout. Only its hook can confirm receipt.
+	if !b.manager {
+		got, serr = shown(codexMark(f.ID))
+	}
 	err = b.update(func(s *state) error {
 		g := s.InFlight
 		switch {
@@ -290,14 +314,84 @@ func rolloutPrompt(line []byte) string {
 	return ""
 }
 
-// RepeatBlock is a Codex coordinator's UserPromptSubmit hook output blocking its prompt when that is a batch it got
-// before (Repeated), "" otherwise: blocked, its turn doesn't start, so dev records no state for it.
+func managerBatchPrefix(session, thread string) string {
+	return "bm" + pendingPairHash(session, thread) + "-"
+}
+
+func (b Boss) codexOwner(c *tmux.Client, pane, thread string) (bool, error) {
+	type owner struct {
+		Socket  string `tmux:"socket_path"`
+		ID      string `tmux:"session_id"`
+		Created string `tmux:"session_created"`
+		Name    string `tmux:"session_name"`
+		Role    string `tmux:"@dev_boss_pane"`
+		Kind    string `tmux:"@dev_boss_agent"`
+		Thread  string `tmux:"@dev_codex_thread"`
+	}
+	v, err := tmux.Display[owner](c, pane)
+	return v.Name == Manager && v.Socket == b.socket && v.ID+"-"+v.Created == b.Box.session &&
+		v.Role == "coordinator" && v.Kind == agent.Codex && thread != "" && v.Thread == thread, err
+}
+
+// ManagerBatch reports a queued manager prompt, which must never register its own destination.
+func ManagerBatch(input []byte) bool {
+	var e bossEvent
+	return json.Unmarshal(input, &e) == nil && e.managerBatch()
+}
+
+func (e bossEvent) managerBatch() bool {
+	return e.Name == "UserPromptSubmit" && strings.HasPrefix(strings.TrimSpace(e.Prompt), Header+" batch bm")
+}
+
+func acceptManagerBatch(c *tmux.Client, pane, thread, prompt string) (bool, error) {
+	if pane == "" || thread == "" {
+		return false, nil
+	}
+	b, ok, err := Coordinator(c, pane)
+	if !ok || err != nil || b.Name != Manager {
+		return false, err
+	}
+	accepted := false
+	err = b.Box.update(func(s *state) error {
+		f := s.InFlight
+		if f == nil || !strings.HasPrefix(f.ID, managerBatchPrefix(b.Box.session, thread)) || f.Text != prompt {
+			return nil
+		}
+		if ok, err := b.codexOwner(c, pane, thread); !ok || err != nil {
+			return err
+		}
+		s.seen(f.ID)
+		s.InFlight = nil
+		accepted = true
+		return nil
+	})
+	return accepted && err == nil, err
+}
+
+// RepeatBlock blocks duplicate Codex batches and manager batches without a verified owner, exact text and saved receipt.
 func RepeatBlock(c *tmux.Client, pane string, input []byte) (out string, err error) {
 	var e bossEvent
 	if json.Unmarshal(input, &e) != nil || e.Name != "UserPromptSubmit" {
 		return "", nil
 	}
+	if e.managerBatch() {
+		if pane != "" {
+			if block, err := managerContextBlock(c, pane, true); block != "" {
+				return block, err
+			}
+		}
+		ok, err := acceptManagerBatch(c, pane, agent.HookSession(input).ID, strings.TrimSpace(e.Prompt))
+		if !ok {
+			return `{"decision":"block","reason":"dev: manager batch already received or owner unconfirmed"}`, err
+		}
+		return "", nil
+	}
 	b, ok, err := Coordinator(c, pane)
+	if b.Name == Manager || !ok || err != nil {
+		if block, berr := managerContextBlock(c, pane, b.Name == Manager); block != "" {
+			return block, errors.Join(err, berr)
+		}
+	}
 	if !ok || err != nil {
 		return "", err
 	}

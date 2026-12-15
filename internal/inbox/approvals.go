@@ -408,6 +408,9 @@ func carryPriorManager(socket, current string) error {
 		return nil
 	}
 	if prev != "" {
+		if boxSessionOlder(boxFileName(socket, current), boxFileName(socket, prev), socket) {
+			return fmt.Errorf("inbox: manager session %s superseded by %s", current, prev)
+		}
 		prevBox, err := Open(socket, prev)
 		if err != nil {
 			return err
