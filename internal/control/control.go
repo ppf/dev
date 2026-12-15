@@ -911,6 +911,16 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 
 // PromptWaitGuarded rechecks ownership immediately before pasting into a terminal.
 func PromptWaitGuarded(c *tmux.Client, clk Clock, pane, text string, stall, timeout time.Duration, sent func(), guard func() error) (Status, error) {
+	return promptWait(c, clk, pane, text, stall, timeout, nil, sent, guard)
+}
+
+// PromptWaitWithLock is PromptWaitSent, wrapping only the irreversible paste step in wrapSend when non-nil
+// (releasing any lock before sent() and before the wait poll loop).
+func PromptWaitWithLock(c *tmux.Client, clk Clock, pane, text string, stall, timeout time.Duration, wrapSend func(func() error) error, sent func()) (Status, error) {
+	return promptWait(c, clk, pane, text, stall, timeout, wrapSend, sent, nil)
+}
+
+func promptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout time.Duration, wrapSend func(func() error) error, sent func(), guard func() error) (Status, error) {
 	before, err := ReadChecked(c, pane)
 	if err != nil {
 		return before, notSent{err}
@@ -937,13 +947,24 @@ func PromptWaitGuarded(c *tmux.Client, clk Clock, pane, text string, stall, time
 	if reset && (before.Session == "" || agent.AgyCommand(before.Command)) {
 		return before, notSent{errors.New("--wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, agy): send it without --wait")}
 	}
-	if agent.OpenCodeCommand(before.Command) {
-		if guard != nil {
-			return before, notSent{errors.New("guarded delivery requires a terminal agent")}
+	called := false
+	doSend := func() error {
+		called = true
+		if agent.OpenCodeCommand(before.Command) {
+			if guard != nil {
+				return notSent{errors.New("guarded delivery requires a terminal agent")}
+			}
+			return openCodePrompt(c, pane, text)
 		}
-		err = openCodePrompt(c, pane, text)
+		return paste(c, clk, pane, text, agent.AgyCommand(before.Command), guard)
+	}
+	if wrapSend != nil {
+		err = wrapSend(doSend)
+		if err != nil && !called {
+			err = notSent{err}
+		}
 	} else {
-		err = paste(c, clk, pane, text, agent.AgyCommand(before.Command), guard)
+		err = doSend()
 	}
 	if !NotSent(err) {
 		sent()

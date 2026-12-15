@@ -46,6 +46,9 @@ type Config struct {
 	Doing func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error
 	// Reopen puts the user's item id, ticked in the last day, back on boss's list while it still reads text.
 	Reopen func(boss string, id int, text string, device *openbot.Device) error
+	// ReopenNote is Reopen returning an optional user-facing notice (e.g. "already sent to boss-x; stop note queued").
+	// When set, /v1/reopen calls ReopenNote instead of Reopen and includes non-empty notes in the JSON response.
+	ReopenNote func(boss string, id int, text string, device *openbot.Device) (string, error)
 	// Overrule answers the user's ask id, decided for them in the last day, with option, one of those it was picked
 	// over, while it still reads text, and tells its boss.
 	Overrule func(boss string, id int, text, option, reason string, device *openbot.Device) error

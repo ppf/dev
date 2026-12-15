@@ -396,9 +396,11 @@ async function send(list, it) {
 // itemCall posts path for item it of list with extra in its body, under k; when the Mac took it, leaves with note and
 // returns it ('' when not taken).
 async function itemCall(path, list, it, extra, note, k = key(list.boss, it.id)) {
-  if (!await post(path, { boss: list.boss, id: it.id, text: it.text, ...extra }, k)) return '';
-  leave(k, note + it.text);
-  return note + it.text;
+  const res = await post(path, { boss: list.boss, id: it.id, text: it.text, ...extra }, k);
+  if (!res) return '';
+  const msg = note + it.text + (res.data?.note ? ' (' + res.data.note + ')' : '');
+  leave(k, msg);
+  return msg;
 }
 
 const tick = (list, it) => itemCall('/v1/done', list, it, {}, 'Ticked: ');
