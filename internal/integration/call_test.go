@@ -63,7 +63,7 @@ func newCallServer(t *testing.T, mode string) *callServer {
 }
 
 func (s *callServer) startBoss() {
-	s.T("new-session", "-d", "-s", "boss-demo", "-c", s.root, "sleep 600")
+	s.T("new-session", "-d", "-s", "boss-demo", "-c", s.root, "sleep", "600")
 	s.T("set-option", "-t", "=boss-demo:", "@project", "demo", ";", "set-option", "-t", "=boss-demo:", "@dev_herd", "1")
 	s.boss = s.T("display", "-t", "=boss-demo:", "-p", "#{pane_id}")
 	waitFor(s.t, "stable boss process", func() bool {
