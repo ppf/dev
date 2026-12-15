@@ -142,7 +142,7 @@ func (t dayTarget) ready(c *tmux.Client, now time.Time, draft string) (control.S
 	if held, err := resumeAhead(c, t.pane, now); err != nil || held {
 		return st, errors.Join(errDayBusy, err)
 	}
-	shot, err := c.Run("capture-pane", "-p", "-e", "-t", t.pane)
+	shot, err := c.Run("capture-pane", "-p", "-e", "-J", "-t", t.pane)
 	if err != nil {
 		return st, err
 	}
@@ -219,9 +219,9 @@ func (t dayTarget) guarded(c *tmux.Client, guard, command string) error {
 	}
 }
 
-// deliver returns true for a submitted paste only. The hook and the effect each require separate evidence.
-func (t dayTarget) deliver(c *tmux.Client, clk control.Clock) (bool, error) {
-	submitted := false
+// Return the exact attempt to check after releasing both locks.
+func (t dayTarget) submit(c *tmux.Client, clk control.Clock) (string, error) {
+	var submitted string
 	err := t.boss.underActivity(func() error {
 		b := t.boss.Box
 		if _, err := t.checkOwner(c); err != nil {
@@ -301,7 +301,7 @@ func (t dayTarget) deliver(c *tmux.Client, clk control.Clock) (bool, error) {
 		if err := t.guarded(c, guard, "send-keys -t "+t.pane+" Enter"); err != nil {
 			return errors.Join(errDayUnconfirmed, err)
 		}
-		submitted = true
+		submitted = prompt
 		return nil
 	})
 	if errors.Is(err, errDayUnconfirmed) {

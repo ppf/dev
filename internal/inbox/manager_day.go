@@ -71,6 +71,12 @@ func (b Box) dayStatus(date string) (available bool, err error) {
 		return true, nil
 	case err != nil:
 		return false, err
+	}
+	return d.status()
+}
+
+func (d managerDay) status() (available bool, err error) {
+	switch {
 	case d.Effect == "aborted":
 		return true, nil
 	case !d.Received:

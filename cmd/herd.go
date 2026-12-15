@@ -25,6 +25,10 @@ import (
 )
 
 func newHerdCmd() *cobra.Command {
+	return herdCommand(tmux.New(), false)
+}
+
+func herdCommand(c *tmux.Client, morning bool) *cobra.Command {
 	var previews, background, adopt, noServe, channel, autoStarted bool
 	var kind string
 	var timeout time.Duration
@@ -70,7 +74,6 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if err := checkStart(cmd, start, effortsOf(kind)); err != nil {
 				return err
 			}
-			c := tmux.New()
 			if previews {
 				pane := os.Getenv("TMUX_PANE")
 				if pane == "" {
@@ -115,6 +118,9 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			}
 			// A refused boss starts no dev serve: a detached one starts it once it exists, an attached one before the attach
 			if isManager {
+				if morning && !autoStarted {
+					return openManagerMorning(cmd, c, kind, start, background, noServe, timeout)
+				}
 				if background {
 					if err := openManagerBackground(cmd, c, kind, start, timeout, autoStarted); err != nil {
 						return err

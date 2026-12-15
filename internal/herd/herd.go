@@ -409,6 +409,7 @@ func openBoss(c *tmux.Client, session, project, dir, kind string, start, fresh a
 
 // SessionIdentity is the immutable identity of a tmux session captured at creation time.
 type SessionIdentity struct {
+	Pane    string // coordinator at creation
 	ID      string // #{session_id}, e.g. "$1"
 	Created string // #{session_created}, unix seconds
 }
@@ -470,6 +471,22 @@ func checkExisting(c *tmux.Client, session, kind string, start agent.Start) erro
 	return start.CheckExisting(c, session)
 }
 
+// AttachManager retains the original coordinator focus after a detached start.
+func AttachManager(c *tmux.Client, ident SessionIdentity) error {
+	var from sidebar.Origin
+	if ident.Pane != "" {
+		value, err := c.Run("display-message", "-p", "-t", ident.Pane, "#{session_id}-#{session_created} #{session_name} #{@dev_boss_pane}")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(value) != ident.ID+"-"+ident.Created+" "+Manager+" "+RoleCoordinator {
+			return errors.New("manager changed before attachment")
+		}
+		from = sidebar.Origin{Session: Manager, Pane: ident.Pane}
+	}
+	return withSidebar(c, Manager, from)
+}
+
 // withSidebar ensures session's sidebar, focus going back to from's pane, and attaches; a sidebar that
 // can't be made is reported after the attach rather than blocking it.
 func withSidebar(c *tmux.Client, session string, from sidebar.Origin) error {
@@ -529,7 +546,7 @@ func create(c *tmux.Client, session, project, dir, kind string, start agent.Star
 	claude := parts[0]
 	var ident SessionIdentity
 	if len(parts) >= 3 {
-		ident = SessionIdentity{ID: parts[1], Created: parts[2]}
+		ident = SessionIdentity{Pane: claude, ID: parts[1], Created: parts[2]}
 	}
 	if err == nil {
 		err = sidebar.MarkBossStart(c, session)
