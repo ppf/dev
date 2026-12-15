@@ -608,22 +608,35 @@ func TestServeReloadNotNow(t *testing.T) {
 // A stop during a reload's shutdown (a request holding it open) wins: no exec, serveReloading returns.
 func TestServeReloadStopWins(t *testing.T) {
 	fire, held, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var releaseOnce sync.Once
+	unlock := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(unlock)
 	r := startReloadRunLists(t, fire, errors.New("exec called"), func() (json.RawMessage, error) {
 		close(held)
 		<-release
 		return json.RawMessage(`[]`), nil
 	})
 	<-r.watches
+	getErr := make(chan error, 1)
 	go func() {
-		if res, err := http.Get("http://" + r.addr + "/v1/board"); err == nil {
-			_ = res.Body.Close()
+		res, err := http.Get("http://" + r.addr + "/v1/board")
+		if err != nil {
+			getErr <- err
+			return
 		}
+		_ = res.Body.Close()
 	}()
-	<-held
+	select {
+	case <-held:
+	case err := <-getErr:
+		t.Fatalf("GET /v1/board: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("held request never reached handler")
+	}
 	close(fire)
 	time.Sleep(100 * time.Millisecond) // the shutdown waits on the held request
 	r.stop()
-	close(release)
+	unlock()
 	select {
 	case err := <-r.errc:
 		if err != nil {

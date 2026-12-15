@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"time"
 
 	"github.com/ppf/dev/internal/config"
@@ -83,27 +84,51 @@ func (f *file) noteBoss(boss string, it Item, kind, of string, now time.Time) {
 }
 
 // appendEvents appends events to the tally log, one line each, in one write.
+// If the log already ends mid-line without a newline, it prepends one under an
+// exclusive lock so existing bytes stay intact and the new record starts on a new line.
 func appendEvents(events []Event) error {
+	if len(events) == 0 {
+		return nil
+	}
 	path, err := tallyPath()
 	if err != nil {
 		return err
 	}
 	var buf bytes.Buffer
+	buf.WriteByte('\n')
 	for _, e := range events {
 		line, err := json.Marshal(e)
 		if err != nil {
 			return err
 		}
-		buf.Write(append(line, '\n'))
+		buf.Write(line)
+		buf.WriteByte('\n')
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err := f.Write(buf.Bytes()); err != nil {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		return errors.Join(err, f.Close())
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return errors.Join(err, f.Close())
+	}
+	out := buf.Bytes()[1:]
+	if info.Size() > 0 {
+		var last [1]byte
+		if _, err := f.ReadAt(last[:], info.Size()-1); err != nil {
+			return errors.Join(err, f.Close())
+		}
+		if last[0] != '\n' {
+			out = buf.Bytes()
+		}
+	}
+	if _, err := f.Write(out); err != nil {
 		return errors.Join(err, f.Close())
 	}
 	return f.Close()
@@ -130,7 +155,8 @@ func readEvents(allowed map[string]bool) ([]Event, int64, error) {
 	var events []Event
 	var since int64
 	sc := bufio.NewScanner(f)
-	for n := 1; sc.Scan(); n++ {
+	n := 1
+	for ; sc.Scan(); n++ {
 		if allowed != nil {
 			var header struct {
 				Boss string `json:"boss"`
@@ -155,7 +181,10 @@ func readEvents(allowed map[string]bool) ([]Event, int64, error) {
 		}
 		events = append(events, e)
 	}
-	return events, since, sc.Err()
+	if err := sc.Err(); err != nil {
+		return nil, 0, fmt.Errorf("%s line %d: %w", path, n, err)
+	}
+	return events, since, nil
 }
 
 // Count is one list's tally: asks the user answered, settled by the boss itself, settled by the manager (marked
