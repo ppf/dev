@@ -695,18 +695,17 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 	}
 	switch kind {
 	case agent.Codex:
+		var argv []string
 		if session == Manager {
-			argv, err := codexCommand("manager-codex", prompt, args...)
-			if err != nil {
-				return nil, err
+			argv, err = codexCommand("manager-codex", prompt, args...)
+			argv = append(argv, "--sandbox", "read-only")
+		} else {
+			memory, memErr := agent.CodexMemory(strings.TrimPrefix(session, "boss-"), session)
+			if memErr != nil {
+				return nil, memErr
 			}
-			return viaLoginShell(shell, dir, kind, append(argv, "--sandbox", "read-only")), nil
+			argv, err = codexArgv(c, dir, prompt, slices.Concat(args, memory)...)
 		}
-		memory, err := agent.CodexMemory(strings.TrimPrefix(session, "boss-"), session)
-		if err != nil {
-			return nil, err
-		}
-		argv, err := codexArgv(c, dir, prompt, slices.Concat(args, memory)...)
 		if err != nil {
 			return nil, err
 		}

@@ -1,0 +1,263 @@
+//go:build integration
+
+package resurrect
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerwake"
+	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
+)
+
+func TestCodexManagerRestart(t *testing.T) {
+	home := t.TempDir()
+	cfg := filepath.Join(home, "config")
+	dir := filepath.Join(cfg, "dev", "manager")
+	provider := filepath.Join(home, "saved home")
+	const thread = "019b237a-1111-7777-8222-333333333333"
+	file := filepath.Join(provider, "sessions", "rollout-2026-12-15-"+thread+".jsonl")
+	meta := func(id, cwd string) {
+		writeFile(t, file, fmt.Sprintf(`{"type":"session_meta","payload":{"id":%q,"cwd":%q}}`+"\n", id, cwd))
+	}
+	meta(thread, dir)
+	for k, v := range map[string]string{"HOME": home, "XDG_CONFIG_HOME": cfg, "XDG_STATE_HOME": filepath.Join(home, "state"), "XDG_CACHE_HOME": filepath.Join(home, "cache"), "CODEX_HOME": provider, "TMUX": "", "TMUX_PANE": "", "DEV_MANAGER_AUTO_START": "0", "DEV_NO_SERVE": "1"} {
+		t.Setenv(k, v)
+	}
+	writeFile(t, filepath.Join(dir, "CLAUDE.md"), "local-end")
+	writeFile(t, filepath.Join(cfg, "dev/projects.toml"), "")
+	for _, scope := range []string{"manager", "_global"} {
+		writeFile(t, filepath.Join(cfg, "dev/memory", scope, "MEMORY.md"), scope+"-index")
+	}
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	shell := filepath.Join(home, "bash")
+	writeFile(t, shell, `#!/bin/sh
+case "$*" in *--previews*|*sidebar*) exec /bin/sleep 120 ;; esac
+export PATH="$HOME:/usr/bin:/bin"
+if [ "$1" = -l ]; then exec /bin/sh -c "$4"; fi
+exec /bin/bash --noprofile --norc "$@"
+`)
+	check(os.Chmod(shell, 0700))
+	bin, err := exec.LookPath("tmux")
+	check(err)
+	check(os.Symlink(bin, filepath.Join(home, "tmux")))
+	writeFile(t, filepath.Join(home, "codex"), `#!/bin/sh
+tmux display-message -p -t "$TMUX_PANE" '#{@dev_herd}/#{@dev_boss_agent}/#{@dev_boss_pane}' > "$HOME/owner"
+printf '%s\n' "$PWD" "$CODEX_HOME" "$@" > "$HOME/argv.tmp"
+mv "$HOME/argv.tmp" "$HOME/argv"
+exec /bin/sleep 120
+`)
+	check(os.Chmod(filepath.Join(home, "codex"), 0700))
+	t.Setenv("PATH", home+":"+os.Getenv("PATH"))
+	conf := filepath.Join(home, "tmux.conf")
+	writeFile(t, conf, "set -g default-shell "+shell+"\nset -g @dev_notify off\n")
+	c := tmux.NewIsolated(fmt.Sprintf("restore-%d-%d", os.Getpid(), time.Now().UnixNano()), conf, "CODEX_HOME="+provider)
+	t.Cleanup(func() { _, _ = c.Run("kill-server") })
+	run := func(args ...string) string {
+		t.Helper()
+		out, err := c.Run(args...)
+		check(err)
+		return strings.TrimSpace(out)
+	}
+	waitShells := func() {
+		for deadline := time.Now().Add(3 * time.Second); ; {
+			if run("list-panes", "-t", "=manager:", "-F", "#{pane_current_command}") == "bash\nbash\nbash" {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("shells did not start")
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	layout := func() string {
+		pane := run("new-session", "-d", "-x", "180", "-s", "manager", "-c", dir, "-PF", "#{pane_id}")
+		run("split-window", "-dt", pane, "-c", dir)
+		run("split-window", "-dhb", "-t", pane, "-c", dir)
+		waitShells()
+		return pane
+	}
+	pane := layout()
+	run("set", "-t", "=manager:", herd.OptHerd, "1",
+		";", "set", "-t", "=manager:", herd.OptAgent, "codex",
+		";", "set", "-t", "=manager:", "@project", "manager",
+		";", "set", "-t", "=manager:", "@sidebar_pane", run("display", "-p", "-t", "=manager:0.0", "#{pane_id}"),
+		";", "set", "-p", "-t", pane, herd.OptPane, "coordinator",
+		";", "set", "-p", "-t", "=manager:0.2", herd.OptPane, "previews")
+	input := []byte(fmt.Sprintf(`{"hook_event_name":"SessionStart","source":"resume","session_id":%q,"transcript_path":%q}`, thread, file))
+	ok, err := inbox.CodexHook(c, pane, agent.Idle, input)
+	check(err)
+	if !ok {
+		t.Fatal("missing coordinator")
+	}
+	list, err := todo.ForPane(c, pane)
+	check(err)
+	_, err = list.Add(todo.Item{Text: "restart-item"}, time.Now())
+	check(err)
+	_, err = list.AddNote(todo.Note{Kind: todo.NoteDecided, Text: "restart-note"}, time.Now())
+	check(err)
+	socket, err := inbox.Socket(c)
+	check(err)
+	messages, err := inbox.OpenMessages(socket)
+	check(err)
+	msg, err := messages.Post("boss-example", herd.Manager, "restart-question", false, time.Now())
+	check(err)
+	_, err = messages.Reply("boss-example", msg.ID, "restart-detail", false, time.Now(), nil)
+	check(err)
+	last := filepath.Join(home, "last")
+	stubHelper(t, func(string) (string, error) { return last, nil })
+	save := func(name string) string {
+		path := filepath.Join(home, name)
+		writeFile(t, path, name)
+		check(Save(c, path))
+		return readFile(t, path+".dev")
+	}
+	saved := save("first")
+	check(os.Symlink("first", last))
+	run("kill-server")
+	run("new-session", "-d", "-s", "boot")
+	check(PreRestore(c))
+	pane = layout()
+	check(restore(c, fixturePreflight))
+	for _, name := range []string{"second", "third"} {
+		if got := save(name); got != saved {
+			t.Fatalf("before hook: %q, want %q", got, saved)
+		}
+	}
+	path := filepath.Join(home, "argv")
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat(path); err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	args := readFile(t, path)
+	if owner := readFile(t, filepath.Join(home, "owner")); owner != "1/codex/coordinator\n" {
+		t.Fatalf("owner at launch %q", owner)
+	}
+	if !strings.HasPrefix(args, dir+"\n"+provider+"\nresume\n"+thread+"\n--sandbox\nread-only\n") || !strings.Contains(args, "You are the manager") || strings.Contains(args, "dev-boss") {
+		t.Errorf("launch %.240q", args)
+	}
+	if got := run("list-panes", "-t", "=manager:", "-F", "#{@dev_herd}/#{@dev_boss_agent}/#{@dev_boss_pane}"); got != "1/codex/\n1/codex/coordinator\n1/codex/previews" {
+		t.Fatal(got)
+	}
+	ok, err = inbox.CodexHook(c, pane, agent.Idle, input)
+	check(err)
+	if !ok {
+		t.Fatal("lost coordinator")
+	}
+	out, _, err := inbox.BossHookWithRules(c, pane, agent.Codex, herd.CodexManagerPrompt, input, func(todo.Store) string { return "" })
+	check(err)
+	var reply struct {
+		HookSpecificOutput struct{ AdditionalContext string }
+	}
+	check(json.Unmarshal([]byte(out), &reply))
+	for _, part := range []string{herd.CodexManagerPrompt, "local-end", "manager-index", "_global-index", "restart-item", "restart-note", "restart-question", "restart-detail"} {
+		if strings.Count(reply.HookSpecificOutput.AdditionalContext, part) != 1 {
+			t.Errorf("missing or duplicate %.40q", part)
+		}
+	}
+	w := managerwake.Waker{
+		Enabled: true, Dir: filepath.Join(home, "wake"), Agents: []string{agent.Claude},
+		IsRunning: func() (bool, error) {
+			_, err := c.Run("has-session", "-t", "=manager:")
+			return err == nil, nil
+		},
+		Start: func(context.Context, string, string) error {
+			layout()
+			run("set", "-t", "=manager:", herd.OptHerd, "1")
+			return nil
+		},
+	}
+	result, err := w.Wake(t.Context(), true)
+	check(err)
+	if result.Outcome != managerwake.OutcomeAlreadyRunning {
+		t.Fatal(result)
+	}
+	identity := func() string {
+		return run("list-panes", "-t", "=manager:", "-F", "#{session_id}/#{pane_id}/#{pane_pid}/#{@dev_herd}/#{@project}/#{@dev_boss_agent}/#{@dev_boss_pane}")
+	}
+	for _, test := range []string{"foreign-id", "foreign-dir", "missing", "replacement", "pane", "claimed", "public", "preflight", "wake"} {
+		t.Run(test, func(t *testing.T) {
+			run("kill-session", "-t", "=manager")
+			check(PreRestore(c))
+			meta(thread, dir)
+			original := layout()
+			switch test {
+			case "foreign-id":
+				meta("foreign", dir)
+			case "foreign-dir":
+				meta(thread, home)
+			case "missing":
+				check(os.Remove(file))
+			case "preflight":
+				run("set-environment", "-g", "CODEX_HOME", home+"/other")
+				defer run("set-environment", "-g", "CODEX_HOME", provider)
+			}
+			before := identity()
+			run("set", "-gu", "@dev_resurrect_warnings")
+			preflight := func(c *tmux.Client, dir, home string) error {
+				if err := fixturePreflight(c, dir, home); err != nil {
+					return err
+				}
+				if test == "claimed" {
+					run("set", "-t", "=manager:", herd.OptHerd, "1")
+					before = identity()
+				}
+				if test == "pane" {
+					run("split-window", "-dt", original, "-c", dir)
+					run("kill-pane", "-t", original)
+					waitShells()
+					before = identity()
+				}
+				if test == "wake" || test == "replacement" {
+					run("kill-session", "-t", "=manager")
+					if test == "wake" {
+						result, err := w.Wake(t.Context(), true)
+						if err != nil || result.Outcome != managerwake.OutcomeStarted {
+							t.Fatal(result, err)
+						}
+					} else {
+						layout()
+					}
+					before = identity()
+				}
+				return nil
+			}
+			var err error
+			if test == "public" {
+				err = Restore(c)
+			} else {
+				err = restore(c, preflight)
+			}
+			after := identity()
+			if err == nil || before != after || !strings.Contains(run("show", "-gqv", "@dev_resurrect_warnings"), "manager:") {
+				t.Errorf("refusal %v, %q -> %q", err, before, after)
+			}
+		})
+	}
+}
+
+func fixturePreflight(c *tmux.Client, dir, home string) error {
+	env, err := c.Run("show-environment", "-g", "CODEX_HOME")
+	if err != nil || strings.TrimSpace(env) != "CODEX_HOME="+home || dir != filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dev", "manager") {
+		return fmt.Errorf("unexpected provider home or directory")
+	}
+	return nil
+}
