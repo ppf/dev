@@ -130,6 +130,73 @@ func ScopeDir(root, scope string) (string, error) {
 	return filepath.Join(root, scope), nil
 }
 
+// CheckScopeContained verifies that root (if present) and <root>/<scope> (if present) are real directories
+// (not symlinks) with the resolved scope directory directly under the resolved root, and that its MEMORY.md
+// index (if present) is a regular file (not a symlink) contained within the scope directory.
+func CheckScopeContained(root, scope string) error {
+	dir, err := ScopeDir(root, scope)
+	if err != nil {
+		return err
+	}
+	root = filepath.Clean(root)
+	fiRoot, err := os.Lstat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("memory: stat root: %w", err)
+	}
+	if fiRoot.Mode()&os.ModeSymlink != 0 {
+		return errors.New("memory: memory root is a symlink")
+	}
+	if !fiRoot.IsDir() {
+		return errors.New("memory: memory root is not a directory")
+	}
+	fiDir, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("memory: stat scope %s: %w", scope, err)
+	}
+	if fiDir.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("memory: scope %q is a symlink, refusing redirected scope directory", scope)
+	}
+	if !fiDir.IsDir() {
+		return fmt.Errorf("memory: scope %s is not a directory", scope)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("memory: resolve root: %w", err)
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("memory: resolve scope %s: %w", scope, err)
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedDir)
+	if err != nil || rel != scope {
+		return fmt.Errorf("memory: scope %q escapes memory root", scope)
+	}
+	idxPath := filepath.Join(dir, IndexFile)
+	ifi, err := os.Lstat(idxPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("memory: stat %s index: %w", scope, err)
+	}
+	if ifi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("memory: %s/%s is a symlink, refusing redirected index", scope, IndexFile)
+	}
+	if !ifi.Mode().IsRegular() {
+		return fmt.Errorf("memory: %s/%s is not a regular file", scope, IndexFile)
+	}
+	if _, ok := safeSubpath(dir, idxPath); !ok {
+		return fmt.Errorf("memory: %s/%s escapes scope directory", scope, IndexFile)
+	}
+	return nil
+}
+
 // ListScopes returns sorted scope directories under root, or nil when root does not exist.
 func ListScopes(root string) ([]string, error) {
 	if root == "" {

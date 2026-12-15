@@ -27,6 +27,8 @@ type ContextOptions struct {
 	LinkedClaude    bool
 	LastSessionPath string
 	Save            string // how the reader saves; "" for dev memory set
+	Read            string // how the reader inspects topics; "" for dev memory show/search
+	ReadMore        string // how the reader lists/searches truncated topics; "" for dev memory list/search
 }
 
 type indexItem struct {
@@ -95,7 +97,9 @@ func RenderContext(root, scope string, opts ContextOptions) (string, error) {
 	tailText := strings.Join(tail, "\n")
 
 	save := cmp.Or(opts.Save, fmt.Sprintf("save with `dev memory set %s <topic>`", scope))
-	header := fmt.Sprintf("Shared project memory (%s; inspect with `dev memory show %s <topic>` or `dev memory search <q>`; %s):", dir, scope, save)
+	read := cmp.Or(opts.Read, fmt.Sprintf("inspect with `dev memory show %s <topic>` or `dev memory search <q>`", scope))
+	readMore := cmp.Or(opts.ReadMore, fmt.Sprintf("run `dev memory list %s` or `dev memory search <q>`", scope))
+	header := fmt.Sprintf("Shared project memory (%s; %s; %s):", dir, read, save)
 	if len(items) == 0 {
 		header = fmt.Sprintf("Shared memory (%s; %s):", dir, save)
 	}
@@ -121,7 +125,7 @@ func RenderContext(root, scope string, opts ContextOptions) (string, error) {
 		remIfStop := len(items) - (i + 1)
 		remReserve := 0
 		if remIfStop > 0 {
-			remReserve = len(fmt.Sprintf("\n... (+%d more: run `dev memory list %s` or `dev memory search <q>`)", remIfStop, scope))
+			remReserve = len(fmt.Sprintf("\n... (+%d more: %s)", remIfStop, readMore))
 		}
 		if out.Len()+len(line)+remReserve+tailReserve > maxBytes {
 			break
@@ -131,7 +135,7 @@ func RenderContext(root, scope string, opts ContextOptions) (string, error) {
 	}
 
 	if rem := len(items) - shown; rem > 0 {
-		remLine := fmt.Sprintf("\n... (+%d more: run `dev memory list %s` or `dev memory search <q>`)", rem, scope)
+		remLine := fmt.Sprintf("\n... (+%d more: %s)", rem, readMore)
 		if out.Len()+len(remLine)+tailReserve <= maxBytes {
 			out.WriteString(remLine)
 		}
@@ -179,6 +183,9 @@ func collectContextItems(root, scope, dir string) ([]indexItem, error) {
 	seen := make(map[string]bool, len(topics))
 
 	idxPath := filepath.Join(dir, IndexFile)
+	if _, ok := safeSubpath(dir, idxPath); !ok {
+		return nil, fmt.Errorf("memory: %s index escapes scope directory", scope)
+	}
 	if data, err := os.ReadFile(idxPath); err == nil {
 		for line := range strings.Lines(strings.ReplaceAll(string(data), "\r\n", "\n")) {
 			trimmed := strings.TrimSpace(line)

@@ -99,6 +99,19 @@ func memorySave(agentKind, scope string) string {
 }
 
 func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
+	return memoryContextForPaneRole(c, pane, agentKind, false)
+}
+
+func isWorkerPane(c *tmux.Client, pane string) bool {
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_started_by}\t#{@dev_herd}")
+	if err != nil {
+		return false
+	}
+	by, boss, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
+	return by != "" && boss == ""
+}
+
+func memoryContextForPaneRole(c *tmux.Client, pane, agentKind string, codexWorker bool) string {
 	if agentKind == "" {
 		// Fail closed: unknown agent kind must never bypass share_memory checks.
 		return ""
@@ -130,6 +143,11 @@ func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 	if agentKind != agent.Claude && !shareMemory || agentKind == agent.Codex && scope == codexNever {
 		return ""
 	}
+	if agentKind != agent.Claude {
+		if err := memory.CheckScopeContained(memRoot, scope); err != nil {
+			return ""
+		}
+	}
 
 	linkedClaude := false
 	if agentKind == agent.Claude && projectDir != "" {
@@ -138,11 +156,16 @@ func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 		}
 	}
 
-	text, err := memory.RenderContext(memRoot, scope, memory.ContextOptions{
-		IncludeGlobal: true,
+	opts := memory.ContextOptions{
+		IncludeGlobal: !codexWorker,
 		LinkedClaude:  linkedClaude,
 		Save:          memorySave(agentKind, scope),
-	})
+	}
+	if codexWorker {
+		opts.Read = "inspect with the list, show and search tools of the " + agent.CodexMemoryServer + " MCP server"
+		opts.ReadMore = "use the list or search tool of the " + agent.CodexMemoryServer + " MCP server"
+	}
+	text, err := memory.RenderContext(memRoot, scope, opts)
 	if err != nil {
 		return ""
 	}
@@ -174,7 +197,8 @@ func workerStart(c *tmux.Client, pane, agentKind string) (string, error) {
 	if agentKind != agent.Codex {
 		rules, err = workerRules(c, pane, agentKind)
 	}
-	return strings.TrimSpace(rules + "\n\n" + memoryContextForPane(c, pane, agentKind)), err
+	codexWorker := agentKind == agent.Codex && os.Getenv(agent.MarkerEnv) == agent.Codex && isWorkerPane(c, pane)
+	return strings.TrimSpace(rules + "\n\n" + memoryContextForPaneRole(c, pane, agentKind, codexWorker)), err
 }
 
 // WorkerContext returns a SessionStart additionalContext JSON payload of workerStart for a non-boss pane running

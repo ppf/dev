@@ -270,3 +270,61 @@ func TestYAMLRoundTripPartialUpdateAndDanglingSymlink(t *testing.T) {
 		t.Error("GetTopicRaw allowed out-of-scope symlink")
 	}
 }
+
+func TestCheckScopeContained(t *testing.T) {
+	base := t.TempDir()
+	missingRoot := filepath.Join(base, "no-root")
+	if err := CheckScopeContained(missingRoot, "own"); err != nil {
+		t.Fatalf("missing root: %v", err)
+	}
+	root := filepath.Join(base, "memory")
+	if err := os.MkdirAll(filepath.Join(root, "own"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(root, "own"); err != nil {
+		t.Fatalf("real scope dir: %v", err)
+	}
+	if err := CheckScopeContained(root, "missing-scope"); err != nil {
+		t.Fatalf("missing scope dir: %v", err)
+	}
+	if err := CheckScopeContained(root, "../escape"); err == nil {
+		t.Error("traversal scope accepted")
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(root, "linked"); err == nil {
+		t.Error("symlinked scope dir accepted")
+	}
+	if err := os.WriteFile(filepath.Join(root, "file-scope"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(root, "file-scope"); err == nil {
+		t.Error("non-dir scope accepted")
+	}
+	symRoot := filepath.Join(base, "sym-root")
+	if err := os.Symlink(root, symRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(symRoot, "own"); err == nil {
+		t.Error("symlinked root accepted")
+	}
+	if err := CheckScopeContained(symRoot+string(filepath.Separator), "own"); err == nil {
+		t.Error("symlinked root with trailing slash accepted")
+	}
+	otherDir := filepath.Join(root, "other")
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	otherIdx := filepath.Join(otherDir, IndexFile)
+	if err := os.WriteFile(otherIdx, []byte("- [secret](secret.md) — OTHER_SECRET\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherIdx, filepath.Join(root, "own", IndexFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(root, "own"); err == nil {
+		t.Error("symlinked MEMORY.md index accepted")
+	}
+}
