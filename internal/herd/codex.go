@@ -37,7 +37,7 @@ func Kind(c *tmux.Client, session string) (string, error) {
 	return agent.Claude, nil
 }
 
-const codexManagerPrompt = managerRole +
+const CodexManagerPrompt = managerRole +
 	`You run on Codex. Coordinate only through dev. Never work on a project, start workers, change Git or configuration, use project connectors or write memory. Read only the manager and _global memory indexes. ` +
 	managerSources +
 	`A start that launches work needs its own confirmed hand-on card. Check the boss's list and report completed items to the user. ` +

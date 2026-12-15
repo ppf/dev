@@ -73,11 +73,26 @@ func BossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string,
 // BossHookFor behaves like BossHook while passing the caller's known agentKind (e.g. agent.Claude or agent.Codex)
 // so SessionStart memory injection never falls back to a less strict privacy policy if tmux options are absent.
 func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint) (out string, busy bool, err error) {
+	return BossHookWithRules(c, pane, agentKind, "", input, hint)
+}
+
+// BossHookWithRules takes the Codex manager's launch rules from herd, which imports inbox.
+func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []byte, hint Hint) (out string, busy bool, err error) {
 	var e bossEvent
 	if json.Unmarshal(input, &e) != nil {
 		return "", false, nil
 	}
 	if e.Name == "SessionStart" {
+		if agentKind == agent.Codex && (e.Source == "compact" || e.Source == "resume" || e.Source == "clear") {
+			v, err := view(c, pane)
+			if err != nil {
+				return "", false, err
+			}
+			if v.Name == Manager {
+				out, err = restoreCodexManager(c, pane, v, e, rules, hint)
+				return out, false, err
+			}
+		}
 		var ferr error
 		switch e.Source {
 		case "clear", "startup":
@@ -464,6 +479,10 @@ func lastSession(c *tmux.Client, pane, source string, now time.Time) (string, er
 // bosses the manager closed lately, the fyi sent it lately and its own open threads, still active or waiting on it; all
 // of this tmux server.
 func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
+	return managerHistory(c, now, managerThreads)
+}
+
+func managerHistory(c *tmux.Client, now time.Time, threads func([]Thread, map[string]bool, time.Time) string) (string, error) {
 	_, err := WriteGone(c, now)
 	var lines []string
 	dir, derr := LastSessionDir()
@@ -513,7 +532,7 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 			lines = append(lines, "Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one):\n- "+
 				strings.Join(fyis, "\n- "))
 		}
-		if line := managerThreads(m.openThreads(Manager, now), running, now); line != "" {
+		if line := threads(m.openThreads(Manager, now), running, now); line != "" {
 			lines = append(lines, line)
 		}
 	}

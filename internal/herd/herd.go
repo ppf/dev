@@ -770,7 +770,7 @@ func writePrompt(session, kind string) (string, error) {
 	role, prompt := "boss", coordinatorPrompt
 	switch {
 	case session == Manager && kind == agent.Codex:
-		role, prompt = "manager-codex", codexManagerPrompt
+		role, prompt = "manager-codex", CodexManagerPrompt
 	case session == Manager && kind == agent.Agy:
 		role, prompt = "manager-agy", managerPrompt+"\n\n"+agyManagerRules
 	case session == Manager:

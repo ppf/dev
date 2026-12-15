@@ -217,24 +217,57 @@ echo "$STUB_PID 1 codex"
 			t.Fatalf("terminal conflict: %v", err)
 		}
 	}
-	t.Run("stale manager batch cannot register its thread", func(t *testing.T) {
+	runHook := func(t *testing.T, event map[string]string) []byte {
+		t.Helper()
 		pid, err := c.Run("display-message", "-p", "-t", a.Pane, "#{pane_pid}")
 		if err != nil {
 			t.Fatal(err)
 		}
-		input, err := json.Marshal(map[string]string{
-			"hook_event_name": "UserPromptSubmit", "session_id": "stale-thread", "cwd": dir,
-			"prompt": inbox.Header + " batch bm0123456789abcdef-1, stale",
-		})
+		event["cwd"] = dir
+		input, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
 		}
-		hook := exec.Command(filepath.Join(home, "dev"), "state", "--codex", "working")
+		state := agent.Idle
+		if event["hook_event_name"] == "UserPromptSubmit" {
+			state = agent.Working
+		}
+		hook := exec.Command(filepath.Join(home, "dev"), "state", "--codex", state)
 		hook.Env = append(os.Environ(), "TMUX_PANE="+a.Pane, "STUB_PID="+strings.TrimSpace(pid), "PATH="+home+":/usr/bin:/bin")
 		hook.Stdin = strings.NewReader(string(input))
 		out, err := hook.CombinedOutput()
+		if err != nil {
+			t.Fatalf("hook: %v %.400s", err, out)
+		}
+		return out
+	}
+	for _, source := range []string{"compact", "resume", "clear"} {
+		t.Run(source, func(t *testing.T) {
+			out := runHook(t, map[string]string{"hook_event_name": "SessionStart", "session_id": "fixture-thread", "source": source})
+			var reply struct {
+				HookSpecificOutput struct{ HookEventName, AdditionalContext string }
+			}
+			if err := json.Unmarshal(out, &reply); err != nil || reply.HookSpecificOutput.HookEventName != "SessionStart" {
+				t.Fatalf("restore: %v %.400s", err, out)
+			}
+			text := reply.HookSpecificOutput.AdditionalContext
+			for _, part := range []string{rules.Text, local, indexes["manager"], indexes["_global"], "fictional open item", "fictional note"} {
+				if strings.Count(text, strings.TrimSpace(part)) != 1 {
+					t.Errorf("want %.32q once", part)
+				}
+			}
+			if strings.Contains(text, "privateproject") {
+				t.Error("project index leaked")
+			}
+		})
+	}
+	t.Run("stale manager batch cannot register its thread", func(t *testing.T) {
+		out := runHook(t, map[string]string{
+			"hook_event_name": "UserPromptSubmit", "session_id": "stale-thread",
+			"prompt": inbox.Header + " batch bm0123456789abcdef-1, stale",
+		})
 		var reply struct{ Decision string }
-		if err != nil || json.Unmarshal(out, &reply) != nil || reply.Decision != "block" {
+		if err := json.Unmarshal(out, &reply); err != nil || reply.Decision != "block" {
 			t.Fatalf("stale batch: %s %v", out, err)
 		}
 	})

@@ -15,6 +15,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/desktop"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/spent"
@@ -173,7 +174,7 @@ func newStateCmd() *cobra.Command {
 					bossKind = agent.Codex
 				}
 				// Before Record: a Stop blocked with inbox notes keeps the boss working
-				if out, busy, err = inbox.BossHookFor(c, pane, bossKind, input, func(s todo.Store) string { return takeOverHint(cmd, s, pane, "", time.Now()) }); err != nil {
+				if out, busy, err = inbox.BossHookWithRules(c, pane, bossKind, herd.CodexManagerPrompt, input, func(s todo.Store) string { return takeOverHint(cmd, s, pane, "", time.Now()) }); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: inbox: "+err.Error())
 				}
 				if claude && out == "" && hook.Event == "SessionStart" && (hook.Source == "startup" || hook.Source == "clear" || hook.Source == "compact") {
