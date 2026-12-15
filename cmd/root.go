@@ -187,7 +187,8 @@ func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(str
 	}
 	c := tmux.New()
 	rules := func(dir string) (string, error) { return codexWorkerRules(c, cmd.ErrOrStderr(), dir, p.Name) }
-	return open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark, CodexRules: rules, Boss: boss, Start: start}, out)
+	return open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark,
+		WorkerGoTrimpath: p.WorkerGoTrimpath, CodexRules: rules, Boss: boss, Start: start}, out)
 }
 
 // printAvailable lists the project names.

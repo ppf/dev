@@ -173,6 +173,8 @@ func TestResurrectDev(t *testing.T) {
 
 // An agy worker in a worktree comes back resuming its conversation with the --settings it started with.
 func TestResurrectAgyWorker(t *testing.T) {
+	t.Setenv("DEV_STUB_GO", "1")
+	t.Setenv("GOFLAGS", "-mod=readonly")
 	home := tmuxHome(t)
 	restore := filepath.Join(home, "plugins/tmux-resurrect/scripts/restore.sh")
 	save := filepath.Join(home, "plugins/tmux-resurrect/scripts/save.sh")
@@ -182,10 +184,21 @@ func TestResurrectAgyWorker(t *testing.T) {
 	repo := newRepo(t, "", "")
 	// Committed, so the worktree has them: dev records no state for an agy without its hooks
 	writeFile(t, filepath.Join(repo, ".agents/hooks.json"), `{"dev": {"PreInvocation": [{"type": "command", "command": "dev state --agy working"}], "Stop": [{"type": "command", "command": "dev state --agy idle"}]}}`)
-	git(t, repo, "add", ".agents")
+	writeFile(t, filepath.Join(repo, "go.mod"), "module example.test/worker\n\ngo 1.27\n")
+	writeFile(t, filepath.Join(repo, "main.go"), `package main
+import ("fmt"; "os"; "runtime")
+func main() {
+	_, file, _, _ := runtime.Caller(0)
+	fmt.Println(os.Getenv("GOFLAGS"), file)
+}
+`)
+	git(t, repo, "add", ".agents", "go.mod", "main.go")
 	git(t, repo, "commit", "-qm", "agy hooks")
 	git(t, repo, "push", "-q", "origin", "main")
-	env := append(d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "repo", repo, "agy"))...), "TMUX_PANE="+d.T("display", "-t", "=boot:", "-p", "#{pane_id}"))
+	cfg := d.T("show-environment", "-g", "XDG_CONFIG_HOME")
+	writeFile(t, filepath.Join(strings.TrimPrefix(cfg, "XDG_CONFIG_HOME="), "dev/projects.toml"),
+		"[[project]]\nname='repo'\npath='"+repo+"'\nagents=['agy']\nworker_go_trimpath=true\n")
+	env := append(d.scriptEnv(gitEnv...), "TMUX_PANE="+d.T("display", "-t", "=boot:", "-p", "#{pane_id}"))
 	starts := func() []string {
 		log, _ := os.ReadFile(d.stubLog)
 		var lines []string
@@ -215,5 +228,12 @@ func TestResurrectAgyWorker(t *testing.T) {
 	d.T("start-server", ";", "set-option", "-g", "@dev_restored", "1", ";", "run-shell", restore)
 	waitFor(t, "agy restarted", func() bool { return len(starts()) == 2 })
 	check(t, "resumed with the same arguments", starts()[1], strings.Replace(started[0], "agy ", "agy --resume c1 ", 1))
+	log, err := os.ReadFile(d.stubLog)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(log), "child -trimpath -mod=readonly example.test/worker/main.go <nil>"); n != 2 {
+		t.Errorf("got %d trimmed child builds, want one on start and one on restore", n)
+	}
 	check(t, "no restore warnings", d.T("show", "-gqv", "@dev_resurrect_warnings"), "")
 }

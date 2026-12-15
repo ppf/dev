@@ -403,7 +403,7 @@ func Restore(c *tmux.Client) error {
 			errs = append(errs, err)
 		}
 	}
-	if err := resumeAgents(c, agents, startedBy, starts, liveSessions, shell); err != nil {
+	if err := resumeAgents(c, agents, entries, startedBy, starts, liveSessions, shell); err != nil {
 		errs = append(errs, err)
 	}
 	// By position too, before a sidebar's rebuild renumbers the panes; without @agent_prompts to compare, as the
@@ -555,12 +555,41 @@ func restartsClaude(procs string) bool {
 	return false
 }
 
+func workerTrimpathRoots(c *tmux.Client, entries []entry) map[string]string {
+	path, err := config.DefaultPath()
+	var projects []config.Project
+	if err == nil {
+		projects, err = config.Load(path, nil)
+	}
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			warn(c, "worker Go flags skipped: "+err.Error())
+		}
+		return nil
+	}
+	roots := make(map[string]string)
+	for _, e := range entries {
+		p, ok := config.Find(projects, e.Project)
+		// A boss started by the manager also has startedBy when it falls back to a plain agent.
+		if !ok || !p.WorkerGoTrimpath || e.Session == herd.SessionName(e.Project) {
+			continue
+		}
+		dir, err := p.Dir()
+		if err != nil {
+			warn(c, e.Session+": worker Go flags skipped: "+err.Error())
+			continue
+		}
+		roots[e.Session] = filepath.Clean(dir)
+	}
+	return roots
+}
+
 // resumeAgents types each saved agent's resume command into its restored pane, in a session the restore
 // created; a pane back in another directory gets a fresh agent, as its conversation is stored by directory.
 // Nothing is restarted while resurrect restarts claude itself: two commands would be typed into one pane.
 // A worker (in startedBy) resumes without Remote Control, as it started, and each agent with its Start's args
 // (starts, by session: only --effort when resumed); a clean exit closes the session, as at its start.
-func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntry, starts map[string]agent.Start, live []string, shell string) error {
+func resumeAgents(c *tmux.Client, agents []agentEntry, entries []entry, startedBy []startedByEntry, starts map[string]agent.Start, live []string, shell string) error {
 	if len(agents) == 0 {
 		return nil
 	}
@@ -584,6 +613,10 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 	if err != nil {
 		warn(c, "dev executable unknown, agents not restarted")
 		return &stepError{"dev executable", err}
+	}
+	var roots map[string]string
+	if len(startedBy) > 0 {
+		roots = workerTrimpathRoots(c, entries)
 	}
 	var errs []error
 	started := false
@@ -625,7 +658,9 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		if a.Kind == agent.Claude {
 			cmd = wrap + " " + cmd
 		}
-		line := agent.Marked(a.Kind, cmd)
+		root, optedIn := roots[a.Session]
+		trimpath := workerExe != "" && optedIn && (path == root || strings.HasPrefix(path, root+"/"))
+		line := agent.Marked(a.Kind, cmd, trimpath)
 		if _, err := c.Run("send-keys", "-t", pane, "-l", line, ";", "send-keys", "-t", pane, "Enter"); err != nil {
 			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, err}
 			warn(c, err.Error())

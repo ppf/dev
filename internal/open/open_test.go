@@ -15,6 +15,30 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
+func agentCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
+	opts := Options{Agent: kind, Name: project, Start: start}
+	if worker {
+		opts.Mark = func(string) error { return nil }
+	}
+	return opts.agentCommand(session, dir, rules)
+}
+
+func TestWorkerGoTrimpath(t *testing.T) {
+	dir := t.TempDir()
+	opts := Options{Name: "app", WorkerGoTrimpath: true}
+	if line, err := opts.agentCommand("app", dir, ""); err != nil || strings.Contains(line, "GOFLAGS") {
+		t.Fatalf("unmarked session: %q, %v", line, err)
+	}
+	opts.Mark = func(string) error { return nil }
+	for _, kind := range []string{agent.Claude, agent.Agy, agent.Codex, agent.OpenCode} {
+		opts.Agent = kind
+		line, err := opts.agentCommand("app-w", dir, "")
+		if err != nil || !strings.Contains(line, "-trimpath") {
+			t.Errorf("%s worker: %q, %v", kind, line, err)
+		}
+	}
+}
+
 func TestAgentCommand(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
