@@ -38,7 +38,7 @@ func main() {
 	cwd, err := os.Getwd()
 	must(err)
 	must(os.WriteFile(base+".args", []byte(strings.Join(os.Args, "\n")), 0600))
-	if mode == "replace" || mode == "gone" {
+	if mode == "replace" || mode == "gone" || mode == "dead" {
 		for {
 			if _, err := os.Stat(base + ".continue"); err == nil {
 				break

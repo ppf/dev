@@ -185,22 +185,38 @@ func TestCall(t *testing.T) {
 	}
 }
 
+func (s *callServer) stopBoss() {
+	s.T("set-option", "-p", "-t", s.boss, "remain-on-exit", "on")
+	s.T("send-keys", "-t", s.boss, "C-c")
+	waitFor(s.t, "dead coordinator", func() bool {
+		return s.T("display", "-t", s.boss, "-p", "#{pane_dead}") == "1"
+	})
+}
+
 func TestCallUnconfirmed(t *testing.T) {
-	for _, mode := range []string{"echo", "wrong", "startup", "dialog", "timeout", "replace", "gone"} {
+	for _, mode := range []string{"echo", "wrong", "startup", "dialog", "timeout", "replace", "gone", "dead"} {
 		t.Run(mode, func(t *testing.T) {
 			s := newCallServer(t, mode)
 			ch := s.start("claude", "", "5s", true)
-			if mode == "replace" || mode == "gone" {
+			paused := mode == "replace" || mode == "gone" || mode == "dead"
+			if paused {
 				waitFor(t, "worker launched before registration", func() bool {
 					return exists(filepath.Join(s.tmp, "claude.args")) != "absent"
 				})
-				s.T("kill-session", "-t", "=boss-demo:")
+				if mode == "dead" {
+					s.stopBoss()
+				} else {
+					s.T("kill-session", "-t", "=boss-demo:")
+				}
 				if mode == "replace" {
 					s.startBoss()
 				}
 				writeFile(t, filepath.Join(s.tmp, "claude.continue"), "")
 			}
 			result := <-ch
+			if mode == "dead" && (!strings.Contains(result.output, "not sent") || strings.Contains(result.output, "Fictional rules")) {
+				t.Error("expected a safe refusal before delivery")
+			}
 			if result.status == "0" || !callGoto.MatchString(result.output) || strings.Contains(result.output, "Gotowe, wklejaj") || strings.Contains(result.output, "private-demo-marker") {
 				t.Errorf("%s: %+v", mode, result)
 			}
@@ -209,7 +225,7 @@ func TestCallUnconfirmed(t *testing.T) {
 					t.Error("private reply in tmux note")
 				}
 			}
-			if mode == "replace" || mode == "gone" || mode == "startup" {
+			if paused || mode == "startup" {
 				check(t, "no data sent", exists(filepath.Join(s.tmp, "claude.prompt")), "absent")
 			} else if !strings.Contains(s.input("claude"), callDetails) {
 				t.Error("did not reach first prompt")
@@ -228,17 +244,23 @@ func TestCallRefusal(t *testing.T) {
 	if status == "0" || !strings.Contains(reason, "unknown --topic") {
 		t.Errorf("a user's shell should reach topic validation: %s", reason)
 	}
-	for _, reason := range []string{"wrong caller", "inbox off", "missing boss"} {
+	for _, reason := range []string{"wrong caller", "inbox off", "dead boss", "missing boss"} {
 		pane := ""
 		switch reason {
 		case "wrong caller":
 			pane = other
 		case "inbox off":
 			s.T("set-option", "-t", "=boss-demo:", "@dev_boss_inbox", "off")
+		case "dead boss":
+			s.T("set-option", "-u", "-t", "=boss-demo:", "@dev_boss_inbox")
+			s.stopBoss()
 		case "missing boss":
 			s.T("kill-session", "-t", "=boss-demo:")
 		}
 		result := <-s.start("claude", pane, "5s", true)
+		if reason == "dead boss" && (callGoto.MatchString(result.output) || strings.Contains(result.output, "Fictional rules")) {
+			t.Error("expected a safe refusal before launch")
+		}
 		if result.status == "0" || result.output == "" || strings.Contains(result.output, "private-demo-marker") || reason == "missing boss" && !strings.Contains(result.output, "dev boss demo") {
 			t.Errorf("%s: %+v", reason, result)
 		}

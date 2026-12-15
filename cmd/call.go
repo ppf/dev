@@ -57,6 +57,7 @@ type callOwner struct {
 	Session      string `tmux:"session_id"`
 	Pane         string `tmux:"pane_id"`
 	PID          string `tmux:"pane_pid"`
+	Dead         bool   `tmux:"pane_dead"`
 	Conversation string `tmux:"@agent_session"`
 	Inbox        string `tmux:"@dev_boss_inbox"`
 }
@@ -83,7 +84,7 @@ func activeCallOwner(c *tmux.Client, project string) (callOwner, error) {
 		}
 	}
 	owner, err := tmux.Display[callOwner](c, a.Pane)
-	if err != nil || owner.Pane != a.Pane || owner.Session == "" || owner.PID == "" || owner.Inbox == "off" {
+	if err != nil || owner.Pane != a.Pane || owner.Session == "" || owner.PID == "" || owner.Dead || owner.Inbox == "off" {
 		return callOwner{}, fmt.Errorf("%s coordinator or inbox unavailable", boss)
 	}
 	return owner, nil
