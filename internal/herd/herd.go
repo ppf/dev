@@ -700,7 +700,8 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 			if err != nil {
 				return nil, err
 			}
-			return viaLoginShell(shell, dir, kind, append(argv, "--sandbox", "read-only")), nil
+			argv = append(argv, "--sandbox", "read-only", "-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex)
+			return viaLoginShell(shell, dir, kind, argv), nil
 		}
 		memory, err := agent.CodexMemory(strings.TrimPrefix(session, "boss-"), session)
 		if err != nil {

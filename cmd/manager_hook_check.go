@@ -116,19 +116,19 @@ func checkManagerHookList(raw []byte, dir string) error {
 	sources := []string{"startup", "resume", "clear", "compact"}
 	counts := map[string]int{}
 	for _, h := range result.Data[0].Hooks {
+		if h.Enabled == nil {
+			return errors.New("missing Codex hook status")
+		}
+		if !*h.Enabled {
+			continue
+		}
 		state := "idle"
 		switch h.EventName {
 		case "sessionStart", "stop":
 		case "userPromptSubmit":
 			state = "working"
 		default:
-			continue
-		}
-		if h.Enabled == nil {
-			return errors.New("missing Codex hook status")
-		}
-		if !*h.Enabled {
-			continue
+			return errors.New("Codex manager allows enabled hooks only for SessionStart, UserPromptSubmit and Stop")
 		}
 		if h.HandlerType != "command" || h.Async == nil || *h.Async || h.TrustStatus != "trusted" || h.Command != "dev state --codex "+state {
 			return fmt.Errorf("manager needs a trusted synchronous dev state --codex %s hook on %s", state, h.EventName)

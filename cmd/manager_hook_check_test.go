@@ -14,11 +14,20 @@ func TestManagerHookCoverage(t *testing.T) {
 	stop, submit, _ := strings.Cut(rest, "},")
 	stop += "}"
 	submit = "," + submit
+	extra := func(event, state string) string {
+		return start + rest + `,{"eventName":"` + event + `","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex ` + state + `"}`
+	}
 	for _, tc := range []struct {
 		name, hooks string
 		ok          bool
 	}{
 		{"complete", start + rest, true},
+		{"post tool", extra("postToolUse", "working"), false},
+		{"permission", extra("permissionRequest", "waiting"), false},
+		{"interrupt", extra("interrupt", "idle"), false},
+		{"session end", extra("sessionEnd", "clear"), false},
+		{"unknown status", start + rest + `,{"eventName":"interrupt"}`, false},
+		{"disabled extra", start + rest + `,{"eventName":"interrupt","enabled":false}`, true},
 		{"no compact", strings.Replace(start, "|compact", "", 1) + rest, false},
 		{"duplicate", start + "," + start + rest, false},
 		{"overlap", start + "," + strings.Replace(start, "^(startup|resume|clear|compact)$", "compact", 1) + rest, false},
