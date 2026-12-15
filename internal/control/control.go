@@ -717,7 +717,7 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 			return false, notSent{errors.New("agent is working, but its screen shows no input box: a dialog may be open; read it and answer with send-keys")}
 		}
 	}
-	if err := paste(c, clk, pane, text, agent.AgyCommand(st.Command)); err != nil {
+	if err := paste(c, clk, pane, text, agent.AgyCommand(st.Command), nil); err != nil {
 		return false, err
 	}
 	if st.Trusted() == agent.Working || !claude || !isCommand(text) {
@@ -841,7 +841,7 @@ func NotSent(err error) bool {
 }
 
 // paste pastes text into pane and presses Enter; an agy pane's (agy) only while its input box still shows.
-func paste(c *tmux.Client, clk Clock, pane, text string, agy bool) error {
+func paste(c *tmux.Client, clk Clock, pane, text string, agy bool, guard func() error) error {
 	if strings.TrimSpace(text) == "" {
 		return notSent{errors.New("empty prompt")}
 	}
@@ -861,6 +861,12 @@ func paste(c *tmux.Client, clk Clock, pane, text string, agy bool) error {
 	buffer := "dev-agent-" + strconv.Itoa(os.Getpid())
 	if _, err := c.Run("load-buffer", "-b", buffer, f.Name()); err != nil {
 		return notSent{err}
+	}
+	if guard != nil {
+		if err := guard(); err != nil {
+			_, cleanup := c.Run("delete-buffer", "-b", buffer)
+			return notSent{errors.Join(err, cleanup)}
+		}
 	}
 	if _, err := c.Run("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane); err != nil {
 		// -d only deletes after a paste
@@ -900,6 +906,11 @@ func PromptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout tim
 
 // PromptWaitSent is PromptWait calling sent once the text reached the pane, before it waits.
 func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout time.Duration, sent func()) (Status, error) {
+	return PromptWaitGuarded(c, clk, pane, text, stall, timeout, sent, nil)
+}
+
+// PromptWaitGuarded rechecks ownership immediately before pasting into a terminal.
+func PromptWaitGuarded(c *tmux.Client, clk Clock, pane, text string, stall, timeout time.Duration, sent func(), guard func() error) (Status, error) {
 	before, err := ReadChecked(c, pane)
 	if err != nil {
 		return before, notSent{err}
@@ -927,9 +938,12 @@ func PromptWaitSent(c *tmux.Client, clk Clock, pane, text string, stall, timeout
 		return before, notSent{errors.New("--wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, agy): send it without --wait")}
 	}
 	if agent.OpenCodeCommand(before.Command) {
+		if guard != nil {
+			return before, notSent{errors.New("guarded delivery requires a terminal agent")}
+		}
 		err = openCodePrompt(c, pane, text)
 	} else {
-		err = paste(c, clk, pane, text, agent.AgyCommand(before.Command))
+		err = paste(c, clk, pane, text, agent.AgyCommand(before.Command), guard)
 	}
 	if !NotSent(err) {
 		sent()

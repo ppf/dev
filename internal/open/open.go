@@ -37,9 +37,10 @@ type Options struct {
 	// user's own and a reused one.
 	Mark func(session string) error
 	// CodexRules writes the file holding a Codex worker's developer_instructions, as a TOML value, for its directory.
-	CodexRules func(dir string) (file string, err error)
-	Boss       string      // dev agent start --boss: the boss session whose window sizes a new session
-	Start      agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
+	CodexRules     func(dir string) (file string, err error)
+	CodexWriteDirs []string    // additional writable directories for this worker
+	Boss           string      // dev agent start --boss: the boss session whose window sizes a new session
+	Start          agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
 }
 
 // ensureSidebar makes sure an existing session shows its sidebar before it is attached.
@@ -76,7 +77,9 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 		wtPath, err := ensureWorktree(path, opts.Worktree, notify)
 		if err != nil {
 			fmt.Fprintln(out, "❌ "+err.Error())
-			Pause(out, "Press enter to close…")
+			if !opts.Detach {
+				Pause(out, "Press enter to close…")
+			}
 			return fmt.Errorf("%w: %w", ErrShown, err)
 		}
 		path = wtPath
@@ -109,7 +112,7 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 			return fmt.Errorf("codex worker rules: %w", err)
 		}
 	}
-	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), opts.Name, session, path, opts.Mark != nil, rules, opts.Start)
+	agentCmd, err := agentCommand(cmp.Or(opts.Agent, agent.Claude), opts.Name, session, path, opts.Mark != nil, rules, opts.Start, opts.CodexWriteDirs...)
 	if err != nil {
 		return err
 	}
@@ -283,8 +286,8 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 
 // agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv set for it alone: the
 // pane's shell runs user-only commands again once it exits or is suspended, and an alias for a bare codex applies.
-func agentCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
-	cmd, err := bareCommand(kind, project, session, dir, worker, rules, start)
+func agentCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start, writeDirs ...string) (string, error) {
+	cmd, err := bareCommand(kind, project, session, dir, worker, rules, start, writeDirs)
 	if err != nil {
 		return "", err
 	}
@@ -299,7 +302,7 @@ func agentCommand(kind, project, session, dir string, worker bool, rules string,
 // shell_environment_policy may filter, and the server saving to shared memory as project's (agent.CodexMemory), a
 // worker's also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval,
 // and the developer_instructions in the file rules (Options.CodexRules): its hooks never carry them.
-func bareCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
+func bareCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start, writeDirs []string) (string, error) {
 	switch kind {
 	case agent.Agy:
 		args := append([]string{agent.Agy}, start.Args(false)...)
@@ -327,7 +330,7 @@ func bareCommand(kind, project, session, dir string, worker bool, rules string, 
 			if err != nil {
 				return "", err
 			}
-			writable, err := agent.CodexWritable(dirs)
+			writable, err := agent.CodexWritable(append(dirs, writeDirs...))
 			if err != nil {
 				return "", err
 			}

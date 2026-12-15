@@ -62,6 +62,12 @@ question dialogs is counted by kind (dev todo tally). It never decides: nothing 
 			c := tmux.New()
 			nested, err := agent.Nested(c, pane, os.Getenv("CLAUDE_PID"))
 			if err == nil && !nested {
+				if call, err := inbox.CallPane(c, pane); err != nil || call {
+					if err != nil {
+						fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev question: "+err.Error())
+					}
+					return nil
+				}
 				var detailErr error
 				if hasDetail {
 					if dir, derr := agent.QuestionDetailDir(); derr == nil {
