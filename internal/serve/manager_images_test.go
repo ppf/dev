@@ -932,12 +932,13 @@ func TestReadManagerFeedAgyImageOnlyAndMedia(t *testing.T) {
 	shot3 := filepath.Join(home, ".local", "state", "dev", "screenshots", id3)
 	shot4 := filepath.Join(home, ".local", "state", "dev", "screenshots", id4)
 
+	imgMarker := "<!-- dev-images:0123456789abcdef0123456789abcdef -->"
 	agyTr := filepath.Join(t.TempDir(), "transcript_full.jsonl")
 	agyLines := strings.Join([]string{
-		// 1. Image-only send with 4 web-* paths + dev-images marker -> empty Text, 4 Images in exact order, marker stripped.
-		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T09:00:00Z","content":"<USER_REQUEST>\n` + shot1 + `\n` + shot2 + `\n` + shot3 + `\n` + shot4 + `\n<!-- dev-images -->\n</USER_REQUEST>"}`,
-		// 2. Media-only USER_INPUT with standalone dev-images marker and .user_uploaded/ media -> NOT dropped, shows [image] markers, no path leak.
-		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T09:05:00Z","content":"<USER_REQUEST>\n<!-- dev-images -->\n</USER_REQUEST>","media":[{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_0_abc.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_1_def.jpg"}]}`,
+		// 1. Image-only send with 4 web-* paths + per-send dev-images marker -> empty Text, 4 Images in exact order, marker stripped.
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T09:00:00Z","content":"<USER_REQUEST>\n` + shot1 + `\n` + shot2 + `\n` + shot3 + `\n` + shot4 + `\n` + imgMarker + `\n</USER_REQUEST>"}`,
+		// 2. Media-only USER_INPUT with standalone per-send dev-images marker and .user_uploaded/ media -> NOT dropped, shows [image] markers, no path leak.
+		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T09:05:00Z","content":"<USER_REQUEST>\n` + imgMarker + `\n</USER_REQUEST>","media":[{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_0_abc.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_1_def.jpg"}]}`,
 		// 3. Historical mixed turn (like 11:07): 1 web-* path in content + text + 4 .user_uploaded/ in media ->
 		// emits 4 opaque images as a separate labeled bubble (:media), NOT merged into the later caption bubble!
 		`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:07:20Z","content":"<USER_REQUEST>\nCaption text\n\n` + shot1 + `\n<!-- dev-page:0123456789abcdef0123456789abcdef -->\n</USER_REQUEST>","media":[{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_0_aaa.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_1_bbb.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_2_ccc.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_3_ddd.jpg"}]}`,
@@ -1005,12 +1006,12 @@ func TestReadManagerFeedAgyImageOnlyAndMedia(t *testing.T) {
 		t.Fatalf("page 2 = %+v, want [a1:step:3:media, a1:step:3, a1:step:4]", p2.Messages)
 	}
 
-	// Finding 3: literal user text / slash command / standalone <!-- dev-images --> without media stays whole!
+	// Finding 3: literal user text / slash command / standalone dev-images marker without media stays whole!
 	litTr := filepath.Join(t.TempDir(), "literal_transcript_full.jsonl")
 	litRows := strings.Join([]string{
-		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:00Z","content":"<USER_REQUEST>\nHello terminal\n<!-- dev-images -->\n</USER_REQUEST>"}`,
-		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:01Z","content":"<USER_REQUEST>\n/status\n<!-- dev-images -->\n</USER_REQUEST>"}`,
-		`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:02Z","content":"<USER_REQUEST>\n<!-- dev-images -->\n</USER_REQUEST>"}`,
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:00Z","content":"<USER_REQUEST>\nHello terminal\n` + imgMarker + `\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:01Z","content":"<USER_REQUEST>\n/status\n` + imgMarker + `\n</USER_REQUEST>"}`,
+		`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:02Z","content":"<USER_REQUEST>\n` + imgMarker + `\n</USER_REQUEST>"}`,
 		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:03Z","content":"<USER_REQUEST>\nFollowup text\n</USER_REQUEST>","media":[{"mime_type":"image/jpeg","uri":"/tmp/.user_uploaded/one.jpg"}]}`,
 	}, "\n") + "\n"
 	if err := os.WriteFile(litTr, []byte(litRows), 0o600); err != nil {
@@ -1023,13 +1024,13 @@ func TestReadManagerFeedAgyImageOnlyAndMedia(t *testing.T) {
 	if len(litFeed.Messages) != 5 {
 		t.Fatalf("literal feed got %d msgs, want 5: %+v", len(litFeed.Messages), litFeed.Messages)
 	}
-	if litFeed.Messages[0].Text != "Hello terminal\n<!-- dev-images -->" {
+	if litFeed.Messages[0].Text != "Hello terminal\n"+imgMarker {
 		t.Errorf("terminal text lost literal marker: %q", litFeed.Messages[0].Text)
 	}
-	if litFeed.Messages[1].Text != "/status\n<!-- dev-images -->" {
+	if litFeed.Messages[1].Text != "/status\n"+imgMarker {
 		t.Errorf("slash command lost literal marker: %q", litFeed.Messages[1].Text)
 	}
-	if litFeed.Messages[2].Text != "<!-- dev-images -->" {
+	if litFeed.Messages[2].Text != imgMarker {
 		t.Errorf("standalone literal marker dropped/altered: %q", litFeed.Messages[2].Text)
 	}
 	if litFeed.Messages[3].ID != "lit:step:3:media" || litFeed.Messages[3].Note != "zdjęcie dołączone do wiadomości poniżej" || litFeed.Messages[4].Text != "Followup text" {

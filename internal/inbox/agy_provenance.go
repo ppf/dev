@@ -24,9 +24,12 @@ const (
 	agyPageNonceBytes   = 16
 	agyPageNonceHexLen  = agyPageNonceBytes * 2
 
-	// agyImageMarker keeps image-only /manager sends out of agy's path-only media paste tray
-	// without carrying a dev-page correlation nonce (image-only turns stay on approval cards).
-	agyImageMarker = "<!-- dev-images -->"
+	// agyImageMarkerPrefix/Suffix wrap a per-send random token that keeps picture-only /manager sends
+	// out of agy's path-only media tray without ever carrying a dev-page nonce or approval text.
+	agyImageMarkerPrefix = "<!-- dev-images:"
+	agyImageMarkerSuffix = " -->"
+	agyImageTokenBytes   = 16
+	agyImageTokenHexLen  = agyImageTokenBytes * 2
 )
 
 // NewPageNonce generates a fresh 128-bit cryptographic correlation nonce (32 lowercase hex chars)
@@ -67,30 +70,61 @@ func StripAgyPageMarker(s string) (string, string) {
 	return trimmed[:start], nonce
 }
 
-// AppendAgyImageMarker appends the non-nonce image-only submission marker for /manager deliveries to agy.
-func AppendAgyImageMarker(text string) string {
-	return strings.TrimRight(text, "\r\n") + "\n" + agyImageMarker
+// NewAgyImageToken generates a fresh 128-bit random token (32 lowercase hex chars) embedded in
+// picture-only /manager deliveries to agy so only that exact send confirms delivery. It is separate
+// from PageNonce and never authorizes SourcePage, user words, or approvals.
+func NewAgyImageToken() (string, error) {
+	var b [agyImageTokenBytes]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
 }
 
-// StripAgyImageMarker removes an optional trailing agy image-only submission marker ONLY when the
+// AppendAgyImageMarker appends a per-send non-authorizing image submission marker for /manager deliveries to agy.
+func AppendAgyImageMarker(text, token string) string {
+	token = strings.TrimSpace(token)
+	if !isValidHexToken(token, agyImageTokenHexLen) {
+		return text
+	}
+	return strings.TrimRight(text, "\r\n") + "\n" + agyImageMarkerPrefix + token + agyImageMarkerSuffix
+}
+
+func parseAgyImageMarkerLine(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	wantLen := len(agyImageMarkerPrefix) + agyImageTokenHexLen + len(agyImageMarkerSuffix)
+	if len(line) != wantLen || !strings.HasPrefix(line, agyImageMarkerPrefix) || !strings.HasSuffix(line, agyImageMarkerSuffix) {
+		return "", false
+	}
+	tok := line[len(agyImageMarkerPrefix) : len(line)-len(agyImageMarkerSuffix)]
+	if !isValidHexToken(tok, agyImageTokenHexLen) {
+		return "", false
+	}
+	return tok, true
+}
+
+// StripAgyImageMarker removes an optional trailing per-send agy image submission marker ONLY when the
 // message matches a dev-built image-only send: either a standalone marker accompanied by real media
 // (hasMedia=true), or a trailing marker line after 1..4 generated web screenshot paths. Ordinary user
-// text or slash commands ending with the marker stay untouched. Call only when StripAgyPageMarker found no nonce.
-func StripAgyImageMarker(s string, hasMedia bool) (string, bool) {
+// text or slash commands ending with the marker stay untouched. Returns (cleanBody, token) where token
+// is empty when nothing was stripped. Call only when StripAgyPageMarker found no nonce.
+func StripAgyImageMarker(s string, hasMedia bool) (string, string) {
 	trimmed := strings.TrimRight(s, "\r\n")
-	if strings.TrimSpace(trimmed) == agyImageMarker {
+	if tok, ok := parseAgyImageMarkerLine(trimmed); ok {
 		if hasMedia {
-			return "", true
+			return "", tok
 		}
-		return s, false
+		return s, ""
 	}
-	if idx := strings.LastIndexByte(trimmed, '\n'); idx >= 0 && strings.TrimSpace(trimmed[idx+1:]) == agyImageMarker {
-		body := trimmed[:idx]
-		if isGeneratedWebPicturePathList(body) {
-			return body, true
+	if idx := strings.LastIndexByte(trimmed, '\n'); idx >= 0 {
+		if tok, ok := parseAgyImageMarkerLine(trimmed[idx+1:]); ok {
+			body := trimmed[:idx]
+			if isGeneratedWebPicturePathList(body) {
+				return body, tok
+			}
 		}
 	}
-	return s, false
+	return s, ""
 }
 
 // isGeneratedWebPicturePathList reports whether body consists solely of 1..4 newline-separated
@@ -122,8 +156,15 @@ func isGeneratedWebPicturePathList(body string) bool {
 // AgyDeliveryExpect identifies the exact /manager message being confirmed in an agy transcript.
 type AgyDeliveryExpect struct {
 	PageNonce  string   // non-empty for non-slash text and text+image sends
-	ImagePaths []string // non-empty for picture-only sends (ordered exact paths)
+	ImageToken string   // non-empty for picture-only sends (per-send non-authorizing random token)
+	ImagePaths []string // non-empty for picture-only or slash+image sends (ordered exact paths)
 	SlashText  string   // non-empty for slash commands
+}
+
+// HasUniqueToken reports whether expect carries a per-send random correlation secret (PageNonce or
+// ImageToken) that cannot appear in rows written before this send.
+func (e AgyDeliveryExpect) HasUniqueToken() bool {
+	return e.PageNonce != "" || e.ImageToken != ""
 }
 
 // MatchAgyTranscript scans complete JSONL rows in path starting at fromOff and reports whether a new
@@ -201,11 +242,20 @@ func MatchAgyTranscript(path string, fromOff int64, expect AgyDeliveryExpect) (m
 				break
 			}
 			mediaN := countAgyMedia(row.Media)
-			stripped, hadMarker := StripAgyImageMarker(body, mediaN > 0)
-			if CanonicalUserText(stripped) == wantPaths {
-				return true, sawOtherRow, nil
+			stripped, imgTok := StripAgyImageMarker(body, mediaN > 0)
+			if expect.ImageToken != "" {
+				if imgTok == "" || subtle.ConstantTimeCompare([]byte(imgTok), []byte(expect.ImageToken)) != 1 {
+					break
+				}
+				if CanonicalUserText(stripped) == wantPaths {
+					return true, sawOtherRow, nil
+				}
+				if strings.TrimSpace(stripped) == "" && mediaN == len(expect.ImagePaths) {
+					return true, sawOtherRow, nil
+				}
+				break
 			}
-			if hadMarker && strings.TrimSpace(stripped) == "" && mediaN == len(expect.ImagePaths) {
+			if CanonicalUserText(stripped) == wantPaths {
 				return true, sawOtherRow, nil
 			}
 		case expect.SlashText != "":
@@ -238,7 +288,11 @@ func countAgyMedia(raw json.RawMessage) int {
 }
 
 func isValidPageNonce(s string) bool {
-	if len(s) != agyPageNonceHexLen {
+	return isValidHexToken(s, agyPageNonceHexLen)
+}
+
+func isValidHexToken(s string, wantLen int) bool {
+	if len(s) != wantLen {
 		return false
 	}
 	for i := 0; i < len(s); i++ {

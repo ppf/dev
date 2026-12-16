@@ -61,6 +61,7 @@ type managerDrainer struct {
 	pollInterval time.Duration
 	pickupGrace  time.Duration
 	wake         chan struct{}
+	runCtx       atomic.Pointer[context.Context]
 
 	// barrier and lastWarn are guarded by managerSendMu.
 	barrier  *turnBarrier
@@ -129,6 +130,9 @@ func (d *managerDrainer) LastWarning() string {
 // Run polls and wakes to drain queued /manager messages 1-by-1 until ctx ends.
 // actions is incremented across every active paste+Enter so serveReloading waits before re-execing.
 func (d *managerDrainer) Run(ctx context.Context, actions *atomic.Int64) {
+	if ctx != nil {
+		d.runCtx.Store(&ctx)
+	}
 	interval := d.pollInterval
 	if interval <= 0 {
 		interval = defaultDrainerPollInterval
@@ -155,6 +159,15 @@ func (d *managerDrainer) Run(ctx context.Context, actions *atomic.Int64) {
 			_, _ = d.DrainOnce(ctx, actions)
 		}
 	}
+}
+
+func (d *managerDrainer) context() context.Context {
+	if d != nil {
+		if p := d.runCtx.Load(); p != nil && *p != nil {
+			return *p
+		}
+	}
+	return context.Background()
 }
 
 // DrainOnce attempts to deliver at most 1 queued item (the FIFO head) if and only if the manager
@@ -213,7 +226,7 @@ func (d *managerDrainer) drainLocked(ctx context.Context, actions *atomic.Int64,
 	}
 
 	res, err := deliverManagerMessage(
-		d.c, d.clk, d.promptFn, socket, a, st,
+		ctx, d.c, d.clk, d.promptFn, socket, a, st,
 		head.ClientMsgID, head.Text, head.ImagePaths(), head.ImageHashes(),
 		head.Device, nil,
 	)
@@ -396,6 +409,7 @@ func checkManagerPictures(id string, paths, hashes []string) error {
 // PageNonce, deliveredText, At) right before pasting into the manager pane, calling
 // BeginUserSendFull + promptFn + FinishUserSend.
 func deliverManagerMessage(
+	ctx context.Context,
 	c *tmux.Client,
 	clk control.Clock,
 	promptFn func(*tmux.Client, control.Clock, string, string) (bool, error),
@@ -428,10 +442,11 @@ func deliverManagerMessage(
 			}
 		}
 	} else {
-		paneMeta, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}")
-		convRaw, transcriptRaw, _ := strings.Cut(strings.TrimSuffix(paneMeta, "\n"), "\x1f")
-		convID = strings.TrimSpace(convRaw)
-		transcriptPath = strings.TrimSpace(transcriptRaw)
+		if paneMeta, merr := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}"); merr == nil {
+			convRaw, transcriptRaw, _ := strings.Cut(strings.TrimSuffix(paneMeta, "\n"), "\x1f")
+			convID = strings.TrimSpace(convRaw)
+			transcriptPath = strings.TrimSpace(transcriptRaw)
+		}
 	}
 
 	pageDev := inbox.PageDevice{
@@ -461,6 +476,7 @@ func deliverManagerMessage(
 		}
 	}
 	recordedDelivered := deliveredText
+	var agyImageToken string
 	if a.Label == "Agy" && strings.TrimSpace(text) != "" && !strings.HasPrefix(strings.TrimSpace(text), "/") {
 		// On agy, terminal and web inputs share the exact same USER_INPUT transcript shape. Embed a fresh
 		// per-delivery cryptographic correlation nonce at actual delivery time (also for non-empty text + image(s),
@@ -474,8 +490,14 @@ func deliverManagerMessage(
 		pageDev.PageNonce = nonce
 		deliveredText = inbox.AppendAgyPageMarker(deliveredText, nonce)
 	} else if a.Label == "Agy" && strings.TrimSpace(text) == "" && len(imagePaths) > 0 {
-		// Prevent agy from swallowing path-only pastes into its media tray without submitting; carries no SourcePage nonce.
-		deliveredText = inbox.AppendAgyImageMarker(deliveredText)
+		// Prevent agy from swallowing path-only pastes into its media tray without submitting;
+		// uses a per-send random token separate from PageNonce so it never counts as user words or approval.
+		tok, terr := inbox.NewAgyImageToken()
+		if terr != nil {
+			return deliveryOutcome{}, terr
+		}
+		agyImageToken = tok
+		deliveredText = inbox.AppendAgyImageMarker(deliveredText, tok)
 	}
 
 	now := clk.Now()
@@ -505,7 +527,16 @@ func deliverManagerMessage(
 	}
 	queued, err := promptFn(c, clk, a.Pane, deliveredText)
 	if err == nil && a.Label == "Agy" {
-		expect := inbox.AgyDeliveryExpect{PageNonce: pageDev.PageNonce}
+		// Paste+Enter already happened: persist UserSendUncertain BEFORE waiting so a stop, crash,
+		// or reload during verification never leaves a phantom "queued" record with an empty queue.
+		// Only a confirmed transcript match below raises the durable record to dispatched/queued.
+		if uerr := inbox.FinishUserSend(socket, clientMsgID, inbox.UserSendUncertain, false); uerr != nil {
+			log.Printf("dev serve: record provisional uncertain state %s: %v", clientMsgID, uerr)
+		}
+		expect := inbox.AgyDeliveryExpect{
+			PageNonce:  pageDev.PageNonce,
+			ImageToken: agyImageToken,
+		}
 		if expect.PageNonce == "" {
 			if strings.HasPrefix(strings.TrimSpace(text), "/") {
 				expect.SlashText = text
@@ -514,7 +545,7 @@ func deliverManagerMessage(
 				expect.ImagePaths = imagePaths
 			}
 		}
-		err = verifyAgyDelivery(c, clk, a.Pane, convID, st.Command != "", st.Prompts, transcriptPath, pageDev.BeforeOffset, expect)
+		err = verifyAgyDelivery(ctx, c, clk, a.Pane, convID, st.Command != "", st.Prompts, transcriptPath, pageDev.BeforeOffset, expect)
 	}
 	barrier := &turnBarrier{
 		pane:           a.Pane,
@@ -550,19 +581,21 @@ func deliverManagerMessage(
 // media count). Other activity (working screen, cleared box, prompt count, dialogs, non-matching rows) is
 // treated only as a reason to keep polling up to agySubmitActiveWait, never as confirmation; slash commands
 // may additionally confirm on session switch (/clear) or a settled empty box. Never sends a second Enter.
-func verifyAgyDelivery(c *tmux.Client, clk control.Clock, pane, convBefore string, hasPromptsBefore bool, promptsBefore, transcriptPath string, beforeOff *int64, expect inbox.AgyDeliveryExpect) error {
+func verifyAgyDelivery(ctx context.Context, c *tmux.Client, clk control.Clock, pane, convBefore string, hasPromptsBefore bool, promptsBefore, transcriptPath string, beforeOff *int64, expect inbox.AgyDeliveryExpect) error {
 	start := clk.Now()
 	maxIdlePolls := int(agySubmitIdleWait/agySubmitVerifyPoll) + 1
 	maxActivePolls := int(agySubmitActiveWait/agySubmitVerifyPoll) + 1
 	isSlash := expect.SlashText != "" && len(expect.ImagePaths) == 0
 	isReset := isSlash && (strings.TrimSpace(expect.SlashText) == "/clear" || strings.TrimSpace(expect.SlashText) == "/reset" || strings.TrimSpace(expect.SlashText) == "/new")
-	// Scan from beforeOff when known before send; if no transcript existed on a brand-new session
-	// (transcriptPath == "" before send), discover it from pane options and scan from offset 0.
+	// Scan from beforeOff when known before send; when starting offset is unknown (brand-new session,
+	// metadata read failure, or stat error), only scan from 0 when expect carries this send's unique
+	// PageNonce or ImageToken so older rows can never confirm.
+	offsetKnown := beforeOff != nil
 	curTranscript := transcriptPath
 	scanOff := int64(-1)
 	if beforeOff != nil {
 		scanOff = *beforeOff
-	} else if transcriptPath == "" {
+	} else if expect.HasUniqueToken() {
 		scanOff = 0
 	}
 
@@ -572,6 +605,9 @@ func verifyAgyDelivery(c *tmux.Client, clk control.Clock, pane, convBefore strin
 		lastErr     error
 	)
 	for poll := 0; ; poll++ {
+		if ctx != nil && ctx.Err() != nil {
+			return fmt.Errorf("agy delivery verification interrupted by shutdown: %w", ctx.Err())
+		}
 		curConv := convBefore
 		if meta, merr := c.Run("display-message", "-p", "-t", pane, "#{@agent_session}\x1f#{@agent_transcript}"); merr == nil {
 			cRaw, tRaw, _ := strings.Cut(strings.TrimSuffix(meta, "\n"), "\x1f")
@@ -581,7 +617,9 @@ func verifyAgyDelivery(c *tmux.Client, clk control.Clock, pane, convBefore strin
 			if curTranscript == "" {
 				if tTrim := strings.TrimSpace(tRaw); tTrim != "" {
 					curTranscript = tTrim
-					sawActivity = true
+					if offsetKnown {
+						sawActivity = true
+					}
 				}
 			}
 		} else if isTmuxGone(merr) {
@@ -598,7 +636,7 @@ func verifyAgyDelivery(c *tmux.Client, clk control.Clock, pane, convBefore strin
 				if matched {
 					return nil
 				}
-				if sawOther {
+				if sawOther && offsetKnown {
 					sawActivity = true
 				}
 			} else if !errors.Is(terr, fs.ErrNotExist) {
@@ -644,6 +682,9 @@ func verifyAgyDelivery(c *tmux.Client, clk control.Clock, pane, convBefore strin
 				return fmt.Errorf("could not verify agy delivery after Enter: %w", lastErr)
 			}
 			return errors.New("agy did not record this message in its transcript after Enter")
+		}
+		if ctx != nil && ctx.Err() != nil {
+			return fmt.Errorf("agy delivery verification interrupted by shutdown: %w", ctx.Err())
 		}
 		clk.Sleep(agySubmitVerifyPoll)
 	}

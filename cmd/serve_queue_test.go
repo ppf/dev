@@ -564,6 +564,7 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 		clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
 		dev := &openbot.Device{ID: "pair-1", Label: "Phone"}
 
+		seenTokens := map[string]bool{}
 		for _, count := range []int{1, 3, 4} {
 			mu.Lock()
 			capture = agyIdle
@@ -581,10 +582,14 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			if _, nonce := inbox.StripAgyPageMarker(got); nonce != "" {
 				t.Fatalf("count=%d got unexpected dev-page nonce %q in %q", count, nonce, got)
 			}
-			body, hasMarker := inbox.StripAgyImageMarker(got, false)
-			if !hasMarker {
-				t.Fatalf("count=%d delivered %q missing dev-images marker", count, got)
+			body, imgTok := inbox.StripAgyImageMarker(got, false)
+			if imgTok == "" {
+				t.Fatalf("count=%d delivered %q missing per-send dev-images marker", count, got)
 			}
+			if seenTokens[imgTok] {
+				t.Fatalf("count=%d reused dev-images token %q across sends", count, imgTok)
+			}
+			seenTokens[imgTok] = true
 			lines := strings.Split(body, "\n")
 			if len(lines) != count {
 				t.Fatalf("count=%d delivered paths = %v, want %d lines", count, lines, count)
@@ -765,8 +770,12 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 		}
 		nonce, _ := inbox.NewPageNonce()
 		wrongNonce, _ := inbox.NewPageNonce()
+		tok1, _ := inbox.NewAgyImageToken()
+		tok2, _ := inbox.NewAgyImageToken()
 		p1 := "/Users/alice/.local/state/dev/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png"
 		p2 := "/Users/alice/.local/state/dev/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2.png"
+		p3 := "/Users/alice/.local/state/dev/screenshots/web-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-1.png"
+		p4 := "/Users/alice/.local/state/dev/screenshots/web-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-2.png"
 
 		// 1. Unrelated activity (SYSTEM_MESSAGE, Working screen, prompt counter increment, dialog, arbitrary bytes,
 		// wrong nonce) MUST NOT confirm a failed/stuck send!
@@ -800,7 +809,7 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 					return "", nil
 				})
 				clk, _ := advancingClk()
-				if err := verifyAgyDelivery(c, clk, "%1", "conv-1", true, "1", tr, &initialOff, inbox.AgyDeliveryExpect{PageNonce: nonce}); err == nil {
+				if err := verifyAgyDelivery(context.Background(), c, clk, "%1", "conv-1", true, "1", tr, &initialOff, inbox.AgyDeliveryExpect{PageNonce: nonce}); err == nil {
 					t.Fatalf("%s: verifyAgyDelivery = nil, want error", tc.name)
 				}
 			})
@@ -823,7 +832,7 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			return "", nil
 		})
 		clkStuck, sleptStuck := advancingClk()
-		if err := verifyAgyDelivery(cStuck, clkStuck, "%1", "conv-1", true, "1", tr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err == nil {
+		if err := verifyAgyDelivery(context.Background(), cStuck, clkStuck, "%1", "conv-1", true, "1", tr, &initialOff, inbox.AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1, p2}}); err == nil {
 			t.Fatal("stuck idle send returned nil, want error")
 		}
 		if *sleptStuck > agySubmitIdleWait+agySubmitVerifyPoll {
@@ -843,7 +852,7 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 				cur = cur.Add(d)
 				if !wrote && cur.Sub(now) >= 5*time.Second {
 					wrote = true
-					_ = os.WriteFile(slowTr, []byte("initial\n"+agyTestUserRow(t, 3, cur, inbox.AppendAgyImageMarker(p1+"\n"+p2), nil)), 0o600)
+					_ = os.WriteFile(slowTr, []byte("initial\n"+agyTestUserRow(t, 3, cur, inbox.AppendAgyImageMarker(p1+"\n"+p2, tok1), nil)), 0o600)
 				}
 			},
 		}
@@ -859,7 +868,7 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			}
 			return "", nil
 		})
-		if err := verifyAgyDelivery(cSlow, slowClk, "%1", "conv-1", true, "1", slowTr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err != nil {
+		if err := verifyAgyDelivery(context.Background(), cSlow, slowClk, "%1", "conv-1", true, "1", slowTr, &initialOff, inbox.AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1, p2}}); err != nil {
 			t.Fatalf("slow agy start at 5s = %v, want nil", err)
 		}
 
@@ -877,14 +886,15 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			return "", nil
 		})
 		clkOther, _ := advancingClk()
-		if err := verifyAgyDelivery(cOtherConv, clkOther, "%1", "conv-1", true, "1", slowTr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err == nil {
+		if err := verifyAgyDelivery(context.Background(), cOtherConv, clkOther, "%1", "conv-1", true, "1", slowTr, &initialOff, inbox.AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1, p2}}); err == nil {
 			t.Fatal("different conversation returned nil, want error")
 		}
 
-		// 5. Media-converted image-only turn (marker + matching media count) confirms; wrong count does not.
+		// 5. Media-converted image-only turn (per-send token + matching media count) confirms ONLY that send;
+		// another send with the same media count (different ImageToken) or wrong count MUST NOT confirm.
 		mediaTr := filepath.Join(tmp, "media_transcript_full.jsonl")
 		twoMedia := []map[string]string{{"mime_type": "image/png", "uri": "/tmp/.user_uploaded/0.png"}, {"mime_type": "image/png", "uri": "/tmp/.user_uploaded/1.png"}}
-		if err := os.WriteFile(mediaTr, []byte("initial\n"+agyTestUserRow(t, 4, now, "<!-- dev-images -->", twoMedia)), 0o600); err != nil {
+		if err := os.WriteFile(mediaTr, []byte("initial\n"+agyTestUserRow(t, 4, now, "<!-- dev-images:"+tok1+" -->", twoMedia)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		cMedia := tmux.NewFake(func(args []string) (string, error) {
@@ -900,17 +910,26 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			return "", nil
 		})
 		clkM1, _ := advancingClk()
-		if err := verifyAgyDelivery(cMedia, clkM1, "%1", "conv-1", true, "1", mediaTr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err != nil {
-			t.Fatalf("media-converted matching count = %v, want nil", err)
+		if err := verifyAgyDelivery(context.Background(), cMedia, clkM1, "%1", "conv-1", true, "1", mediaTr, &initialOff, inbox.AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1, p2}}); err != nil {
+			t.Fatalf("media-converted matching token+count = %v, want nil", err)
+		}
+		clkMOther, _ := advancingClk()
+		if err := verifyAgyDelivery(context.Background(), cMedia, clkMOther, "%1", "conv-1", true, "1", mediaTr, &initialOff, inbox.AgyDeliveryExpect{ImageToken: tok2, ImagePaths: []string{p3, p4}}); err == nil {
+			t.Fatal("media-converted row confirmed a different send with same count, want error")
 		}
 		clkM2, _ := advancingClk()
-		if err := verifyAgyDelivery(cMedia, clkM2, "%1", "conv-1", true, "1", mediaTr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1}}); err == nil {
+		if err := verifyAgyDelivery(context.Background(), cMedia, clkM2, "%1", "conv-1", true, "1", mediaTr, &initialOff, inbox.AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1}}); err == nil {
 			t.Fatal("media-converted wrong count = nil, want error")
 		}
 
-		// 6. Brand-new agy session (empty transcriptPath/convID before send) discovers transcript and confirms.
+		// 6. Unknown starting offset (brand-new session or initial metadata read error):
+		// older rows NEVER confirm; only rows carrying this send's unique PageNonce or ImageToken confirm.
 		freshTr := filepath.Join(tmp, "fresh_transcript_full.jsonl")
-		if err := os.WriteFile(freshTr, []byte(agyTestUserRow(t, 0, now, inbox.AppendAgyPageMarker("first", nonce), nil)), 0o600); err != nil {
+		if err := os.WriteFile(freshTr, []byte(
+			agyTestUserRow(t, 0, now, "/review\n\n"+p1, nil)+
+				agyTestUserRow(t, 1, now, "<!-- dev-images:"+tok1+" -->", twoMedia)+
+				agyTestUserRow(t, 2, now, inbox.AppendAgyPageMarker("first", nonce), nil),
+		), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		cFresh := tmux.NewFake(func(args []string) (string, error) {
@@ -926,8 +945,16 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			return "", nil
 		})
 		clkFresh, _ := advancingClk()
-		if err := verifyAgyDelivery(cFresh, clkFresh, "%1", "", false, "", "", nil, inbox.AgyDeliveryExpect{PageNonce: nonce}); err != nil {
-			t.Fatalf("brand-new session discovery = %v, want nil", err)
+		if err := verifyAgyDelivery(context.Background(), cFresh, clkFresh, "%1", "", false, "", "", nil, inbox.AgyDeliveryExpect{PageNonce: nonce}); err != nil {
+			t.Fatalf("unknown offset with unique PageNonce = %v, want nil", err)
+		}
+		clkFreshSlash, _ := advancingClk()
+		if err := verifyAgyDelivery(context.Background(), cFresh, clkFreshSlash, "%1", "", false, "", "", nil, inbox.AgyDeliveryExpect{SlashText: "/review", ImagePaths: []string{p1}}); err == nil {
+			t.Fatal("unknown offset confirmed slash+image from already-existing row, want error")
+		}
+		clkFreshWrongTok, _ := advancingClk()
+		if err := verifyAgyDelivery(context.Background(), cFresh, clkFreshWrongTok, "%1", "", false, "", "", nil, inbox.AgyDeliveryExpect{ImageToken: tok2, ImagePaths: []string{p1, p2}}); err == nil {
+			t.Fatal("unknown offset confirmed picture-only send from older row with different token, want error")
 		}
 
 		// 7. Slash command (/clear) confirms on empty settled box or session switch; pane gone exits fast.
@@ -938,13 +965,13 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			}
 			return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv-1", "1700000000"), nil
 		})
-		if err := verifyAgyDelivery(cSlash, clkSlash, "%1", "conv-1", true, "1", "", nil, inbox.AgyDeliveryExpect{SlashText: "/clear"}); err != nil {
+		if err := verifyAgyDelivery(context.Background(), cSlash, clkSlash, "%1", "conv-1", true, "1", "", nil, inbox.AgyDeliveryExpect{SlashText: "/clear"}); err != nil {
 			t.Fatalf("slash /clear settle = %v, want nil", err)
 		}
 		// Slash text + attached image is NOT treated as a local slash/reset command: empty box alone must fail,
 		// while the delivered kept-path transcript row confirms.
 		clkSlashImgFail, _ := advancingClk()
-		if err := verifyAgyDelivery(cSlash, clkSlashImgFail, "%1", "conv-1", true, "1", tr, &initialOff, inbox.AgyDeliveryExpect{SlashText: "/clear", ImagePaths: []string{p1}}); err == nil {
+		if err := verifyAgyDelivery(context.Background(), cSlash, clkSlashImgFail, "%1", "conv-1", true, "1", tr, &initialOff, inbox.AgyDeliveryExpect{SlashText: "/clear", ImagePaths: []string{p1}}); err == nil {
 			t.Fatal("slash+image confirmed on empty box without transcript row, want error")
 		}
 		slashImgTr := filepath.Join(tmp, "slash_img_transcript_full.jsonl")
@@ -964,7 +991,7 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			return "", nil
 		})
 		clkSlashImgOK, _ := advancingClk()
-		if err := verifyAgyDelivery(cSlashImgOK, clkSlashImgOK, "%1", "conv-1", true, "1", slashImgTr, &initialOff, inbox.AgyDeliveryExpect{SlashText: "/review", ImagePaths: []string{p1}}); err != nil {
+		if err := verifyAgyDelivery(context.Background(), cSlashImgOK, clkSlashImgOK, "%1", "conv-1", true, "1", slashImgTr, &initialOff, inbox.AgyDeliveryExpect{SlashText: "/review", ImagePaths: []string{p1}}); err != nil {
 			t.Fatalf("slash+image matching transcript = %v, want nil", err)
 		}
 		gonePolls := 0
@@ -973,8 +1000,166 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			return "", errors.New("can't find pane: %1")
 		})
 		clkGone, _ := advancingClk()
-		if err := verifyAgyDelivery(cGone, clkGone, "%1", "conv-1", true, "1", "", nil, inbox.AgyDeliveryExpect{PageNonce: nonce}); err == nil || !strings.Contains(err.Error(), "can't find pane") || gonePolls > 2 {
+		if err := verifyAgyDelivery(context.Background(), cGone, clkGone, "%1", "conv-1", true, "1", "", nil, inbox.AgyDeliveryExpect{PageNonce: nonce}); err == nil || !strings.Contains(err.Error(), "can't find pane") || gonePolls > 2 {
 			t.Fatalf("pane gone = (%v, polls=%d), want fast wrapped error", err, gonePolls)
+		}
+	})
+
+	t.Run("stop or crash during agy verification persists uncertain before wait and exits early on shutdown", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+		sock := filepath.Join(tmp, "tmux.sock")
+		tr := filepath.Join(tmp, "transcript_full.jsonl")
+		// Seed a SYSTEM_MESSAGE so verification enters the extended active wait (10s).
+		sysRow := `{"step_index":0,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","created_at":"2026-12-16T11:25:00Z","content":"hook"}` + "\n"
+		if err := os.WriteFile(tr, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var mu sync.Mutex
+		capture := agyIdle
+		pastes := 0
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				fmtStr := args[len(args)-1]
+				switch fmtStr {
+				case "#{socket_path}":
+					return sock + "\n", nil
+				case "#{@agent_session}\x1f#{@agent_transcript}":
+					return "conv-stop\x1f" + tr + "\n", nil
+				default:
+					return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv-stop", "1700000000"), nil
+				}
+			case "capture-pane":
+				mu.Lock()
+				out := capture
+				mu.Unlock()
+				return out, nil
+			}
+			return "", nil
+		})
+		resolve := func(*tmux.Client, string) (control.Agent, error) {
+			return control.Agent{Pane: "%1", Label: "Agy"}, nil
+		}
+		prompt := func(_ *tmux.Client, _ control.Clock, _, _ string) (bool, error) {
+			mu.Lock()
+			pastes++
+			capture = agyStuckMedia
+			mu.Unlock()
+			_ = os.WriteFile(tr, []byte(sysRow), 0o600)
+			return false, nil
+		}
+
+		msgID := "agy-stop-mid-wait"
+		img := makeImg(77)
+		now := time.Date(2026, 12, 16, 11, 25, 0, 0, time.UTC)
+		cur := now
+		var slept time.Duration
+		var midWaitState string
+		var midWaitFound bool
+		ctx, cancel := context.WithCancel(context.Background())
+
+		clk := control.Clock{
+			Now: func() time.Time { return cur },
+			Sleep: func(d time.Duration) {
+				cur = cur.Add(d)
+				slept += d
+				if !midWaitFound {
+					// Right on the first wait tick (before verifyAgyDelivery finishes), the durable record
+					// MUST ALREADY say "uncertain" so a hard crash/SIGKILL never leaves "queued".
+					rec, found, lerr := inbox.LookupUserSend(sock, msgID, "", []string{img.SHA256})
+					if lerr == nil && found {
+						midWaitFound = true
+						midWaitState = rec.State
+					}
+				}
+				if slept >= 450*time.Millisecond {
+					cancel() // simulate SIGTERM / shutdown during the 10s active wait
+				}
+			},
+		}
+
+		d := newManagerDrainer(c)
+		d.resolveFn = resolve
+		d.clk = clk
+		d.promptFn = prompt
+		d.runCtx.Store(&ctx)
+		dev := &openbot.Device{ID: "pair-1", Label: "Phone"}
+		res, err := pageManagerSendWithDrainer(d, c, clk, resolve, prompt, msgID, "", []serve.ManagerImage{img}, dev)
+		if err != nil || res.State != inbox.UserSendUncertain {
+			t.Fatalf("interrupted send = (%+v, %v), want uncertain", res, err)
+		}
+		if !midWaitFound || midWaitState != inbox.UserSendUncertain {
+			t.Fatalf("durable state during wait = (found=%v, state=%q), want (true, %q)", midWaitFound, midWaitState, inbox.UserSendUncertain)
+		}
+		if slept >= 2*time.Second {
+			t.Fatalf("verifyAgyDelivery waited %s after shutdown cancel, want early exit", slept)
+		}
+		// Queue must be empty, and retrying the identical message on a fresh drainer must report
+		// uncertain (never queued) and NEVER paste a second time.
+		q, qerr := inbox.OpenManagerQueue(sock)
+		if qerr != nil {
+			t.Fatal(qerr)
+		}
+		if items, _ := q.List(); len(items) != 0 {
+			t.Fatalf("queue items = %d, want 0", len(items))
+		}
+		dRetry := newManagerDrainer(c)
+		dRetry.resolveFn = resolve
+		resRetry, err := pageManagerSendWithDrainer(dRetry, c, clk, resolve, prompt, msgID, "", []serve.ManagerImage{img}, dev)
+		if err != nil || resRetry.State != inbox.UserSendUncertain || resRetry.QueueID != "" {
+			t.Fatalf("retry after stop = (%+v, %v), want uncertain with empty QueueID", resRetry, err)
+		}
+		if pastes != 1 {
+			t.Fatalf("pastes = %d, want 1 (retry must never paste again)", pastes)
+		}
+
+		// When a matching row DOES land during verification, the durable record is raised from uncertain to dispatched.
+		msgOK := "agy-confirm-upgrade"
+		imgOK := makeImg(78)
+		var okMidState string
+		var okDelivered string
+		mu.Lock()
+		capture = agyIdle
+		mu.Unlock()
+		promptOK := func(_ *tmux.Client, _ control.Clock, _, deliveredText string) (bool, error) {
+			okDelivered = deliveredText
+			mu.Lock()
+			capture = agyWorking
+			mu.Unlock()
+			return false, nil
+		}
+		curOK := now
+		wroteOK := false
+		clkOK := control.Clock{
+			Now: func() time.Time { return curOK },
+			Sleep: func(d time.Duration) {
+				curOK = curOK.Add(d)
+				if okMidState == "" {
+					if rec, found, _ := inbox.LookupUserSend(sock, msgOK, "", []string{imgOK.SHA256}); found {
+						okMidState = rec.State
+					}
+				}
+				if !wroteOK {
+					wroteOK = true
+					f, _ := os.OpenFile(tr, os.O_APPEND|os.O_WRONLY, 0o600)
+					_, _ = f.WriteString(agyTestUserRow(t, 1, curOK, okDelivered, nil))
+					_ = f.Close()
+				}
+			},
+		}
+		dOK := newManagerDrainer(c)
+		dOK.resolveFn = resolve
+		resOK, err := pageManagerSendWithDrainer(dOK, c, clkOK, resolve, promptOK, msgOK, "", []serve.ManagerImage{imgOK}, dev)
+		if err != nil || resOK.State != inbox.UserSendDispatched {
+			t.Fatalf("confirmed upgrade = (%+v, %v), want dispatched", resOK, err)
+		}
+		if okMidState != inbox.UserSendUncertain {
+			t.Fatalf("provisional state before match = %q, want %q", okMidState, inbox.UserSendUncertain)
+		}
+		if rec, found, _ := inbox.LookupUserSend(sock, msgOK, "", []string{imgOK.SHA256}); !found || rec.State != inbox.UserSendDispatched {
+			t.Fatalf("final durable state = (found=%v, state=%q), want (true, %q)", found, rec.State, inbox.UserSendDispatched)
 		}
 	})
 }
