@@ -15,6 +15,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -567,7 +568,18 @@ func TestStep4_CodexManagerDialogDirectOnly(t *testing.T) {
 	// 2. handOver and remindManager set DirectOnly when manager runs Codex, and leave it false when manager runs Claude or agy.
 	for _, mgrAgent := range []string{agent.Codex, agent.Claude, agent.Agy} {
 		t.Run("manager_"+mgrAgent, func(t *testing.T) {
-			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			state, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("XDG_STATE_HOME", state)
+			var home string
+			if mgrAgent == agent.Codex {
+				home, err = managerhome.Prepare()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			sock := filepath.Join(t.TempDir(), "s")
 			mgrBox, err := Open(sock, "$1-100")
 			if err != nil {
@@ -584,6 +596,8 @@ func TestStep4_CodexManagerDialogDirectOnly(t *testing.T) {
 				joined := strings.Join(args, " ")
 				last := args[len(args)-1]
 				switch {
+				case args[0] == "display-message" && strings.Contains(last, OptCodexThread) && strings.Contains(last, OptCodexHome):
+					return "\t\t" + home + "\n", nil
 				case args[0] == "display-message" && last == tmux.Format[workerView]():
 					return tmux.FormatRow(Manager, "boss-synth", "", "", "", "", "1"), nil
 				case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_agent"):

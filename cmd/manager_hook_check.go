@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,11 +20,18 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 )
 
 // Ask Codex to resolve layered configuration and verify current hashes in the launch directory.
 func checkManagerHooks(c *tmux.Client, dir, codexHome string) error {
+	if err := managerhome.Check(codexHome); err != nil {
+		return err
+	}
+	if err := checkManagerShellPolicyAt(codexHome, dir); err != nil {
+		return err
+	}
 	dir, err := filepath.EvalSymlinks(dir)
 	if err != nil {
 		return err
@@ -40,10 +46,7 @@ func checkManagerHooks(c *tmux.Client, dir, codexHome string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	launchCmd := "cd " + tmux.ShellJoin(dir) + " && exec codex app-server --listen stdio://"
-	if codexHome != "" {
-		launchCmd = "cd " + tmux.ShellJoin(dir) + " && exec env " + tmux.ShellJoin("CODEX_HOME="+codexHome) + " codex app-server --listen stdio://"
-	}
+	launchCmd := "cd " + tmux.ShellJoin(dir) + " && exec env " + tmux.ShellJoin("CODEX_HOME="+codexHome) + " codex app-server --listen stdio://"
 	cmd := exec.CommandContext(ctx, shell, "-l", "-i", "-c", launchCmd)
 	cmd.Dir = dir
 	cmd.Env = []string{}
@@ -52,7 +55,7 @@ func checkManagerHooks(c *tmux.Client, dir, codexHome string) error {
 			cmd.Env = append(cmd.Env, strings.TrimSuffix(line, "\n"))
 		}
 	}
-	return managerInventory(ctx, cancel, cmd, dir)
+	return managerInventory(ctx, cancel, cmd, dir, codexHome)
 }
 
 // Launch and hooks run in the manager directory. Child commands can run elsewhere.
@@ -62,9 +65,6 @@ func checkCurrentManagerProfile(requireCWD bool) error {
 		return err
 	}
 	home := os.Getenv("CODEX_HOME")
-	if !filepath.IsAbs(home) {
-		return errors.New("missing absolute manager CODEX_HOME")
-	}
 	dir, err = filepath.EvalSymlinks(dir)
 	if err != nil {
 		return err
@@ -84,6 +84,9 @@ func checkCurrentManagerProfile(requireCWD bool) error {
 	} else if err := checkManagerShellPane(tmux.New(), dir, home); err != nil {
 		return err
 	}
+	if err := managerhome.Check(home); err != nil {
+		return err
+	}
 	if err := checkManagerShellPolicyAt(home, dir); err != nil {
 		return err
 	}
@@ -91,7 +94,7 @@ func checkCurrentManagerProfile(requireCWD bool) error {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "codex", "app-server", "--listen", "stdio://")
 	cmd.Dir = dir
-	return managerInventory(ctx, cancel, cmd, dir)
+	return managerInventory(ctx, cancel, cmd, dir, home)
 }
 
 func checkManagerShellPane(c *tmux.Client, dir, home string) error {
@@ -114,7 +117,7 @@ func checkManagerShellPane(c *tmux.Client, dir, home string) error {
 	return nil
 }
 
-func managerInventory(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, dir string) error {
+func managerInventory(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, dir, home string) error {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	in, err := cmd.StdinPipe()
@@ -150,22 +153,24 @@ func managerInventory(ctx context.Context, cancel context.CancelFunc, cmd *exec.
 				continue
 			}
 			if len(reply.Error) > 0 || len(reply.Result) == 0 {
-				return nil, errors.New("Codex refused hook inventory")
+				return nil, errors.New("Codex refused the request")
 			}
 			return reply.Result, nil
 		}
-		return nil, errors.Join(errors.New("no Codex hook inventory"), ctx.Err(), scan.Err())
+		return nil, errors.Join(errors.New("no Codex response"), ctx.Err(), scan.Err())
 	}
-	if _, err := call(1, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"dev","version":"1"},"capabilities":{"experimentalApi":true}}}`); err != nil {
-		return err
+	init, err := call(1, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"dev","version":"1"},"capabilities":{"experimentalApi":true}}}`)
+	var server struct{ CodexHome string }
+	if err != nil || json.Unmarshal(init, &server) != nil || server.CodexHome != home {
+		return errors.Join(errors.New("cannot verify manager CODEX_HOME; check Codex and unlock the OS keyring"), err)
 	}
 	result, err := call(2, `{"method":"initialized"}
 {"id":2,"method":"hooks/list","params":{}}`)
 	if err != nil {
-		return err
+		return fmt.Errorf("hooks/list failed: %w; check codex --version and install a compatible Codex CLI", err)
 	}
-	if err := checkManagerHookList(result, dir); err != nil {
-		return err
+	if err := checkManagerHookList(result, dir, home); err != nil {
+		return fmt.Errorf("%w; inspect /hooks in the manager profile, including system and project hooks, and review only the three dev commands", err)
 	}
 	cwd, err := json.Marshal(dir)
 	if err != nil {
@@ -173,26 +178,39 @@ func managerInventory(ctx context.Context, cancel context.CancelFunc, cmd *exec.
 	}
 	raw, err := call(3, `{"id":3,"method":"config/read","params":{"includeLayers":false,"cwd":`+string(cwd)+`}}`)
 	if err != nil {
-		return err
+		return fmt.Errorf("config/read failed: %w; check codex --version and install a compatible Codex CLI", err)
 	}
 	var r struct {
 		Config struct {
+			Store  string              `json:"cli_auth_credentials_store"`
 			Policy *managerShellPolicy `json:"shell_environment_policy"`
 		}
 	}
 	if json.Unmarshal(raw, &r) != nil || r.Config.Policy == nil {
 		return errors.New("cannot verify effective Codex manager shell policy")
 	}
-	return r.Config.Policy.check("effective config")
+	if err := r.Config.Policy.check("effective config"); err != nil {
+		return err
+	}
+	if r.Config.Store != "keyring" {
+		return errors.New("restore cli_auth_credentials_store = \"keyring\" in the effective manager configuration")
+	}
+	raw, err = call(4, `{"id":4,"method":"account/read","params":{"refreshToken":false}}`)
+	var auth struct{ Account struct{ Type string } }
+	if err != nil || json.Unmarshal(raw, &auth) != nil || auth.Account.Type != "chatgpt" {
+		return fmt.Errorf("cannot verify Codex manager sign-in; enable or unlock the OS keyring and run %s", tmux.ShellJoin("env", "CODEX_HOME="+home, "codex", "login", "-c", `cli_auth_credentials_store="keyring"`))
+	}
+	return nil
 }
 
 type managerHook struct {
+	Source, SourcePath                                    string
 	EventName, HandlerType, Command, Matcher, TrustStatus string
 	Enabled, Async                                        *bool
 	AdditionalContextLimit                                int
 }
 
-func checkManagerHookList(raw []byte, dir string) error {
+func checkManagerHookList(raw []byte, dir, home string) error {
 	var result struct {
 		Data []struct {
 			Cwd              string
@@ -206,7 +224,6 @@ func checkManagerHookList(raw []byte, dir string) error {
 	if len(result.Data) != 1 || result.Data[0].Cwd != dir || len(result.Data[0].Errors)+len(result.Data[0].Warnings) > 0 {
 		return errors.New("cannot verify effective Codex manager hooks")
 	}
-	sources := []string{"startup", "resume", "clear", "compact"}
 	counts := map[string]int{}
 	for _, h := range result.Data[0].Hooks {
 		if h.Enabled == nil {
@@ -214,6 +231,9 @@ func checkManagerHookList(raw []byte, dir string) error {
 		}
 		if !*h.Enabled {
 			continue
+		}
+		if h.Source != "user" || h.SourcePath != filepath.Join(home, "hooks.json") {
+			return errors.New("unexpected enabled hook outside the manager profile")
 		}
 		state := "idle"
 		switch h.EventName {
@@ -226,117 +246,21 @@ func checkManagerHookList(raw []byte, dir string) error {
 		if h.HandlerType != "command" || h.Async == nil || *h.Async || h.TrustStatus != "trusted" || h.Command != "dev state --codex "+state {
 			return fmt.Errorf("manager needs a trusted synchronous dev state --codex %s hook on %s", state, h.EventName)
 		}
-		if h.EventName != "sessionStart" {
-			if h.Matcher != "" && h.Matcher != "*" {
-				return fmt.Errorf("unexpected manager %s matcher", h.EventName)
+		if h.EventName == "sessionStart" {
+			if h.Matcher != "^(startup|resume|clear|compact)$" || h.AdditionalContextLimit != inbox.ManagerContextTokens {
+				return fmt.Errorf("manager SessionStart needs the four explicit sources and additionalContextLimit %d", inbox.ManagerContextTokens)
 			}
-			counts[h.EventName]++
-			continue
+		} else if h.Matcher != "" && h.Matcher != "*" {
+			return fmt.Errorf("unexpected manager %s matcher", h.EventName)
 		}
-		if h.AdditionalContextLimit != inbox.ManagerContextTokens {
-			return fmt.Errorf("manager SessionStart needs additionalContextLimit %d", inbox.ManagerContextTokens)
-		}
-		pattern := h.Matcher
-		if strings.HasPrefix(pattern, "^(") && strings.HasSuffix(pattern, ")$") {
-			pattern = pattern[2 : len(pattern)-2]
-		}
-		if pattern == "" || pattern == "*" {
-			return errors.New("manager SessionStart needs explicit sources")
-		}
-		for _, source := range strings.Split(pattern, "|") {
-			if !slices.Contains(sources, source) {
-				return errors.New("unsupported manager SessionStart matcher")
-			}
-			counts[source]++
-		}
+		counts[h.EventName]++
 	}
-	for _, key := range append(sources, "userPromptSubmit", "stop") {
+	for _, key := range []string{"sessionStart", "userPromptSubmit", "stop"} {
 		if counts[key] != 1 {
-			return fmt.Errorf("manager requires exactly one SessionStart per source and one UserPromptSubmit and Stop hook (%s: %d)", key, counts[key])
+			return fmt.Errorf("manager requires one each of SessionStart, UserPromptSubmit and Stop (%s: %d)", key, counts[key])
 		}
 	}
 	return nil
-}
-
-// resolveManagerCodexHome reads CODEX_HOME from tmux's interactive login launch shell in dir, failing closed
-// when the launch directory or environment cannot be verified.
-func resolveManagerCodexHome(c *tmux.Client, dir string) (string, error) {
-	if dir == "" {
-		return "", errors.New("manager shell policy: missing manager launch directory")
-	}
-	realDir, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", fmt.Errorf("manager shell policy: resolve launch directory %s: %w", dir, err)
-	}
-	out, err := c.RunFromHome("start-server", ";", "show-option", "-gv", "default-shell", ";", "show-environment", "-g")
-	if err != nil {
-		return "", fmt.Errorf("manager shell policy: reading tmux launch environment: %w", err)
-	}
-	shell, env, ok := strings.Cut(out, "\n")
-	shell = strings.TrimSpace(shell)
-	if !ok || !filepath.IsAbs(shell) {
-		return "", errors.New("manager shell policy: missing manager launch shell")
-	}
-	var cmdEnv []string
-	launchHome := ""
-	for line := range strings.Lines(env) {
-		line = strings.TrimSuffix(line, "\n")
-		if strings.HasPrefix(line, "-") || !strings.Contains(line, "=") {
-			continue
-		}
-		cmdEnv = append(cmdEnv, line)
-		if v, ok := strings.CutPrefix(line, "HOME="); ok {
-			launchHome = v
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	const mark = "<dev-codex-home>"
-	ask := exec.CommandContext(ctx, shell, "-l", "-i", "-c", "cd "+tmux.ShellJoin(realDir)+` && printf '`+mark+`%s`+mark+`' "$CODEX_HOME"`)
-	ask.Dir = realDir
-	ask.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	ask.WaitDelay = time.Second
-	ask.Env = cmdEnv
-	answer, err := ask.Output()
-	parts := strings.Split(string(answer), mark)
-	if len(parts) != 3 {
-		if err == nil {
-			err = errors.New("no answer")
-		}
-		return "", fmt.Errorf("manager shell policy: cannot verify CODEX_HOME from %s: %w", shell, err)
-	}
-	codexDir := parts[1]
-	if codexDir != "" {
-		if !filepath.IsAbs(codexDir) {
-			return "", fmt.Errorf("manager shell policy: CODEX_HOME %q must be an absolute path", codexDir)
-		}
-		if real, serr := filepath.EvalSymlinks(codexDir); serr == nil {
-			return real, nil
-		}
-		return codexDir, nil
-	}
-	if launchHome == "" {
-		launchHome, err = os.UserHomeDir()
-		if err != nil || launchHome == "" {
-			return "", fmt.Errorf("manager shell policy: cannot resolve launch HOME: %w", err)
-		}
-	}
-	if !filepath.IsAbs(launchHome) {
-		return "", fmt.Errorf("manager shell policy: launch HOME %q must be an absolute path", launchHome)
-	}
-	return filepath.Join(launchHome, ".codex"), nil
-}
-
-// Bind the checked home to the launch so login files cannot select a different profile.
-func checkManagerShellPolicy(c *tmux.Client, dir string) (string, error) {
-	codexHomeDir, err := resolveManagerCodexHome(c, dir)
-	if err != nil {
-		return "", err
-	}
-	if err := checkManagerShellPolicyAt(codexHomeDir, dir); err != nil {
-		return "", err
-	}
-	return codexHomeDir, nil
 }
 
 func checkManagerShellPolicyAt(codexHomeDir, dir string) error {

@@ -18,6 +18,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -54,6 +55,7 @@ func TestCodexManagerStartup(t *testing.T) {
 	writeTestFile(t, shell, `#!/bin/sh
 case "$*" in *--previews*) exec /bin/sleep 120 ;; esac
 export PATH="$HOME:/usr/bin:/bin"
+export CODEX_HOME="$HOME/decoy"
 exec /bin/sh -c "$4"
 `)
 	if err := os.Chmod(shell, 0o700); err != nil {
@@ -105,10 +107,53 @@ echo "$STUB_PID 1 codex"
 	t.Cleanup(func() { c.Run("kill-server") })
 	cmd := newHerdCmd()
 	start := func() error { return openManagerBackground(cmd, c, agent.Codex, agent.Start{}, 8*time.Second, false) }
+	if err := start(); err == nil || !strings.Contains(err.Error(), "prepare-profile") {
+		t.Fatalf("unprepared: %v", err)
+	}
+	profile, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := start(); err == nil || !strings.Contains(err.Error(), "SessionStart") {
 		t.Fatalf("missing hooks: %v", err)
 	}
 	writeTestFile(t, filepath.Join(home, "inventory"), "["+fixtureStartHook+fixtureTurnHooks+"]")
+	for _, problem := range []string{"locked", "unavailable", "signed out", "file"} {
+		t.Run(problem, func(t *testing.T) {
+			path := filepath.Join(home, "account")
+			writeTestFile(t, path, problem)
+			defer writeTestFile(t, path, "")
+			if err := start(); err == nil || !strings.Contains(err.Error(), "keyring") || problem != "file" && !strings.Contains(err.Error(), tmux.ShellJoin("codex", "login", "-c", `cli_auth_credentials_store="keyring"`)) {
+				t.Fatalf("sign-in: %v", err)
+			}
+		})
+	}
+	for _, method := range []string{"hooks/list", "config/read"} {
+		t.Run(method, func(t *testing.T) {
+			path := filepath.Join(home, "refuse")
+			writeTestFile(t, path, method)
+			defer writeTestFile(t, path, "")
+			if err := start(); err == nil || !strings.Contains(err.Error(), method) || !strings.Contains(err.Error(), "codex --version") {
+				t.Errorf("refusal: %v", err)
+			}
+		})
+	}
+	for _, source := range []string{"system", "project", "untrusted", "modified"} {
+		t.Run(source, func(t *testing.T) {
+			path := filepath.Join(home, "inventory")
+			hooks := fixtureStartHook + fixtureTurnHooks
+			defer writeTestFile(t, path, "["+hooks+"]")
+			if source == "system" || source == "project" {
+				hooks += `,{"source":"` + source + `","eventName":"stop","enabled":true}`
+			} else {
+				hooks = strings.Replace(hooks, "trusted", source, 1)
+			}
+			writeTestFile(t, path, "["+hooks+"]")
+			if err := start(); err == nil || !strings.Contains(err.Error(), "/hooks") {
+				t.Fatalf("inventory: %v", err)
+			}
+		})
+	}
 	t.Run("effective allowlist", func(t *testing.T) {
 		policy := filepath.Join(home, "policy")
 		writeTestFile(t, policy, `{"include_only":["PATH"]}`)
@@ -181,6 +226,10 @@ echo "$STUB_PID 1 codex"
 	if err != nil || a.State != agent.Idle || a.Model != "" || a.Effort != "" {
 		t.Fatalf("coordinator %+v %v", a, err)
 	}
+	if got, err := os.ReadFile(filepath.Join(home, "profile")); err != nil || string(got) != profile {
+		t.Fatalf("launch home %q: %v", got, err)
+	}
+	t.Setenv("CODEX_HOME", profile)
 	raw, err := os.ReadFile(filepath.Join(home, "argv"))
 	if err != nil {
 		t.Fatal(err)
@@ -301,7 +350,7 @@ echo "$STUB_PID 1 codex"
 	childCommand := func(args ...string) *exec.Cmd {
 		child := exec.Command(filepath.Join(home, "dev"), args...)
 		child.Dir = dir
-		child.Env = []string{"HOME=" + home, "CODEX_HOME=" + home, "XDG_CONFIG_HOME=" + cfg, "XDG_STATE_HOME=" + filepath.Join(home, "state"), "PATH=" + home + ":/usr/bin:/bin", "DEV_PROOF=1", "DEV_CODEX_MANAGER=manager", "DEV_AGENT=codex", "TMUX_PANE=" + a.Pane, "TMUX=" + parts[3]}
+		child.Env = []string{"HOME=" + home, "CODEX_HOME=" + profile, "XDG_CONFIG_HOME=" + cfg, "XDG_STATE_HOME=" + filepath.Join(home, "state"), "PATH=" + home + ":/usr/bin:/bin", "DEV_PROOF=1", "DEV_CODEX_MANAGER=manager", "DEV_AGENT=codex", "TMUX_PANE=" + a.Pane, "TMUX=" + parts[3]}
 		return child
 	}
 	if out, err := childCommand("todo").CombinedOutput(); err != nil || !strings.Contains(string(out), "fictional open item") {

@@ -12,6 +12,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -176,7 +177,18 @@ func TestOfferClearWordingForCodexVsClaudeManager(t *testing.T) {
 		{"agy manager", agent.Agy, "(dev agent clear boss-a, in the background)", "pass to the user"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			state, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("XDG_STATE_HOME", state)
+			var home string
+			if tc.mgrAgent == agent.Codex {
+				home, err = managerhome.Prepare()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
 			sock := filepath.Join(t.TempDir(), "s")
 			mgrBox, err := inbox.Open(sock, "$1-100")
 			if err != nil {
@@ -246,6 +258,9 @@ func TestOfferClearWordingForCodexVsClaudeManager(t *testing.T) {
 				case "capture-pane":
 					return "────────────────────\n❯ \n────────────────────\n", nil
 				case "display-message":
+					if strings.Contains(joined, inbox.OptCodexThread) && strings.Contains(joined, inbox.OptCodexHome) {
+						return "\t\t" + home + "\n", nil
+					}
 					format := args[len(args)-1]
 					if strings.Contains(joined, "=manager:") || strings.Contains(joined, "-t %1") {
 						if !strings.Contains(format, tmux.Sep) {

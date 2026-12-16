@@ -35,6 +35,7 @@ func AdoptCodexManager(c *tmux.Client, r ManagerResume) error {
 	}
 	// Keep the launch and owner registration in one queue ahead of the first hook.
 	launch := []string{"set-option", "-p", "-t", coordinator, inbox.OptCodexSaved, r.Saved,
+		";", "set-option", "-p", "-t", coordinator, inbox.OptCodexHome, r.Home,
 		";", "respawn-pane", "-k", "-t", previews, previewsCommand(r.Dir, exe),
 		";", "respawn-pane", "-k", "-t", coordinator}
 	launch = append(launch, cmd...)

@@ -17,6 +17,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/ptywrap"
 	"github.com/ppf/dev/internal/selfreload"
@@ -592,7 +593,8 @@ func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, cod
 		launch = append(launch, ";", "set-option", "-t", target, OptAgent, kind,
 			";", "set-option", "-t", target, "@project", project,
 			";", "set-option", "-t", target, OptHerd, "1",
-			";", "set-option", "-p", "-t", target, OptPane, RoleCoordinator)
+			";", "set-option", "-p", "-t", target, OptPane, RoleCoordinator,
+			";", "set-option", "-p", "-t", target, inbox.OptCodexHome, *codexHome)
 	}
 	// From home: with no server yet, this starts it
 	out, err := c.RunFromHome(launch...)
@@ -729,6 +731,12 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 	case agent.Codex:
 		var argv []string
 		if session == Manager {
+			if codexHome == nil {
+				return nil, errors.New("missing manager CODEX_HOME; run dev manager prepare-profile")
+			}
+			if err := managerhome.Check(*codexHome); err != nil {
+				return nil, err
+			}
 			argv, err = codexCommand("manager-codex", prompt, exe, args...)
 			argv = append(argv, "--sandbox", "read-only",
 				"-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex,

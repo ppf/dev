@@ -16,6 +16,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -35,7 +36,11 @@ func TestCodexManagerRestart(t *testing.T) {
 	t.Setenv("DEV_PROOF", "1")
 	cfg := filepath.Join(home, "config")
 	dir := filepath.Join(cfg, "dev", "manager")
-	provider := filepath.Join(home, "saved home")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	provider, prepErr := managerhome.Prepare()
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
 	const thread = "019b237a-1111-7777-8222-333333333333"
 	file := filepath.Join(provider, "sessions", "rollout-2026-12-15-"+thread+".jsonl")
 	meta := func(id, cwd string) {
@@ -76,12 +81,14 @@ exit 0
 if [ "$1" = app-server ]; then
   printf '%s\n' "$PWD" "$CODEX_HOME" > "$HOME/profile-check"
   read -r init
-  echo '{"id":1,"result":{}}'
+  printf '{"id":1,"result":{"codexHome":"%s"}}\n' "$CODEX_HOME"
   read -r initialized
   read -r hooks
   printf '{"id":2,"result":{"data":[{"cwd":"%s","hooks":%s}]}}\n' "$PWD" "$(cat "$CODEX_HOME/inventory")"
   read -r policy || exit
-  echo '{"id":3,"result":{"config":{"shell_environment_policy":{}}}}'
+  echo '{"id":3,"result":{"config":{"cli_auth_credentials_store":"keyring","shell_environment_policy":{}}}}'
+  read -r account || exit
+  echo '{"id":4,"result":{"account":{"type":"chatgpt"}}}'
   exit
 fi
 tmux display-message -p -t "$TMUX_PANE" '#{@dev_herd}/#{@dev_boss_agent}/#{@dev_boss_pane}' > "$HOME/owner"
@@ -95,7 +102,8 @@ exec /bin/sleep 120
 	{"eventName":"sessionStart","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex idle","matcher":"^(startup|resume|clear|compact)$","additionalContextLimit":16000},
 	{"eventName":"stop","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex idle"},
 	{"eventName":"userPromptSubmit","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex working"}]`
-	writeFile(t, inventory, strings.ReplaceAll(hooks, "\n", ""))
+	trusted := strings.ReplaceAll(strings.ReplaceAll(hooks, "\n", ""), `{"eventName"`, fmt.Sprintf(`{"source":"user","sourcePath":%q,"eventName"`, filepath.Join(provider, "hooks.json")))
+	writeFile(t, inventory, trusted)
 	t.Setenv("PATH", home+":"+os.Getenv("PATH"))
 	conf := filepath.Join(home, "tmux.conf")
 	writeFile(t, conf, "set -g @resurrect-dir "+home+"/resurrect\nset -g default-shell "+shell+"\nset -g @dev_notify off\n")
@@ -131,6 +139,7 @@ exec /bin/sleep 120
 		";", "set", "-t", "=manager:", "@project", "manager",
 		";", "set", "-t", "=manager:", "@sidebar_pane", run("display", "-p", "-t", "=manager:0.0", "#{pane_id}"),
 		";", "set", "-p", "-t", pane, herd.OptPane, "coordinator",
+		";", "set", "-p", "-t", pane, inbox.OptCodexHome, provider,
 		";", "set", "-p", "-t", "=manager:0.2", herd.OptPane, "previews")
 	input := []byte(fmt.Sprintf(`{"hook_event_name":"SessionStart","source":"resume","session_id":%q,"transcript_path":%q}`, thread, file))
 	ok, err := inbox.CodexHook(c, pane, agent.Idle, input)
@@ -246,7 +255,7 @@ exec /bin/sleep 120
 				check(os.Remove(file))
 			case "bad-profile":
 				writeFile(t, inventory, "[]")
-				defer writeFile(t, inventory, strings.ReplaceAll(hooks, "\n", ""))
+				defer writeFile(t, inventory, trusted)
 			case "preflight":
 				run("set-environment", "-g", "CODEX_HOME", home+"/other")
 				defer run("set-environment", "-g", "CODEX_HOME", provider)
