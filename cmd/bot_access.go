@@ -35,6 +35,7 @@ func botCallerErr(cmd *cobra.Command) error {
 const botCallerHelp = "Runs only for a bot: DEV_BOT_PROCESS set outside a dev agent's session (no CLAUDECODE or DEV_AGENT), or OpenBot's OPENBOT_AGENT_PROCESS."
 
 type botCallerPaneView struct {
+	PaneID     string `tmux:"pane_id"`
 	Session    string `tmux:"session_name"`
 	Herd       string `tmux:"@dev_herd"`
 	StartedBy  string `tmux:"@dev_started_by"`
@@ -66,7 +67,7 @@ func botWriteCallerErrWith(c *tmux.Client, cmd *cobra.Command) error {
 	}
 	if os.Getenv("TMUX") != "" || os.Getenv("TMUX_PANE") != "" {
 		pane := strings.TrimSpace(os.Getenv("TMUX_PANE"))
-		if pane == "" || !strings.HasPrefix(pane, "%") {
+		if !isValidTmuxPaneID(pane) {
 			return fmt.Errorf("%s cannot verify caller tmux pane %q", path, pane)
 		}
 		if c == nil {
@@ -75,6 +76,9 @@ func botWriteCallerErrWith(c *tmux.Client, cmd *cobra.Command) error {
 		row, err := tmux.Display[botCallerPaneView](c, pane)
 		if err != nil {
 			return fmt.Errorf("%s cannot verify caller tmux pane %s: %w", path, pane, err)
+		}
+		if row.PaneID != pane || strings.TrimSpace(row.Session) == "" {
+			return fmt.Errorf("%s cannot verify caller tmux pane %s (pane not found)", path, pane)
 		}
 		if isDevOrAgentPane(row) {
 			return fmt.Errorf("%s is not for dev agents (caller is in a dev or agent tmux pane)", path)
@@ -90,6 +94,18 @@ func botWriteCallerErrWith(c *tmux.Client, cmd *cobra.Command) error {
 		return nil
 	}
 	return fmt.Errorf("%s requires a bot caller (%s or %s set)", path, agent.OpenBotMarkerEnv, agent.BotMarkerEnv)
+}
+
+func isValidTmuxPaneID(pane string) bool {
+	if len(pane) < 2 || pane[0] != '%' {
+		return false
+	}
+	for i := 1; i < len(pane); i++ {
+		if pane[i] < '0' || pane[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func isDevOrAgentPane(row botCallerPaneView) bool {
