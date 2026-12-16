@@ -32,7 +32,10 @@ func TestManagerThreadHome(t *testing.T) {
 	root := filepath.Join(home, ".codex", "sessions")
 	b := bossEntry{CodexThread: id, CodexFile: filepath.Join(root, name), CodexPath: "/manager"}
 	writeFile(t, b.CodexFile, row+"\n")
-	if err := verifyManagerThread(b, ""); err != nil {
+	if err := verifyManagerThread(b, ""); err == nil {
+		t.Error("accepted implicit home")
+	}
+	if err := verifyManagerThread(b, filepath.Join(home, ".codex")); err != nil {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(home, "elsewhere", name)
@@ -46,7 +49,7 @@ func TestManagerThreadHome(t *testing.T) {
 	}
 	for _, file := range []string{outside, filepath.Join(root, "link", name), directory} {
 		b.CodexFile = file
-		if err := verifyManagerThread(b, ""); err == nil {
+		if err := verifyManagerThread(b, filepath.Join(home, ".codex")); err == nil {
 			t.Errorf("accepted %s", file)
 		}
 	}

@@ -32,17 +32,17 @@ func newRootCmd() *cobra.Command {
 		ValidArgsFunction: completeArgs,
 		Version:           selfreload.Version(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if os.Getenv(agent.CodexManagerEnv) == herd.Manager {
+			if mark := os.Getenv(agent.CodexManagerEnv); mark != "" && !managerStateHook(cmd, mark) {
 				if os.Getenv(agent.MarkerEnv) != agent.Codex {
 					return errors.New("Codex manager requires DEV_AGENT=codex")
 				}
-				for _, key := range []string{"TMUX", "TMUX_PANE"} {
+				for _, key := range []string{"TMUX", "TMUX_PANE", "HOME", "CODEX_HOME", "PATH"} {
 					if os.Getenv(key) == "" {
 						return fmt.Errorf("Codex manager requires %s", key)
 					}
 				}
 				// A removed hook cannot report its own absence.
-				if err := checkCurrentManagerProfile(); err != nil {
+				if err := checkCurrentManagerProfile(false); err != nil {
 					return fmt.Errorf("Codex manager profile: %w", err)
 				}
 			}
@@ -87,6 +87,15 @@ func newRootCmd() *cobra.Command {
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
 		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newOpenCodeRunCmd(), newOpenCodeBridgeCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newRulesCmd(), newChannelsCmd(), newManagerCmd())
 	return root
+}
+
+// Let state --codex verify the launch marker and return structured refusals.
+func managerStateHook(cmd *cobra.Command, mark string) bool {
+	if mark == herd.Manager || cmd.Parent() != cmd.Root() || cmd.Name() != "state" {
+		return false
+	}
+	codex, err := cmd.Flags().GetBool("codex")
+	return err == nil && codex
 }
 
 func openBotNoopHook(cmd *cobra.Command) bool {

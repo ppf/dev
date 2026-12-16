@@ -724,7 +724,7 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 	case agent.Codex:
 		var argv []string
 		if session == Manager {
-			argv, err = codexCommand("manager-codex", prompt, args...)
+			argv, err = codexCommand("manager-codex", prompt, exe, args...)
 			argv = append(argv, "--sandbox", "read-only",
 				"-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex,
 				"-c", "shell_environment_policy.set."+agent.CodexManagerEnv+"="+Manager)
