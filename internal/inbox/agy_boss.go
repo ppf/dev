@@ -13,6 +13,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -258,7 +259,7 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 			},
 		}
 		var data []byte
-		var blocked map[string]bool
+		var blocked map[string]ApprovalBlockReason
 		var merr error
 		if okSelf && len(bt.Notes) > 0 {
 			blocked, merr = sb.withBatchApprovals(bt, time.Now(), func() (bool, error) {
@@ -270,8 +271,12 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 			data, merr = json.Marshal(payload)
 		}
 		if len(blocked) > 0 {
+			var unconfirmed []Note
 			var derr error
-			bt, derr = sb.dropBlockedApprovals(bt, blocked)
+			bt, unconfirmed, derr = sb.dropBlockedApprovals(bt, blocked)
+			if rerr := sb.reportUnconfirmedApprovals(c, control.RealClock, unconfirmed); rerr != nil {
+				errs = append(errs, rerr)
+			}
 			if derr != nil {
 				errs = append(errs, derr, sb.Box.Restore(bt))
 				return "", false, errors.Join(errs...)
@@ -348,11 +353,14 @@ func agyBossStop(c *tmux.Client, pane string, e agyBossEvent) (string, bool, err
 			return jerr == nil, jerr
 		})
 		if len(blocked) > 0 {
+			var unconfirmed []Note
 			var derr error
-			bt, derr = b.dropBlockedApprovals(bt, blocked)
+			bt, unconfirmed, derr = b.dropBlockedApprovals(bt, blocked)
+			rerr := b.reportUnconfirmedApprovals(c, control.RealClock, unconfirmed)
 			if derr != nil {
-				return "", false, errors.Join(werr, listErr, derr, b.Box.Restore(bt))
+				return "", false, errors.Join(werr, listErr, derr, rerr, b.Box.Restore(bt))
 			}
+			listErr = errors.Join(listErr, rerr)
 			if empty, eerr := b.finishEmptyOrQuiet(bt, true); empty {
 				return "", false, errors.Join(werr, listErr, eerr)
 			}

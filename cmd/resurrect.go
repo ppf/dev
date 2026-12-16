@@ -39,7 +39,7 @@ func newResurrectCmd() *cobra.Command {
 			func(c *tmux.Client, _ []string) error { return resurrect.PreRestore(c) }),
 		hook("restore", "post-restore-all: rebuild @project and sidebars", cobra.NoArgs,
 			func(c *tmux.Client, _ []string) error {
-				if err := refuseCodexManagerEnv("dev resurrect restore"); err != nil {
+				if err := refuseCodexManagerEnv(c, "dev resurrect restore"); err != nil {
 					return err
 				}
 				return resurrect.Restore(c)

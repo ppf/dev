@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
@@ -38,20 +39,42 @@ const maxSends = 3
 // maxSeen is how many ids of batches a Codex coordinator got the inbox keeps (Repeated).
 const maxSeen = 200
 
-// queueTimeout bounds a codex queue, which runs in the previews' Watch or a worker's hook.
+// queueTimeout bounds a codex queue for ordinary batches; approvalQueueTimeout bounds it while holding approvals.json.lock.
 const queueTimeout = 20 * time.Second
 
-// codexQueue queues text into Codex thread with bin under home (CODEX_HOME, "" for the default); tests replace it.
-var codexQueue = func(bin, home, thread, text string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), queueTimeout)
+var approvalQueueTimeout = 5 * time.Second
+
+// codexNotSent wraps codex queue errors where the child process never started (e.g. missing binary).
+type codexNotSent struct{ error }
+
+func (e codexNotSent) Unwrap() error { return e.error }
+
+// codexQueue, when non-nil, overrides execCodexQueue in tests.
+var codexQueue func(bin, home, thread, text string) error
+
+func runCodexQueue(timeout time.Duration, bin, home, thread, text string) error {
+	if codexQueue != nil {
+		return codexQueue(bin, home, thread, text)
+	}
+	return execCodexQueue(timeout, bin, home, thread, text)
+}
+
+func execCodexQueue(timeout time.Duration, bin, home, thread, text string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, "queue", "--thread", thread, "--message", text)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 500 * time.Millisecond
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
 	if home != "" {
 		cmd.Env = append(cmd.Env, "CODEX_HOME="+home)
 	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
+		if cmd.Process == nil {
+			return codexNotSent{fmt.Errorf("codex queue: %w", err)}
+		}
 		return fmt.Errorf("codex queue: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
@@ -172,7 +195,7 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 			aids = BatchApprovalIDs(s.InFlight.batch())
 		}
 		if len(aids) == 0 {
-			if err := codexQueue(bin, home, thread, q.Text); err != nil {
+			if err := runCodexQueue(queueTimeout, bin, home, thread, q.Text); err != nil {
 				// Only this attempt: another delivery may have put the next batch in flight meanwhile
 				return false, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, err), b.Box.unsendIf(same))
 			}
@@ -185,19 +208,24 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 		var attempted bool
 		var transportErr error
 		blocked, qerr := store.WithBatchApprovalLock(b.Name, aids, clk.Now(), func() (bool, error) {
-			attempted = true
-			// codexQueue failure has unknown outcome for approval-gated notes: mark sent=true so SentAt is stamped.
-			transportErr = codexQueue(bin, home, thread, q.Text)
-			return true, transportErr
+			transportErr = runCodexQueue(approvalQueueTimeout, bin, home, thread, q.Text)
+			// Process never started (codexNotSent) is proven not sent; any post-start error or timeout is unknown.
+			attempted = !errors.As(transportErr, new(codexNotSent))
+			return attempted, transportErr
 		})
 		if len(blocked) > 0 {
+			var unconfirmed []Note
 			var derr error
-			q, derr = b.dropCodexBlockedApprovals(q, blocked)
+			q, unconfirmed, derr = b.dropCodexBlockedApprovals(q, blocked)
+			rerr := b.reportUnconfirmedApprovals(c, clk, unconfirmed)
 			if derr != nil {
-				return false, errors.Join(derr, b.Box.unsendIf(same))
+				return false, errors.Join(derr, rerr, b.Box.unsendIf(same))
 			}
 			if q.Text == "" {
-				return true, nil
+				return true, rerr
+			}
+			if rerr != nil {
+				return false, errors.Join(rerr, b.Box.unsendIf(same))
 			}
 			continue
 		}
@@ -208,25 +236,35 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 			if transportErr == nil {
 				return true, fmt.Errorf("inbox: queue to %s: %w", b.Name, qerr)
 			}
-			droppedKeys, keptNonApproval, uerr := b.Box.unsendWithoutApprovals(same)
-			return !keptNonApproval, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, qerr), uerr, b.dropPendingKeys(droppedKeys))
+			dropped, keptNonApproval, uerr := b.Box.unsendWithoutApprovals(same)
+			return !keptNonApproval, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, qerr), uerr, b.dropPendingKeys(noteKeys(dropped)), b.reportUnconfirmedApprovals(c, clk, dropped))
 		}
 		return true, nil
 	}
 	return false, errors.Join(errors.New("inbox: approval filter loop exhausted"), b.Box.unsendIf(same))
 }
 
-func (b Boss) dropCodexBlockedApprovals(q attempt, blocked map[string]bool) (attempt, error) {
+func (b Boss) dropCodexBlockedApprovals(q attempt, blocked map[string]ApprovalBlockReason) (attempt, []Note, error) {
 	if len(blocked) == 0 {
-		return q, nil
+		return q, nil, nil
+	}
+	dropIDs := make(map[string]bool, len(blocked))
+	for id := range blocked {
+		dropIDs[id] = true
 	}
 	var droppedKeys []string
+	var unconfirmed []Note
 	err := b.Box.update(func(st *state) error {
 		f := st.InFlight
 		if f == nil || f.ID != q.ID {
 			return nil
 		}
-		kept, _, keys, anyDropped := splitWithdrawnNotes(f.Notes, nil, blocked)
+		for _, n := range f.Notes {
+			if aid := strings.TrimSpace(n.ApprovalID); aid != "" && blocked[aid] == BlockAlreadySent {
+				unconfirmed = append(unconfirmed, n)
+			}
+		}
+		kept, _, keys, anyDropped := splitWithdrawnNotes(f.Notes, nil, dropIDs)
 		if !anyDropped {
 			return nil
 		}
@@ -243,7 +281,7 @@ func (b Boss) dropCodexBlockedApprovals(q attempt, blocked map[string]bool) (att
 		q.Text = ""
 		return nil
 	})
-	return q, errors.Join(err, b.dropPendingKeys(droppedKeys))
+	return q, unconfirmed, errors.Join(err, b.dropPendingKeys(droppedKeys))
 }
 
 // filterStoppedCodex removes notes whose HandoffID has been marked FalseStart or whose ApprovalID has been revoked
@@ -390,7 +428,7 @@ func (b Box) ExpireCodex(now, rest time.Time, shown func(mark string) (bool, err
 	return lost, err
 }
 
-func (b Box) expireCodexWithDropped(now, rest time.Time, shown func(mark string) (bool, error)) (lost bool, droppedKeys []string, err error) {
+func (b Box) expireCodexWithDropped(now, rest time.Time, shown func(mark string) (bool, error)) (lost bool, dropped []Note, err error) {
 	s, err := b.locked()
 	if err != nil {
 		return false, nil, err
@@ -414,17 +452,13 @@ func (b Box) expireCodexWithDropped(now, rest time.Time, shown func(mark string)
 			s.seen(g.ID)
 			s.InFlight = nil
 		case g.Sends < maxSends:
-			for _, n := range g.Notes {
-				if strings.TrimSpace(n.ApprovalID) != "" && n.Key != "" {
-					droppedKeys = append(droppedKeys, n.Key)
-				}
-			}
+			_, dropped = stripApprovalNotes(g.Notes)
 			g.Resend = true
 			s.withdrawFlight(func(n Note) bool { return n.Gone || strings.TrimSpace(n.ApprovalID) != "" })
 		default:
 			s.abandon(g)
 			src := g.batch()
-			src.Notes, droppedKeys = stripApprovalNotes(src.Notes)
+			src.Notes, dropped = stripApprovalNotes(src.Notes)
 			if len(src.Notes) > 0 || src.Dropped > 0 {
 				s.restore(src)
 				s.PasteNext = true
@@ -433,7 +467,7 @@ func (b Box) expireCodexWithDropped(now, rest time.Time, shown func(mark string)
 		}
 		return nil
 	})
-	return lost, droppedKeys, errors.Join(serr, err)
+	return lost, dropped, errors.Join(serr, err)
 }
 
 // inRollout is ExpireCodex's shown for the Codex coordinator in pane: whether a user message in its rollout file starts

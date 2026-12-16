@@ -504,9 +504,10 @@ var inURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://\S+\b`)
 
 // Fate is what became of a note sent to a boss.
 type Fate struct {
-	Queued  bool   // it reached the boss's inbox, also when delivering it failed (b's hooks and Watch do it later) or it was Dropped
-	Waits   string // why it is still in the inbox, "" once given to the coordinator
-	Dropped string // the file that keeps it, when the inbox was full and dropped it at once
+	Queued    bool   // it reached the boss's inbox, also when delivering it failed (b's hooks and Watch do it later) or it was Dropped
+	Waits     string // why it is still in the inbox, "" once given to the coordinator
+	Dropped   string // the file that keeps it, when the inbox was full and dropped it at once
+	Uncertain bool   // approval-gated note hit an unknown delivery outcome and was not kept for retry
 }
 
 // Receipt is f in a receipt after said ("sent to boss-a"): where the note is unless the coordinator has it.
@@ -514,6 +515,8 @@ func (f Fate) Receipt(said, boss string) string {
 	switch {
 	case f.Dropped != "":
 		return fmt.Sprintf("not in %s's inbox, which is full: kept in %s, and its next batch says notes were dropped (don't resend)", boss, shown(f.Dropped))
+	case f.Uncertain:
+		return "delivery to " + boss + " not confirmed (check " + boss + "; not sent again)"
 	case f.Waits != "":
 		return said + " (" + f.Waits + ")"
 	}
@@ -526,6 +529,8 @@ func (f Fate) Despite(boss string) string {
 	switch {
 	case f.Dropped != "":
 		return f.Receipt("", boss)
+	case f.Uncertain:
+		return "delivery to " + boss + " not confirmed"
 	case f.Waits == keptForNext:
 		return "not in " + boss + "'s inbox yet, " + keptForNext
 	case f.Waits != "":
@@ -651,6 +656,10 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 		default:
 			f.Waits = "in its inbox, not read yet"
 		}
+	} else if err != nil && n.ApprovalID != "" && (s.InFlight == nil || !slices.Contains(s.InFlight.Notes, n)) {
+		// Delivery errored and the approval-gated note was dropped rather than left in Notes or InFlight:
+		// never claim "given to <boss>".
+		f.Uncertain = true
 	}
 	return f, errors.Join(unread, err, rerr)
 }

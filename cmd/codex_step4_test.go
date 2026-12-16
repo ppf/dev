@@ -355,6 +355,41 @@ func TestStep4_CodexManagerPromptRouteMatrix(t *testing.T) {
 		}
 	})
 
+	// 7b. Minor: dialog opens while --wait is waiting for WithApprovalLock -> CheckPromptWaitReady refuses with 0 pastes and releases approval.
+	t.Run("prompt_wait_dialog_opened_before_lock_refuses_zero_pastes", func(t *testing.T) {
+		dlgAppr, err := handoffs.IssueApproval("boss-synth", brief, 6, 1, "page", time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		before := pastes.Load()
+		var stateReads atomic.Int32
+		dlgC := tmux.NewFake(func(args []string) (string, error) {
+			joined := strings.Join(args, " ")
+			if len(args) > 0 && args[0] == "display-message" && strings.Contains(joined, "@agent_state") {
+				// First read (before WithApprovalLock) sees idle; second read (inside WithApprovalLock) sees waiting (dialog opened)!
+				if stateReads.Add(1) >= 2 {
+					return tmux.FormatRow("2.1.0", "waiting", "2.1.0", "1", "Bash: rm -rf tmp", "1700000000", "sess-1", ""), nil
+				}
+				return tmux.FormatRow("2.1.0", "idle", "2.1.0", "1", "", "1700000000", "sess-1", ""), nil
+			}
+			return promptC.Run(args...)
+		})
+		agentTmux = func() *tmux.Client { return dlgC }
+		defer func() { agentTmux = func() *tmux.Client { return promptC } }()
+
+		if err := execPrompt("boss-synth", brief, "--kind", "work", "--approval", dlgAppr.ID, "--wait", "--timeout", "2s"); err == nil {
+			t.Fatal("prompt --wait pasted into dialog opened while waiting for lock")
+		}
+		if pastes.Load() != before {
+			t.Fatalf("prompt --wait pasted %d times after dialog opened, want 0", pastes.Load()-before)
+		}
+		// Approval must be released (ConsumedAt == 0, SentAt == 0) since nothing was sent!
+		got, ok, err := handoffs.GetApproval(dlgAppr.ID)
+		if err != nil || !ok || got.ConsumedAt != 0 || got.SentAt != 0 {
+			t.Fatalf("approval after pre-send dialog refusal = (%+v, ok=%v, err=%v), want released", got, ok, err)
+		}
+	})
+
 	// 8. Non-coordinator Codex pane inside session "manager" fails closed in gateHandOnFull.
 	t.Run("non-coordinator Codex pane in manager fails closed", func(t *testing.T) {
 		t.Setenv(herd.CodexManagerEnv, "")
@@ -684,6 +719,8 @@ func TestStep4_CodexManagerUnguardedRoutesRefused(t *testing.T) {
 		{"agent progress --on", nil, []string{"agent", "progress", "--on", "boss-synth", "--now", "hi"}, "Codex manager"},
 		{"opencode-run", nil, []string{"opencode-run", "/tmp"}, "Codex manager"},
 		{"serve unpair", nil, []string{"serve", "unpair"}, "Codex manager"},
+		{"serve --install", nil, []string{"serve", "--install"}, "Codex manager"},
+		{"serve --uninstall", nil, []string{"serve", "--uninstall"}, "Codex manager"},
 		{"manager wake", nil, []string{"manager", "wake"}, "Codex manager"},
 	}
 
@@ -765,13 +802,41 @@ func TestStep4_CodexManagerUnguardedRoutesRefused(t *testing.T) {
 	if err := refuseCodexManagerTodoWrite(tmux.NewFake(func([]string) (string, error) { return "", nil }), inbox.Manager, "dev todo ask"); err != nil {
 		t.Fatalf("Codex manager own list (manager) refused: %v", err)
 	}
-	// 2. User tmux hooks (no DEV_CODEX_MANAGER / DEV_AGENT) are NOT blocked by refuseCodexManagerEnv.
-	t.Run("user_tmux_hooks_preserved", func(t *testing.T) {
+	// 2. User tmux hooks (no DEV_CODEX_MANAGER) — including when tmux server inherited DEV_AGENT=codex for non-manager panes —
+	// are NOT blocked by refuseCodexManagerEnv, while a confirmed Codex manager pane IS refused!
+	t.Run("user_tmux_hooks_preserved_even_with_inherited_codex_marker", func(t *testing.T) {
 		t.Setenv(herd.CodexManagerEnv, "")
 		t.Setenv("DEV_AGENT", "")
 		t.Setenv("TMUX_PANE", "%1")
-		if err := refuseCodexManagerEnv("dev resurrect restore"); err != nil {
+		cBoss := tmux.NewFake(func([]string) (string, error) {
+			return "codex\tboss-synth\tsynth\tcoordinator\tcodex\n", nil
+		})
+		if err := refuseCodexManagerEnv(cBoss, "dev resurrect restore"); err != nil {
 			t.Fatalf("user tmux hook blocked by refuseCodexManagerEnv: %v", err)
+		}
+		// tmux server inherited DEV_AGENT=codex with empty TMUX_PANE (e.g., restore or exited hook).
+		t.Setenv("DEV_AGENT", agent.Codex)
+		t.Setenv("TMUX_PANE", "")
+		if err := refuseCodexManagerEnv(cBoss, "dev resurrect restore"); err != nil {
+			t.Fatalf("inherited DEV_AGENT=codex (no pane) blocked restore hook: %v", err)
+		}
+		if err := refuseCodexManagerEnv(cBoss, "dev sidebar exited"); err != nil {
+			t.Fatalf("inherited DEV_AGENT=codex (no pane) blocked sidebar exited hook: %v", err)
+		}
+		if err := refuseCodexManagerEnv(cBoss, "dev sidebar close-worktree"); err != nil {
+			t.Fatalf("inherited DEV_AGENT=codex (no pane) blocked sidebar close-worktree hook: %v", err)
+		}
+		// Inherited DEV_AGENT=codex on a project boss pane -> STILL allowed!
+		t.Setenv("TMUX_PANE", "%2")
+		if err := refuseCodexManagerEnv(cBoss, "dev sidebar exited"); err != nil {
+			t.Fatalf("project boss pane with DEV_AGENT=codex blocked sidebar exited: %v", err)
+		}
+		// Confirmed Codex manager pane with DEV_AGENT=codex -> REFUSED!
+		cMgr := tmux.NewFake(func([]string) (string, error) {
+			return "codex\tmanager\t\tcoordinator\tcodex\n", nil
+		})
+		if err := refuseCodexManagerEnv(cMgr, "dev resurrect restore"); err == nil || !strings.Contains(err.Error(), "Codex manager") {
+			t.Fatalf("confirmed Codex manager pane allowed restore: %v", err)
 		}
 	})
 	// 3. Claude manager, agy manager, and project bosses can still write cross-boss todos, clear, wait-until, etc.

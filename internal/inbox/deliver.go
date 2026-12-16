@@ -289,41 +289,64 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 		return false, nil, err
 	}
 	var expired bool
-	var droppedExpiredKeys []string
+	var droppedExpired []Note
 	var lost string
 	switch {
 	case pasted:
-		expired, droppedExpiredKeys, err = b.Box.expireWithDropped(clk.Now(), rest)
+		expired, droppedExpired, err = b.Box.expireWithDropped(clk.Now(), rest)
 		lost = fmt.Sprintf("the pasted batch went unshown %s into a rest", flightTimeout)
 	case a.Label == "Codex":
-		expired, droppedExpiredKeys, err = b.Box.expireCodexWithDropped(clk.Now(), rest, inRollout(c, a.Pane))
+		expired, droppedExpired, err = b.Box.expireCodexWithDropped(clk.Now(), rest, inRollout(c, a.Pane))
 		lost = fmt.Sprintf("the batch queued to Codex %d times went unshown %s into its rests each time", maxSends, flightTimeout)
 	default:
-		expired, droppedExpiredKeys, err = b.Box.expireWithDropped(clk.Now(), rest)
+		expired, droppedExpired, err = b.Box.expireWithDropped(clk.Now(), rest)
 		lost = fmt.Sprintf("the batch sent over Claude's messaging socket went unshown %s into a rest", flightTimeout)
 	}
-	if len(droppedExpiredKeys) > 0 {
-		err = errors.Join(err, b.dropPendingKeys(droppedExpiredKeys))
+	var dropPendingErr, reportExpiredErr error
+	if len(droppedExpired) > 0 {
+		dropPendingErr = b.dropPendingKeys(noteKeys(droppedExpired))
+		reportExpiredErr = b.reportUnconfirmedApprovals(c, clk, droppedExpired)
 	}
-	if err != nil {
-		return false, nil, err
-	}
-	resend, err := b.Box.resending()
-	if err != nil {
-		return false, nil, err
+	var resend bool
+	var resendErr error
+	if err == nil {
+		resend, resendErr = b.Box.resending()
 	}
 	var expiredErr error
 	if expired || resend || unheld {
 		// Its notes go again: what the user was on may have ticked since
 		lookup = b.withdrawStale(c, clk.Now())
 	}
-	if expired {
-		s, err := b.Box.locked()
-		next := "pasting it"
-		if err == nil && !s.awake() {
-			next = "kept for its next turn"
+	if expired || len(droppedExpired) > 0 {
+		s, lerr := b.Box.locked()
+		if len(droppedExpired) == 0 {
+			next := "pasting it"
+			if lerr == nil && !s.awake() {
+				next = "kept for its next turn"
+			}
+			expiredErr = errors.Join(fmt.Errorf("inbox: %s: %s", lost, next), lerr)
+		} else {
+			if a.Label == "Codex" && !expired {
+				lost = fmt.Sprintf("the batch queued to Codex went unshown %s into a rest", flightTimeout)
+			}
+			droppedMsg := fmt.Sprintf("%d approved order(s) dropped (delivery not confirmed, not sent again)", len(droppedExpired))
+			var next string
+			switch {
+			case lerr == nil && a.Label == "Codex" && resend:
+				next = "resending remaining notes; " + droppedMsg
+			case lerr == nil && s.PasteNext && s.awake():
+				next = "pasting remaining notes; " + droppedMsg
+			case lerr == nil && s.PasteNext && len(s.Notes) > 0:
+				next = "remaining notes kept for its next turn; " + droppedMsg
+			default:
+				next = droppedMsg
+			}
+			expiredErr = errors.Join(fmt.Errorf("inbox: %s: %s", lost, next), lerr)
 		}
-		expiredErr = errors.Join(fmt.Errorf("inbox: %s: %s", lost, next), err)
+	}
+	expiredErr = errors.Join(expiredErr, dropPendingErr, reportExpiredErr)
+	if err != nil || resendErr != nil {
+		return false, lookup, errors.Join(err, resendErr, expiredErr)
 	}
 	hold := !rest.IsZero()
 	if due, err := b.Box.Due(clk.Now(), hold); !due || err != nil {
@@ -367,8 +390,12 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 		aids := BatchApprovalIDs(bt)
 		var attempted bool
 		var transportErr error
+		pasteClient := c
+		if len(aids) > 0 {
+			pasteClient = c.WithTimeout(approvalTmuxTimeout)
+		}
 		blocked, perr := b.withBatchApprovals(bt, clk.Now(), func() (bool, error) {
-			_, transportErr = control.Prompt(c, clk, a.Pane, bt.String())
+			_, transportErr = control.Prompt(pasteClient, clk, a.Pane, bt.String())
 			attempted = !control.NotSent(transportErr)
 			return attempted, transportErr
 		})
@@ -376,14 +403,17 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 			if len(hids) > 0 {
 				ClearBossActiveHandoff(c, a.Pane)
 			}
+			var unconfirmed []Note
 			var derr error
-			bt, derr = b.dropBlockedApprovals(bt, blocked)
+			bt, unconfirmed, derr = b.dropBlockedApprovals(bt, blocked)
+			rerr := b.reportUnconfirmedApprovals(c, clk, unconfirmed)
 			if derr != nil {
-				return false, lookup, errors.Join(sendErr, derr, b.Box.Restore(bt))
+				return false, lookup, errors.Join(sendErr, derr, rerr, b.Box.Restore(bt))
 			}
 			if empty, ferr := b.finishEmptyOrQuiet(bt, true); empty || ferr != nil {
-				return false, lookup, errors.Join(sendErr, ferr)
+				return false, lookup, errors.Join(sendErr, rerr, ferr)
 			}
+			sendErr = errors.Join(sendErr, rerr)
 			continue
 		}
 		if perr != nil {
@@ -399,8 +429,8 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 			}
 			if len(aids) > 0 && attempted {
 				// Unknown paste outcome: SentAt is stamped; never retry approval-gated notes.
-				droppedKeys, _, rerr := b.Box.restoreBatchWithoutApprovals(bt)
-				return false, lookup, errors.Join(sendErr, perr, rerr, b.dropPendingKeys(droppedKeys))
+				dropped, _, rerr := b.Box.restoreBatchWithoutApprovals(bt)
+				return false, lookup, errors.Join(sendErr, perr, rerr, b.dropPendingKeys(noteKeys(dropped)), b.reportUnconfirmedApprovals(c, clk, dropped))
 			}
 			return false, lookup, errors.Join(sendErr, perr, b.Box.Restore(bt))
 		}

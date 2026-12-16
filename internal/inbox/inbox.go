@@ -21,6 +21,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
@@ -1195,23 +1196,41 @@ func confirmStoppedHandoffs(socket string, ids []string) {
 	}
 }
 
-func (b Boss) dropBlockedApprovals(bt Batch, blocked map[string]bool) (Batch, error) {
+// approvalTmuxTimeout bounds tmux subprocess calls made while holding approvals.json.lock.
+const approvalTmuxTimeout = 5 * time.Second
+
+// ManagerAgent returns the agent kind running the manager session (e.g. agent.Codex, agent.Claude, agent.Agy), or "".
+func ManagerAgent(c *tmux.Client) string {
+	return coordinatorKind(c, tmux.SessionTarget(Manager))
+}
+
+func (b Boss) dropBlockedApprovals(bt Batch, blocked map[string]ApprovalBlockReason) (Batch, []Note, error) {
 	if len(blocked) == 0 {
-		return bt, nil
+		return bt, nil, nil
 	}
-	kept, _, droppedKeys, droppedAny := splitWithdrawnNotes(bt.Notes, nil, blocked)
+	dropIDs := make(map[string]bool, len(blocked))
+	for id := range blocked {
+		dropIDs[id] = true
+	}
+	var unconfirmed []Note
+	for _, n := range bt.Notes {
+		if aid := strings.TrimSpace(n.ApprovalID); aid != "" && blocked[aid] == BlockAlreadySent {
+			unconfirmed = append(unconfirmed, n)
+		}
+	}
+	kept, _, droppedKeys, droppedAny := splitWithdrawnNotes(bt.Notes, nil, dropIDs)
 	if !droppedAny {
-		return bt, nil
+		return bt, nil, nil
 	}
 	bt.Notes = kept
 	dropMatch := func(n Note) bool {
 		aid := strings.TrimSpace(n.ApprovalID)
-		return aid != "" && blocked[aid]
+		return aid != "" && dropIDs[aid]
 	}
-	return bt, errors.Join(b.dropPendingKeys(droppedKeys), b.Box.dropBatchNotes(bt.id, dropMatch))
+	return bt, unconfirmed, errors.Join(b.dropPendingKeys(droppedKeys), b.Box.dropBatchNotes(bt.id, dropMatch))
 }
 
-func (b Boss) withBatchApprovals(bt Batch, now time.Time, fn func() (sent bool, err error)) (map[string]bool, error) {
+func (b Boss) withBatchApprovals(bt Batch, now time.Time, fn func() (sent bool, err error)) (map[string]ApprovalBlockReason, error) {
 	aids := BatchApprovalIDs(bt)
 	if len(aids) == 0 || b.socket == "" {
 		_, err := fn()
@@ -1222,6 +1241,82 @@ func (b Boss) withBatchApprovals(bt Batch, now time.Time, fn func() (sent bool, 
 		return nil, err
 	}
 	return store.WithBatchApprovalLock(b.Name, aids, now, fn)
+}
+
+// reportUnconfirmedApprovals queues a single non-approval-gated note to the manager (and sender, if distinct)
+// for each dropped approved order whose delivery could not be confirmed, surviving a closed manager via pending.json.
+// Callers must invoke this outside inbox, pending, and approvals locks.
+func (b Boss) reportUnconfirmedApprovals(c *tmux.Client, clk control.Clock, notes []Note) error {
+	if b.socket == "" || len(notes) == 0 {
+		return nil
+	}
+	store, err := OpenHandoffs(b.socket)
+	if err != nil {
+		return err
+	}
+	now := clk.Now()
+	var errs []error
+	seen := make(map[string]bool, len(notes))
+	for _, n := range notes {
+		aid := strings.TrimSpace(n.ApprovalID)
+		if aid == "" || seen[aid] {
+			continue
+		}
+		seen[aid] = true
+		a, claimed, cerr := store.ClaimApprovalReport(aid, now)
+		if cerr != nil {
+			errs = append(errs, cerr)
+			continue
+		}
+		if !claimed {
+			continue
+		}
+		label := "order " + aid
+		if a.AskID > 0 {
+			label = fmt.Sprintf("order #%d (%s)", a.AskID, aid)
+		}
+		report := Note{
+			Key:    pendingKey("unconfirmed:" + aid + ":" + b.Name),
+			Kind:   Message,
+			Worker: b.Name,
+			Text:   fmt.Sprintf("%s to %s: delivery not confirmed, not sent again — check %s", label, b.Name, b.Name),
+			At:     now.Unix(),
+		}
+		targets := []string{Manager}
+		if sender := strings.TrimSpace(n.Worker); sender != "" && sender != Manager && sender != b.Name {
+			targets = append(targets, sender)
+		}
+		deliveredAny := false
+		for _, target := range targets {
+			if rerr := deliverReportNote(c, clk, b.socket, target, report); rerr != nil {
+				errs = append(errs, rerr)
+			} else {
+				deliveredAny = true
+			}
+		}
+		if !deliveredAny {
+			if uerr := store.UnclaimApprovalReport(aid); uerr != nil {
+				errs = append(errs, uerr)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func deliverReportNote(c *tmux.Client, clk control.Clock, socket, target string, report Note) error {
+	if c != nil {
+		if tb, err := Recipient(c, target); err == nil {
+			f, perr := tb.Place(c, clk, report)
+			if f.Queued {
+				return nil
+			}
+			// Fall through to pending.json if target closed mid-Place, otherwise return the error.
+			if perr != nil && !tb.gone(c) {
+				return perr
+			}
+		}
+	}
+	return AddPendingNote(socket, target, report)
 }
 
 func (b Boss) finishEmptyOrQuiet(bt Batch, requireAwake bool) (empty bool, err error) {
@@ -1854,22 +1949,32 @@ func (b Box) locked() (state, error) {
 	return b.read()
 }
 
-func stripApprovalNotes(notes []Note) (keep []Note, droppedKeys []string) {
+func stripApprovalNotes(notes []Note) (keep, dropped []Note) {
 	for _, n := range notes {
 		if strings.TrimSpace(n.ApprovalID) != "" {
-			if n.Key != "" {
-				droppedKeys = append(droppedKeys, n.Key)
+			if !n.Gone {
+				dropped = append(dropped, n)
 			}
 			continue
 		}
 		keep = append(keep, n)
 	}
-	return keep, droppedKeys
+	return keep, dropped
+}
+
+func noteKeys(notes []Note) []string {
+	var keys []string
+	for _, n := range notes {
+		if n.Key != "" {
+			keys = append(keys, n.Key)
+		}
+	}
+	return keys
 }
 
 // restoreBatchWithoutApprovals drops approval-gated notes from bt (and its InFlight slot) after an
 // unknown-outcome delivery failure so they are never retried, restoring any remaining non-approval notes.
-func (b Box) restoreBatchWithoutApprovals(bt Batch) (droppedKeys []string, keptNonApproval bool, err error) {
+func (b Box) restoreBatchWithoutApprovals(bt Batch) (dropped []Note, keptNonApproval bool, err error) {
 	err = b.update(func(s *state) error {
 		src := bt
 		if bt.id != "" {
@@ -1880,7 +1985,7 @@ func (b Box) restoreBatchWithoutApprovals(bt Batch) (droppedKeys []string, keptN
 				return nil
 			}
 		}
-		src.Notes, droppedKeys = stripApprovalNotes(src.Notes)
+		src.Notes, dropped = stripApprovalNotes(src.Notes)
 		if len(src.Notes) > 0 || src.Dropped > 0 {
 			s.restore(src)
 			s.LastPaste = 0
@@ -1888,12 +1993,12 @@ func (b Box) restoreBatchWithoutApprovals(bt Batch) (droppedKeys []string, keptN
 		}
 		return nil
 	})
-	return droppedKeys, keptNonApproval, err
+	return dropped, keptNonApproval, err
 }
 
 // unsendWithoutApprovals drops approval-gated notes from InFlight (matching match when non-nil) after an
 // unknown-outcome delivery failure, restoring only non-approval notes.
-func (b Box) unsendWithoutApprovals(match func(*flight) bool) (droppedKeys []string, keptNonApproval bool, err error) {
+func (b Box) unsendWithoutApprovals(match func(*flight) bool) (dropped []Note, keptNonApproval bool, err error) {
 	err = b.update(func(s *state) error {
 		f := s.InFlight
 		if f == nil || (match != nil && !match(f)) {
@@ -1901,7 +2006,7 @@ func (b Box) unsendWithoutApprovals(match func(*flight) bool) (droppedKeys []str
 		}
 		s.abandon(f)
 		src := f.batch()
-		src.Notes, droppedKeys = stripApprovalNotes(src.Notes)
+		src.Notes, dropped = stripApprovalNotes(src.Notes)
 		if len(src.Notes) > 0 || src.Dropped > 0 {
 			s.restore(src)
 			keptNonApproval = true
@@ -1909,7 +2014,7 @@ func (b Box) unsendWithoutApprovals(match func(*flight) bool) (droppedKeys []str
 		s.InFlight = nil
 		return nil
 	})
-	return droppedKeys, keptNonApproval, err
+	return dropped, keptNonApproval, err
 }
 
 // Expire puts the batch in flight back, for the paste, once it went unshown flightTimeout into the coordinator's
@@ -1920,13 +2025,13 @@ func (b Box) Expire(now, rest time.Time) (expired bool, err error) {
 	return expired, err
 }
 
-func (b Box) expireWithDropped(now, rest time.Time) (expired bool, droppedKeys []string, err error) {
+func (b Box) expireWithDropped(now, rest time.Time) (expired bool, dropped []Note, err error) {
 	err = b.update(func(s *state) error {
 		if s.InFlight == nil || rest.IsZero() || now.Unix()-max(rest.Unix(), s.InFlight.At) < int64(flightTimeout.Seconds()) {
 			return nil
 		}
 		src := s.InFlight.batch()
-		src.Notes, droppedKeys = stripApprovalNotes(src.Notes)
+		src.Notes, dropped = stripApprovalNotes(src.Notes)
 		if len(src.Notes) > 0 || src.Dropped > 0 {
 			s.restore(src)
 			s.PasteNext = true
@@ -1934,7 +2039,7 @@ func (b Box) expireWithDropped(now, rest time.Time) (expired bool, droppedKeys [
 		s.InFlight, expired = nil, true
 		return nil
 	})
-	return expired, droppedKeys, err
+	return expired, dropped, err
 }
 
 // workers is each worker's health, read under the lock.

@@ -396,11 +396,12 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				switch {
 				case g != nil && g.approvalID != "":
 					err = g.store.WithApprovalLock(g.approvalID, a.Session, g.approvalBrief, time.Now(), func() (bool, error) {
-						if verr := verifyApprovalTarget(c, a.Pane, a.Session); verr != nil {
+						cLock := c.WithTimeout(5 * time.Second)
+						if verr := verifyApprovalTarget(cLock, a.Pane, a.Session); verr != nil {
 							return false, verr
 						}
 						var perr error
-						queued, perr = control.Prompt(c, control.RealClock, a.Pane, text)
+						queued, perr = control.Prompt(cLock, control.RealClock, a.Pane, text)
 						sent = !control.NotSent(perr)
 						return sent, perr
 					})
@@ -464,8 +465,12 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			case g != nil && g.approvalID != "":
 				wrapSend = func(doSend func() error) error {
 					return g.store.WithApprovalLock(g.approvalID, a.Session, g.approvalBrief, time.Now(), func() (bool, error) {
-						if verr := verifyApprovalTarget(c, a.Pane, a.Session); verr != nil {
+						cLock := c.WithTimeout(5 * time.Second)
+						if verr := verifyApprovalTarget(cLock, a.Pane, a.Session); verr != nil {
 							return false, verr
+						}
+						if rerr := control.CheckPromptWaitReady(cLock, a.Pane); rerr != nil {
+							return false, rerr
 						}
 						perr := doSend()
 						waitAttempted = !control.NotSent(perr)

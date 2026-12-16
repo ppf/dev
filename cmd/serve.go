@@ -62,6 +62,9 @@ refused as well.`, serve.DefaultPort),
 				return runServeTest(cmd.Context(), addr, cmd.OutOrStdout(), cmd.ErrOrStderr())
 			}
 			if install || uninstall {
+				if err := refuseCodexManager(tmux.New(), "dev serve"); err != nil {
+					return err
+				}
 				return launchAgent(cmd.OutOrStdout(), install, addr, awake)
 			}
 			ap, kind, err := bind(addr)

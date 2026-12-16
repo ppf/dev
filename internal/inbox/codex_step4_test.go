@@ -1,8 +1,10 @@
 package inbox
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -148,7 +150,11 @@ func TestStep4_WithBatchApprovalLockExactOnceAndConcurrentRevoke(t *testing.T) {
 			})
 			sendDone <- serr
 		}()
-		<-inSend
+		select {
+		case <-inSend:
+		case err := <-sendDone:
+			t.Fatalf("send() returned before calling socketSend: err=%v", err)
+		}
 
 		revokeDone := make(chan RevokeStatus, 1)
 		go func() {
@@ -362,6 +368,9 @@ func TestStep4_UnknownOutcomeNeverRetries(t *testing.T) {
 			joined := strings.Join(args, " ")
 			switch {
 			case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+				if strings.Contains(joined, "=manager:") {
+					return "", errors.New("can't find session: manager")
+				}
 				return tmux.FormatRow(sid, created, r.boss.Name, "1", "", r.boss.socket), nil
 			case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
 				return tmux.FormatRow("", "0", "", "", "", "", "", "", "", ""), nil
@@ -460,10 +469,10 @@ func TestStep4_UnknownOutcomeNeverRetries(t *testing.T) {
 			t.Fatalf("TakeForSend notes = %d, want 2", len(bt.Notes))
 		}
 		rest := r.now.Add(2 * time.Minute)
-		expired, droppedKeys, err := r.boss.Box.expireWithDropped(rest.Add(flightTimeout+time.Second), rest)
+		expired, dropped, err := r.boss.Box.expireWithDropped(rest.Add(flightTimeout+time.Second), rest)
 		r.must(err)
-		if !expired || len(droppedKeys) != 1 {
-			t.Fatalf("expireWithDropped = (expired=%v, droppedKeys=%v), want true and 1 dropped key", expired, droppedKeys)
+		if !expired || len(dropped) != 1 || dropped[0].ApprovalID != "appr-1" {
+			t.Fatalf("expireWithDropped = (expired=%v, dropped=%+v), want true and 1 dropped approval", expired, dropped)
 		}
 		st := r.state()
 		if len(st.Notes) != 1 || st.Notes[0].ApprovalID != "" || st.Notes[0].Worker != "w1" || !st.PasteNext {
@@ -471,7 +480,7 @@ func TestStep4_UnknownOutcomeNeverRetries(t *testing.T) {
 		}
 	})
 
-	t.Run("Box_ExpireCodex_never_resends_or_pastes_approval_notes", func(t *testing.T) {
+	t.Run("Box_ExpireCodex_returns_dropped_approval_for_reporting_and_never_retries", func(t *testing.T) {
 		r := newSureRig(t, agent.Codex)
 		_, err := r.boss.Box.Add(Note{Key: pendingKey("m-cappr"), ApprovalID: "appr-c1", Kind: Message, Worker: Manager, Text: "codex approval order", At: r.now.Unix()}, r.now)
 		r.must(err)
@@ -482,10 +491,10 @@ func TestStep4_UnknownOutcomeNeverRetries(t *testing.T) {
 			t.Fatal("takeForCodex returned empty batch")
 		}
 		rest := r.now.Add(2 * time.Minute)
-		lost, droppedKeys, err := r.boss.Box.expireCodexWithDropped(rest.Add(flightTimeout+time.Second), rest, func(string) (bool, error) { return false, nil })
+		lost, dropped, err := r.boss.Box.expireCodexWithDropped(rest.Add(flightTimeout+time.Second), rest, func(string) (bool, error) { return false, nil })
 		r.must(err)
-		if lost || len(droppedKeys) != 1 {
-			t.Fatalf("expireCodexWithDropped = (lost=%v, droppedKeys=%v), want false and 1 dropped key", lost, droppedKeys)
+		if lost || len(dropped) != 1 || dropped[0].ApprovalID != "appr-c1" {
+			t.Fatalf("expireCodexWithDropped = (lost=%v, dropped=%+v), want lost=false and 1 dropped approval for reporting", lost, dropped)
 		}
 		st := r.state()
 		if st.InFlight != nil || len(st.Notes) != 0 || st.PasteNext {
@@ -659,7 +668,7 @@ func TestStep4_TakeForSendBatchIDRace(t *testing.T) {
 	}
 
 	// Simulate B1's approval note being dropped before send, releasing s.InFlight.
-	bt1After, err := r.boss.dropBlockedApprovals(bt1, map[string]bool{a1.ID: true})
+	bt1After, _, err := r.boss.dropBlockedApprovals(bt1, map[string]ApprovalBlockReason{a1.ID: BlockRevoked})
 	r.must(err)
 	if len(bt1After.Notes) != 0 {
 		t.Fatalf("expected B1 empty after dropBlockedApprovals, got %+v", bt1After.Notes)
@@ -704,6 +713,9 @@ func TestStep4_BossHookAndPreSendLockErrorBehavior(t *testing.T) {
 			joined := strings.Join(args, " ")
 			switch {
 			case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+				if strings.Contains(joined, "=manager:") {
+					return "", errors.New("can't find session: manager")
+				}
 				return tmux.FormatRow(sid, created, r.boss.Name, "1", "", r.boss.socket), nil
 			case args[0] == "display-message" && args[len(args)-1] == "#{socket_path}":
 				return r.boss.socket + "\n", nil
@@ -821,6 +833,751 @@ func TestStep4_BossHookAndPreSendLockErrorBehavior(t *testing.T) {
 		st := r.state()
 		if len(st.Notes) != 1 || st.Notes[0].ApprovalID != a.ID {
 			t.Fatalf("pre-send approvals error dropped unsent approval note! state notes=%+v inFlight=%+v", st.Notes, st.InFlight)
+		}
+	})
+}
+
+func readPendingNotes(socket, boss string) ([]Note, error) {
+	p, err := pendingPath(socket, boss)
+	if err != nil {
+		return nil, err
+	}
+	return readPending(p)
+}
+
+func writePendingExact(t *testing.T, socket, boss string, n Note) {
+	t.Helper()
+	p, err := pendingPath(socket, boss)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n.Socket, n.Boss = socket, boss
+	if err := changePending(p, func(all []Note) []Note { return append(all, n) }, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestReview536_Finding1_CodexQueueNotSentAndReceipt proves:
+// - a codex queue call whose process never started (missing binary) counts as NOT sent: SentAt=0, note stays in inbox & pending;
+// - a nonzero exit stays unknown: SentAt>0, note dropped, reported once to manager, and Fate.Despite never says "given to".
+func TestReview536_Finding1_CodexQueueNotSentAndReceipt(t *testing.T) {
+	t.Run("missing_binary_is_not_sent_and_keeps_note_in_inbox_and_pending", func(t *testing.T) {
+		r := newSureRig(t, agent.Codex)
+		s, err := OpenHandoffs(r.boss.socket)
+		r.must(err)
+		a, err := s.IssueApproval(r.boss.Name, "missing codex bin order", 11, 1, "page", r.now)
+		r.must(err)
+		_, err = s.ClaimApproval(a.ID, r.boss.Name, "missing codex bin order", r.now.Add(time.Second))
+		r.must(err)
+
+		missingBin := filepath.Join(t.TempDir(), "does-not-exist-codex")
+		note := Note{Key: pendingKey("m-missing-bin"), ApprovalID: a.ID, Kind: Message, Worker: Manager, Text: "MISSING_BIN_" + a.ID, At: r.now.Unix()}
+		_, err = r.boss.Box.Add(note, r.now)
+		r.must(err)
+		writePendingExact(t, r.boss.socket, r.boss.Name, note)
+
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if len(args) > 0 && args[0] == "display-message" {
+				return "thread-1\t" + missingBin + "\t\n", nil
+			}
+			return "", nil
+		})
+		clk := control.Clock{Now: func() time.Time { return r.now.Add(2 * time.Minute) }, Sleep: func(time.Duration) {}}
+		done, qerr := sendCodex(c, clk, r.boss, control.Agent{Session: r.boss.Name, Pane: "%2", Label: "Codex"}, false)
+		if done || qerr == nil {
+			t.Fatalf("sendCodex(missing bin) = (done=%v, err=%v), want (false, error)", done, qerr)
+		}
+		got, ok, err := s.GetApproval(a.ID)
+		r.must(err)
+		if !ok || got.SentAt != 0 {
+			t.Fatalf("approval SentAt = %d after missing binary, want 0", got.SentAt)
+		}
+		st := r.state()
+		if len(st.Notes) != 1 || st.Notes[0].ApprovalID != a.ID {
+			t.Fatalf("note was dropped on missing binary: notes=%+v inFlight=%+v", st.Notes, st.InFlight)
+		}
+		if pNotes, err := readPendingNotes(r.boss.socket, r.boss.Name); err != nil || len(pNotes) != 1 {
+			t.Fatalf("pending.json after missing binary = (%+v, %v), want 1 note preserved", pNotes, err)
+		}
+		// Withdrawal still sees AlreadySent=false.
+		rev, err := s.RevokeApprovalWithStatus(a.ID)
+		r.must(err)
+		if rev.AlreadySent {
+			t.Fatalf("RevokeApprovalWithStatus after missing binary reported AlreadySent=true: %+v", rev)
+		}
+	})
+
+	t.Run("nonzero_exit_stays_unknown_and_receipt_never_says_given_to", func(t *testing.T) {
+		r := newSureRig(t, agent.Codex)
+		s, err := OpenHandoffs(r.boss.socket)
+		r.must(err)
+		a, err := s.IssueApproval(r.boss.Name, "nonzero codex exit order", 12, 1, "page", r.now)
+		r.must(err)
+		_, err = s.ClaimApproval(a.ID, r.boss.Name, "nonzero codex exit order", r.now.Add(time.Second))
+		r.must(err)
+
+		failBin := filepath.Join(t.TempDir(), "codex-fail")
+		r.must(os.WriteFile(failBin, []byte("#!/bin/sh\necho 'boom' >&2\nexit 1\n"), 0o755))
+
+		sid, created, _ := strings.Cut(r.boss.Box.Session(), "-")
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if len(args) == 0 {
+				return "", nil
+			}
+			joined := strings.Join(args, " ")
+			switch {
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+				if strings.Contains(joined, "=manager:") {
+					return "", errors.New("can't find session: manager")
+				}
+				return tmux.FormatRow(sid, created, r.boss.Name, "1", "", r.boss.socket), nil
+			case args[0] == "display-message" && strings.Contains(joined, OptCodexThread):
+				return "thread-1\t" + failBin + "\t\n", nil
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
+				return tmux.FormatRow("", "0", "", "", "", "", "", "", "", ""), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@agent_state"):
+				return tmux.FormatRow("codex", "working", "codex", "1", "", "1700000000", "conv-1", ""), nil
+			case args[0] == "list-panes":
+				return tmux.FormatRow(r.boss.Name, "1", "%2", "/tmp", "t", "codex", "working", "codex", "", "", "", sid, "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+			}
+			return "", nil
+		})
+		clk := control.Clock{Now: func() time.Time { return r.now.Add(2 * time.Minute) }, Sleep: func(time.Duration) {}}
+		fate, perr := r.boss.Place(c, clk, Note{
+			Key: "m-nonzero", ApprovalID: a.ID, Kind: Message, Worker: Manager, Text: "NONZERO_" + a.ID,
+		})
+		if perr == nil {
+			t.Fatal("Place with failing codex queue succeeded, want error")
+		}
+		if !fate.Uncertain {
+			t.Fatalf("Fate.Uncertain = false on unknown outcome drop, want true (%+v)", fate)
+		}
+		if got := fate.Despite(r.boss.Name); strings.Contains(got, "given to") || !strings.Contains(got, "not confirmed") {
+			t.Fatalf("Fate.Despite = %q, must NOT say 'given to' and must say 'not confirmed'", got)
+		}
+		// Manager (closed here) received the unconfirmed report in pending.json!
+		mgrPending, err := readPendingNotes(r.boss.socket, Manager)
+		r.must(err)
+		if len(mgrPending) != 1 || !strings.Contains(mgrPending[0].Text, "order #12") || !strings.Contains(mgrPending[0].Text, "delivery not confirmed") || mgrPending[0].ApprovalID != "" {
+			t.Fatalf("closed manager pending report = %+v, want 1 non-approval report for order #12", mgrPending)
+		}
+	})
+}
+
+// TestReview536_Finding2_StampedUnconfirmedReportedOnceAndReasonsDistinct proves:
+//   - WithBatchApprovalLock distinguishes BlockRevoked, BlockAlreadySent, and BlockTargetMismatch;
+//   - BlockAlreadySent (hook killed / boss restarted after SentAt) drops without resending and reports ONCE
+//     to manager (surviving closed manager) AND distinct sender;
+//   - BlockRevoked (user withdrew) emits ZERO unconfirmed reports.
+func TestReview536_Finding2_StampedUnconfirmedReportedOnceAndReasonsDistinct(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	s, err := OpenHandoffs(r.boss.socket)
+	r.must(err)
+
+	aRevoked, err := s.IssueApproval(r.boss.Name, "revoked order", 21, 1, "page", r.now)
+	r.must(err)
+	_, err = s.ClaimApproval(aRevoked.ID, r.boss.Name, "revoked order", r.now.Add(time.Second))
+	r.must(err)
+	r.must(s.RevokeApproval(aRevoked.ID))
+
+	aSent, err := s.IssueApproval(r.boss.Name, "stamped unconfirmed order", 22, 1, "page", r.now)
+	r.must(err)
+	_, err = s.ClaimApproval(aSent.ID, r.boss.Name, "stamped unconfirmed order", r.now.Add(time.Second))
+	r.must(err)
+	r.must(s.MarkApprovalsSent([]string{aSent.ID}, r.now.Add(2*time.Second)))
+
+	aWrongBoss, err := s.IssueApproval("boss-other", "wrong boss order", 23, 1, "page", r.now)
+	r.must(err)
+	_, err = s.ClaimApproval(aWrongBoss.ID, "boss-other", "wrong boss order", r.now.Add(time.Second))
+	r.must(err)
+
+	// 1. Distinct reasons in WithBatchApprovalLock (also covers Finding 7d: target-boss check!).
+	var fnCalls int
+	blocked, err := s.WithBatchApprovalLock(r.boss.Name, []string{aRevoked.ID, aSent.ID, aWrongBoss.ID}, r.now.Add(3*time.Second), func() (bool, error) {
+		fnCalls++
+		return true, nil
+	})
+	r.must(err)
+	if fnCalls != 0 {
+		t.Fatalf("WithBatchApprovalLock ran fn %d times with blocked approvals, want 0", fnCalls)
+	}
+	if blocked[aRevoked.ID] != BlockRevoked || blocked[aSent.ID] != BlockAlreadySent || blocked[aWrongBoss.ID] != BlockTargetMismatch {
+		t.Fatalf("blocked reasons = %+v, want revoked=%s sent=%s wrong=%s", blocked, BlockRevoked, BlockAlreadySent, BlockTargetMismatch)
+	}
+
+	// 2. BossHook drops aSent (simulating killed hook / restarted boss) and reports ONCE to closed manager AND distinct sender.
+	sid, created, _ := strings.Cut(r.boss.Box.Session(), "-")
+	cClosedMgr := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			if strings.Contains(joined, "=manager:") || strings.Contains(joined, "=boss-sender:") {
+				return "", errors.New("can't find session")
+			}
+			return tmux.FormatRow(sid, created, r.boss.Name, "1", "", r.boss.socket), nil
+		case args[0] == "display-message" && args[len(args)-1] == "#{socket_path}":
+			return r.boss.socket + "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_clearing"):
+			return tmux.FormatRow("", "", ""), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_herd"):
+			return tmux.FormatRow(r.boss.socket, r.boss.Name, "1", sid, created), nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow(r.boss.Name, "1", "%2", "/tmp", "t", "claude", "idle", "claude", "", "", "", sid, "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		}
+		return "", nil
+	})
+
+	// Put both aSent (from boss-sender) and aRevoked (from manager) into inbox.
+	_, err = r.boss.Box.Add(Note{Key: pendingKey("k-sent"), ApprovalID: aSent.ID, Kind: Message, Worker: "boss-sender", Text: "STAMPED_ORDER", At: r.now.Unix()}, r.now)
+	r.must(err)
+	_, err = r.boss.Box.Add(Note{Key: pendingKey("k-rev"), ApprovalID: aRevoked.ID, Kind: Message, Worker: Manager, Text: "REVOKED_ORDER", At: r.now.Unix()}, r.now)
+	r.must(err)
+
+	stopIn, _ := json.Marshal(map[string]any{"hook_event_name": "Stop", "session_id": "s1"})
+	out, blockedStop, err := BossHookWithRules(cClosedMgr, "%2", agent.Claude, "", stopIn, nil)
+	if err != nil || blockedStop || strings.Contains(out, "STAMPED_ORDER") || strings.Contains(out, "REVOKED_ORDER") {
+		t.Fatalf("BossHookWithRules = (out=%q, blocked=%v, err=%v), want empty/no-resend", out, blockedStop, err)
+	}
+
+	// Closed manager gets exactly 1 report (for aSent, NOT for aRevoked), non-approval-gated.
+	mgrPending, err := readPendingNotes(r.boss.socket, Manager)
+	r.must(err)
+	if len(mgrPending) != 1 {
+		t.Fatalf("closed manager pending reports = %+v, want exactly 1", mgrPending)
+	}
+	rep := mgrPending[0]
+	if rep.ApprovalID != "" || !strings.Contains(rep.Text, "order #22") || !strings.Contains(rep.Text, r.boss.Name) ||
+		!strings.Contains(rep.Text, "delivery not confirmed") || !strings.Contains(rep.Text, "not sent again") || !strings.Contains(rep.Text, "check "+r.boss.Name) {
+		t.Fatalf("unexpected manager report note: %+v", rep)
+	}
+	// Distinct sender boss-sender also got the report once.
+	senderPending, err := readPendingNotes(r.boss.socket, "boss-sender")
+	r.must(err)
+	if len(senderPending) != 1 || !strings.Contains(senderPending[0].Text, "order #22") {
+		t.Fatalf("sender pending reports = %+v, want 1 report for order #22", senderPending)
+	}
+
+	// Second drop of the same aSent emits ZERO duplicate reports!
+	_, err = r.boss.Box.Add(Note{Key: pendingKey("k-sent-2"), ApprovalID: aSent.ID, Kind: Message, Worker: "boss-sender", Text: "STAMPED_ORDER", At: r.now.Unix()}, r.now)
+	r.must(err)
+	_, _, err = BossHookWithRules(cClosedMgr, "%2", agent.Claude, "", stopIn, nil)
+	r.must(err)
+	mgrPending2, err := readPendingNotes(r.boss.socket, Manager)
+	r.must(err)
+	if len(mgrPending2) != 1 {
+		t.Fatalf("second drop duplicated manager report: got %d notes", len(mgrPending2))
+	}
+
+	// Verify the queued report actually survives and reaches the manager when the manager starts later!
+	mgrBox, err := Open(r.boss.socket, "$99-999")
+	r.must(err)
+	mgrBoss := Boss{Name: Manager, Box: mgrBox, socket: r.boss.socket}
+	r.must(mgrBoss.pull(r.now.Add(time.Hour)))
+	btMgr, err := mgrBoss.Box.Take()
+	r.must(err)
+	if len(btMgr.Notes) != 1 || !strings.Contains(btMgr.Notes[0].Text, "order #22") {
+		t.Fatalf("reopened manager did not receive report from pending.json: %+v", btMgr.Notes)
+	}
+}
+
+// TestReview536_Finding3_ExpiryReportsAndTruthfulMessages proves 5-minute expiry across Codex and Claude socket:
+//   - approval-only batch on Codex & Claude socket returns truthful error (never silent, never "kept for its next turn"),
+//     drops pending.json copy (Finding 7f), and queues unconfirmed report to closed manager;
+//   - mixed batch preserves ordinary notes, reports dropped approval, and error mentions both;
+//   - corrupt pending.json (dropPendingKeys failure) still builds the expiry message and delivers the manager report.
+func TestReview536_Finding3_ExpiryReportsAndTruthfulMessages(t *testing.T) {
+	makeDeliverFake := func(r *sureRig, label string) *tmux.Client {
+		sid, created, _ := strings.Cut(r.boss.Box.Session(), "-")
+		cmdName := "claude"
+		if label == "Codex" {
+			cmdName = "codex"
+		}
+		return tmux.NewFake(func(args []string) (string, error) {
+			if len(args) == 0 {
+				return "", nil
+			}
+			joined := strings.Join(args, " ")
+			switch {
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+				if strings.Contains(joined, "=manager:") {
+					return "", errors.New("can't find session: manager")
+				}
+				return tmux.FormatRow(sid, created, r.boss.Name, "1", "", r.boss.socket), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
+				return tmux.FormatRow("", "0", "", "", "", "", "", "", "", ""), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@agent_socket"):
+				return tmux.FormatRow("", ""), nil
+			case args[0] == "display-message" && strings.Contains(joined, OptCodexTranscript):
+				return "\n", nil
+			case args[0] == "display-message" && strings.Contains(joined, "@agent_state"):
+				return tmux.FormatRow(cmdName, "idle", cmdName, "1", "", fmt.Sprintf("%d", r.now.Unix()), "conv-1", ""), nil
+			case args[0] == "list-panes":
+				return tmux.FormatRow(r.boss.Name, "1", "%2", "/tmp", "t", cmdName, "idle", cmdName, "", "", "", sid, "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+			case args[0] == "capture-pane":
+				return "❯ \n", nil
+			}
+			return "", nil
+		})
+	}
+
+	t.Run("codex_approval_only_expiry_is_reported_and_drops_pending", func(t *testing.T) {
+		r := newSureRig(t, agent.Codex)
+		s, err := OpenHandoffs(r.boss.socket)
+		r.must(err)
+		a, err := s.IssueApproval(r.boss.Name, "codex expired order", 31, 1, "page", r.now)
+		r.must(err)
+		_, err = s.ClaimApproval(a.ID, r.boss.Name, "codex expired order", r.now.Add(time.Second))
+		r.must(err)
+		r.must(s.MarkApprovalsSent([]string{a.ID}, r.now.Add(2*time.Second)))
+		note := Note{Key: pendingKey("m-cexp"), ApprovalID: a.ID, Kind: Message, Worker: Manager, Text: "CODEX_EXP", At: r.now.Unix()}
+		_, err = r.boss.Box.Add(note, r.now)
+		r.must(err)
+		writePendingExact(t, r.boss.socket, r.boss.Name, note)
+		_, _, err = r.boss.Box.takeForCodex(r.now.Add(time.Minute), false, "th-1")
+		r.must(err)
+
+		clk := control.Clock{Now: func() time.Time { return r.now.Add(time.Minute + flightTimeout + 5*time.Second) }, Sleep: func(time.Duration) {}}
+		_, _, derr := deliver(makeDeliverFake(r, "Codex"), clk, r.boss)
+		if derr == nil || !strings.Contains(derr.Error(), "approved order(s) dropped") || strings.Contains(derr.Error(), "3 times") {
+			t.Fatalf("Codex first-attempt expiry err = %v, want truthful approved-dropped error (not 3 times)", derr)
+		}
+		// Finding 7f: pending.json copy must be deleted after expiry!
+		if pNotes, err := readPendingNotes(r.boss.socket, r.boss.Name); err != nil || len(pNotes) != 0 {
+			t.Fatalf("pending.json still holds expired approval note: %+v, %v", pNotes, err)
+		}
+		// Closed manager received the unconfirmed report.
+		mgrPending, err := readPendingNotes(r.boss.socket, Manager)
+		r.must(err)
+		if len(mgrPending) != 1 || !strings.Contains(mgrPending[0].Text, "order #31") {
+			t.Fatalf("closed manager missing Codex expiry report: %+v", mgrPending)
+		}
+	})
+
+	t.Run("claude_socket_approval_only_and_mixed_batch_and_pending_error", func(t *testing.T) {
+		r := newSureRig(t, agent.Claude)
+		s, err := OpenHandoffs(r.boss.socket)
+		r.must(err)
+		a, err := s.IssueApproval(r.boss.Name, "claude expired order", 32, 1, "page", r.now)
+		r.must(err)
+		_, err = s.ClaimApproval(a.ID, r.boss.Name, "claude expired order", r.now.Add(time.Second))
+		r.must(err)
+		r.must(s.MarkApprovalsSent([]string{a.ID}, r.now.Add(2*time.Second)))
+		note := Note{Key: pendingKey("m-shexp"), ApprovalID: a.ID, Kind: Message, Worker: Manager, Text: "SOCK_EXP", At: r.now.Unix()}
+		_, err = r.boss.Box.Add(note, r.now)
+		r.must(err)
+		writePendingExact(t, r.boss.socket, r.boss.Name, note)
+		_, _, err = r.boss.Box.TakeForSend(r.now.Add(time.Minute), false)
+		r.must(err)
+
+		// Corrupt boss pending.json so dropPendingKeys fails — expiry error AND manager report must STILL happen!
+		pPath, err := pendingPath(r.boss.socket, r.boss.Name)
+		r.must(err)
+		r.must(os.WriteFile(pPath, []byte("{corrupt"), 0o600))
+
+		clk := control.Clock{Now: func() time.Time { return r.now.Add(time.Minute + flightTimeout + 5*time.Second) }, Sleep: func(time.Duration) {}}
+		_, _, derr := deliver(makeDeliverFake(r, "Claude"), clk, r.boss)
+		if derr == nil || !strings.Contains(derr.Error(), "approved order(s) dropped") || strings.Contains(derr.Error(), "kept for its next turn") {
+			t.Fatalf("Claude approval-only expiry err = %v, want truthful dropped msg (never 'kept for its next turn')", derr)
+		}
+		mgrPending, err := readPendingNotes(r.boss.socket, Manager)
+		r.must(err)
+		if len(mgrPending) != 1 || !strings.Contains(mgrPending[0].Text, "order #32") {
+			t.Fatalf("closed manager missing Claude expiry report when dropPendingKeys failed: %+v", mgrPending)
+		}
+
+		// Mixed batch expiry on Claude socket (valid pending.json): ordinary note restored for paste + approval dropped + truthful message.
+		r2 := newSureRig(t, agent.Claude)
+		s2, err := OpenHandoffs(r2.boss.socket)
+		r2.must(err)
+		a2, err := s2.IssueApproval(r2.boss.Name, "mixed expired order", 33, 1, "page", r2.now)
+		r2.must(err)
+		_, err = s2.ClaimApproval(a2.ID, r2.boss.Name, "mixed expired order", r2.now.Add(time.Second))
+		r2.must(err)
+		r2.must(s2.MarkApprovalsSent([]string{a2.ID}, r2.now.Add(2*time.Second)))
+		nAppr := Note{Key: pendingKey("m-mix-appr"), ApprovalID: a2.ID, Kind: Message, Worker: Manager, Text: "MIX_APPR", At: r2.now.Unix()}
+		nOrd := Note{Key: "w-mix-ord", Kind: Finished, Worker: "w1", Text: "ordinary finished", At: r2.now.Unix()}
+		_, err = r2.boss.Box.Add(nAppr, r2.now)
+		r2.must(err)
+		_, err = r2.boss.Box.Add(nOrd, r2.now)
+		r2.must(err)
+		writePendingExact(t, r2.boss.socket, r2.boss.Name, nAppr)
+		_, _, err = r2.boss.Box.TakeForSend(r2.now.Add(time.Minute), false)
+		r2.must(err)
+
+		clk2 := control.Clock{Now: func() time.Time { return r2.now.Add(time.Minute + flightTimeout + 5*time.Second) }, Sleep: func(time.Duration) {}}
+		_, _, derr2 := deliver(makeDeliverFake(r2, "Claude"), clk2, r2.boss)
+		if derr2 == nil || !strings.Contains(derr2.Error(), "pasting remaining notes") || !strings.Contains(derr2.Error(), "approved order(s) dropped") {
+			t.Fatalf("mixed batch expiry err = %v, want both 'pasting remaining notes' and 'approved order(s) dropped'", derr2)
+		}
+		if pNotes, err := readPendingNotes(r2.boss.socket, r2.boss.Name); err != nil || len(pNotes) != 0 {
+			t.Fatalf("mixed batch expiry did not drop pending.json entry: %+v, %v", pNotes, err)
+		}
+
+		// Withdrawn in-flight approval (RevokedAt > 0, Gone = true) at 5-minute expiry emits ZERO unconfirmed reports.
+		r3 := newSureRig(t, agent.Claude)
+		s3, err := OpenHandoffs(r3.boss.socket)
+		r3.must(err)
+		a3, err := s3.IssueApproval(r3.boss.Name, "withdrawn inflight", 34, 1, "page", r3.now)
+		r3.must(err)
+		_, err = s3.ClaimApproval(a3.ID, r3.boss.Name, "withdrawn inflight", r3.now.Add(time.Second))
+		r3.must(err)
+		r3.must(s3.MarkApprovalsSent([]string{a3.ID}, r3.now.Add(2*time.Second)))
+		_, err = r3.boss.Box.Add(Note{Key: pendingKey("m-wd-exp"), ApprovalID: a3.ID, Kind: Message, Worker: Manager, Text: "WD_EXP", At: r3.now.Unix()}, r3.now)
+		r3.must(err)
+		_, _, err = r3.boss.Box.TakeForSend(r3.now.Add(time.Minute), false)
+		r3.must(err)
+		r3.must(s3.RevokeApproval(a3.ID))
+		_, _, err = r3.boss.Box.WithdrawApprovalNote(a3.ID)
+		r3.must(err)
+		clk3 := control.Clock{Now: func() time.Time { return r3.now.Add(time.Minute + flightTimeout + 5*time.Second) }, Sleep: func(time.Duration) {}}
+		_, _, _ = deliver(makeDeliverFake(r3, "Claude"), clk3, r3.boss)
+		if mgrPending, err := readPendingNotes(r3.boss.socket, Manager); err != nil || len(mgrPending) != 0 {
+			t.Fatalf("withdrawn in-flight approval emitted spurious unconfirmed report at expiry: %+v, %v", mgrPending, err)
+		}
+	})
+}
+
+// TestReview536_Finding5_ApprovalQueueTimeoutBoundsLock proves a hung codexQueue process under
+// WithBatchApprovalLock times out within approvalQueueTimeout, marks SentAt (unknown outcome), and releases the lock.
+func TestReview536_Finding5_ApprovalQueueTimeoutBoundsLock(t *testing.T) {
+	r := newSureRig(t, agent.Codex)
+	s, err := OpenHandoffs(r.boss.socket)
+	r.must(err)
+	a, err := s.IssueApproval(r.boss.Name, "timeout bounded order", 51, 1, "page", r.now)
+	r.must(err)
+	_, err = s.ClaimApproval(a.ID, r.boss.Name, "timeout bounded order", r.now.Add(time.Second))
+	r.must(err)
+	_, err = r.boss.Box.Add(Note{Key: pendingKey("m-hang"), ApprovalID: a.ID, Kind: Message, Worker: Manager, Text: "HANG_" + a.ID, At: r.now.Unix()}, r.now)
+	r.must(err)
+
+	hangBin := filepath.Join(t.TempDir(), "codex-hang")
+	r.must(os.WriteFile(hangBin, []byte("#!/bin/sh\nsleep 5\n"), 0o755))
+
+	origTimeout := approvalQueueTimeout
+	approvalQueueTimeout = 150 * time.Millisecond
+	t.Cleanup(func() { approvalQueueTimeout = origTimeout })
+
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if len(args) > 0 && args[0] == "display-message" {
+			return "thread-1\t" + hangBin + "\t\n", nil
+		}
+		return "", nil
+	})
+	clk := control.Clock{Now: func() time.Time { return r.now.Add(2 * time.Minute) }, Sleep: func(time.Duration) {}}
+	start := time.Now()
+	_, qerr := sendCodex(c, clk, r.boss, control.Agent{Session: r.boss.Name, Pane: "%2", Label: "Codex"}, false)
+	elapsed := time.Since(start)
+	if qerr == nil {
+		t.Fatal("hung codexQueue succeeded, want timeout error")
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("hung codexQueue held approvals lock for %s, want bounded near %s", elapsed, approvalQueueTimeout)
+	}
+	got, ok, err := s.GetApproval(a.ID)
+	r.must(err)
+	if !ok || got.SentAt == 0 {
+		t.Fatalf("timed-out codexQueue approval = %+v ok=%v, want SentAt > 0 (unknown outcome)", got, ok)
+	}
+
+	// paste-buffer context.DeadlineExceeded is an unknown outcome (!control.NotSent): SentAt stamped, never retried.
+	rP := newSureRig(t, agent.Claude)
+	sP, err := OpenHandoffs(rP.boss.socket)
+	rP.must(err)
+	aP, err := sP.IssueApproval(rP.boss.Name, "paste timeout order", 52, 1, "page", rP.now)
+	rP.must(err)
+	_, err = sP.ClaimApproval(aP.ID, rP.boss.Name, "paste timeout order", rP.now.Add(time.Second))
+	rP.must(err)
+	_, err = rP.boss.Box.Add(Note{Key: pendingKey("m-ptmo"), ApprovalID: aP.ID, Kind: Message, Worker: Manager, Text: "PASTE_TMO", At: rP.now.Unix()}, rP.now)
+	rP.must(err)
+	sid, created, _ := strings.Cut(rP.boss.Box.Session(), "-")
+	cTimeout := tmux.NewFake(func(args []string) (string, error) {
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			if strings.Contains(joined, "=manager:") {
+				return "", errors.New("can't find session: manager")
+			}
+			return tmux.FormatRow(sid, created, rP.boss.Name, "1", "", rP.boss.socket), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
+			return tmux.FormatRow("", "0", "", "", "", "", "", "", "", ""), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@agent_socket"):
+			return tmux.FormatRow("", ""), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@agent_state"):
+			return tmux.FormatRow("claude", "idle", "claude", "1", "", "1700000000", "conv-1", ""), nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow(rP.boss.Name, "1", "%2", "/tmp", "t", "claude", "idle", "claude", "", "", "", sid, "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		case args[0] == "capture-pane":
+			return "────────────────────\n❯ \n────────────────────\n", nil
+		case args[0] == "paste-buffer":
+			return "", context.DeadlineExceeded
+		}
+		return "", nil
+	})
+	clkP := control.Clock{Now: func() time.Time { return rP.now.Add(2 * time.Minute) }, Sleep: func(time.Duration) {}}
+	_, _, perr := deliver(cTimeout, clkP, rP.boss)
+	if perr == nil || !errors.Is(perr, context.DeadlineExceeded) {
+		t.Fatalf("deliver on paste-buffer timeout = %v, want context.DeadlineExceeded", perr)
+	}
+	gotP, okP, err := sP.GetApproval(aP.ID)
+	rP.must(err)
+	if !okP || gotP.SentAt == 0 {
+		t.Fatalf("paste-buffer timeout approval = %+v ok=%v, want SentAt > 0 (unknown outcome)", gotP, okP)
+	}
+	if st := rP.state(); len(st.Notes) != 0 {
+		t.Fatalf("paste-buffer timeout restored approval note for retry: %+v", st.Notes)
+	}
+}
+
+// TestReview536_Finding7_ClaudeSocketAndPostSendStampFail covers all remaining uncaught removals from review-536.md:
+// - 7a: Claude socket send() holds WithBatchApprovalLock (stamps SentAt & blocks concurrent revoke);
+// - 7b: socketNotSent preserves approval note and SentAt=0 (no drop, no unconfirmed report);
+// - 7c: unknown socket write error stamps SentAt, drops approval from inbox & pending, keeps ordinary note, reports once;
+// - 7e: post-send approvals.json writeJSON failure in deliver (paste) and sendCodex does NOT duplicate ordinary notes or clear @dev_active_handoff.
+func TestReview536_Finding7_ClaudeSocketAndPostSendStampFail(t *testing.T) {
+	makeSocketFake := func(r *sureRig) *tmux.Client {
+		sid, created, _ := strings.Cut(r.boss.Box.Session(), "-")
+		return tmux.NewFake(func(args []string) (string, error) {
+			if len(args) == 0 {
+				return "", nil
+			}
+			joined := strings.Join(args, " ")
+			switch {
+			case args[0] == "display-message" && strings.Contains(joined, "@agent_socket"):
+				return tmux.FormatRow("/tmp/fake-claude.sock", "default"), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+				if strings.Contains(joined, "=manager:") {
+					return "", errors.New("can't find session: manager")
+				}
+				return tmux.FormatRow(sid, created, r.boss.Name, "1", "", r.boss.socket), nil
+			}
+			return "", nil
+		})
+	}
+
+	t.Run("7a_socket_send_holds_approval_lock_and_stamps_SentAt", func(t *testing.T) {
+		r := newSureRig(t, agent.Claude)
+		s, err := OpenHandoffs(r.boss.socket)
+		r.must(err)
+		a, err := s.IssueApproval(r.boss.Name, "socket lock order", 71, 1, "page", r.now)
+		r.must(err)
+		_, err = s.ClaimApproval(a.ID, r.boss.Name, "socket lock order", r.now.Add(time.Second))
+		r.must(err)
+		_, err = r.boss.Box.Add(Note{Key: pendingKey("m-sock-ok"), ApprovalID: a.ID, Kind: Message, Worker: Manager, Text: "SOCK_OK", At: r.now.Unix()}, r.now)
+		r.must(err)
+
+		origSend := socketSend
+		t.Cleanup(func() { socketSend = origSend })
+		inSend := make(chan struct{})
+		release := make(chan struct{})
+		socketSend = func(_, _ string) error {
+			close(inSend)
+			<-release
+			return nil
+		}
+
+		clk := control.Clock{Now: func() time.Time { return r.now.Add(2 * time.Minute) }, Sleep: func(time.Duration) {}}
+		sendDone := make(chan error, 1)
+		go func() {
+			_, serr := send(makeSocketFake(r), clk, r.boss, control.Agent{Session: r.boss.Name, Pane: "%2", Label: "Claude"}, false)
+			sendDone <- serr
+		}()
+		select {
+		case <-inSend:
+		case err := <-sendDone:
+			t.Fatalf("send() returned before calling socketSend: err=%v", err)
+		}
+		revokeDone := make(chan RevokeStatus, 1)
+		go func() {
+			st, _ := s.RevokeApprovalWithStatus(a.ID)
+			revokeDone <- st
+		}()
+		select {
+		case st := <-revokeDone:
+			t.Fatalf("RevokeApprovalWithStatus did not wait for Claude socket approval lock! got %+v", st)
+		case <-time.After(40 * time.Millisecond):
+		}
+		close(release)
+		if err := <-sendDone; err != nil {
+			t.Fatalf("socket send failed: %v", err)
+		}
+		if st := <-revokeDone; !st.AlreadySent {
+			t.Fatalf("RevokeApprovalWithStatus after socket send = %+v, want AlreadySent=true", st)
+		}
+	})
+
+	t.Run("7b_socketNotSent_preserves_approval_and_SentAt_zero", func(t *testing.T) {
+		r := newSureRig(t, agent.Claude)
+		s, err := OpenHandoffs(r.boss.socket)
+		r.must(err)
+		a, err := s.IssueApproval(r.boss.Name, "socket dial fail order", 72, 1, "page", r.now)
+		r.must(err)
+		_, err = s.ClaimApproval(a.ID, r.boss.Name, "socket dial fail order", r.now.Add(time.Second))
+		r.must(err)
+		note := Note{Key: pendingKey("m-sock-dial"), ApprovalID: a.ID, Kind: Message, Worker: Manager, Text: "SOCK_DIAL", At: r.now.Unix()}
+		_, err = r.boss.Box.Add(note, r.now)
+		r.must(err)
+		writePendingExact(t, r.boss.socket, r.boss.Name, note)
+
+		origSend := socketSend
+		t.Cleanup(func() { socketSend = origSend })
+		socketSend = func(_, _ string) error {
+			return socketNotSent{errors.New("dial unix: connection refused")}
+		}
+
+		clk := control.Clock{Now: func() time.Time { return r.now.Add(2 * time.Minute) }, Sleep: func(time.Duration) {}}
+		done, serr := send(makeSocketFake(r), clk, r.boss, control.Agent{Session: r.boss.Name, Pane: "%2", Label: "Claude"}, false)
+		if done || serr == nil {
+			t.Fatalf("send(socketNotSent) = (%v, %v), want (false, err)", done, serr)
+		}
+		if got, _, _ := s.GetApproval(a.ID); got.SentAt != 0 {
+			t.Fatalf("socketNotSent stamped SentAt=%d, want 0", got.SentAt)
+		}
+		if st := r.state(); len(st.Notes) != 1 || st.Notes[0].ApprovalID != a.ID {
+			t.Fatalf("socketNotSent dropped approval note: %+v", st.Notes)
+		}
+		if pNotes, err := readPendingNotes(r.boss.socket, r.boss.Name); err != nil || len(pNotes) != 1 {
+			t.Fatalf("socketNotSent dropped pending.json note: %+v, %v", pNotes, err)
+		}
+		if mgrPending, err := readPendingNotes(r.boss.socket, Manager); err != nil || len(mgrPending) != 0 {
+			t.Fatalf("socketNotSent emitted bogus unconfirmed report: %+v", mgrPending)
+		}
+	})
+
+	t.Run("7c_socket_unknown_write_error_drops_approval_keeps_ordinary_and_reports", func(t *testing.T) {
+		r := newSureRig(t, agent.Claude)
+		s, err := OpenHandoffs(r.boss.socket)
+		r.must(err)
+		a, err := s.IssueApproval(r.boss.Name, "socket write fail order", 73, 1, "page", r.now)
+		r.must(err)
+		_, err = s.ClaimApproval(a.ID, r.boss.Name, "socket write fail order", r.now.Add(time.Second))
+		r.must(err)
+		nAppr := Note{Key: pendingKey("m-sock-wr"), ApprovalID: a.ID, Kind: Message, Worker: Manager, Text: "SOCK_WR", At: r.now.Unix()}
+		nOrd := Note{Key: "w-sock-ord", Kind: Finished, Worker: "w1", Text: "ordinary done", At: r.now.Unix()}
+		_, err = r.boss.Box.Add(nAppr, r.now)
+		r.must(err)
+		_, err = r.boss.Box.Add(nOrd, r.now)
+		r.must(err)
+		writePendingExact(t, r.boss.socket, r.boss.Name, nAppr)
+
+		origSend := socketSend
+		t.Cleanup(func() { socketSend = origSend })
+		socketSend = func(_, _ string) error {
+			return errors.New("write unix: broken pipe")
+		}
+
+		clk := control.Clock{Now: func() time.Time { return r.now.Add(2 * time.Minute) }, Sleep: func(time.Duration) {}}
+		done, serr := send(makeSocketFake(r), clk, r.boss, control.Agent{Session: r.boss.Name, Pane: "%2", Label: "Claude"}, false)
+		if done || serr == nil {
+			t.Fatalf("send(write err, mixed) = (%v, %v), want (false, err) so ordinary note can paste", done, serr)
+		}
+		if got, _, _ := s.GetApproval(a.ID); got.SentAt == 0 {
+			t.Fatal("unknown socket write error did not stamp SentAt")
+		}
+		if st := r.state(); len(st.Notes) != 1 || st.Notes[0].ApprovalID != "" || st.Notes[0].Worker != "w1" {
+			t.Fatalf("inbox after unknown socket write error = %+v, want only ordinary note w1", st.Notes)
+		}
+		if pNotes, err := readPendingNotes(r.boss.socket, r.boss.Name); err != nil || len(pNotes) != 0 {
+			t.Fatalf("pending.json still holds dropped socket approval: %+v, %v", pNotes, err)
+		}
+		if mgrPending, err := readPendingNotes(r.boss.socket, Manager); err != nil || len(mgrPending) != 1 || !strings.Contains(mgrPending[0].Text, "order #73") {
+			t.Fatalf("closed manager missing unknown-socket report: %+v, %v", mgrPending, err)
+		}
+	})
+
+	t.Run("7e_post_send_stamp_write_failure_does_not_duplicate_ordinary_notes", func(t *testing.T) {
+		// 1. deliver (paste): paste succeeds (transportErr == nil), then writeJSON fails (approvals dir read-only).
+		r := newSureRig(t, agent.Claude)
+		s, err := OpenHandoffs(r.boss.socket)
+		r.must(err)
+		a, err := s.IssueApproval(r.boss.Name, "paste stamp fail", 74, 1, "page", r.now)
+		r.must(err)
+		_, err = s.ClaimApproval(a.ID, r.boss.Name, "paste stamp fail", r.now.Add(time.Second))
+		r.must(err)
+		_, err = r.boss.Box.Add(Note{Key: pendingKey("m-pst"), ApprovalID: a.ID, Kind: Message, Worker: Manager, Text: "PASTE_STAMP", At: r.now.Unix()}, r.now)
+		r.must(err)
+		_, err = r.boss.Box.Add(Note{Key: "w-pst-ord", HandoffID: "H74", Kind: Finished, Worker: "w1", Text: "ordinary", At: r.now.Unix()}, r.now)
+		r.must(err)
+
+		apprDir := filepath.Dir(s.approvalsPath())
+		t.Cleanup(func() { _ = os.Chmod(apprDir, 0o700) })
+		clearedHandoff := false
+		sid, created, _ := strings.Cut(r.boss.Box.Session(), "-")
+		cPaste := tmux.NewFake(func(args []string) (string, error) {
+			joined := strings.Join(args, " ")
+			switch {
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+				if strings.Contains(joined, "=manager:") {
+					return "", errors.New("can't find session: manager")
+				}
+				return tmux.FormatRow(sid, created, r.boss.Name, "1", "", r.boss.socket), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
+				return tmux.FormatRow("", "0", "", "", "", "", "", "", "", ""), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@agent_socket"):
+				return tmux.FormatRow("", ""), nil
+			case args[0] == "display-message" && strings.Contains(joined, "@agent_state"):
+				return tmux.FormatRow("claude", "idle", "claude", "1", "", "1700000000", "conv-1", ""), nil
+			case args[0] == "list-panes":
+				return tmux.FormatRow(r.boss.Name, "1", "%2", "/tmp", "t", "claude", "idle", "claude", "", "", "", sid, "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+			case args[0] == "capture-pane":
+				return "────────────────────\n❯ \n────────────────────\n", nil
+			case args[0] == "paste-buffer":
+				// Make approvals dir read-only AFTER readApprovals & lockPath succeeded, so writeJSON fails!
+				_ = os.Chmod(apprDir, 0o500)
+				return "", nil
+			case args[0] == "set-option" && strings.Contains(joined, "-pu") && strings.Contains(joined, "@dev_active_handoff"):
+				clearedHandoff = true
+				return "", nil
+			}
+			return "", nil
+		})
+		clk := control.Clock{Now: func() time.Time { return r.now.Add(2 * time.Minute) }, Sleep: func(time.Duration) {}}
+		_, _, perr := deliver(cPaste, clk, r.boss)
+		_ = os.Chmod(apprDir, 0o700)
+		if perr == nil {
+			t.Fatal("deliver with read-only approvals dir succeeded, want writeJSON error")
+		}
+		if st := r.state(); len(st.Notes) != 0 {
+			t.Fatalf("post-send writeJSON failure duplicated ordinary notes in inbox: %+v", st.Notes)
+		}
+		if clearedHandoff {
+			t.Fatal("post-send writeJSON failure cleared @dev_active_handoff for a delivered batch")
+		}
+
+		// 2. sendCodex: codexQueue succeeds (transportErr == nil), then writeJSON fails -> returns done=true, ordinary note NOT restored!
+		r2 := newSureRig(t, agent.Codex)
+		s2, err := OpenHandoffs(r2.boss.socket)
+		r2.must(err)
+		a2, err := s2.IssueApproval(r2.boss.Name, "codex stamp fail", 75, 1, "page", r2.now)
+		r2.must(err)
+		_, err = s2.ClaimApproval(a2.ID, r2.boss.Name, "codex stamp fail", r2.now.Add(time.Second))
+		r2.must(err)
+		_, err = r2.boss.Box.Add(Note{Key: pendingKey("m-cst"), ApprovalID: a2.ID, Kind: Message, Worker: Manager, Text: "CODEX_STAMP", At: r2.now.Unix()}, r2.now)
+		r2.must(err)
+		_, err = r2.boss.Box.Add(Note{Key: "w-cst-ord", Kind: Finished, Worker: "w1", Text: "ordinary codex", At: r2.now.Unix()}, r2.now)
+		r2.must(err)
+
+		apprDir2 := filepath.Dir(s2.approvalsPath())
+		t.Cleanup(func() { _ = os.Chmod(apprDir2, 0o700) })
+		origQueue := codexQueue
+		t.Cleanup(func() { codexQueue = origQueue })
+		codexQueue = func(_, _, _, _ string) error {
+			_ = os.Chmod(apprDir2, 0o500)
+			return nil
+		}
+		cCodex := tmux.NewFake(func(args []string) (string, error) {
+			if len(args) > 0 && args[0] == "display-message" {
+				return "thread-1\t/opt/codex\t\n", nil
+			}
+			return "", nil
+		})
+		clk2 := control.Clock{Now: func() time.Time { return r2.now.Add(2 * time.Minute) }, Sleep: func(time.Duration) {}}
+		done, qerr := sendCodex(cCodex, clk2, r2.boss, control.Agent{Session: r2.boss.Name, Pane: "%2", Label: "Codex"}, false)
+		_ = os.Chmod(apprDir2, 0o700)
+		if !done || qerr == nil {
+			t.Fatalf("sendCodex with writeJSON failure = (done=%v, err=%v), want (true, error)", done, qerr)
+		}
+		if st := r2.state(); len(st.Notes) != 0 || st.InFlight == nil {
+			t.Fatalf("sendCodex post-send writeJSON failure restored notes or cleared InFlight: notes=%+v inFlight=%+v", st.Notes, st.InFlight)
 		}
 	})
 }

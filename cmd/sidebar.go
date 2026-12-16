@@ -72,11 +72,12 @@ func newCloseWorktreeCmd() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.ExactArgs(4),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if err := refuseCodexManagerEnv("dev sidebar close-worktree"); err != nil {
+			c := tmux.New()
+			if err := refuseCodexManagerEnv(c, "dev sidebar close-worktree"); err != nil {
 				return err
 			}
 			a.Current, a.Target, a.MainRoot, a.Worktree = args[0], args[1], args[2], args[3]
-			return sidebar.CloseWorktree(tmux.New(), a, cmd.OutOrStdout(), func() (byte, error) {
+			return sidebar.CloseWorktree(c, a, cmd.OutOrStdout(), func() (byte, error) {
 				return sidebar.ReadKey(os.Stdin)
 			})
 		},
@@ -92,7 +93,8 @@ func newExitedCmd() *cobra.Command {
 		Hidden: true,
 		Args:   cobra.ExactArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
-			if err := refuseCodexManagerEnv("dev sidebar exited"); err != nil {
+			c := tmux.New()
+			if err := refuseCodexManagerEnv(c, "dev sidebar exited"); err != nil {
 				return err
 			}
 			// A crash or a server going down leaves the session for the next restore

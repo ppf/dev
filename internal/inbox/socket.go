@@ -21,6 +21,9 @@ type socketNotSent struct{ error }
 
 func (e socketNotSent) Unwrap() error { return e.error }
 
+// socketSend is the transport used by send(); tests replace it to inject socketNotSent or post-write errors.
+var socketSend = Send
+
 // Send posts text as one message to the Claude session listening on sock (Claude Code's cross-session messaging:
 // newline-delimited JSON over a unix socket). It sends no auth line, which a local sender on macOS and Linux
 // doesn't need, and Claude sends no reply.
@@ -117,7 +120,7 @@ func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool)
 		var attempted bool
 		var transportErr error
 		blocked, sendErr := b.withBatchApprovals(bt, clk.Now(), func() (bool, error) {
-			transportErr = Send(sock, bt.Message())
+			transportErr = socketSend(sock, bt.Message())
 			attempted = !errors.As(transportErr, new(socketNotSent))
 			return attempted, transportErr
 		})
@@ -125,13 +128,18 @@ func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool)
 			if len(hids) > 0 {
 				ClearBossActiveHandoff(c, a.Pane)
 			}
+			var unconfirmed []Note
 			var derr error
-			bt, derr = b.dropBlockedApprovals(bt, blocked)
+			bt, unconfirmed, derr = b.dropBlockedApprovals(bt, blocked)
+			rerr := b.reportUnconfirmedApprovals(c, clk, unconfirmed)
 			if derr != nil {
-				return false, errors.Join(derr, b.Box.unsendIf(same))
+				return false, errors.Join(derr, rerr, b.Box.unsendIf(same))
 			}
 			if empty, ferr := b.finishEmptyOrQuiet(bt, true); empty || ferr != nil {
-				return true, ferr
+				return true, errors.Join(rerr, ferr)
+			}
+			if rerr != nil {
+				return false, errors.Join(rerr, b.Box.unsendIf(same))
 			}
 			continue
 		}
@@ -144,8 +152,8 @@ func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool)
 			}
 			if len(aids) > 0 && attempted {
 				// Unknown outcome after writing to the socket: SentAt is stamped; never retry approval notes.
-				droppedKeys, keptNonApproval, uerr := b.Box.unsendWithoutApprovals(same)
-				return !keptNonApproval, errors.Join(fmt.Errorf("inbox: send to %s: %w", sock, sendErr), uerr, b.dropPendingKeys(droppedKeys))
+				dropped, keptNonApproval, uerr := b.Box.unsendWithoutApprovals(same)
+				return !keptNonApproval, errors.Join(fmt.Errorf("inbox: send to %s: %w", sock, sendErr), uerr, b.dropPendingKeys(noteKeys(dropped)), b.reportUnconfirmedApprovals(c, clk, dropped))
 			}
 			return false, errors.Join(fmt.Errorf("inbox: send to %s: %w", sock, sendErr), b.Box.unsendIf(same))
 		}

@@ -281,14 +281,17 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 			return jerr == nil, jerr
 		})
 		if len(blocked) > 0 {
+			var unconfirmed []Note
 			var derr error
-			bt, derr = b.dropBlockedApprovals(bt, blocked)
+			bt, unconfirmed, derr = b.dropBlockedApprovals(bt, blocked)
+			rerr := b.reportUnconfirmedApprovals(c, control.RealClock, unconfirmed)
 			if derr != nil {
 				if len(BatchHandoffIDs(bt)) > 0 {
 					ClearBossActiveHandoff(c, pane)
 				}
-				return "", false, errors.Join(listErr, derr, b.Box.Restore(bt))
+				return "", false, errors.Join(listErr, derr, rerr, b.Box.Restore(bt))
 			}
+			listErr = errors.Join(listErr, rerr)
 			if empty, ferr := b.finishEmptyOrQuiet(bt, e.Name == "Stop"); empty {
 				bt.Notes = nil
 				listErr = errors.Join(listErr, ferr)

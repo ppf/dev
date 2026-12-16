@@ -57,10 +57,21 @@ func refuseCodexManager(c *tmux.Client, action string) error {
 	return nil
 }
 
-// refuseCodexManagerEnv refuses action when explicit Codex agent/manager markers are set in the environment,
-// without failing on bare TMUX_PANE (so user tmux run-shell hooks focused on the manager pane keep working).
-func refuseCodexManagerEnv(action string) error {
-	if os.Getenv(agent.CodexManagerEnv) != "" || os.Getenv(agent.MarkerEnv) == agent.Codex {
+// refuseCodexManagerEnv refuses action only for a confirmed Codex manager (DEV_CODEX_MANAGER set, or DEV_AGENT=codex
+// on a pane verified as the Codex manager), so tmux server hooks inheriting DEV_AGENT=codex for other panes keep working.
+func refuseCodexManagerEnv(c *tmux.Client, action string) error {
+	if os.Getenv(agent.CodexManagerEnv) != "" {
+		return fmt.Errorf("refused in the Codex manager: %s is outside the manager's role", action)
+	}
+	if os.Getenv(agent.MarkerEnv) != agent.Codex {
+		return nil
+	}
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" {
+		return nil
+	}
+	w, err := inbox.CurrentMemoryWriter(c, pane)
+	if err == nil && w.IsCodexManager() {
 		return fmt.Errorf("refused in the Codex manager: %s is outside the manager's role", action)
 	}
 	return nil
