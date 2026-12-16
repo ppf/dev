@@ -1,7 +1,7 @@
 package ratingbatch
 
 import (
-	"cmp"
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,27 +21,35 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// Store manages rating batches for one tmux server under $XDG_STATE_HOME/dev/rating-batches/<serverKey>.json.
+// Store manages the single state-wide append-only rating-batches log for a tmux server.
 type Store struct {
-	path   string
-	socket string
-	// TTL overrides DefaultTTL when > 0 (for tests).
+	logPath   string
+	stateDir  string
+	serverKey string
+	socket    string
+	// TTL overrides DefaultTTL when positive (for tests).
 	TTL time.Duration
-	// Scrub optionally scrubs home directory paths from text fields returned by Pending.
+	// Scrub optionally scrubs home directory paths from text fields returned to bots.
 	Scrub func(string) string
 	// OnBeforeWriteItem is an optional test hook invoked right before each item write in Apply.
 	OnBeforeWriteItem func(ref string) error
+	// OnBeforeUndoHandoffs is an optional test hook invoked after journal undo and before handoff undo (for crash tests).
+	OnBeforeUndoHandoffs func() error
+	// OnBeforeUndoDone is an optional test hook invoked after store undos and before appending undo_done (for crash tests).
+	OnBeforeUndoDone func() error
 }
 
-// Open returns the rating batch store for socket.
+// Open returns the rating batch store for socket backed by <StateDir>/rating-batches/log.jsonl.
 func Open(socket string) (Store, error) {
 	dir, err := config.StateDir()
 	if err != nil {
 		return Store{}, err
 	}
 	return Store{
-		path:   filepath.Join(dir, "rating-batches", config.ServerKey(socket)+".json"),
-		socket: socket,
+		logPath:   filepath.Join(dir, "rating-batches", "log.jsonl"),
+		stateDir:  dir,
+		serverKey: config.ServerKey(socket),
+		socket:    socket,
 	}, nil
 }
 
@@ -60,147 +67,430 @@ func (s Store) scrub(v string) string {
 	return s.Scrub(v)
 }
 
-func (s Store) stateLockPath() string {
-	return filepath.Join(filepath.Dir(s.path), "state")
+func (s Store) lockPath() string {
+	return filepath.Join(filepath.Dir(s.logPath), "log")
 }
 
-func (s Store) read() (batchFile, bool, error) {
-	data, err := os.ReadFile(s.path)
+// Append-only log entry kinds.
+const (
+	kindPropose      = "propose"
+	kindApplyBegin   = "apply_begin"
+	kindApplyAborted = "apply_aborted"
+	kindApplyDone    = "apply_done"
+	kindUndoBegin    = "undo_begin"
+	kindUndoDone     = "undo_done"
+)
+
+type logEntry struct {
+	Seq        uint64           `json:"seq"`
+	PrevHash   string           `json:"prev_hash"`
+	Hash       string           `json:"hash"`
+	At         int64            `json:"at"`
+	ServerKey  string           `json:"server_key"`
+	Kind       string           `json:"kind"`
+	BatchID    string           `json:"batch_id"`
+	RequestID  string           `json:"request_id,omitempty"`
+	Propose    *proposeEvent    `json:"propose,omitempty"`
+	ApplyBegin *applyBeginEvent `json:"apply_begin,omitempty"`
+	ApplyDone  *applyDoneEvent  `json:"apply_done,omitempty"`
+	UndoBegin  *undoBeginEvent  `json:"undo_begin,omitempty"`
+}
+
+type proposeEvent struct {
+	BatchHash   string      `json:"batch_hash"`
+	Project     string      `json:"project"`
+	By          string      `json:"by"`
+	PayloadHash string      `json:"payload_hash"`
+	ExpiresAt   int64       `json:"expires_at"`
+	Items       []BatchItem `json:"items"`
+}
+
+type applyBeginEvent struct {
+	BatchHash    string                   `json:"batch_hash"`
+	By           string                   `json:"by"`
+	PayloadHash  string                   `json:"payload_hash"`
+	Selection    normalizedApplySelection `json:"selection"`
+	UserReply    string                   `json:"user_reply"`
+	ConfirmReply string                   `json:"confirm_reply"`
+	Targets      []ApplyTarget            `json:"targets"`
+}
+
+type applyDoneEvent struct {
+	Summary       ApplySummary      `json:"summary"`
+	Results       []ApplyItemResult `json:"results"`
+	RemainingRefs []string          `json:"remaining_refs"`
+}
+
+type undoBeginEvent struct {
+	Reason string `json:"reason"`
+}
+
+type reqUsage struct {
+	Kind      string
+	BatchID   string
+	ServerKey string
+}
+
+type logState struct {
+	existed     bool
+	raw         []byte
+	tailSeq     uint64
+	tailHash    string
+	nextBatchID int
+	batches     map[string]*Batch
+	usedReq     map[string]reqUsage
+}
+
+func hashLogEntry(e logEntry) string {
+	e.Hash = ""
+	data, _ := json.Marshal(e)
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func (s Store) lookupOwnedBatch(st *logState, batchID string) (*Batch, error) {
+	b := st.batches[batchID]
+	if b == nil {
+		return nil, Refused{Err: fmt.Errorf("rating batch %q not found", batchID)}
+	}
+	if b.ServerKey != s.serverKey {
+		return nil, Refused{Err: fmt.Errorf("batch %s belongs to another tmux server", b.ID)}
+	}
+	if err := ValidProjectForBatch(b.Project); err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func newApplyOutput(batch Batch, status string, again bool, sum ApplySummary, results []ApplyItemResult, remRefs []string, errMsg string) ApplyOutput {
+	if remRefs == nil {
+		remRefs = []string{}
+	}
+	return ApplyOutput{
+		BatchID:       batch.ID,
+		BatchHash:     batch.BatchHash,
+		Project:       batch.Project,
+		Status:        status,
+		Again:         again,
+		Summary:       sum,
+		Results:       results,
+		RemainingRefs: remRefs,
+		UndoCommand:   fmt.Sprintf("dev todo decisions undo %s", batch.ID),
+		Error:         errMsg,
+	}
+}
+
+func (s Store) loadLog() (*logState, error) {
+	st := &logState{
+		nextBatchID: 1,
+		batches:     make(map[string]*Batch),
+		usedReq:     make(map[string]reqUsage),
+	}
+	data, err := os.ReadFile(s.logPath)
 	if errors.Is(err, fs.ErrNotExist) {
-		return batchFile{}, false, nil
+		return st, nil
 	}
 	if err != nil {
-		return batchFile{}, false, err
+		return nil, err
 	}
-	f, err := validateBatchFileData(s.path, data)
-	return f, true, err
+	st.existed = true
+	if len(data) == 0 || data[len(data)-1] != '\n' {
+		return nil, fmt.Errorf("rating-batches log %s is empty or truncated", s.logPath)
+	}
+	lines := bytes.Split(data[:len(data)-1], []byte{'\n'})
+	for i, line := range lines {
+		var e logEntry
+		if err := decodeStrictJSON(line, &e); err != nil {
+			return nil, fmt.Errorf("rating-batches log %s line %d: %w", s.logPath, i+1, err)
+		}
+		if e.Seq != uint64(i+1) {
+			return nil, fmt.Errorf("rating-batches log %s line %d: got seq %d, want %d", s.logPath, i+1, e.Seq, i+1)
+		}
+		if e.PrevHash != st.tailHash {
+			return nil, Refused{Err: fmt.Errorf("rating-batches log %s line %d: prev_hash mismatch", s.logPath, i+1)}
+		}
+		if e.Hash == "" || hashLogEntry(e) != e.Hash {
+			return nil, Refused{Err: fmt.Errorf("rating-batches log %s line %d: failed integrity check", s.logPath, i+1)}
+		}
+		if e.At <= 0 || strings.TrimSpace(e.ServerKey) == "" {
+			return nil, fmt.Errorf("rating-batches log %s line %d: missing timestamp or server_key", s.logPath, i+1)
+		}
+		normID, err := ParseBatchID(e.BatchID)
+		if err != nil || normID != e.BatchID {
+			return nil, fmt.Errorf("rating-batches log %s line %d: invalid batch_id %q", s.logPath, i+1, e.BatchID)
+		}
+		if err := st.applyEntry(e, s.logPath, i+1); err != nil {
+			return nil, err
+		}
+		st.tailSeq = e.Seq
+		st.tailHash = e.Hash
+	}
+	st.raw = data
+	return st, nil
 }
 
-// checkRequestIDAcrossOtherServers scans every sibling <serverKey>.json in rating-batches/
-// under the state-wide lock so a single request_id can never be used across two tmux servers.
-func (s Store) checkRequestIDAcrossOtherServers(requestID string) error {
-	dir := filepath.Dir(s.path)
-	entries, err := os.ReadDir(dir)
-	if errors.Is(err, fs.ErrNotExist) {
+func (st *logState) applyEntry(e logEntry, path string, lineNum int) error {
+	switch e.Kind {
+	case kindPropose:
+		if e.Propose == nil || e.ApplyBegin != nil || e.ApplyDone != nil || e.UndoBegin != nil {
+			return fmt.Errorf("rating-batches log %s line %d: malformed propose entry", path, lineNum)
+		}
+		wantID := fmt.Sprintf("rb%d", st.nextBatchID)
+		if e.BatchID != wantID {
+			return fmt.Errorf("rating-batches log %s line %d: got batch_id %s, want %s", path, lineNum, e.BatchID, wantID)
+		}
+		if strings.TrimSpace(e.RequestID) == "" {
+			return fmt.Errorf("rating-batches log %s line %d: missing request_id", path, lineNum)
+		}
+		if _, dup := st.usedReq[e.RequestID]; dup {
+			return fmt.Errorf("rating-batches log %s line %d: duplicate request_id %q", path, lineNum, e.RequestID)
+		}
+		p := e.Propose
+		if p.Project != AllowedProject || p.By != AllowedBot || len(p.Items) == 0 || p.ExpiresAt <= e.At || p.PayloadHash == "" {
+			return fmt.Errorf("rating-batches log %s line %d: invalid propose metadata", path, lineNum)
+		}
+		b := &Batch{
+			ID:                 e.BatchID,
+			ServerKey:          e.ServerKey,
+			BatchHash:          p.BatchHash,
+			Project:            p.Project,
+			By:                 p.By,
+			ProposeRequestID:   e.RequestID,
+			ProposePayloadHash: p.PayloadHash,
+			Status:             StatusProposed,
+			CreatedAt:          e.At,
+			ExpiresAt:          p.ExpiresAt,
+			Items:              slices.Clone(p.Items),
+		}
+		if ComputeBatchHash(*b) != b.BatchHash {
+			return Refused{Err: fmt.Errorf("rating-batches log %s line %d: batch %s failed integrity check", path, lineNum, b.ID)}
+		}
+		st.batches[b.ID] = b
+		st.usedReq[e.RequestID] = reqUsage{Kind: kindPropose, BatchID: b.ID, ServerKey: e.ServerKey}
+		st.nextBatchID++
 		return nil
+
+	case kindApplyBegin:
+		if e.ApplyBegin == nil || e.Propose != nil || e.ApplyDone != nil || e.UndoBegin != nil {
+			return fmt.Errorf("rating-batches log %s line %d: malformed apply_begin entry", path, lineNum)
+		}
+		b := st.batches[e.BatchID]
+		if b == nil || b.ServerKey != e.ServerKey || b.Status != StatusProposed {
+			return fmt.Errorf("rating-batches log %s line %d: invalid apply_begin transition for %s", path, lineNum, e.BatchID)
+		}
+		if strings.TrimSpace(e.RequestID) == "" {
+			return fmt.Errorf("rating-batches log %s line %d: missing request_id", path, lineNum)
+		}
+		if _, dup := st.usedReq[e.RequestID]; dup {
+			return fmt.Errorf("rating-batches log %s line %d: duplicate request_id %q", path, lineNum, e.RequestID)
+		}
+		ab := e.ApplyBegin
+		if ab.BatchHash != b.BatchHash || ab.By != b.By || len(ab.Targets) == 0 {
+			return fmt.Errorf("rating-batches log %s line %d: apply_begin mismatch for %s", path, lineNum, e.BatchID)
+		}
+		if hashApplyPayload(b.ID, b.BatchHash, ab.By, ab.Selection, ab.UserReply, ab.ConfirmReply) != ab.PayloadHash {
+			return Refused{Err: fmt.Errorf("rating-batches log %s line %d: apply_begin payload hash mismatch", path, lineNum)}
+		}
+		b.Status = StatusApplying
+		b.Apply = &ApplyRecord{
+			RequestID:    e.RequestID,
+			PayloadHash:  ab.PayloadHash,
+			Selection:    ab.Selection,
+			StartedAt:    e.At,
+			UserReply:    ab.UserReply,
+			ConfirmReply: ab.ConfirmReply,
+			Targets:      slices.Clone(ab.Targets),
+		}
+		st.usedReq[e.RequestID] = reqUsage{Kind: kindApplyBegin, BatchID: b.ID, ServerKey: e.ServerKey}
+		return nil
+
+	case kindApplyAborted:
+		if e.Propose != nil || e.ApplyBegin != nil || e.ApplyDone != nil || e.UndoBegin != nil {
+			return fmt.Errorf("rating-batches log %s line %d: malformed apply_aborted entry", path, lineNum)
+		}
+		b := st.batches[e.BatchID]
+		if b == nil || b.ServerKey != e.ServerKey || b.Status != StatusApplying || b.Apply == nil || e.RequestID != b.Apply.RequestID {
+			return fmt.Errorf("rating-batches log %s line %d: invalid apply_aborted transition for %s", path, lineNum, e.BatchID)
+		}
+		// Keep e.RequestID permanently burned in st.usedReq while returning batch to StatusProposed.
+		st.usedReq[e.RequestID] = reqUsage{Kind: kindApplyAborted, BatchID: b.ID, ServerKey: e.ServerKey}
+		b.Status = StatusProposed
+		b.Apply = nil
+		return nil
+
+	case kindApplyDone:
+		if e.ApplyDone == nil || e.Propose != nil || e.ApplyBegin != nil || e.UndoBegin != nil {
+			return fmt.Errorf("rating-batches log %s line %d: malformed apply_done entry", path, lineNum)
+		}
+		b := st.batches[e.BatchID]
+		if b == nil || b.ServerKey != e.ServerKey || b.Status != StatusApplying || b.Apply == nil || e.RequestID != b.Apply.RequestID {
+			return fmt.Errorf("rating-batches log %s line %d: invalid apply_done transition for %s", path, lineNum, e.BatchID)
+		}
+		ad := e.ApplyDone
+		if err := validateApplyDone(b.Apply.Targets, ad); err != nil {
+			return fmt.Errorf("rating-batches log %s line %d: %w", path, lineNum, err)
+		}
+		b.Status = StatusApplied
+		b.Apply.CompletedAt = e.At
+		b.Apply.Summary = ad.Summary
+		b.Apply.Results = slices.Clone(ad.Results)
+		b.Apply.RemainingRefs = slices.Clone(ad.RemainingRefs)
+		return nil
+
+	case kindUndoBegin:
+		if e.UndoBegin == nil || e.Propose != nil || e.ApplyBegin != nil || e.ApplyDone != nil {
+			return fmt.Errorf("rating-batches log %s line %d: malformed undo_begin entry", path, lineNum)
+		}
+		b := st.batches[e.BatchID]
+		if b == nil || b.ServerKey != e.ServerKey || b.Status == StatusUndoing || b.Status == StatusUndone {
+			return fmt.Errorf("rating-batches log %s line %d: invalid undo_begin transition for %s", path, lineNum, e.BatchID)
+		}
+		if strings.ContainsFunc(e.UndoBegin.Reason, isUnsafeDisplayRune) {
+			return fmt.Errorf("rating-batches log %s line %d: unsafe undo_reason", path, lineNum)
+		}
+		b.Status = StatusUndoing
+		b.UndoReason = e.UndoBegin.Reason
+		return nil
+
+	case kindUndoDone:
+		if e.Propose != nil || e.ApplyBegin != nil || e.ApplyDone != nil || e.UndoBegin != nil {
+			return fmt.Errorf("rating-batches log %s line %d: malformed undo_done entry", path, lineNum)
+		}
+		b := st.batches[e.BatchID]
+		if b == nil || b.ServerKey != e.ServerKey || b.Status != StatusUndoing {
+			return fmt.Errorf("rating-batches log %s line %d: invalid undo_done transition for %s", path, lineNum, e.BatchID)
+		}
+		b.Status = StatusUndone
+		b.UndoneAt = e.At
+		return nil
+
+	default:
+		return fmt.Errorf("rating-batches log %s line %d: unknown kind %q", path, lineNum, e.Kind)
 	}
-	if err != nil {
-		return err
+}
+
+func validateApplyDone(targets []ApplyTarget, ad *applyDoneEvent) error {
+	if len(ad.Results) != len(targets) || ad.Summary.Requested != len(targets) {
+		return fmt.Errorf("apply_done results (%d) or requested (%d) disagrees with targets (%d)", len(ad.Results), ad.Summary.Requested, len(targets))
 	}
-	selfBase := filepath.Base(s.path)
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || name == selfBase || !strings.HasSuffix(name, ".json") {
-			continue
+	var check ApplySummary
+	check.Requested = len(targets)
+	for i, t := range targets {
+		if ad.Results[i].Ref != t.Ref || ad.Results[i].Mode != t.Mode {
+			return fmt.Errorf("apply_done result[%d] (%s/%s) disagrees with target (%s/%s)", i, ad.Results[i].Ref, ad.Results[i].Mode, t.Ref, t.Mode)
 		}
-		p := filepath.Join(dir, name)
-		data, err := os.ReadFile(p)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		other, err := validateBatchFileData(p, data)
-		if err != nil {
-			return err
-		}
-		for _, b := range other.Batches {
-			if b.ProposeRequestID == requestID || (b.Apply != nil && b.Apply.RequestID == requestID) {
-				return Refused{
-					Code: CodeRequestIDConflict,
-					Err:  fmt.Errorf("request id %q was already used on another tmux server (batch %s)", requestID, b.ID),
-				}
-			}
-		}
+		tallyApplyStatus(&check, ad.Results[i].Status)
+	}
+	if check.Applied != ad.Summary.Applied ||
+		check.SkippedPersonalRating != ad.Summary.SkippedPersonalRating ||
+		check.SkippedOverruled != ad.Summary.SkippedOverruled ||
+		check.SkippedAlreadyRated != ad.Summary.SkippedAlreadyRated ||
+		check.SkippedChanged != ad.Summary.SkippedChanged ||
+		check.Errors != ad.Summary.Errors ||
+		check.Unknown != ad.Summary.Unknown {
+		return errors.New("apply_done summary counts disagree with item results")
 	}
 	return nil
 }
 
-func (s Store) writeFile(f batchFile) error {
-	if f.Batches == nil {
-		f.Batches = []Batch{}
+func (s Store) appendEntry(st *logState, e logEntry) error {
+	if err := os.MkdirAll(filepath.Dir(s.logPath), 0o700); err != nil {
+		return err
 	}
-	data, err := json.Marshal(f)
+	e.Seq = st.tailSeq + 1
+	e.PrevHash = st.tailHash
+	e.ServerKey = s.serverKey
+	e.Hash = hashLogEntry(e)
+	line, err := json.Marshal(e)
 	if err != nil {
 		return err
 	}
-	return openbot.WriteSnapshot(s.path, data, nil)
+	nextRaw := make([]byte, 0, len(st.raw)+len(line)+1)
+	nextRaw = append(nextRaw, st.raw...)
+	nextRaw = append(nextRaw, line...)
+	nextRaw = append(nextRaw, '\n')
+	if err := openbot.WriteSnapshot(s.logPath, nextRaw, nil); err != nil {
+		return err
+	}
+	if err := st.applyEntry(e, s.logPath, int(e.Seq)); err != nil {
+		return err
+	}
+	st.existed = true
+	st.raw = nextRaw
+	st.tailSeq = e.Seq
+	st.tailHash = e.Hash
+	return nil
 }
 
-// liveCandidate holds the un-scrubbed live state of one pending item for propose validation and state_hash computation.
-type liveCandidate struct {
-	ref         string
-	sourceKind  string
-	handoffKind string
-	at          time.Time
-	stateHash   string
-	decision    *todo.DecisionRecord
-	handoff     *inbox.Handoff
+type liveHistoryRefs struct {
+	journal  []todo.LiveBatchRef
+	handoffs []inbox.HandoffLiveBatchRef
 }
 
-func (s Store) loadLivePending(project string, now time.Time) (items []PendingItem, byRef map[string]liveCandidate, skippedRefs []string, counts PendingCounts, existingBatchIDs []string, err error) {
-	if err := validProjectForBatch(project); err != nil {
-		return nil, nil, nil, PendingCounts{}, nil, err
+func (s Store) loadLivePending(project string, now time.Time) (
+	items []PendingItem,
+	byRef map[string]PendingItem,
+	skippedSecrets []string,
+	counts PendingCounts,
+	refs liveHistoryRefs,
+	err error,
+) {
+	if err := ValidProjectForBatch(project); err != nil {
+		return nil, nil, nil, PendingCounts{}, liveHistoryRefs{}, err
 	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	byRef = make(map[string]liveCandidate)
-	items = make([]PendingItem, 0)
-	skippedRefs = make([]string, 0)
-
-	// 1. Journal decisions & manager-relayed answers for project (never openbot/manager/events.jsonl).
 	ds, err := todo.DecisionStore(project, s.socket)
 	if err != nil {
-		return nil, nil, nil, PendingCounts{}, nil, err
+		return nil, nil, nil, PendingCounts{}, liveHistoryRefs{}, err
 	}
 	events, err := ds.ReadJournalChecked(now)
 	if err != nil {
-		return nil, nil, nil, PendingCounts{}, nil, err
+		return nil, nil, nil, PendingCounts{}, liveHistoryRefs{}, err
 	}
-	existingBatchIDs = append(existingBatchIDs, todo.ExistingBatchIDs(events)...)
-	hashes := todo.DecisionStateHashes(events, project)
-	recs := todo.BuildDecisionRecords(events, todo.DecisionReadOptions{Days: 0, Unrated: true}, now)
+	jRefs, err := todo.LiveBatchRefs(events, project)
+	if err != nil {
+		return nil, nil, nil, PendingCounts{}, liveHistoryRefs{}, err
+	}
+	refs.journal = jRefs
+
+	recs := todo.BuildDecisionRecords(events, todo.DecisionReadOptions{IncludeAnswers: true}, now)
+	stateHashes := todo.DecisionStateHashes(events, project)
+
+	hs, err := inbox.OpenHandoffs(s.socket)
+	if err != nil {
+		return nil, nil, nil, PendingCounts{}, liveHistoryRefs{}, err
+	}
+	noCard, hRefs, err := hs.ReadNoCardChecked()
+	if err != nil {
+		return nil, nil, nil, PendingCounts{}, liveHistoryRefs{}, err
+	}
+	refs.handoffs = hRefs
+
+	byRef = make(map[string]PendingItem)
 	for _, rec := range recs {
-		if rec.Project != project || !rec.Rateable() || rec.Superseded || rec.Rating != nil || rec.Overrule != nil {
+		if rec.Project != project || !rec.Rateable() || rec.Superseded || rec.Overrule != nil || rec.Rating != nil {
 			continue
 		}
 		ref := fmt.Sprintf("%s:%d", project, rec.Seq)
-		if decisionContainsSecret(rec) {
-			counts.SkippedSecrets++
-			skippedRefs = append(skippedRefs, ref)
+		if DecisionContainsSecret(rec) {
+			skippedSecrets = append(skippedSecrets, ref)
 			continue
 		}
-		srcKind := classifyDecisionSourceKind(rec)
-		older := now.Sub(rec.At) > backlogAge
-		sh := hashes[rec.Seq]
-		recCopy := rec
-		byRef[ref] = liveCandidate{
-			ref:        ref,
-			sourceKind: srcKind,
-			at:         rec.At,
-			stateHash:  sh,
-			decision:   &recCopy,
-		}
+		kind := classifyDecisionSourceKind(rec)
+		older := now.Sub(rec.At) >= backlogAge
 		opts := make([]todo.DecisionOption, len(rec.Options))
 		for i, o := range rec.Options {
-			opts[i] = todo.DecisionOption{
-				Label:       s.scrub(o.Label),
-				Detail:      s.scrub(o.Detail),
-				Recommended: o.Recommended,
-			}
+			opts[i] = todo.DecisionOption{Label: s.scrub(o.Label), Detail: s.scrub(o.Detail)}
 		}
-		items = append(items, PendingItem{
+		it := PendingItem{
 			Ref:         ref,
-			SourceKind:  srcKind,
+			SourceKind:  kind,
 			Project:     project,
 			At:          rec.At.UTC(),
 			OlderThan7d: older,
-			StateHash:   sh,
-			Who:         rec.Who,
+			StateHash:   stateHashes[rec.Seq],
+			Who:         s.scrub(rec.Who),
 			Item:        rec.Item,
-			Type:        rec.Type,
+			Type:        s.scrub(rec.Type),
 			Question:    s.scrub(rec.Question),
 			Options:     opts,
 			Pick:        s.scrub(rec.Pick),
@@ -210,117 +500,172 @@ func (s Store) loadLivePending(project string, now time.Time) (items []PendingIt
 			Basis:       s.scrub(rec.Basis),
 			Unless:      s.scrub(rec.Unless),
 			Rule:        rec.Rule,
-		})
-		counts.Total++
-		switch srcKind {
-		case SourceBossDecision:
-			counts.BossDecision++
-		case SourceManagerDecision:
-			counts.ManagerDecision++
-		case SourceManagerRelayedAnswer:
-			counts.ManagerRelayedAnswer++
 		}
-		if older {
-			counts.OlderThan7d++
-		}
+		items = append(items, it)
+		byRef[ref] = it
+		tallyPending(&counts, kind, older)
 	}
 
-	// 2. Delivered no-card handoffs strictly for "boss-" + project (all ages).
-	hs, err := inbox.OpenHandoffs(s.socket)
-	if err != nil {
-		return nil, nil, nil, PendingCounts{}, nil, err
-	}
-	recent, hBatchIDs, err := hs.ReadNoCardChecked()
-	if err != nil {
-		return nil, nil, nil, PendingCounts{}, nil, err
-	}
-	existingBatchIDs = append(existingBatchIDs, hBatchIDs...)
 	wantBoss := "boss-" + project
-	seenHandoff := make(map[string]bool)
-	for _, h := range recent {
-		normID := inbox.NormalizeHandoffID(h.ID)
-		if normID == "" || seenHandoff[normID] {
+	for _, h := range noCard {
+		if h.Boss != wantBoss || h.FalseStart || h.CancelState != "" || h.Rating != nil {
 			continue
 		}
-		seenHandoff[normID] = true
-		if h.Boss != wantBoss || !h.IsNoCardWork() || h.Pending || h.FalseStart || h.CancelState != "" || h.Rating != nil {
+		ref := inbox.NormalizeHandoffID(h.ID)
+		if ref == "" {
 			continue
 		}
-		if handoffContainsSecret(h) {
-			counts.SkippedSecrets++
-			skippedRefs = append(skippedRefs, normID)
+		if HandoffContainsSecret(h) {
+			skippedSecrets = append(skippedSecrets, ref)
 			continue
 		}
 		at := time.Unix(h.At, 0).UTC()
-		older := now.Sub(at) > backlogAge
-		sh := inbox.HandoffStateHash(h)
-		hCopy := h
-		byRef[normID] = liveCandidate{
-			ref:         normID,
-			sourceKind:  SourceHandoff,
-			handoffKind: h.Kind,
-			at:          at,
-			stateHash:   sh,
-			handoff:     &hCopy,
-		}
-		items = append(items, PendingItem{
-			Ref:         normID,
+		older := now.Sub(at) >= backlogAge
+		it := PendingItem{
+			Ref:         ref,
 			SourceKind:  SourceHandoff,
 			HandoffKind: h.Kind,
 			Project:     project,
 			Boss:        h.Boss,
 			At:          at,
 			OlderThan7d: older,
-			StateHash:   sh,
+			StateHash:   inbox.HandoffStateHash(h),
 			Line:        s.scrub(h.Line),
 			Brief:       s.scrub(h.Brief),
 			Go:          s.scrub(h.Go),
 			Why:         s.scrub(h.Why),
-			Source:      h.Source,
-			Delivery:    h.Delivery,
-		})
-		counts.Total++
-		counts.Handoff++
-		if older {
-			counts.OlderThan7d++
+			Source:      s.scrub(h.Source),
+			Delivery:    s.scrub(h.Delivery),
 		}
+		items = append(items, it)
+		byRef[ref] = it
+		tallyPending(&counts, SourceHandoff, older)
 	}
 
 	slices.SortFunc(items, func(a, b PendingItem) int {
-		return cmp.Or(b.At.Compare(a.At), strings.Compare(a.Ref, b.Ref))
+		if !a.At.Equal(b.At) {
+			if a.At.Before(b.At) {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.Ref, b.Ref)
 	})
-	slices.Sort(skippedRefs)
-	slices.Sort(existingBatchIDs)
-	existingBatchIDs = slices.Compact(existingBatchIDs)
-	return items, byRef, skippedRefs, counts, existingBatchIDs, nil
+	slices.Sort(skippedSecrets)
+	counts.Total = len(items)
+	counts.SkippedSecrets = len(skippedSecrets)
+	return items, byRef, skippedSecrets, counts, refs, nil
 }
 
-// Pending returns every unrated rateable decision and no-card handoff for project (all ages),
-// excluding secret-flagged items (which appear only as opaque refs in skipped_secret_refs).
+func tallyPending(c *PendingCounts, kind string, older bool) {
+	if older {
+		c.OlderThan7d++
+	}
+	switch kind {
+	case SourceBossDecision:
+		c.BossDecision++
+	case SourceManagerDecision:
+		c.ManagerDecision++
+	case SourceManagerRelayedAnswer:
+		c.ManagerRelayedAnswer++
+	case SourceHandoff:
+		c.Handoff++
+	}
+}
+
+// verifyHistoryAgainstLog ensures live journal and handoff batch ratings agree with log.jsonl:
+// catches deleted/shortened/rolled-back logs, foreign-boss handoffs, conflicting hashes, and out-of-target refs.
+func (s Store) verifyHistoryAgainstLog(st *logState, refs liveHistoryRefs) error {
+	wantBoss := "boss-" + AllowedProject
+	for _, r := range refs.handoffs {
+		if r.Boss != wantBoss {
+			return fmt.Errorf("handoff %s carries batch %s but belongs to %q, not %q", r.Ref, r.BatchID, r.Boss, wantBoss)
+		}
+	}
+	if !st.existed {
+		if len(refs.journal) > 0 {
+			return fmt.Errorf("rating-batches log %s is missing while journal already contains batch %s", s.logPath, refs.journal[0].BatchID)
+		}
+		if len(refs.handoffs) > 0 {
+			return fmt.Errorf("rating-batches log %s is missing while handoffs already contain batch %s", s.logPath, refs.handoffs[0].BatchID)
+		}
+		otherBatches, err := inbox.AnyBatchRatingsInDir(filepath.Join(s.stateDir, "handoffs"))
+		if err != nil {
+			return err
+		}
+		if len(otherBatches) > 0 {
+			return fmt.Errorf("rating-batches log %s is missing while handoff history already contains batch %s", s.logPath, otherBatches[0])
+		}
+		return nil
+	}
+
+	checkOne := func(batchID, batchHash, ref string, cleared bool) error {
+		b := st.batches[batchID]
+		if b == nil {
+			return fmt.Errorf("live history references batch %s missing from rating-batches log", batchID)
+		}
+		if b.ServerKey != s.serverKey {
+			return fmt.Errorf("live history references batch %s owned by another tmux server", batchID)
+		}
+		if cleared {
+			if b.Status != StatusUndoing && b.Status != StatusUndone {
+				return fmt.Errorf("live history has undo for batch %s whose log status is %q", batchID, b.Status)
+			}
+			return nil
+		}
+		if batchHash != b.BatchHash {
+			return fmt.Errorf("live history for %s has batch %s hash %q, log has %q", ref, batchID, batchHash, b.BatchHash)
+		}
+		if b.Status == StatusProposed || b.Apply == nil {
+			return fmt.Errorf("live history has rating for %s from batch %s whose log status is %q", ref, batchID, b.Status)
+		}
+		if !slices.ContainsFunc(b.Apply.Targets, func(t ApplyTarget) bool { return t.Ref == ref }) {
+			return fmt.Errorf("live history has rating for %s from batch %s outside applied targets", ref, batchID)
+		}
+		return nil
+	}
+	for _, r := range refs.journal {
+		if err := checkOne(r.BatchID, r.BatchHash, r.Ref, r.Cleared); err != nil {
+			return err
+		}
+	}
+	for _, r := range refs.handoffs {
+		if err := checkOne(r.BatchID, r.BatchHash, r.Ref, r.Cleared); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Pending returns every rateable unrated decision and no-card handoff for project (must be "dev"),
+// including backlog items older than 7 days, screening secrets out to SkippedSecretRefs.
 func (s Store) Pending(project string, now time.Time) (PendingOutput, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	items, _, skippedRefs, counts, _, err := s.loadLivePending(project, now)
+	items, _, skipped, counts, _, err := s.loadLivePending(project, now)
 	if err != nil {
 		return PendingOutput{}, err
+	}
+	if items == nil {
+		items = []PendingItem{}
+	}
+	if skipped == nil {
+		skipped = []string{}
 	}
 	return PendingOutput{
 		Project:           project,
 		GeneratedAt:       now.UTC(),
 		Counts:            counts,
-		SkippedSecretRefs: skippedRefs,
+		SkippedSecretRefs: skipped,
 		Items:             items,
 	}, nil
 }
 
-// Propose freezes an immutable batch of Auditor proposals against live disk state.
+// Propose freezes a rating batch in rating-batches/log.jsonl under log.lock.
 func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error) {
-	if err := validProjectForBatch(req.Project); err != nil {
+	if err := ValidProjectForBatch(req.Project); err != nil {
 		return ProposeOutput{}, err
-	}
-	if err := openbot.CheckRequestID(req.RequestID); err != nil {
-		return ProposeOutput{}, InvalidInput{err}
 	}
 	if strings.TrimSpace(req.By) == "" {
 		return ProposeOutput{}, InvalidInput{errors.New("--by is required")}
@@ -331,42 +676,36 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 			Err:  fmt.Errorf("only %q may propose decision rating batches, not %q", AllowedBot, req.By),
 		}
 	}
+	if err := openbot.CheckRequestID(req.RequestID); err != nil {
+		return ProposeOutput{}, InvalidInput{err}
+	}
 	if len(req.Items) == 0 {
-		return ProposeOutput{}, InvalidInput{errors.New("items must contain at least 1 entry")}
+		return ProposeOutput{}, InvalidInput{errors.New("items cannot be empty")}
 	}
 	if len(req.Items) > MaxItems {
-		return ProposeOutput{}, InvalidInput{fmt.Errorf("items has %d entries, at most %d", len(req.Items), MaxItems)}
+		return ProposeOutput{}, InvalidInput{fmt.Errorf("batch has %d items, at most %d allowed", len(req.Items), MaxItems)}
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
 
-	// Validate & normalize proposal input items before touching disk.
-	type normalizedProp struct {
-		ref             string
-		isHandoff       bool
-		group           string
-		proposedVerdict string
-		proposedWhyNot  string
-		proposedPick    string
-		rationale       string
-	}
-	seenRef := make(map[string]bool, len(req.Items))
-	normProps := make([]normalizedProp, 0, len(req.Items))
+	seenRefs := make(map[string]bool, len(req.Items))
+	normInputs := make([]ProposeItemInput, 0, len(req.Items))
 	for i, raw := range req.Items {
 		ref, isHandoff, _, _, err := parseRef(req.Project, raw.Ref)
 		if err != nil {
 			return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d]: %w", i, err)}
 		}
-		if seenRef[ref] {
-			return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d]: duplicate ref %q", i, ref)}
+		if seenRefs[ref] {
+			return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d]: duplicate ref %s", i, ref)}
 		}
-		seenRef[ref] = true
+		seenRefs[ref] = true
 
 		rationale, err := checkSingleLineText(fmt.Sprintf("items[%d].rationale", i), raw.Rationale, MaxRationaleRunes, true)
 		if err != nil {
 			return ProposeOutput{}, InvalidInput{err}
 		}
+		verdict := strings.ToLower(strings.TrimSpace(raw.ProposedVerdict))
 		whyNot, err := checkSingleLineText(fmt.Sprintf("items[%d].proposed_why_not", i), raw.ProposedWhyNot, MaxWhyNotRunes, false)
 		if err != nil {
 			return ProposeOutput{}, InvalidInput{err}
@@ -376,194 +715,158 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 			return ProposeOutput{}, InvalidInput{err}
 		}
 
-		group := strings.TrimSpace(raw.Group)
-		verdict := strings.TrimSpace(raw.ProposedVerdict)
-		switch group {
+		switch raw.Group {
 		case GroupGreen:
-			if verdict != "agree" || whyNot != "" || pick != "" {
-				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): green item must have proposed_verdict=\"agree\" and empty proposed_why_not/proposed_pick", i, ref)}
+			if verdict != "agree" {
+				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): green item must have proposed_verdict \"agree\"", i, ref)}
+			}
+			if whyNot != "" || pick != "" {
+				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): green item cannot set proposed_why_not or proposed_pick", i, ref)}
+			}
+		case GroupRed:
+			if verdict != "disagree" {
+				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): red item must have proposed_verdict \"disagree\"", i, ref)}
+			}
+			if whyNot == "" {
+				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): red item requires proposed_why_not", i, ref)}
+			}
+			if isHandoff && pick != "" {
+				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): handoff cannot set proposed_pick", i, ref)}
 			}
 		case GroupYellow:
 			if verdict != "" || whyNot != "" || pick != "" {
-				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): yellow item must leave proposed_verdict, proposed_why_not and proposed_pick empty", i, ref)}
-			}
-		case GroupRed:
-			if verdict != "disagree" || whyNot == "" {
-				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): red item must have proposed_verdict=\"disagree\" and non-empty proposed_why_not", i, ref)}
-			}
-			if isHandoff && pick != "" {
-				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): proposed_pick is not allowed on handoff items", i, ref)}
+				return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): yellow item cannot carry proposed_verdict, proposed_why_not, or proposed_pick", i, ref)}
 			}
 		default:
-			return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): unknown group %q (want green, yellow or red)", i, ref, raw.Group)}
+			return ProposeOutput{}, InvalidInput{fmt.Errorf("items[%d] (%s): invalid group %q (want green, yellow, or red)", i, ref, raw.Group)}
 		}
-		normProps = append(normProps, normalizedProp{
-			ref:             ref,
-			isHandoff:       isHandoff,
-			group:           group,
-			proposedVerdict: verdict,
-			proposedWhyNot:  whyNot,
-			proposedPick:    pick,
-			rationale:       rationale,
+		normInputs = append(normInputs, ProposeItemInput{
+			Ref:             ref,
+			Group:           raw.Group,
+			ProposedVerdict: verdict,
+			ProposedWhyNot:  whyNot,
+			ProposedPick:    pick,
+			Rationale:       rationale,
 		})
 	}
-	slices.SortFunc(normProps, func(a, b normalizedProp) int {
-		return strings.Compare(a.ref, b.ref)
+	slices.SortFunc(normInputs, func(a, b ProposeItemInput) int {
+		return strings.Compare(a.Ref, b.Ref)
 	})
+	payloadHash := hashProposePayload(req.Project, req.By, normInputs)
 
-	payloadHash := hashProposePayload(req.Project, req.By, func() []ProposeItemInput {
-		out := make([]ProposeItemInput, len(normProps))
-		for i, p := range normProps {
-			out[i] = ProposeItemInput{
-				Ref:             p.ref,
-				Group:           p.group,
-				ProposedVerdict: p.proposedVerdict,
-				ProposedWhyNot:  p.proposedWhyNot,
-				ProposedPick:    p.proposedPick,
-				Rationale:       p.rationale,
-			}
-		}
-		return out
-	}())
-
-	lock, err := openbot.LockSnapshot(s.stateLockPath())
+	lock, err := openbot.LockSnapshot(s.lockPath())
 	if err != nil {
 		return ProposeOutput{}, err
 	}
 	defer func() { _ = lock.Close() }()
 
-	if err := s.checkRequestIDAcrossOtherServers(req.RequestID); err != nil {
-		return ProposeOutput{}, err
-	}
-
-	f, existed, err := s.read()
+	st, err := s.loadLog()
 	if err != nil {
 		return ProposeOutput{}, err
 	}
-
-	// Idempotency & conflict check across all stored batches BEFORE checking live eligibility,
-	// so retrying the exact same propose request after items were rated still returns again: true.
-	for _, existing := range f.Batches {
-		if existing.ProposeRequestID == req.RequestID {
-			if existing.Project == req.Project && existing.By == req.By && existing.ProposePayloadHash == payloadHash {
-				return ProposeOutput{
-					BatchID:   existing.ID,
-					BatchHash: existing.BatchHash,
-					Project:   existing.Project,
-					By:        existing.By,
-					Status:    effectiveBatchStatus(existing, now),
-					CreatedAt: time.Unix(existing.CreatedAt, 0).UTC(),
-					ExpiresAt: time.Unix(existing.ExpiresAt, 0).UTC(),
-					Counts:    batchCounts(existing.Items),
-					Again:     true,
-					Committed: true,
-				}, nil
-			}
-			return ProposeOutput{}, Refused{
-				Code: CodeRequestIDConflict,
-				Err:  fmt.Errorf("request id %q was already used for batch %s with a different payload", req.RequestID, existing.ID),
-			}
-		}
-		if existing.Apply != nil && existing.Apply.RequestID == req.RequestID {
-			return ProposeOutput{}, Refused{
-				Code: CodeRequestIDConflict,
-				Err:  fmt.Errorf("request id %q was already used to apply batch %s", req.RequestID, existing.ID),
-			}
-		}
-	}
-
-	// Re-check live state & secret filter for every proposed ref.
-	_, liveByRef, skippedSecretRefs, _, existingBatchIDs, err := s.loadLivePending(req.Project, now)
+	_, liveByRef, skippedSecrets, _, liveRefs, err := s.loadLivePending(req.Project, now)
 	if err != nil {
 		return ProposeOutput{}, err
 	}
-	if !existed && len(existingBatchIDs) > 0 {
+	if err := s.verifyHistoryAgainstLog(st, liveRefs); err != nil {
+		return ProposeOutput{}, err
+	}
+
+	if usage, used := st.usedReq[req.RequestID]; used {
+		b := st.batches[usage.BatchID]
+		if usage.Kind == kindPropose && usage.ServerKey == s.serverKey && b != nil &&
+			b.Project == req.Project && b.By == req.By && b.ProposePayloadHash == payloadHash {
+			return ProposeOutput{
+				BatchID:   b.ID,
+				BatchHash: b.BatchHash,
+				Project:   b.Project,
+				By:        b.By,
+				Status:    effectiveBatchStatus(*b, now),
+				CreatedAt: time.Unix(b.CreatedAt, 0).UTC(),
+				ExpiresAt: time.Unix(b.ExpiresAt, 0).UTC(),
+				Counts:    batchCounts(b.Items),
+				Again:     true,
+				Committed: true,
+			}, nil
+		}
 		return ProposeOutput{}, Refused{
-			Err: fmt.Errorf("rating batch store %s is missing while history already contains batch %s", filepath.Base(s.path), existingBatchIDs[0]),
+			Code: CodeRequestIDConflict,
+			Err:  fmt.Errorf("request id %q was already used (batch %s)", req.RequestID, usage.BatchID),
 		}
-	}
-	secretSet := make(map[string]bool, len(skippedSecretRefs))
-	for _, sr := range skippedSecretRefs {
-		secretSet[sr] = true
 	}
 
-	frozenItems := make([]BatchItem, 0, len(normProps))
-	for _, p := range normProps {
-		if secretSet[p.ref] {
-			return ProposeOutput{}, Refused{
-				Err: fmt.Errorf("ref %s is excluded by the secret filter and cannot be proposed", p.ref),
-			}
+	skippedSet := make(map[string]bool, len(skippedSecrets))
+	for _, sr := range skippedSecrets {
+		skippedSet[sr] = true
+	}
+
+	frozen := make([]BatchItem, 0, len(normInputs))
+	for _, in := range normInputs {
+		if skippedSet[in.Ref] {
+			return ProposeOutput{}, Refused{Err: fmt.Errorf("ref %s was skipped by the secret filter and cannot be proposed", in.Ref)}
 		}
-		cand, ok := liveByRef[p.ref]
+		live, ok := liveByRef[in.Ref]
 		if !ok {
-			return ProposeOutput{}, Refused{
-				Err: fmt.Errorf("ref %s is not currently unrated and rateable in project %q", p.ref, req.Project),
-			}
+			return ProposeOutput{}, Refused{Err: fmt.Errorf("ref %s is not in the live unrated pending queue for %s", in.Ref, req.Project)}
 		}
-		pick := p.proposedPick
-		if pick != "" && cand.decision != nil {
-			for _, opt := range cand.decision.Options {
-				if strings.EqualFold(opt.Label, pick) {
-					pick = opt.Label
-					break
-				}
-			}
-		}
-		frozenItems = append(frozenItems, BatchItem{
-			Ref:             p.ref,
-			SourceKind:      cand.sourceKind,
-			Group:           p.group,
-			ProposedVerdict: p.proposedVerdict,
-			ProposedWhyNot:  p.proposedWhyNot,
-			ProposedPick:    pick,
-			Rationale:       p.rationale,
-			StateHash:       cand.stateHash,
-			ItemAt:          cand.at.UTC().Unix(),
+		frozen = append(frozen, BatchItem{
+			Ref:             in.Ref,
+			SourceKind:      live.SourceKind,
+			StateHash:       live.StateHash,
+			Group:           in.Group,
+			ProposedVerdict: in.ProposedVerdict,
+			ProposedWhyNot:  in.ProposedWhyNot,
+			ProposedPick:    in.ProposedPick,
+			Rationale:       in.Rationale,
 		})
 	}
 
-	// Prune expired unapplied batches older than ExpiredRetention; applied/undone batches are kept indefinitely.
-	pruneCutoff := now.Add(-ExpiredRetention).Unix()
-	f.Batches = slices.DeleteFunc(f.Batches, func(b Batch) bool {
-		return b.Status == StatusProposed && b.ExpiresAt <= pruneCutoff
-	})
-
-	f.Next++
 	createdAt := now.UTC().Unix()
 	expiresAt := now.UTC().Add(s.ttl()).Unix()
+	batchID := fmt.Sprintf("rb%d", st.nextBatchID)
 	batch := Batch{
-		ID:                 fmt.Sprintf("rb%d", f.Next),
-		Project:            req.Project,
-		By:                 req.By,
-		ProposeRequestID:   req.RequestID,
-		ProposePayloadHash: payloadHash,
-		Status:             StatusProposed,
-		CreatedAt:          createdAt,
-		ExpiresAt:          expiresAt,
-		Items:              frozenItems,
+		ID:        batchID,
+		Project:   req.Project,
+		By:        req.By,
+		CreatedAt: createdAt,
+		ExpiresAt: expiresAt,
+		Items:     frozen,
 	}
 	batch.BatchHash = ComputeBatchHash(batch)
-	f.Batches = append(f.Batches, batch)
-	if err := s.writeFile(f); err != nil {
+
+	if err := s.appendEntry(st, logEntry{
+		At:        createdAt,
+		Kind:      kindPropose,
+		BatchID:   batchID,
+		RequestID: req.RequestID,
+		Propose: &proposeEvent{
+			BatchHash:   batch.BatchHash,
+			Project:     req.Project,
+			By:          req.By,
+			PayloadHash: payloadHash,
+			ExpiresAt:   expiresAt,
+			Items:       frozen,
+		},
+	}); err != nil {
 		return ProposeOutput{}, err
 	}
 
 	return ProposeOutput{
-		BatchID:   batch.ID,
+		BatchID:   batchID,
 		BatchHash: batch.BatchHash,
-		Project:   batch.Project,
-		By:        batch.By,
-		Status:    batch.Status,
-		CreatedAt: time.Unix(batch.CreatedAt, 0).UTC(),
-		ExpiresAt: time.Unix(batch.ExpiresAt, 0).UTC(),
-		Counts:    batchCounts(batch.Items),
+		Project:   req.Project,
+		By:        req.By,
+		Status:    StatusProposed,
+		CreatedAt: time.Unix(createdAt, 0).UTC(),
+		ExpiresAt: time.Unix(expiresAt, 0).UTC(),
+		Counts:    batchCounts(frozen),
 		Again:     false,
 		Committed: true,
 	}, nil
 }
 
-// Apply executes user-confirmed ratings from a frozen batch with write-ahead persistence,
-// holding the batch store snapshot lock across the apply to prevent apply-vs-undo and concurrent-retry races.
+// Apply executes user-confirmed ratings from a frozen batch under the state-wide log lock,
+// rechecking policy, state hash, and secret screening under each store's write lock.
 func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 	if strings.TrimSpace(req.BatchID) == "" {
 		return ApplyOutput{}, InvalidInput{errors.New("--batch is required")}
@@ -601,31 +904,25 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 		now = time.Now()
 	}
 
-	lock, err := openbot.LockSnapshot(s.stateLockPath())
+	lock, err := openbot.LockSnapshot(s.lockPath())
 	if err != nil {
 		return ApplyOutput{}, err
 	}
 	defer func() { _ = lock.Close() }()
 
-	f, _, err := s.read()
+	st, err := s.loadLog()
 	if err != nil {
 		return ApplyOutput{}, err
 	}
-
-	idx := slices.IndexFunc(f.Batches, func(b Batch) bool { return b.ID == req.BatchID })
-	if idx < 0 {
-		return ApplyOutput{}, Refused{Err: fmt.Errorf("rating batch %q not found", req.BatchID)}
+	batch, err := s.lookupOwnedBatch(st, req.BatchID)
+	if err != nil {
+		return ApplyOutput{}, err
 	}
-	batch := f.Batches[idx]
-
 	if batch.By != req.By {
 		return ApplyOutput{}, Refused{
 			Code: CodeForbiddenBot,
 			Err:  fmt.Errorf("batch %s belongs to %q, not %q", batch.ID, batch.By, req.By),
 		}
-	}
-	if err := validProjectForBatch(batch.Project); err != nil {
-		return ApplyOutput{}, err
 	}
 	recheckPolicy := func() error {
 		if req.CheckProjectAllowed != nil {
@@ -636,69 +933,45 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 	if err := recheckPolicy(); err != nil {
 		return ApplyOutput{}, err
 	}
-
-	if err := s.checkRequestIDAcrossOtherServers(req.RequestID); err != nil {
+	if _, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now); err != nil {
+		return ApplyOutput{}, err
+	} else if err := s.verifyHistoryAgainstLog(st, liveRefs); err != nil {
 		return ApplyOutput{}, err
 	}
 
-	// Check request_id collision against OTHER batches or propose requests.
-	for i, other := range f.Batches {
-		if other.ProposeRequestID == req.RequestID {
+	if usage, used := st.usedReq[req.RequestID]; used {
+		if usage.Kind != kindApplyBegin || usage.BatchID != batch.ID || usage.ServerKey != s.serverKey {
 			return ApplyOutput{}, Refused{
 				Code: CodeRequestIDConflict,
-				Err:  fmt.Errorf("request id %q was already used to propose batch %s", req.RequestID, other.ID),
-			}
-		}
-		if i != idx && other.Apply != nil && other.Apply.RequestID == req.RequestID {
-			return ApplyOutput{}, Refused{
-				Code: CodeRequestIDConflict,
-				Err:  fmt.Errorf("request id %q was already used to apply batch %s", req.RequestID, other.ID),
+				Err:  fmt.Errorf("request id %q was already used (batch %s)", req.RequestID, usage.BatchID),
 			}
 		}
 	}
 
-	// Substitution check (stored integrity was already verified by s.read()).
 	if req.BatchHash != batch.BatchHash {
 		return ApplyOutput{}, Refused{Err: fmt.Errorf("batch %s hash mismatch (does not match frozen proposal)", batch.ID)}
 	}
-	if batch.Status == StatusUndone {
-		return ApplyOutput{}, Refused{Err: fmt.Errorf("batch %s has been undone and cannot be applied", batch.ID)}
+	if batch.Status == StatusUndoing || batch.Status == StatusUndone {
+		return ApplyOutput{}, Refused{Err: fmt.Errorf("batch %s is %s and cannot be applied", batch.ID, batch.Status)}
 	}
 
-	// Validate selection rules against frozen items.
-	targets, normSelection, err := resolveApplyTargets(batch, req.Payload)
+	targets, normSelection, err := resolveApplyTargets(*batch, req.Payload)
 	if err != nil {
 		return ApplyOutput{}, err
 	}
 	payloadHash := hashApplyPayload(batch.ID, batch.BatchHash, req.By, normSelection, userReply, confirmReply)
-	wasProposed := batch.Status == StatusProposed
+	resumed := batch.Status == StatusApplying
 
 	switch batch.Status {
 	case StatusApplied:
 		if batch.Apply != nil && batch.Apply.RequestID == req.RequestID {
-			if batch.Apply.PayloadHash == payloadHash {
-				committed := true
-				remRefs := slices.Clone(batch.Apply.RemainingRefs)
-				if remRefs == nil {
-					remRefs = []string{}
+			if batch.Apply.PayloadHash != payloadHash {
+				return ApplyOutput{}, Refused{
+					Code: CodeRequestIDConflict,
+					Err:  fmt.Errorf("request id %q was already used to apply batch %s with a different payload", req.RequestID, batch.ID),
 				}
-				return ApplyOutput{
-					BatchID:       batch.ID,
-					BatchHash:     batch.BatchHash,
-					Project:       batch.Project,
-					Status:        StatusApplied,
-					Again:         true,
-					Committed:     &committed,
-					Summary:       batch.Apply.Summary,
-					Results:       slices.Clone(batch.Apply.Results),
-					RemainingRefs: remRefs,
-					UndoCommand:   fmt.Sprintf("dev todo decisions undo %s", batch.ID),
-				}, nil
 			}
-			return ApplyOutput{}, Refused{
-				Code: CodeRequestIDConflict,
-				Err:  fmt.Errorf("request id %q was already used to apply batch %s with a different payload", req.RequestID, batch.ID),
-			}
+			return s.replayApplied(*batch, now)
 		}
 		return ApplyOutput{}, Refused{Err: fmt.Errorf("batch %s was already applied", batch.ID)}
 
@@ -712,7 +985,6 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 				Err:  fmt.Errorf("request id %q conflicts with in-progress apply of batch %s", req.RequestID, batch.ID),
 			}
 		}
-		// Resume interrupted apply even if clock crossed ExpiresAt.
 
 	case StatusProposed:
 		if !now.Before(time.Unix(batch.ExpiresAt, 0)) {
@@ -720,17 +992,21 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 				Err: fmt.Errorf("batch %s expired at %s", batch.ID, time.Unix(batch.ExpiresAt, 0).UTC().Format(time.RFC3339)),
 			}
 		}
-		batch.Status = StatusApplying
-		batch.Apply = &ApplyRecord{
-			RequestID:    req.RequestID,
-			PayloadHash:  payloadHash,
-			StartedAt:    now.UTC().Unix(),
-			UserReply:    userReply,
-			ConfirmReply: confirmReply,
-			Targets:      targets,
-		}
-		f.Batches[idx] = batch
-		if err := s.writeFile(f); err != nil {
+		if err := s.appendEntry(st, logEntry{
+			At:        now.UTC().Unix(),
+			Kind:      kindApplyBegin,
+			BatchID:   batch.ID,
+			RequestID: req.RequestID,
+			ApplyBegin: &applyBeginEvent{
+				BatchHash:    batch.BatchHash,
+				By:           req.By,
+				PayloadHash:  payloadHash,
+				Selection:    normSelection,
+				UserReply:    userReply,
+				ConfirmReply: confirmReply,
+				Targets:      targets,
+			},
+		}); err != nil {
 			return ApplyOutput{}, err
 		}
 
@@ -803,6 +1079,7 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 				ConfirmQuote:      confirmReply,
 				ExpectedStateHash: it.StateHash,
 				RecheckPolicy:     recheckPolicy,
+				CheckSecret:       HandoffContainsSecret,
 			}, now)
 			itemErr = herr
 			if herr == nil {
@@ -826,6 +1103,7 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 				ConfirmQuote:      confirmReply,
 				ExpectedStateHash: it.StateHash,
 				RecheckPolicy:     recheckPolicy,
+				CheckSecret:       DecisionContainsSecret,
 			}, now)
 			itemErr = derr
 			if derr == nil {
@@ -838,24 +1116,17 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 		}
 		if itemErr != nil {
 			if errors.As(itemErr, new(Refused)) {
-				if summary.Applied == 0 && len(results) == 0 {
-					if wasProposed {
-						batch.Status = StatusProposed
-						batch.Apply = nil
-						f.Batches[idx] = batch
-						if werr := s.writeFile(f); werr != nil {
-							return ApplyOutput{}, UncertainApply{
-								Output: ApplyOutput{
-									BatchID:   batch.ID,
-									BatchHash: batch.BatchHash,
-									Project:   batch.Project,
-									Status:    StatusApplying,
-									Summary:   summary,
-									Results:   results,
-									Error:     werr.Error(),
-								},
-								Err: fmt.Errorf("%w (also failed to roll back applying status: %v)", itemErr, werr),
-							}
+				if !resumed && summary.Applied == 0 && summary.Unknown == 0 && summary.Errors == 0 {
+					// Zero ratings were written: append apply_aborted so request_id stays burned while batch returns to proposed.
+					if aerr := s.appendEntry(st, logEntry{
+						At:        now.UTC().Unix(),
+						Kind:      kindApplyAborted,
+						BatchID:   batch.ID,
+						RequestID: req.RequestID,
+					}); aerr != nil {
+						return ApplyOutput{}, UncertainApply{
+							Output: newApplyOutput(*batch, StatusApplying, false, summary, results, nil, aerr.Error()),
+							Err:    fmt.Errorf("%w (also failed to record apply_aborted: %v)", itemErr, aerr),
 						}
 					}
 					return ApplyOutput{}, itemErr
@@ -893,86 +1164,70 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 		summary.RemainingSkippedSecrets = len(remSecrets)
 	}
 
-	batch.Apply.Summary = summary
-	batch.Apply.Results = results
-	batch.Apply.RemainingRefs = remRefs
+	out := newApplyOutput(*batch, batch.Status, false, summary, results, remRefs, "")
 
-	var committed *bool
 	if firstUnknownErr == nil && summary.Unknown == 0 && summary.Errors == 0 {
-		batch.Status = StatusApplied
-		batch.Apply.CompletedAt = now.UTC().Unix()
-		v := true
-		committed = &v
-	}
-	out := ApplyOutput{
-		BatchID:       batch.ID,
-		BatchHash:     batch.BatchHash,
-		Project:       batch.Project,
-		Status:        batch.Status,
-		Again:         false,
-		Committed:     committed,
-		Summary:       summary,
-		Results:       results,
-		RemainingRefs: remRefs,
-		UndoCommand:   fmt.Sprintf("dev todo decisions undo %s", batch.ID),
-	}
-	f.Batches[idx] = batch
-	if werr := s.writeFile(f); werr != nil {
-		out.Status = StatusApplying
-		out.Committed = nil
-		out.Error = werr.Error()
-		return out, UncertainApply{Output: out, Err: werr}
-	}
-	if firstUnknownErr != nil || summary.Errors > 0 || summary.Unknown > 0 {
-		if firstUnknownErr == nil {
-			firstUnknownErr = errors.New("one or more batch items failed or had unknown status")
+		if err := s.appendEntry(st, logEntry{
+			At:        now.UTC().Unix(),
+			Kind:      kindApplyDone,
+			BatchID:   batch.ID,
+			RequestID: req.RequestID,
+			ApplyDone: &applyDoneEvent{Summary: summary, Results: results, RemainingRefs: remRefs},
+		}); err != nil {
+			out.Error = err.Error()
+			return out, UncertainApply{Output: out, Err: err}
 		}
-		out.Error = firstUnknownErr.Error()
-		return out, UncertainApply{Output: out, Err: firstUnknownErr}
+		v := true
+		out.Status = StatusApplied
+		out.Committed = &v
+		return out, nil
 	}
+	out.Error = firstUnknownErr.Error()
+	return out, UncertainApply{Output: out, Err: firstUnknownErr}
+}
+
+// replayApplied reconciles a completed Apply receipt against live journal/handoff history before
+// reporting Committed=true. Missing or mismatched historical ratings return UncertainApply without reapplying.
+func (s Store) replayApplied(batch Batch, now time.Time) (ApplyOutput, error) {
+	remRefs := slices.Clone(batch.Apply.RemainingRefs)
+	dHist, hHist, err := s.loadBatchStoreHistories(batch, now)
+	if err != nil {
+		out := newApplyOutput(batch, batch.Status, true, batch.Apply.Summary, slices.Clone(batch.Apply.Results), remRefs, err.Error())
+		return out, UncertainApply{Output: out, Err: err}
+	}
+	if missing := checkAppliedInHistory(batch, dHist, hHist); len(missing) > 0 {
+		missSet := make(map[string]string, len(missing))
+		for _, m := range missing {
+			missSet[m.ref] = m.reason
+		}
+		results := slices.Clone(batch.Apply.Results)
+		sum := batch.Apply.Summary
+		for i := range results {
+			if reason, ok := missSet[results[i].Ref]; ok {
+				if results[i].Status == todo.ChatRatingApplied && sum.Applied > 0 {
+					sum.Applied--
+				}
+				results[i].Status = "unknown"
+				results[i].Reason = reason
+				sum.Unknown++
+			}
+		}
+		merr := fmt.Errorf("live history missing applied rating(s) for batch %s: %s", batch.ID, missing[0].reason)
+		out := newApplyOutput(batch, batch.Status, true, sum, results, remRefs, merr.Error())
+		return out, UncertainApply{Output: out, Err: merr}
+	}
+	committed := true
+	out := newApplyOutput(batch, StatusApplied, true, batch.Apply.Summary, slices.Clone(batch.Apply.Results), remRefs, "")
+	out.Committed = &committed
 	return out, nil
 }
 
-// Status reconciles batchID against live journal and handoff history (read-only, zero decision/handoff text leaked).
-func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string) error, now time.Time) (StatusOutput, error) {
-	if strings.TrimSpace(batchID) == "" {
-		return StatusOutput{}, InvalidInput{errors.New("--batch is required")}
-	}
-	if now.IsZero() {
-		now = time.Now()
-	}
-	if checkBy && by != AllowedBot {
-		return StatusOutput{}, Refused{
-			Code: CodeForbiddenBot,
-			Err:  fmt.Errorf("only %q may inspect decision rating batches, not %q", AllowedBot, by),
-		}
-	}
-	f, _, err := s.read()
-	if err != nil {
-		return StatusOutput{}, err
-	}
-	idx := slices.IndexFunc(f.Batches, func(b Batch) bool { return b.ID == batchID })
-	if idx < 0 {
-		return StatusOutput{}, Refused{Err: fmt.Errorf("rating batch %q not found", batchID)}
-	}
-	batch := f.Batches[idx]
-	if checkBy && batch.By != by {
-		return StatusOutput{}, Refused{
-			Code: CodeForbiddenBot,
-			Err:  fmt.Errorf("batch %s belongs to %q, not %q", batch.ID, batch.By, by),
-		}
-	}
-	if err := validProjectForBatch(batch.Project); err != nil {
-		return StatusOutput{}, err
-	}
-	if checkProject != nil {
-		if err := checkProject(batch.Project); err != nil {
-			return StatusOutput{}, err
-		}
-	}
+type historyMismatch struct {
+	ref    string
+	reason string
+}
 
-	var decisionSeqs []uint64
-	var handoffIDs []string
+func batchRefLists(batch Batch) (decisionSeqs []uint64, handoffIDs []string) {
 	for _, it := range batch.Items {
 		_, isH, seq, hid, perr := parseRef(batch.Project, it.Ref)
 		if perr != nil {
@@ -984,22 +1239,120 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 			decisionSeqs = append(decisionSeqs, seq)
 		}
 	}
+	return decisionSeqs, handoffIDs
+}
 
+func (s Store) loadBatchStoreHistories(batch Batch, now time.Time) (map[uint64]todo.BatchHistoryEntry, map[string]inbox.HandoffBatchHistoryEntry, error) {
+	decisionSeqs, handoffIDs := batchRefLists(batch)
 	ds, err := todo.DecisionStore(batch.Project, s.socket)
 	if err != nil {
-		return StatusOutput{}, err
+		return nil, nil, err
 	}
-	dHist, err := ds.BatchHistory(batch.ID, decisionSeqs, now)
+	dHist, err := ds.BatchHistory(batch.ID, batch.BatchHash, decisionSeqs, now)
 	if err != nil {
-		return StatusOutput{}, err
+		return nil, nil, err
 	}
 	hs, err := inbox.OpenHandoffs(s.socket)
 	if err != nil {
-		return StatusOutput{}, err
+		return nil, nil, err
 	}
-	hHist, err := hs.BatchHistory(batch.ID, "boss-"+batch.Project, handoffIDs)
+	hHist, err := hs.BatchHistory(batch.ID, batch.BatchHash, "boss-"+batch.Project, handoffIDs)
+	if err != nil {
+		return nil, nil, err
+	}
+	return dHist, hHist, nil
+}
+
+func checkAppliedInHistory(batch Batch, dHist map[uint64]todo.BatchHistoryEntry, hHist map[string]inbox.HandoffBatchHistoryEntry) []historyMismatch {
+	if batch.Apply == nil {
+		return nil
+	}
+	var out []historyMismatch
+	for _, r := range batch.Apply.Results {
+		if r.Status != todo.ChatRatingApplied {
+			continue
+		}
+		_, isH, seq, hid, perr := parseRef(batch.Project, r.Ref)
+		if perr != nil {
+			out = append(out, historyMismatch{ref: r.Ref, reason: perr.Error()})
+			continue
+		}
+		if isH {
+			h, ok := hHist[hid]
+			if !ok || !h.InHistory || h.BatchHash != batch.BatchHash || h.Verdict != r.Verdict {
+				out = append(out, historyMismatch{ref: r.Ref, reason: fmt.Sprintf("handoff %s rating from batch %s missing or mismatched in live history", hid, batch.ID)})
+			}
+		} else {
+			d, ok := dHist[seq]
+			if !ok || !d.InHistory || d.BatchHash != batch.BatchHash || d.Verdict != r.Verdict || (r.RatingSeq > 0 && d.RatingSeq != r.RatingSeq) {
+				out = append(out, historyMismatch{ref: r.Ref, reason: fmt.Sprintf("decision %s rating from batch %s missing or mismatched in live history", r.Ref, batch.ID)})
+			}
+		}
+	}
+	return out
+}
+
+// Status returns the frozen batch state reconciled with live journal and handoff history.
+func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string) error, now time.Time) (StatusOutput, error) {
+	if strings.TrimSpace(batchID) == "" {
+		return StatusOutput{}, InvalidInput{errors.New("batch id is required")}
+	}
+	if checkBy && by != AllowedBot {
+		return StatusOutput{}, Refused{
+			Code: CodeForbiddenBot,
+			Err:  fmt.Errorf("only %q may inspect decision rating batches, not %q", AllowedBot, by),
+		}
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+
+	lock, err := openbot.LockSnapshot(s.lockPath())
 	if err != nil {
 		return StatusOutput{}, err
+	}
+	defer func() { _ = lock.Close() }()
+
+	st, err := s.loadLog()
+	if err != nil {
+		return StatusOutput{}, err
+	}
+	batch, err := s.lookupOwnedBatch(st, batchID)
+	if err != nil {
+		return StatusOutput{}, err
+	}
+	if checkBy && batch.By != by {
+		return StatusOutput{}, Refused{
+			Code: CodeForbiddenBot,
+			Err:  fmt.Errorf("batch %s belongs to %q, not %q", batch.ID, batch.By, by),
+		}
+	}
+	if checkProject != nil {
+		if err := checkProject(batch.Project); err != nil {
+			return StatusOutput{}, err
+		}
+	}
+
+	remItems, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now)
+	if err != nil {
+		return StatusOutput{}, err
+	}
+	if err := s.verifyHistoryAgainstLog(st, liveRefs); err != nil {
+		return StatusOutput{}, err
+	}
+	dHist, hHist, err := s.loadBatchStoreHistories(*batch, now)
+	if err != nil {
+		return StatusOutput{}, err
+	}
+	if batch.Apply != nil && (batch.Status == StatusApplied || batch.Status == StatusUndoing || batch.Status == StatusUndone) {
+		if missing := checkAppliedInHistory(*batch, dHist, hHist); len(missing) > 0 {
+			return StatusOutput{}, fmt.Errorf("batch %s history inconsistent: %s", batch.ID, missing[0].reason)
+		}
+	}
+	if batch.Status == StatusUndone {
+		if err := ensureBatchClearedInHistory(*batch, dHist, hHist); err != nil {
+			return StatusOutput{}, err
+		}
 	}
 
 	targetMode := make(map[string]string)
@@ -1053,17 +1406,12 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 		itemViews = append(itemViews, v)
 	}
 
-	remItems, _, _, _, _, err := s.loadLivePending(batch.Project, now)
-	if err != nil {
-		return StatusOutput{}, err
-	}
-
 	out := StatusOutput{
 		BatchID:          batch.ID,
 		BatchHash:        batch.BatchHash,
 		Project:          batch.Project,
 		By:               batch.By,
-		Status:           effectiveBatchStatus(batch, now),
+		Status:           effectiveBatchStatus(*batch, now),
 		CreatedAt:        time.Unix(batch.CreatedAt, 0).UTC(),
 		ExpiresAt:        time.Unix(batch.ExpiresAt, 0).UTC(),
 		Counts:           batchCounts(batch.Items),
@@ -1072,12 +1420,23 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 	}
 	if batch.Apply != nil {
 		out.ApplyRequestID = batch.Apply.RequestID
-		out.UserReply = batch.Apply.UserReply
-		out.ConfirmReply = batch.Apply.ConfirmReply
+		if checkBy {
+			if !ContainsSecret(batch.Apply.UserReply) {
+				out.UserReply = s.scrub(batch.Apply.UserReply)
+			}
+			if !ContainsSecret(batch.Apply.ConfirmReply) {
+				out.ConfirmReply = s.scrub(batch.Apply.ConfirmReply)
+			}
+		} else {
+			out.UserReply = batch.Apply.UserReply
+			out.ConfirmReply = batch.Apply.ConfirmReply
+		}
 	}
-	if batch.UndoneAt > 0 {
+	if batch.Status == StatusUndone && batch.UndoneAt > 0 {
 		t := time.Unix(batch.UndoneAt, 0).UTC()
 		out.UndoneAt = &t
+	}
+	if batch.Status == StatusUndoing || batch.Status == StatusUndone {
 		if checkBy {
 			if !ContainsSecret(batch.UndoReason) {
 				out.UndoReason = s.scrub(batch.UndoReason)
@@ -1089,9 +1448,22 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 	return out, nil
 }
 
-// Undo reverts every chat-batch rating written by batchID across journal and handoffs.
-// Strictly user-only (refuses agent/bot sessions), never blocked by TTL, preserves full history,
-// never clobbers personal ratings, and holds the batch store snapshot lock across the operation.
+func ensureBatchClearedInHistory(batch Batch, dHist map[uint64]todo.BatchHistoryEntry, hHist map[string]inbox.HandoffBatchHistoryEntry) error {
+	for _, d := range dHist {
+		if d.CurrentRating != nil && !d.CurrentRating.IsPersonal() && d.CurrentRating.BatchID == batch.ID {
+			return fmt.Errorf("batch %s is marked undone but %s:%d still has active chat rating", batch.ID, batch.Project, d.DecisionSeq)
+		}
+	}
+	for _, h := range hHist {
+		if h.CurrentRating != nil && !h.CurrentRating.IsPersonal() && h.CurrentRating.BatchID == batch.ID {
+			return fmt.Errorf("batch %s is marked undone but handoff %s still has active chat rating", batch.ID, h.ID)
+		}
+	}
+	return nil
+}
+
+// Undo reverts every chat-batch rating written by batchID across journal and handoffs using two-phase
+// undo_begin ("undoing") -> store reconciliation -> undo_done ("undone"). Strictly user-only.
 func (s Store) Undo(batchID, reason string, now time.Time) (UndoOutput, error) {
 	if agent.InAgent() {
 		return UndoOutput{}, Refused{Err: errors.New("refused in an agent's session: only the user may undo a rating batch")}
@@ -1107,96 +1479,108 @@ func (s Store) Undo(batchID, reason string, now time.Time) (UndoOutput, error) {
 		now = time.Now()
 	}
 
-	lock, err := openbot.LockSnapshot(s.stateLockPath())
+	lock, err := openbot.LockSnapshot(s.lockPath())
 	if err != nil {
 		return UndoOutput{}, err
 	}
 	defer func() { _ = lock.Close() }()
 
-	f, _, err := s.read()
+	st, err := s.loadLog()
 	if err != nil {
 		return UndoOutput{}, err
 	}
-	idx := slices.IndexFunc(f.Batches, func(b Batch) bool { return b.ID == batchID })
-	if idx < 0 {
-		return UndoOutput{}, Refused{Err: fmt.Errorf("rating batch %q not found", batchID)}
-	}
-	batch := f.Batches[idx]
-	if err := validProjectForBatch(batch.Project); err != nil {
+	batch, err := s.lookupOwnedBatch(st, batchID)
+	if err != nil {
 		return UndoOutput{}, err
 	}
 
-	var hasDecisionRefs, hasHandoffRefs bool
-	for _, it := range batch.Items {
-		if _, isH, _, _, perr := parseRef(batch.Project, it.Ref); perr == nil {
-			if isH {
-				hasHandoffRefs = true
-			} else {
-				hasDecisionRefs = true
-			}
+	_, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now)
+	if err != nil {
+		return UndoOutput{}, err
+	}
+	if err := s.verifyHistoryAgainstLog(st, liveRefs); err != nil {
+		return UndoOutput{}, err
+	}
+	dHistBefore, hHistBefore, err := s.loadBatchStoreHistories(*batch, now)
+	if err != nil {
+		return UndoOutput{}, err
+	}
+	if batch.Apply != nil && (batch.Status == StatusApplied || batch.Status == StatusUndoing || batch.Status == StatusUndone) {
+		if missing := checkAppliedInHistory(*batch, dHistBefore, hHistBefore); len(missing) > 0 {
+			return UndoOutput{}, fmt.Errorf("cannot undo batch %s: %s", batch.ID, missing[0].reason)
 		}
 	}
+
+	// Phase 1: record undo_begin ("undoing") locking in the first undo reason and blocking any Apply.
+	if batch.Status != StatusUndoing && batch.Status != StatusUndone {
+		if err := s.appendEntry(st, logEntry{
+			At:        now.UTC().Unix(),
+			Kind:      kindUndoBegin,
+			BatchID:   batch.ID,
+			UndoBegin: &undoBeginEvent{Reason: cleanReason},
+		}); err != nil {
+			return UndoOutput{}, err
+		}
+	}
+	// Always use the first recorded undo reason on retry so journal, handoffs, and report agree.
+	effectiveReason := batch.UndoReason
+	decisionSeqs, handoffIDs := batchRefLists(*batch)
+
 	ds, err := todo.DecisionStore(batch.Project, s.socket)
 	if err != nil {
 		return UndoOutput{}, err
+	}
+	dItems, err := ds.UndoChatBatch(batch.ID, batch.BatchHash, decisionSeqs, effectiveReason, now)
+	if err != nil {
+		return UndoOutput{}, err
+	}
+	if s.OnBeforeUndoHandoffs != nil {
+		if err := s.OnBeforeUndoHandoffs(); err != nil {
+			return UndoOutput{}, err
+		}
 	}
 	hs, err := inbox.OpenHandoffs(s.socket)
 	if err != nil {
 		return UndoOutput{}, err
 	}
-	if hasDecisionRefs {
-		events, err := ds.ReadJournalChecked(now)
-		if err != nil {
-			return UndoOutput{}, err
-		}
-		if len(events) == 0 {
-			return UndoOutput{}, fmt.Errorf("decision journal for project %q is missing or empty", batch.Project)
-		}
-	}
-	if hasHandoffRefs {
-		noCard, _, err := hs.ReadNoCardChecked()
-		if err != nil {
-			return UndoOutput{}, err
-		}
-		if len(noCard) == 0 {
-			return UndoOutput{}, fmt.Errorf("handoffs store for project %q is missing or empty", batch.Project)
-		}
-	}
-
-	// Write-ahead StatusUndone before mutating downstream stores so an interrupted undo on a
-	// StatusApplying batch can never be resumed by a retrying Apply (Undo itself is idempotent on StatusUndone).
-	if batch.Status != StatusUndone {
-		batch.Status = StatusUndone
-		if batch.UndoneAt == 0 {
-			batch.UndoneAt = now.UTC().Unix()
-			batch.UndoReason = cleanReason
-		}
-		f.Batches[idx] = batch
-		if err := s.writeFile(f); err != nil {
-			return UndoOutput{}, err
-		}
-	}
-
-	effectiveReason := cmp.Or(cleanReason, batch.UndoReason)
-	dItems, err := ds.UndoChatBatch(batch.ID, effectiveReason, now)
+	hItems, err := hs.UndoChatBatch(batch.ID, batch.BatchHash, "boss-"+batch.Project, handoffIDs, effectiveReason, now)
 	if err != nil {
 		return UndoOutput{}, err
 	}
-	hItems, err := hs.UndoChatBatch(batch.ID, "boss-"+batch.Project, effectiveReason, now)
+
+	// Reconcile both stores to confirm zero active chat ratings remain for batch before publishing undo_done.
+	dHistAfter, hHistAfter, err := s.loadBatchStoreHistories(*batch, now)
 	if err != nil {
 		return UndoOutput{}, err
+	}
+	if err := ensureBatchClearedInHistory(*batch, dHistAfter, hHistAfter); err != nil {
+		return UndoOutput{}, err
+	}
+
+	if batch.Status == StatusUndoing {
+		if s.OnBeforeUndoDone != nil {
+			if err := s.OnBeforeUndoDone(); err != nil {
+				return UndoOutput{}, err
+			}
+		}
+		if err := s.appendEntry(st, logEntry{
+			At:      now.UTC().Unix(),
+			Kind:    kindUndoDone,
+			BatchID: batch.ID,
+		}); err != nil {
+			return UndoOutput{}, err
+		}
 	}
 
 	results := make([]UndoItemResult, 0, len(dItems)+len(hItems))
 	var undoneCount, keptPersonalCount, alreadyUndoneCount int
 	for _, d := range dItems {
-		r := UndoItemResult{
+		results = append(results, UndoItemResult{
 			Ref:     fmt.Sprintf("%s:%d", d.Project, d.DecisionSeq),
 			Status:  d.Status,
 			UndoSeq: d.UndoSeq,
 			Reason:  d.Reason,
-		}
-		results = append(results, r)
+		})
 		switch d.Status {
 		case todo.ChatUndoUndone:
 			undoneCount++
@@ -1207,12 +1591,11 @@ func (s Store) Undo(batchID, reason string, now time.Time) (UndoOutput, error) {
 		}
 	}
 	for _, h := range hItems {
-		r := UndoItemResult{
+		results = append(results, UndoItemResult{
 			Ref:    h.ID,
 			Status: h.Status,
 			Reason: h.Reason,
-		}
-		results = append(results, r)
+		})
 		switch h.Status {
 		case inbox.HandoffUndoUndone:
 			undoneCount++
@@ -1316,7 +1699,7 @@ func resolveApplyTargets(batch Batch, p ApplyPayload) ([]ApplyTarget, normalized
 		excludeSet[ref] = true
 	}
 
-	resolved := make(map[string]string) // ref -> mode
+	resolved := make(map[string]string)
 	if p.ApproveGreen {
 		for _, it := range batch.Items {
 			if it.Group == GroupGreen && !excludeSet[it.Ref] {
@@ -1346,7 +1729,6 @@ func resolveApplyTargets(batch Batch, p ApplyPayload) ([]ApplyTarget, normalized
 		}
 	}
 
-	// Preserve frozen batch item order for deterministic execution.
 	targets := make([]ApplyTarget, 0, len(resolved))
 	for _, it := range batch.Items {
 		if mode, ok := resolved[it.Ref]; ok {
@@ -1407,17 +1789,4 @@ func hashApplyPayload(batchID, batchHash, by string, sel normalizedApplySelectio
 	}{batchID, batchHash, by, sel, userReply, confirmReply})
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
-}
-
-// ParseBatchID validates a rating batch id (rb<n>).
-func ParseBatchID(raw string) (string, error) {
-	id := strings.TrimSpace(raw)
-	if !strings.HasPrefix(id, "rb") {
-		return "", fmt.Errorf("invalid batch id %q (want rb<n>)", raw)
-	}
-	n, err := strconv.Atoi(id[2:])
-	if err != nil || n < 1 || strconv.Itoa(n) != id[2:] {
-		return "", fmt.Errorf("invalid batch id %q (want rb<n>)", raw)
-	}
-	return id, nil
 }

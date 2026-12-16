@@ -7,6 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -31,7 +34,7 @@ const (
 	HandoffUndoKeptNewer     = "kept_newer"
 )
 
-// HandoffChatRatingInput holds one unverified OpenBot chat-batch rating for a no-card handoff.
+// HandoffChatRatingInput holds one unverified chat-batch rating for a delivered no-card handoff.
 type HandoffChatRatingInput struct {
 	ID                string
 	ExpectedBoss      string
@@ -47,6 +50,8 @@ type HandoffChatRatingInput struct {
 	ExpectedStateHash string
 	// RecheckPolicy, when non-nil, is called under the handoffs lock right before writing.
 	RecheckPolicy func() error
+	// CheckSecret, when non-nil, screens the live Handoff under lock right before writing.
+	CheckSecret func(Handoff) bool
 }
 
 // HandoffChatRatingResult reports the outcome of applying one chat-batch rating to a no-card handoff.
@@ -67,11 +72,21 @@ type HandoffUndoItem struct {
 type HandoffBatchHistoryEntry struct {
 	ID                   string
 	InHistory            bool
+	BatchHash            string
 	Verdict              string
 	Undone               bool
 	CurrentRating        *HandoffRating
 	SupersededByPersonal bool
 	FalseStart           bool
+}
+
+// HandoffLiveBatchRef records one batch rating or undo entry observed in a live handoffs file.
+type HandoffLiveBatchRef struct {
+	BatchID   string
+	BatchHash string
+	Ref       string
+	Boss      string
+	Cleared   bool
 }
 
 // HandoffStateHash computes the canonical SHA-256 fingerprint of a no-card handoff.
@@ -82,10 +97,22 @@ func HandoffStateHash(h Handoff) string {
 		effVerdict = h.Rating.Verdict
 		effUnverified = h.Rating.Unverified
 	}
+	var lastAt int64
+	var lastVerdict, lastBatchID, lastUndoesBatchID string
+	if n := len(h.Ratings); n > 0 {
+		last := h.Ratings[n-1]
+		lastAt = last.At
+		lastVerdict = last.Verdict
+		lastBatchID = last.BatchID
+		lastUndoesBatchID = last.UndoesBatchID
+	}
 	payload := struct {
 		ID                  string `json:"id"`
 		Kind                string `json:"kind"`
 		Boss                string `json:"boss"`
+		Session             string `json:"session"`
+		Source              string `json:"source"`
+		Delivery            string `json:"delivery"`
 		At                  int64  `json:"at"`
 		Line                string `json:"line"`
 		Brief               string `json:"brief"`
@@ -97,10 +124,17 @@ func HandoffStateHash(h Handoff) string {
 		RatingsCount        int    `json:"ratings_count"`
 		EffectiveVerdict    string `json:"effective_verdict"`
 		EffectiveUnverified bool   `json:"effective_unverified"`
+		LastRatingAt        int64  `json:"last_rating_at"`
+		LastRatingVerdict   string `json:"last_rating_verdict"`
+		LastRatingBatchID   string `json:"last_rating_batch_id"`
+		LastRatingUndoesID  string `json:"last_rating_undoes_id"`
 	}{
 		ID:                  NormalizeHandoffID(h.ID),
 		Kind:                h.Kind,
 		Boss:                h.Boss,
+		Session:             h.Session,
+		Source:              h.Source,
+		Delivery:            h.Delivery,
 		At:                  h.At,
 		Line:                h.Line,
 		Brief:               h.Brief,
@@ -112,6 +146,10 @@ func HandoffStateHash(h Handoff) string {
 		RatingsCount:        len(h.Ratings),
 		EffectiveVerdict:    effVerdict,
 		EffectiveUnverified: effUnverified,
+		LastRatingAt:        lastAt,
+		LastRatingVerdict:   lastVerdict,
+		LastRatingBatchID:   lastBatchID,
+		LastRatingUndoesID:  lastUndoesBatchID,
 	}
 	data, _ := json.Marshal(payload)
 	sum := sha256.Sum256(data)
@@ -119,7 +157,7 @@ func HandoffStateHash(h Handoff) string {
 }
 
 // RateNoCardFromChatBatch records an unverified OpenBot chat-batch rating on a delivered no-card handoff.
-// Deduplicates by BatchID under lock across Ratings history, enforces ExpectedBoss and ExpectedStateHash,
+// Deduplicates by (BatchID, BatchHash) under lock across Ratings history, enforces ExpectedBoss and ExpectedStateHash,
 // never overwrites personal ratings or stopped/cancelling handoffs, and never alters work or card policy.
 func (s Handoffs) RateNoCardFromChatBatch(in HandoffChatRatingInput, now time.Time) (HandoffChatRatingResult, error) {
 	wantID := NormalizeHandoffID(in.ID)
@@ -129,8 +167,8 @@ func (s Handoffs) RateNoCardFromChatBatch(in HandoffChatRatingInput, now time.Ti
 	if strings.TrimSpace(in.ExpectedBoss) == "" {
 		return HandoffChatRatingResult{}, fmt.Errorf("%w: expected boss is required", ErrRatingInvalid)
 	}
-	if strings.TrimSpace(in.BatchID) == "" {
-		return HandoffChatRatingResult{}, fmt.Errorf("%w: batch_id is required", ErrRatingInvalid)
+	if strings.TrimSpace(in.BatchID) == "" || strings.TrimSpace(in.BatchHash) == "" {
+		return HandoffChatRatingResult{}, fmt.Errorf("%w: batch_id and batch_hash are required", ErrRatingInvalid)
 	}
 	if strings.TrimSpace(in.Bot) == "" {
 		return HandoffChatRatingResult{}, fmt.Errorf("%w: bot name is required", ErrRatingInvalid)
@@ -174,6 +212,9 @@ func (s Handoffs) RateNoCardFromChatBatch(in HandoffChatRatingInput, now time.Ti
 		}
 		for _, prev := range all[i].Ratings {
 			if prev.BatchID == in.BatchID && prev.Verdict != RatingCleared {
+				if prev.BatchHash != in.BatchHash {
+					return HandoffChatRatingResult{}, fmt.Errorf("handoff %s has batch %s hash %q, want %q", wantID, in.BatchID, prev.BatchHash, in.BatchHash)
+				}
 				return HandoffChatRatingResult{Status: HandoffChatApplied, AlreadyPresent: true}, nil
 			}
 		}
@@ -193,6 +234,9 @@ func (s Handoffs) RateNoCardFromChatBatch(in HandoffChatRatingInput, now time.Ti
 		}
 		if in.ExpectedStateHash != "" && HandoffStateHash(all[i]) != in.ExpectedStateHash {
 			return HandoffChatRatingResult{Status: HandoffChatSkippedChanged, Reason: "handoff state changed after batch proposal"}, nil
+		}
+		if in.CheckSecret != nil && in.CheckSecret(all[i]) {
+			return HandoffChatRatingResult{Status: HandoffChatSkippedChanged, Reason: "handoff contains secret text"}, nil
 		}
 		r := HandoffRating{
 			Verdict:      verdict,
@@ -220,15 +264,15 @@ func (s Handoffs) RateNoCardFromChatBatch(in HandoffChatRatingInput, now time.Ti
 	return HandoffChatRatingResult{Status: HandoffChatSkippedChanged, Reason: "handoff not found"}, nil
 }
 
-// UndoChatBatch reverts every unverified chat-batch rating written by batchID on delivered no-card handoffs,
+// UndoChatBatch reverts every unverified chat-batch rating written by (batchID, batchHash) within allowedIDs,
 // appending a user "cleared" entry to Ratings and setting Rating to nil while preserving history and personal ratings.
-// Refused in agent or bot sessions.
-func (s Handoffs) UndoChatBatch(batchID, expectedBoss, reason string, now time.Time) ([]HandoffUndoItem, error) {
+// Refuses foreign-boss handoffs, conflicting batch hashes, out-of-batch refs, and agent/bot sessions.
+func (s Handoffs) UndoChatBatch(batchID, batchHash, expectedBoss string, allowedIDs []string, reason string, now time.Time) ([]HandoffUndoItem, error) {
 	if agent.InAgent() {
 		return nil, ErrRatingUserOnly
 	}
-	if strings.TrimSpace(batchID) == "" {
-		return nil, errors.New("batch_id is required")
+	if strings.TrimSpace(batchID) == "" || strings.TrimSpace(batchHash) == "" {
+		return nil, errors.New("batch_id and batch_hash are required")
 	}
 	cleanReason := strings.TrimSpace(reason)
 	if n := utf8.RuneCountInString(cleanReason); n > MaxRatingWhyNot {
@@ -236,6 +280,13 @@ func (s Handoffs) UndoChatBatch(batchID, expectedBoss, reason string, now time.T
 	}
 	if now.IsZero() {
 		now = time.Now()
+	}
+
+	allowed := make(map[string]bool, len(allowedIDs))
+	for _, id := range allowedIDs {
+		if norm := NormalizeHandoffID(id); norm != "" {
+			allowed[norm] = true
+		}
 	}
 
 	hLock, err := lockPath(s.path)
@@ -247,67 +298,77 @@ func (s Handoffs) UndoChatBatch(batchID, expectedBoss, reason string, now time.T
 	if err != nil {
 		return nil, err
 	}
+	if len(allowed) > 0 && len(all) == 0 {
+		return nil, fmt.Errorf("handoffs store %s is missing or empty", s.path)
+	}
 	if err := validateNoCardHandoffs(all); err != nil {
 		return nil, err
 	}
 
-	seen := make(map[string]bool)
 	var items []HandoffUndoItem
 	dirty := false
 	for i := len(all) - 1; i >= 0; i-- {
 		normID := NormalizeHandoffID(all[i].ID)
-		if !all[i].IsNoCardWork() || all[i].Pending || normID == "" || seen[normID] {
+		if !all[i].IsNoCardWork() || all[i].Pending || normID == "" {
 			continue
 		}
-		seen[normID] = true
-		if expectedBoss != "" && all[i].Boss != expectedBoss {
-			continue
-		}
-		hasBatch := false
-		alreadyUndone := false
+		var hadBatch, alreadyCleared bool
 		for _, r := range all[i].Ratings {
 			if r.BatchID == batchID && r.Verdict != RatingCleared {
-				hasBatch = true
+				if expectedBoss != "" && all[i].Boss != expectedBoss {
+					return nil, fmt.Errorf("handoff %s carries batch %s but belongs to %q, not %q", normID, batchID, all[i].Boss, expectedBoss)
+				}
+				if r.BatchHash != batchHash {
+					return nil, fmt.Errorf("handoff %s has batch %s hash %q, want %q", normID, batchID, r.BatchHash, batchHash)
+				}
+				if len(allowed) > 0 && !allowed[normID] {
+					return nil, fmt.Errorf("handoff %s carries batch %s outside frozen batch refs", normID, batchID)
+				}
+				hadBatch = true
 			}
 			if r.Verdict == RatingCleared && r.Actor == "user" && r.UndoesBatchID == batchID {
-				alreadyUndone = true
+				alreadyCleared = true
 			}
 		}
-		if !hasBatch {
+		if !hadBatch {
 			continue
 		}
-		if alreadyUndone {
-			items = append(items, HandoffUndoItem{ID: normID, Status: HandoffUndoAlreadyUndone})
-			continue
-		}
+		it := HandoffUndoItem{ID: normID}
 		if all[i].Rating.IsPersonal() {
-			items = append(items, HandoffUndoItem{ID: normID, Status: HandoffUndoKeptPersonal, Reason: "personal rating is effective"})
+			it.Status = HandoffUndoKeptPersonal
+			it.Reason = "personal rating supersedes chat rating"
+			items = append(items, it)
+			continue
+		}
+		if alreadyCleared && (all[i].Rating == nil || all[i].Rating.BatchID != batchID) {
+			it.Status = HandoffUndoAlreadyUndone
+			items = append(items, it)
 			continue
 		}
 		if all[i].Rating == nil {
-			items = append(items, HandoffUndoItem{ID: normID, Status: HandoffUndoAlreadyUndone})
+			it.Status = HandoffUndoAlreadyUndone
+			items = append(items, it)
 			continue
 		}
 		if all[i].Rating.BatchID != batchID {
-			items = append(items, HandoffUndoItem{
-				ID:     normID,
-				Status: HandoffUndoKeptNewer,
-				Reason: fmt.Sprintf("superseded by newer batch %s", all[i].Rating.BatchID),
-			})
+			it.Status = HandoffUndoKeptNewer
+			it.Reason = fmt.Sprintf("superseded by newer chat batch %s", all[i].Rating.BatchID)
+			items = append(items, it)
 			continue
 		}
-		undoEntry := HandoffRating{
+
+		all[i].Rating = nil
+		all[i].Ratings = append(all[i].Ratings, HandoffRating{
 			Verdict:       RatingCleared,
 			Actor:         "user",
 			Via:           "cli",
 			At:            now.Unix(),
 			UndoesBatchID: batchID,
 			UndoReason:    cleanReason,
-		}
-		all[i].Ratings = append(all[i].Ratings, undoEntry)
-		all[i].Rating = nil
+		})
 		dirty = true
-		items = append(items, HandoffUndoItem{ID: normID, Status: HandoffUndoUndone})
+		it.Status = HandoffUndoUndone
+		items = append(items, it)
 	}
 	if dirty {
 		if err := writeJSON(s.path, all); err != nil {
@@ -320,9 +381,10 @@ func (s Handoffs) UndoChatBatch(batchID, expectedBoss, reason string, now time.T
 	return items, nil
 }
 
-// ReadNoCardChecked reads all handoffs strictly (refusing null, {}, corrupt entries, or duplicate delivered IDs)
-// and returns them newest-first alongside any batch IDs already recorded in handoff Ratings.
-func (s Handoffs) ReadNoCardChecked() ([]Handoff, []string, error) {
+// ReadNoCardChecked reads all handoffs strictly (refusing null, {}, corrupt entries, duplicate delivered IDs,
+// or any current-rating vs history mismatch) and returns delivered no-card handoffs newest-first alongside
+// every batch rating / undo ref observed across all handoffs.
+func (s Handoffs) ReadNoCardChecked() ([]Handoff, []HandoffLiveBatchRef, error) {
 	all, err := s.read()
 	if err != nil {
 		return nil, nil, err
@@ -330,25 +392,57 @@ func (s Handoffs) ReadNoCardChecked() ([]Handoff, []string, error) {
 	if err := validateNoCardHandoffs(all); err != nil {
 		return nil, nil, err
 	}
-	seenBatch := make(map[string]bool)
-	var batchIDs []string
+	var refs []HandoffLiveBatchRef
 	var noCard []Handoff
 	for i := len(all) - 1; i >= 0; i-- {
 		h := all[i]
+		normID := NormalizeHandoffID(h.ID)
 		for _, r := range h.Ratings {
-			for _, id := range []string{r.BatchID, r.UndoesBatchID} {
-				if id != "" && !seenBatch[id] {
-					seenBatch[id] = true
-					batchIDs = append(batchIDs, id)
-				}
+			if r.Verdict == RatingCleared && r.UndoesBatchID != "" {
+				refs = append(refs, HandoffLiveBatchRef{BatchID: r.UndoesBatchID, Ref: normID, Boss: h.Boss, Cleared: true})
+			} else if r.BatchID != "" {
+				refs = append(refs, HandoffLiveBatchRef{BatchID: r.BatchID, BatchHash: r.BatchHash, Ref: normID, Boss: h.Boss})
 			}
 		}
 		if h.IsNoCardWork() && !h.Pending {
 			noCard = append(noCard, h)
 		}
 	}
-	slices.Sort(batchIDs)
-	return noCard, batchIDs, nil
+	return noCard, refs, nil
+}
+
+// AnyBatchRatingsInDir scans every *.json file in handoffsDir for any persisted chat-batch rating or undo entry,
+// preventing a fresh-install reset when log.jsonl is deleted after a handoffs-only apply on another tmux server.
+func AnyBatchRatingsInDir(handoffsDir string) ([]string, error) {
+	entries, err := os.ReadDir(handoffsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var found []string
+	seen := make(map[string]bool)
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".json") ||
+			strings.HasSuffix(name, ".policy.json") || strings.HasSuffix(name, ".approvals.json") {
+			continue
+		}
+		s := Handoffs{path: filepath.Join(handoffsDir, name)}
+		_, refs, err := s.ReadNoCardChecked()
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range refs {
+			if r.BatchID != "" && !seen[r.BatchID] {
+				seen[r.BatchID] = true
+				found = append(found, r.BatchID)
+			}
+		}
+	}
+	slices.Sort(found)
+	return found, nil
 }
 
 func validateNoCardHandoffs(all []Handoff) error {
@@ -361,19 +455,57 @@ func validateNoCardHandoffs(all []Handoff) error {
 			continue
 		}
 		normID := NormalizeHandoffID(h.ID)
-		if normID == "" {
-			continue
+		if normID != "" {
+			if seenID[normID] {
+				return fmt.Errorf("handoffs has duplicate delivered id %s", normID)
+			}
+			seenID[normID] = true
 		}
-		if seenID[normID] {
-			return fmt.Errorf("handoffs has duplicate delivered id %s", normID)
+		if err := validateHandoffRatingHistory(h, normID); err != nil {
+			return err
 		}
-		seenID[normID] = true
 	}
 	return nil
 }
 
-// BatchHistory reads handoffs strictly and reports live rating history for batchID and the requested IDs.
-func (s Handoffs) BatchHistory(batchID, expectedBoss string, ids []string) (map[string]HandoffBatchHistoryEntry, error) {
+// validateHandoffRatingHistory replays h.Ratings with personal-beats-chat precedence and requires
+// exact full-struct agreement with h.Rating.
+func validateHandoffRatingHistory(h Handoff, normID string) error {
+	var expected *HandoffRating
+	for j, r := range h.Ratings {
+		switch r.Verdict {
+		case RatingCleared:
+			if r.Actor != "user" || r.UndoesBatchID == "" {
+				return fmt.Errorf("handoff %s ratings[%d]: invalid cleared entry", normID, j)
+			}
+			if expected != nil && !expected.IsPersonal() && expected.BatchID == r.UndoesBatchID {
+				expected = nil
+			}
+		case RatingAgree, RatingDisagree:
+			if r.IsPersonal() {
+				cp := r
+				expected = &cp
+			} else {
+				if !r.Unverified || r.Via != RatingViaOpenBotChat || r.BatchID == "" || r.BatchHash == "" {
+					return fmt.Errorf("handoff %s ratings[%d]: invalid chat rating metadata", normID, j)
+				}
+				if expected == nil || !expected.IsPersonal() {
+					cp := r
+					expected = &cp
+				}
+			}
+		default:
+			return fmt.Errorf("handoff %s ratings[%d]: invalid verdict %q", normID, j, r.Verdict)
+		}
+	}
+	if (h.Rating == nil) != (expected == nil) || (h.Rating != nil && *h.Rating != *expected) {
+		return fmt.Errorf("handoff %s current rating disagrees with ratings history", normID)
+	}
+	return nil
+}
+
+// BatchHistory reads handoffs strictly and reports live rating history for (batchID, batchHash) and requested IDs.
+func (s Handoffs) BatchHistory(batchID, batchHash, expectedBoss string, ids []string) (map[string]HandoffBatchHistoryEntry, error) {
 	all, err := s.read()
 	if err != nil {
 		return nil, err
@@ -391,27 +523,31 @@ func (s Handoffs) BatchHistory(batchID, expectedBoss string, ids []string) (map[
 		}
 	}
 	out := make(map[string]HandoffBatchHistoryEntry, len(want))
-	seen := make(map[string]bool)
 	for i := len(all) - 1; i >= 0; i-- {
 		normID := NormalizeHandoffID(all[i].ID)
-		if !all[i].IsNoCardWork() || all[i].Pending || normID == "" || seen[normID] {
+		if !all[i].IsNoCardWork() || all[i].Pending || normID == "" {
 			continue
 		}
-		seen[normID] = true
-		if expectedBoss != "" && all[i].Boss != expectedBoss {
-			continue
-		}
-		inHistory := false
-		verdict := ""
-		undone := false
+		var inHistory, undone bool
+		var verdict, gotHash string
 		for _, r := range all[i].Ratings {
 			if r.BatchID == batchID && r.Verdict != RatingCleared {
+				if expectedBoss != "" && all[i].Boss != expectedBoss {
+					return nil, fmt.Errorf("handoff %s carries batch %s but belongs to %q, not %q", normID, batchID, all[i].Boss, expectedBoss)
+				}
+				if batchHash != "" && r.BatchHash != batchHash {
+					return nil, fmt.Errorf("handoff %s has batch %s hash %q, want %q", normID, batchID, r.BatchHash, batchHash)
+				}
 				inHistory = true
 				verdict = r.Verdict
+				gotHash = r.BatchHash
 			}
 			if r.Verdict == RatingCleared && r.Actor == "user" && r.UndoesBatchID == batchID {
 				undone = true
 			}
+		}
+		if expectedBoss != "" && all[i].Boss != expectedBoss {
+			continue
 		}
 		if !inHistory && !want[normID] {
 			continue
@@ -424,6 +560,7 @@ func (s Handoffs) BatchHistory(batchID, expectedBoss string, ids []string) (map[
 		out[normID] = HandoffBatchHistoryEntry{
 			ID:                   normID,
 			InHistory:            inHistory,
+			BatchHash:            gotHash,
 			Verdict:              verdict,
 			Undone:               undone,
 			CurrentRating:        curCopy,

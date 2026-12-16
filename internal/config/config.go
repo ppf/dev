@@ -561,8 +561,8 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if p.Bot != nil && *p.Bot && !valid {
 			return nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or remove bot = true", path, p.Name)
 		}
-		if p.BotDecisionRatings && (!valid || openbot.SameProjectDir(p.Name, "manager")) {
-			return nil, fmt.Errorf("config: %s: project %q: bot_decision_ratings is not allowed for this project name", path, p.Name)
+		if p.BotDecisionRatings && p.Name != "dev" {
+			return nil, fmt.Errorf("config: %s: project %q: bot_decision_ratings is only allowed on project \"dev\"", path, p.Name)
 		}
 		if p.BotTodoAgents != nil {
 			for _, a := range *p.BotTodoAgents {

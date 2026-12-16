@@ -13,7 +13,6 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/ratingbatch"
-	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -94,11 +93,8 @@ func checkBotDecisionProject(project string) error {
 	if project == "" {
 		return ratingbatch.InvalidInput{Err: errors.New("--project is required")}
 	}
-	if !openbot.ValidProjectName(project) || openbot.SameProjectDir(project, sidebar.Manager) {
-		return ratingbatch.Refused{
-			Code: botErrForbiddenProject,
-			Err:  fmt.Errorf("project %q is not allowed for bot decision ratings", project),
-		}
+	if err := ratingbatch.ValidProjectForBatch(project); err != nil {
+		return err
 	}
 	p, err := todo.BotProject(project)
 	if err != nil {
@@ -138,6 +134,13 @@ func openRatingBatchStore() (ratingbatch.Store, error) {
 }
 
 func botDecisionError(cmd *cobra.Command, err error) error {
+	var unc ratingbatch.UncertainApply
+	if errors.As(err, &unc) {
+		if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(unc.Output); writeErr != nil {
+			return writeErr
+		}
+		return botExit{1, unc.Err}
+	}
 	var inv ratingbatch.InvalidInput
 	if errors.As(err, &inv) {
 		return botFailure(cmd, 2, inv.Err)
@@ -145,13 +148,6 @@ func botDecisionError(cmd *cobra.Command, err error) error {
 	var ref ratingbatch.Refused
 	if errors.As(err, &ref) {
 		return botFailureCode(cmd, 3, ref.Code, ref.Err)
-	}
-	var unc ratingbatch.UncertainApply
-	if errors.As(err, &unc) {
-		if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(unc.Output); writeErr != nil {
-			return writeErr
-		}
-		return botExit{1, unc.Err}
 	}
 	return botFailure(cmd, 1, err)
 }

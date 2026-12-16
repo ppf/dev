@@ -995,8 +995,8 @@ path = "/tmp/vitay"
 		}
 	}
 
-	// Manager or invalid project name with bot_decision_ratings = true rejected
-	for _, badName := range []string{"manager", "Manager", "group/one"} {
+	// Any project name other than exact "dev" with bot_decision_ratings = true is rejected at load.
+	for _, badName := range []string{"manager", "Manager", "group/one", "vitay", "client-x", "DEV", "alias"} {
 		p := write(t, "projects.toml", "[[project]]\nname = '"+badName+"'\npath = '/tmp/x'\nbot_decision_ratings = true\n")
 		if _, err := Load(p, nil); err == nil || !strings.Contains(err.Error(), "bot_decision_ratings") {
 			t.Errorf("Load accepted bot_decision_ratings=true on %q: %v", badName, err)

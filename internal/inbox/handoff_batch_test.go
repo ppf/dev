@@ -62,7 +62,7 @@ func TestRateNoCardUpgradesSameVerdictChatRating(t *testing.T) {
 	}
 
 	// 3. Undo rb1 MUST keep the personal rating intact.
-	undone, err := s.UndoChatBatch("rb1", "boss-dev", "oops", now.Add(3*time.Minute))
+	undone, err := s.UndoChatBatch("rb1", "sha256:test", "boss-dev", []string{added.ID}, "oops", now.Add(3*time.Minute))
 	if err != nil || len(undone) != 1 || undone[0].Status != HandoffUndoKeptPersonal {
 		t.Fatalf("UndoChatBatch after personal upgrade: %+v, %v", undone, err)
 	}
@@ -95,6 +95,7 @@ func TestHandoffChatBatchRateUndoAndGuards(t *testing.T) {
 		ExpectedBoss: "boss-dev",
 		Verdict:      RatingAgree,
 		BatchID:      "rb1",
+		BatchHash:    "sha256:b1",
 		Bot:          "Audytor Decyzji",
 	}, now.Add(time.Minute)); err == nil {
 		t.Fatal("expected refusal for wrong boss")
@@ -107,6 +108,7 @@ func TestHandoffChatBatchRateUndoAndGuards(t *testing.T) {
 		Verdict:           RatingDisagree,
 		WhyNot:            "too broad",
 		BatchID:           "rb1",
+		BatchHash:         "sha256:b1",
 		Mode:              "individual",
 		Bot:               "Audytor Decyzji",
 		ExpectedStateHash: HandoffStateHash(hDev),
@@ -120,6 +122,7 @@ func TestHandoffChatBatchRateUndoAndGuards(t *testing.T) {
 		Verdict:      RatingDisagree,
 		WhyNot:       "too broad",
 		BatchID:      "rb1",
+		BatchHash:    "sha256:b1",
 		Mode:         "individual",
 		Bot:          "Audytor Decyzji",
 	}, now.Add(2*time.Minute))
@@ -129,13 +132,13 @@ func TestHandoffChatBatchRateUndoAndGuards(t *testing.T) {
 
 	// Undo refused in agent session.
 	t.Setenv(agent.MarkerEnv, agent.Codex)
-	if _, err := s.UndoChatBatch("rb1", "boss-dev", "r", now.Add(3*time.Minute)); err != ErrRatingUserOnly {
+	if _, err := s.UndoChatBatch("rb1", "sha256:b1", "boss-dev", []string{hDev.ID}, "r", now.Add(3*time.Minute)); err != ErrRatingUserOnly {
 		t.Fatalf("UndoChatBatch in agent: got %v, want ErrRatingUserOnly", err)
 	}
 	t.Setenv(agent.MarkerEnv, "")
 
 	// Undo as user clears Rating and keeps append-only history.
-	undone, err := s.UndoChatBatch("rb1", "boss-dev", "changed my mind", now.Add(4*time.Minute))
+	undone, err := s.UndoChatBatch("rb1", "sha256:b1", "boss-dev", []string{hDev.ID}, "changed my mind", now.Add(4*time.Minute))
 	if err != nil || len(undone) != 1 || undone[0].Status != HandoffUndoUndone {
 		t.Fatalf("UndoChatBatch: %+v, %v", undone, err)
 	}

@@ -984,7 +984,11 @@ re-enabling requires fresh user approval in a terminal. Refused inside an agent 
 					fmt.Fprintf(out, " (rule #%d)", rec.Rule.ID)
 				}
 				if rec.Rating != nil {
-					fmt.Fprintf(out, " [%s]", sanitizeTerminal(rec.Rating.Verdict))
+					if rec.Rating.IsPersonal() {
+						fmt.Fprintf(out, " [%s]", sanitizeTerminal(rec.Rating.Verdict))
+					} else {
+						fmt.Fprintf(out, " [%s, %s]", sanitizeTerminal(rec.Rating.Verdict), todo.ChatUnverifiedLabelPL)
+					}
 				}
 				fmt.Fprintln(out)
 			}

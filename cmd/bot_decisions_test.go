@@ -12,10 +12,12 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/ratingbatch"
 	"github.com/ppf/dev/internal/rules"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -484,6 +486,7 @@ bot_decision_ratings = true
 		Verdict:     "disagree",
 		WhyNot:      "chat says narrow rule",
 		BatchID:     "rb1",
+		BatchHash:   "sha256:narrow1",
 		Mode:        "individual",
 		Bot:         "Audytor Decyzji",
 	}, now.Add(3*time.Second)); err != nil {
@@ -719,4 +722,257 @@ func TestHardening_CLIDisplaySanitizesForgedDiskTextAndServeLabel(t *testing.T) 
 			t.Fatalf("printDecisionRecord allowed forged standalone line %q in:\n%s", line, out)
 		}
 	}
+}
+
+func TestHardening_CLIFindings1_5_6_AndDisableKind(t *testing.T) {
+	// Finding 6: UncertainApply wrapping Refused MUST return exit 1, committed=null, and full partial item report.
+	t.Run("UncertainApply wrapping Refused exits 1 with committed=null and results", func(t *testing.T) {
+		cmd := newRootCmd()
+		var outBuf bytes.Buffer
+		cmd.SetOut(&outBuf)
+		ua := ratingbatch.UncertainApply{
+			Output: ratingbatch.ApplyOutput{
+				BatchID:   "rb1",
+				BatchHash: "sha256:abc",
+				Project:   "dev",
+				Status:    ratingbatch.StatusApplying,
+				Committed: nil,
+				Summary:   ratingbatch.ApplySummary{Requested: 2, Applied: 1, Errors: 1},
+				Results: []ratingbatch.ApplyItemResult{
+					{Ref: "H1", Verdict: "agree", Status: "applied"},
+					{Ref: "dev:1", Verdict: "agree", Status: "error", Reason: "disabled"},
+				},
+				Error: "disabled",
+			},
+			Err: ratingbatch.Refused{Code: botErrDisabled, Err: fmt.Errorf("bot_decision_ratings disabled")},
+		}
+		err := botDecisionError(cmd, ua)
+		if exitCode(err) != 1 {
+			t.Fatalf("UncertainApply(Refused) exitCode=%d, want 1", exitCode(err))
+		}
+		var got ratingbatch.ApplyOutput
+		if jerr := json.Unmarshal(outBuf.Bytes(), &got); jerr != nil {
+			t.Fatalf("parse UncertainApply stdout: %v (%s)", jerr, outBuf.String())
+		}
+		if got.Committed != nil || got.Summary.Applied != 1 || len(got.Results) != 2 {
+			t.Fatalf("unexpected UncertainApply output: %+v", got)
+		}
+	})
+
+	// Finding 1: bot_decision_ratings = true on non-dev projects rejected at config load.
+	for _, bad := range []string{"vitay", "client-x", "DEV", "alias"} {
+		t.Run("config rejects "+bad, func(t *testing.T) {
+			toml := fmt.Sprintf("bot_decision_rating_agents = [\"Audytor Decyzji\"]\n[[project]]\nname = %q\npath = \"/tmp/%s\"\nbot = false\nbot_decision_ratings = true\n", bad, bad)
+			setupBotDecisionsCLI(t, toml)
+			t.Setenv(agent.OpenBotMarkerEnv, "1")
+			_, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", bad, "--by", "Audytor Decyzji")
+			if err == nil {
+				t.Fatalf("expected refusal for project %q", bad)
+			}
+		})
+	}
+
+	// Finding 5 (bot events feed) + Incomplete #1 (dev rules disable-kind tags unverified chat rating).
+	t.Run("bot events strips undo_reason and disable-kind marks unverified chat rating", func(t *testing.T) {
+		tok := "ghp_1234567890abcdefghij1234567890ab"
+		tomlOff := `bot_decision_rating_agents = ["Audytor Decyzji"]
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot = false
+bot_decision_ratings = true
+`
+		tomlOn := strings.Replace(tomlOff, "bot = false", "bot = true", 1)
+		sock, cfgPath := setupBotDecisionsCLI(t, tomlOff)
+		now := time.Now().UTC().Truncate(time.Second)
+
+		// Approve one custom kind "ci_retry" so dev rules disable-kind lists our rated decision.
+		cfgRoot := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dev")
+		stateRoot := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev")
+		rs := rules.NewStore(filepath.Join(cfgRoot, "decisions"), filepath.Join(stateRoot, "rules", "approvals.jsonl"))
+		kindText := sampleKindDoc("ci_retry", "dev", "Ponowienie CI", "Tylko timeouty.")
+		if err := os.MkdirAll(rs.KindsDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(rs.KindsDir(), "ci_retry.md"), []byte(kindText), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(rs.KindApprovalsPath()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		kRec, _ := json.Marshal(rules.KindRecord{At: now, Action: rules.ActionApprove, Kind: "ci_retry", SHA256: rules.SHA256Hex([]byte(kindText)), Text: kindText, Via: "cli"})
+		if err := os.WriteFile(rs.KindApprovalsPath(), append(kRec, '\n'), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		ruleText := sampleRule("ci_retry", "Retry CI", "Ponawia CI po timeout.", "")
+		writeTestRule(t, filepath.Join(cfgRoot, "decisions"), "dev", "12.md", ruleText)
+		if _, err := rs.Approve("dev", 12, rules.SHA256Hex([]byte(ruleText)), "cli"); err != nil {
+			t.Fatalf("Approve rule 12: %v", err)
+		}
+
+		ds, err := todo.DecisionStore("dev", sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		own := ds.WithJournalActor("boss:boss-dev", "cli").WithRulesStore(rs)
+		mgr := ds.WithJournalActor(sidebar.Manager, "cli").WithRulesStore(rs)
+		aid, err := own.Add(todo.Item{
+			Text:    "Disable-kind check?",
+			Options: []string{"A (Recommended)", "B"},
+			Type:    "ci_retry",
+		}, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := mgr.SettleWithRule(aid, "Disable-kind check?", "A", todo.DecisionReason{Knew: "k", Why: "w", Basis: "rule:12", Unless: "u"}, 12, func(todo.Item) bool { return false }, now.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		recs, err := ds.ReadDecisions(todo.DecisionReadOptions{}, now.Add(time.Second))
+		if err != nil || len(recs) == 0 {
+			t.Fatalf("ReadDecisions: %d %v", len(recs), err)
+		}
+		dseq := recs[0].Seq
+		if _, err := ds.RateFromChatBatch(todo.ChatRatingInput{
+			DecisionSeq:  dseq,
+			Verdict:      "agree",
+			BatchID:      "rb1",
+			BatchHash:    "sha256:h1",
+			Mode:         "batch",
+			Bot:          "Audytor Decyzji",
+			UserQuote:    "ok " + tok,
+			ConfirmQuote: "tak " + tok,
+		}, now.Add(2*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Incomplete #1: dev rules disable-kind MUST tag unverified chat rating (never bare [agree]).
+		dkOut, _, err := runRootCLI("", "rules", "disable-kind", "ci_retry")
+		if err != nil {
+			t.Fatalf("rules disable-kind: %v", err)
+		}
+		if !strings.Contains(dkOut, "[agree, "+todo.ChatUnverifiedLabelPL+"]") {
+			t.Fatalf("disable-kind did not mark unverified chat rating:\n%s", dkOut)
+		}
+
+		// Undo with token in reason -> enable ordinary bot events and verify feed strips it.
+		if _, err := ds.UndoChatBatch("rb1", "sha256:h1", []uint64{dseq}, "undo "+tok, now.Add(3*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfgPath, []byte(tomlOn), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(agent.OpenBotMarkerEnv, "1")
+		evOut, _, err := runRootCLI("", "bot", "events", "dev", "--after", "0")
+		if err != nil {
+			t.Fatalf("bot events: %v (stdout=%s)", err, evOut)
+		}
+		if strings.Contains(evOut, tok) {
+			t.Fatalf("bot events leaked secret token from rating/undo row:\n%s", evOut)
+		}
+	})
+}
+
+func TestIncomplete_BroadenIgnoresChatAndPageButtonsPersist(t *testing.T) {
+	// Incomplete #1: 5 chat agrees CANNOT satisfy `dev rules propose --direction broaden`.
+	t.Run("broaden rejects 5 chat agrees", func(t *testing.T) {
+		toml := "bot_decision_rating_agents = [\"Audytor Decyzji\"]\n[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot = false\nbot_decision_ratings = true\n"
+		sock, _ := setupBotDecisionsCLI(t, toml)
+		now := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
+
+		cfgRoot := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dev")
+		stateRoot := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev")
+		ruleText := sampleRule("draft", "Draft rule", "Always.", "")
+		writeTestRule(t, filepath.Join(cfgRoot, "decisions"), "dev", "1.md", ruleText)
+		rs := rules.NewStore(filepath.Join(cfgRoot, "decisions"), filepath.Join(stateRoot, "rules", "approvals.jsonl"))
+		if _, err := rs.Approve("dev", 1, rules.SHA256Hex([]byte(ruleText)), "cli"); err != nil {
+			t.Fatal(err)
+		}
+
+		ds, _ := todo.DecisionStore("dev", sock)
+		own := ds.WithJournalActor("boss:boss-dev", "cli").WithRulesStore(rs)
+		mgr := ds.WithJournalActor(sidebar.Manager, "cli").WithRulesStore(rs)
+		for i := 1; i <= 5; i++ {
+			q := fmt.Sprintf("Draft broaden #%d?", i)
+			aid, err := own.Add(todo.Item{Text: q, Options: []string{"Save draft (Recommended)", "Ask"}, Type: "draft"}, now.Add(time.Duration(i*2)*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.SettleWithRule(aid, q, "Save draft", todo.DecisionReason{Knew: "k", Why: "w", Basis: "rule:1", Unless: "u"}, 1, func(todo.Item) bool { return false }, now.Add(time.Duration(i*2+1)*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		recs, _ := ds.ReadDecisions(todo.DecisionReadOptions{}, now.Add(time.Minute))
+		for _, r := range recs {
+			if _, err := ds.RateFromChatBatch(todo.ChatRatingInput{
+				DecisionSeq: r.Seq, Verdict: "agree", BatchID: "rb1", BatchHash: "sha256:b1", Mode: "batch", Bot: "Audytor Decyzji",
+			}, now.Add(2*time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		broadFile := filepath.Join(t.TempDir(), "broad.md")
+		_ = os.WriteFile(broadFile, []byte(strings.Replace(ruleText, "Always.", "Always and more.", 1)), 0o600)
+		if _, _, err := runRootCLI("", "rules", "propose", "1", "--direction", "broaden", "--file", broadFile); err == nil || !strings.Contains(err.Error(), "have 0/5") {
+			t.Fatalf("broaden with 5 chat agrees: got err=%v, want have 0/5 refusal", err)
+		}
+	})
+
+	// Incomplete #8: Both page buttons (agree + disagree with why_not) persist personal upgrades on decisions & handoffs.
+	t.Run("page agree and disagree handlers persist personal upgrades on decisions and handoffs", func(t *testing.T) {
+		toml := "bot_decision_rating_agents = [\"Audytor Decyzji\"]\n[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot = false\nbot_decision_ratings = true\n"
+		sock, _ := setupBotDecisionsCLI(t, toml)
+		now := time.Now().UTC().Truncate(time.Second)
+
+		ds, _ := todo.DecisionStore("dev", sock)
+		own := ds.WithJournalActor("boss:boss-dev", "cli")
+		_, _ = own.Decide(todo.Item{Text: "Page agree decision?", Options: []string{"A (Recommended)", "B"}, Type: "local_check"}, todo.DecisionReason{Knew: "k", Why: "w", Basis: "b", Unless: "u"}, now)
+		_, _ = own.Decide(todo.Item{Text: "Page disagree decision?", Options: []string{"A (Recommended)", "B"}, Type: "local_check"}, todo.DecisionReason{Knew: "k", Why: "w", Basis: "b", Unless: "u"}, now.Add(time.Second))
+		recs, _ := ds.ReadDecisions(todo.DecisionReadOptions{}, now.Add(2*time.Second))
+		d1, d2 := recs[0].Seq, recs[1].Seq
+		for _, seq := range []uint64{d1, d2} {
+			if _, err := ds.RateFromChatBatch(todo.ChatRatingInput{
+				DecisionSeq: seq, Verdict: "agree", BatchID: "rb1", BatchHash: "sha256:p1", Mode: "batch", Bot: "Audytor Decyzji",
+			}, now.Add(3*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		hs, _ := inbox.OpenHandoffs(sock)
+		h1, _ := hs.AddRecord(inbox.Handoff{Kind: inbox.TypedGo, Boss: "boss-dev", At: now.Unix(), Line: "H1", Brief: "B1", Go: "go", Source: "page", Delivery: "message"})
+		h2, _ := hs.AddRecord(inbox.Handoff{Kind: inbox.TypedGo, Boss: "boss-dev", At: now.Unix(), Line: "H2", Brief: "B2", Go: "go", Source: "page", Delivery: "message"})
+		for _, id := range []string{h1.ID, h2.ID} {
+			if _, err := hs.RateNoCardFromChatBatch(inbox.HandoffChatRatingInput{
+				ID: id, ExpectedBoss: "boss-dev", Verdict: inbox.RatingAgree, BatchID: "rb1", BatchHash: "sha256:p1", Mode: "batch", Bot: "Audytor Decyzji",
+			}, now.Add(3*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Exercise BOTH page handlers with agree AND disagree + why_not.
+		tc := tmux.NewFake(func([]string) (string, error) { return sock, nil })
+		dev := &openbot.Device{ID: "phone1", Label: "Phone"}
+		nowFn := func() time.Time { return now.Add(4 * time.Second) }
+		if _, err := pageManagerRateDecisionWith(tc, nowFn, "dev", d1, "agree", "", "", dev); err != nil {
+			t.Fatalf("pageManagerRateDecision agree: %v", err)
+		}
+		if _, err := pageManagerRateDecisionWith(tc, nowFn, "dev", d2, "disagree", "prefer B", "B", dev); err != nil {
+			t.Fatalf("pageManagerRateDecision disagree: %v", err)
+		}
+		if res, err := pageManagerRateHandoffWith(tc, nowFn, h1.ID, inbox.RatingAgree, "", dev); err != nil || res.Rating == nil || res.Rating.Unverified || res.Rating.SourceLabel != "" {
+			t.Fatalf("pageManagerRateHandoff agree: res=%+v err=%v", res, err)
+		}
+		if res, err := pageManagerRateHandoffWith(tc, nowFn, h2.ID, inbox.RatingDisagree, "too wide", dev); err != nil || res.Rating == nil || res.Rating.Unverified || res.Rating.WhyNot != "too wide" {
+			t.Fatalf("pageManagerRateHandoff disagree: res=%+v err=%v", res, err)
+		}
+
+		afterRecs, _ := ds.ReadDecisions(todo.DecisionReadOptions{}, now.Add(5*time.Second))
+		for _, r := range afterRecs {
+			if !r.Rating.IsPersonal() || r.Rating.Unverified || r.Rating.SourceLabel != "" {
+				t.Fatalf("decision %d did not persist personal upgrade: %+v", r.Seq, r.Rating)
+			}
+			if r.Seq == d2 && (r.Rating.Verdict != "disagree" || r.Rating.WhyNot != "prefer B") {
+				t.Fatalf("decision %d disagree mismatch: %+v", r.Seq, r.Rating)
+			}
+		}
+	})
 }

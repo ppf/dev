@@ -275,7 +275,7 @@ func TestChatBatchRateUndoAndPersonalWins(t *testing.T) {
 
 	// Undo rb1: refused in agent session!
 	t.Setenv(agent.MarkerEnv, agent.Claude)
-	if _, err := s.UndoChatBatch("rb1", "test", now.Add(7*time.Second)); err == nil || !strings.Contains(err.Error(), "refused") {
+	if _, err := s.UndoChatBatch("rb1", "sha256:batch1", []uint64{seq1, seq2}, "test", now.Add(7*time.Second)); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("UndoChatBatch in agent session: got %v, want refusal", err)
 	}
 	t.Setenv(agent.MarkerEnv, "")
@@ -284,12 +284,12 @@ func TestChatBatchRateUndoAndPersonalWins(t *testing.T) {
 	t.Setenv(agent.OpenBotMarkerEnv, "")
 
 	// Undo rb1 as user: clears seq1 back to unrated while keeping history.
-	undone, err := s.UndoChatBatch("rb1", "re-check manually", now.Add(8*time.Second))
+	undone, err := s.UndoChatBatch("rb1", "sha256:batch1", []uint64{seq1, seq2}, "re-check manually", now.Add(8*time.Second))
 	if err != nil || len(undone) != 1 || undone[0].Status != ChatUndoUndone || undone[0].DecisionSeq != seq1 {
 		t.Fatalf("UndoChatBatch: %+v, %v", undone, err)
 	}
 	// Repeat undo -> idempotent already_undone.
-	undone2, err := s.UndoChatBatch("rb1", "again", now.Add(9*time.Second))
+	undone2, err := s.UndoChatBatch("rb1", "sha256:batch1", []uint64{seq1, seq2}, "again", now.Add(9*time.Second))
 	if err != nil || len(undone2) != 1 || undone2[0].Status != ChatUndoAlreadyUndone {
 		t.Fatalf("repeat UndoChatBatch: %+v, %v", undone2, err)
 	}
@@ -315,6 +315,20 @@ func TestChatBatchRateUndoAndPersonalWins(t *testing.T) {
 	}
 	if !sawBotRow || !sawClearRow {
 		t.Fatalf("expected append-only journal history with bot rating (%v) and user cleared row (%v)", sawBotRow, sawClearRow)
+	}
+
+	// Finding 5: sanitizeBotEvents strips rating/undo prose from bot-facing events without touching disk.
+	sanitized, err := sanitizeBotEvents(rawAfterUndo)
+	if err != nil {
+		t.Fatalf("sanitizeBotEvents: %v", err)
+	}
+	for _, ev := range sanitized {
+		if ev.Type != "rating" {
+			continue
+		}
+		if strings.Contains(string(ev.Data), "re-check manually") || strings.Contains(string(ev.Data), "zielone") {
+			t.Fatalf("sanitizeBotEvents leaked rating/undo prose: %s", string(ev.Data))
+		}
 	}
 
 	// Verify seq1 is back to unrated in projection, and seq2 still has personal rating.

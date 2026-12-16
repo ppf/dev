@@ -1,6 +1,7 @@
 package ratingbatch
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,1119 +28,718 @@ func (e *testEnv) addNoCardHandoff(line string, at time.Time) string {
 	return e.addHandoff("boss-dev", inbox.TypedGo, line, line+" brief", "go ahead", at)
 }
 
-// Probe 1: Switch/policy is rechecked under the store locks right before writing ratings,
-// and only Audytor Decyzji is ever accepted regardless of config.
-func TestHardening_SwitchRecheckedUnderLockBeforeWrite(t *testing.T) {
-	t.Run("only Audytor Decyzji passes Propose Apply Status", func(t *testing.T) {
-		e := newTestEnv(t)
-		seq := e.addBossDecision("Use --format?", e.now)
-		ref := fmt.Sprintf("dev:%d", seq)
+func (e *testEnv) proposeGreen(reqID string, refs ...string) ProposeOutput {
+	e.t.Helper()
+	items := make([]ProposeItemInput, len(refs))
+	for i, r := range refs {
+		items[i] = ProposeItemInput{Ref: r, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}
+	}
+	out, err := e.store.Propose(ProposeRequest{Project: "dev", By: AllowedBot, RequestID: reqID, Items: items}, e.now.Add(2*time.Second))
+	if err != nil {
+		e.t.Fatalf("Propose(%s): %v", reqID, err)
+	}
+	return out
+}
 
+func (e *testEnv) applyGreen(prop ProposeOutput, reqID string, refs ...string) ApplyOutput {
+	e.t.Helper()
+	out, err := e.store.Apply(ApplyRequest{
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: reqID,
+		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: refs, UserReply: "zielone ok", ConfirmReply: "tak"},
+	}, e.now.Add(3*time.Second))
+	if err != nil {
+		e.t.Fatalf("Apply(%s): %v", reqID, err)
+	}
+	return out
+}
+
+// Finding 1: Only exact project "dev" passes; foreign actors, foreign source bindings, and case-mismatched owners refuse.
+func TestF1_ExactDevOnlyAndForeignActorRefused(t *testing.T) {
+	e := newTestEnv(t)
+	for _, proj := range []string{"vitay", "client-x", "DEV", "alias", "manager", "Manager"} {
+		if _, err := e.store.Pending(proj, e.now); !isRefusedCode(err, CodeForbiddenProject) {
+			t.Fatalf("Pending(%q): got %v, want forbidden_project", proj, err)
+		}
 		if _, err := e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        "Planista",
-			RequestID: "req-h1-wrong-bot-propose",
-			Items: []ProposeItemInput{{
-				Ref:             ref,
-				Group:           GroupGreen,
-				ProposedVerdict: "agree",
-				Rationale:       "Routine match.",
-			}},
-		}, e.now); !isRefusedCode(err, CodeForbiddenBot) {
-			t.Fatalf("Propose by Planista: got %v, want Refused(forbidden_bot)", err)
+			Project: proj, By: AllowedBot, RequestID: "req-f1-" + proj,
+			Items: []ProposeItemInput{{Ref: proj + ":1", Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}},
+		}, e.now); !isRefusedCode(err, CodeForbiddenProject) {
+			t.Fatalf("Propose(%q): got %v, want forbidden_project", proj, err)
 		}
+	}
 
-		prop, err := e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        AllowedBot,
-			RequestID: "req-h1-ok-propose",
-			Items: []ProposeItemInput{{
-				Ref:             ref,
-				Group:           GroupGreen,
-				ProposedVerdict: "agree",
-				Rationale:       "Routine match.",
-			}},
-		}, e.now)
+	// Foreign boss actor in dev journal refused.
+	t.Run("foreign settle actor in dev journal", func(t *testing.T) {
+		e := newTestEnv(t)
+		_ = e.addBossDecision("Legit dev decision?", e.now)
+		jPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "openbot", "dev", "events.jsonl")
+		raw, err := os.ReadFile(jPath)
 		if err != nil {
-			t.Fatalf("Propose: %v", err)
+			t.Fatal(err)
 		}
-		if _, err := e.store.Apply(ApplyRequest{
-			BatchID:   prop.BatchID,
-			BatchHash: prop.BatchHash,
-			By:        "Planista",
-			RequestID: "req-h1-wrong-bot-apply",
-			Payload: ApplyPayload{
-				ApproveGreen:  true,
-				ConfirmedRefs: []string{ref},
-				UserReply:     "zielone ok",
-				ConfirmReply:  "tak",
-			},
-		}, e.now.Add(time.Minute)); !isRefusedCode(err, CodeForbiddenBot) {
-			t.Fatalf("Apply by Planista: got %v, want Refused(forbidden_bot)", err)
+		// Remove list outbox so journal Recover accepts modified bytes, then swap actor to boss:boss-vitay.
+		listPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "todo", config.ServerKey(e.socket)+"-boss-dev.json")
+		_ = os.Remove(listPath)
+		mutated := strings.Replace(string(raw), `"boss:boss-dev"`, `"boss:boss-vitay"`, 1)
+		if mutated == string(raw) {
+			t.Fatal("actor boss:boss-dev not found in journal")
 		}
-		if _, err := e.store.Status(prop.BatchID, "Planista", true, nil, e.now.Add(time.Minute)); !isRefusedCode(err, CodeForbiddenBot) {
-			t.Fatalf("Status by Planista: got %v, want Refused(forbidden_bot)", err)
+		if err := os.WriteFile(jPath, []byte(mutated), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.store.Pending("dev", e.now.Add(time.Second)); err == nil || !strings.Contains(err.Error(), "unexpected actor") {
+			t.Fatalf("Pending with foreign actor: got %v, want unexpected actor error", err)
 		}
 	})
 
-	t.Run("switch disabled while waiting on todo list lock refuses and writes zero ratings", func(t *testing.T) {
+	t.Run("foreign source binding, missing source, and boss-DEV list owner refused", func(t *testing.T) {
 		e := newTestEnv(t)
-		d1 := e.addBossDecision("Decision under lock probe?", e.now)
-		dRef := fmt.Sprintf("dev:%d", d1)
+		seq := e.addBossDecision("Owned by dev?", e.now)
+		stateDir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev")
+		srcPath := filepath.Join(stateDir, "openbot", "dev", "source")
+		origSrc, _ := os.ReadFile(srcPath)
 
-		prop, err := e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        AllowedBot,
-			RequestID: "req-h1-lock-propose",
-			Items: []ProposeItemInput{
-				{Ref: dRef, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."},
-			},
-		}, e.now.Add(2*time.Second))
+		_ = os.WriteFile(srcPath, []byte(config.ServerKey(e.socket)+"-boss-vitay.json"), 0o600)
+		if _, err := e.store.Pending("dev", e.now.Add(time.Second)); !errors.Is(err, openbot.ErrAlias) {
+			t.Fatalf("foreign source: got %v, want ErrAlias", err)
+		}
+		_ = os.Remove(srcPath)
+		if _, err := e.store.Pending("dev", e.now.Add(time.Second)); !errors.Is(err, openbot.ErrNoSource) {
+			t.Fatalf("missing source: got %v, want ErrNoSource", err)
+		}
+		_ = os.WriteFile(srcPath, origSrc, 0o600)
+
+		listPath := filepath.Join(stateDir, "todo", config.ServerKey(e.socket)+"-boss-dev.json")
+		rawList, err := os.ReadFile(listPath)
 		if err != nil {
-			t.Fatalf("Propose: %v", err)
+			t.Fatal(err)
+		}
+		mutList := strings.Replace(string(rawList), `"boss":"boss-dev"`, `"boss":"boss-DEV"`, 1)
+		if mutList == string(rawList) {
+			mutList = strings.Replace(string(rawList), `"boss": "boss-dev"`, `"boss": "boss-DEV"`, 1)
+		}
+		_ = os.WriteFile(listPath, []byte(mutList), 0o600)
+		if _, err := e.store.Pending("dev", e.now.Add(time.Second)); err == nil || !strings.Contains(err.Error(), "belongs to") {
+			t.Fatalf("boss-DEV owner: got %v, want belongs to", err)
+		}
+		if _, err := e.dev.RateFromChatBatch(todo.ChatRatingInput{
+			DecisionSeq: seq, Verdict: "agree", BatchID: "rb1", BatchHash: "sha256:x", Bot: AllowedBot,
+		}, e.now.Add(time.Second)); err == nil || !strings.Contains(err.Error(), "belongs to") {
+			t.Fatalf("RateFromChatBatch boss-DEV: got %v", err)
+		}
+	})
+}
+
+// Findings 2, 4, 8: Append-only log tamper/truncation/pre-apply rollback, cross-server isolation & handoffs-only log deletion,
+// and live-history reconciliation on replay and status.
+func TestF2F4F8_AppendOnlyLogIntegrityRollbackCrossServerAndReplay(t *testing.T) {
+	t.Run("tampered receipt, pre-apply rollback, and empty/corrupt log refused", func(t *testing.T) {
+		e := newTestEnv(t)
+		d1 := e.addBossDecision("D1?", e.now)
+		d2 := e.addBossDecision("D2?", e.now.Add(time.Second))
+		h1 := e.addNoCardHandoff("H1", e.now.Add(time.Second))
+		r1, r2 := fmt.Sprintf("dev:%d", d1), fmt.Sprintf("dev:%d", d2)
+
+		prop := e.proposeGreen("req-f2-p1", r1, h1)
+		e.applyGreen(prop, "req-f2-a1", r1, h1)
+
+		origLog, err := os.ReadFile(e.store.logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := bytes.Split(bytes.TrimRight(origLog, "\n"), []byte{'\n'})
+		if len(lines) != 3 {
+			t.Fatalf("expected 3 log lines (propose, apply_begin, apply_done), got %d", len(lines))
 		}
 
-		// Hold the real todo list lock so RateFromChatBatch blocks until we disable the switch and release it.
-		var policyMu sync.Mutex
+		// 1. Finding 4: edit apply_done applied count to 77 -> integrity refusal!
+		tamperedReceipt := strings.Replace(string(origLog), `"applied":2`, `"applied":77`, 1)
+		_ = os.WriteFile(e.store.logPath, []byte(tamperedReceipt), 0o600)
+		if _, err := e.store.Status(prop.BatchID, AllowedBot, true, nil, e.now.Add(4*time.Second)); !errors.As(err, new(Refused)) {
+			t.Fatalf("tampered apply_done: got %v, want Refused", err)
+		}
+
+		// 2. Finding 2: truncate log back to line 1 (pre-apply rollback) -> refused because live history has rb1!
+		_ = os.WriteFile(e.store.logPath, append(append([]byte{}, lines[0]...), '\n'), 0o600)
+		if _, err := e.store.Propose(ProposeRequest{
+			Project: "dev", By: AllowedBot, RequestID: "req-f2-a1",
+			Items: []ProposeItemInput{{Ref: r2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}},
+		}, e.now.Add(4*time.Second)); err == nil || !strings.Contains(err.Error(), `status is "proposed"`) {
+			t.Fatalf("pre-apply rollback Propose: got %v, want status is proposed error", err)
+		}
+
+		// 3. Empty, null, {}, truncated, missing log -> refused!
+		for name, body := range map[string][]byte{
+			"empty":     {},
+			"null":      []byte("null\n"),
+			"empty_obj": []byte("{}\n"),
+			"truncated": origLog[:len(origLog)-5],
+		} {
+			_ = os.WriteFile(e.store.logPath, body, 0o600)
+			if _, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(4*time.Second)); err == nil {
+				t.Fatalf("Status(%s): want error", name)
+			}
+		}
+		_ = os.Remove(e.store.logPath)
+		if _, err := e.store.Propose(ProposeRequest{
+			Project: "dev", By: AllowedBot, RequestID: "req-f2-after-del",
+			Items: []ProposeItemInput{{Ref: r2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}},
+		}, e.now.Add(4*time.Second)); err == nil || !strings.Contains(err.Error(), "missing while") {
+			t.Fatalf("Propose after deleting log.jsonl: got %v, want missing log error", err)
+		}
+	})
+
+	t.Run("cross-server request_id uniqueness, server ownership, and handoffs-only log deletion", func(t *testing.T) {
+		e := newTestEnv(t)
+		hA := e.addNoCardHandoff("Server A handoff", e.now)
+		hA2 := e.addNoCardHandoff("Server A handoff 2", e.now.Add(time.Second))
+
+		sockB := e.socket + "-serverB"
+		storeB, err := Open(sockB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hsB, err := inbox.OpenHandoffs(sockB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		hBRec, err := hsB.AddRecord(inbox.Handoff{Kind: inbox.TypedGo, Boss: "boss-dev", Line: "B1", Brief: "B1", Go: "go", Why: "ok", Source: "page", Delivery: "message", At: e.now.Unix()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hB := inbox.NormalizeHandoffID(hBRec.ID)
+
+		propA := e.proposeGreen("req-cross-1", hA)
+		// Server B cannot reuse Server A's request_id or access Server A's batch.
+		if _, err := storeB.Propose(ProposeRequest{
+			Project: "dev", By: AllowedBot, RequestID: "req-cross-1",
+			Items: []ProposeItemInput{{Ref: hB, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "B."}},
+		}, e.now.Add(3*time.Second)); !isRefusedCode(err, CodeRequestIDConflict) {
+			t.Fatalf("cross-server propose reuse: got %v, want request_id_conflict", err)
+		}
+		if _, err := storeB.Status(propA.BatchID, AllowedBot, true, nil, e.now.Add(3*time.Second)); !errors.As(err, new(Refused)) {
+			t.Fatalf("cross-server Status: got %v, want Refused", err)
+		}
+
+		// Concurrent race on identical new request_id across Server A and Server B -> exactly 1 wins, 1 conflicts.
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			_, errs[0] = e.store.Propose(ProposeRequest{
+				Project: "dev", By: AllowedBot, RequestID: "req-cross-race",
+				Items: []ProposeItemInput{{Ref: hA2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "A."}},
+			}, e.now.Add(4*time.Second))
+		}()
+		go func() {
+			defer wg.Done()
+			_, errs[1] = storeB.Propose(ProposeRequest{
+				Project: "dev", By: AllowedBot, RequestID: "req-cross-race",
+				Items: []ProposeItemInput{{Ref: hB, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "B."}},
+			}, e.now.Add(4*time.Second))
+		}()
+		wg.Wait()
+		okN, confN := 0, 0
+		for _, err := range errs {
+			if err == nil {
+				okN++
+			} else if isRefusedCode(err, CodeRequestIDConflict) {
+				confN++
+			} else {
+				t.Fatalf("unexpected concurrent error: %v", err)
+			}
+		}
+		if okN != 1 || confN != 1 {
+			t.Fatalf("concurrent cross-server race: ok=%d conf=%d errs=%v", okN, confN, errs)
+		}
+
+		// Handoffs-only apply on Server A, then delete log.jsonl -> Server B MUST NOT treat as fresh install!
+		e.applyGreen(propA, "req-cross-apply-a", hA)
+		_ = os.Remove(e.store.logPath)
+		if _, err := storeB.Propose(ProposeRequest{
+			Project: "dev", By: AllowedBot, RequestID: "req-cross-after-del",
+			Items: []ProposeItemInput{{Ref: hB, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "B."}},
+		}, e.now.Add(5*time.Second)); err == nil || !strings.Contains(err.Error(), "missing while") {
+			t.Fatalf("Server B after deleting log.jsonl on handoffs-only A: got %v, want missing log error", err)
+		}
+	})
+
+	t.Run("Finding 8: replay and status refuse missing history while preserving personal upgrade", func(t *testing.T) {
+		e := newTestEnv(t)
+		d1 := e.addBossDecision("Replay D1?", e.now)
+		h1 := e.addNoCardHandoff("Replay H1", e.now.Add(time.Second))
+		r1 := fmt.Sprintf("dev:%d", d1)
+		prop := e.proposeGreen("req-f8-p1", r1, h1)
+		applyReq := ApplyRequest{
+			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f8-a1",
+			Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1, h1}, UserReply: "ok", ConfirmReply: "tak"},
+		}
+		if _, err := e.store.Apply(applyReq, e.now.Add(3*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+
+		// Personal correction keeps original chat row in history -> replay STILL succeeds with Again=true, Committed=true.
+		if _, err := e.dev.Rate(d1, "disagree", "user override", "--fmt", "cli", nil, e.now.Add(4*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		again, err := e.store.Apply(applyReq, e.now.Add(5*time.Second))
+		if err != nil || !again.Again || again.Committed == nil || !*again.Committed {
+			t.Fatalf("replay after personal upgrade: out=%+v err=%v", again, err)
+		}
+
+		// Shorten handoffs file to remove H1 -> replay returns UncertainApply (Committed=nil, H1 unknown) and Status errors!
+		hPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "handoffs", config.ServerKey(e.socket)+".json")
+		unrelated, _ := json.Marshal([]inbox.Handoff{{ID: "H99", Kind: inbox.TypedGo, Boss: "boss-vitay", Line: "other", At: e.now.Unix()}})
+		_ = os.WriteFile(hPath, unrelated, 0o600)
+
+		var ua UncertainApply
+		if _, err := e.store.Apply(applyReq, e.now.Add(6*time.Second)); !errors.As(err, &ua) || ua.Output.Committed != nil || ua.Output.Summary.Unknown != 1 {
+			t.Fatalf("replay with missing handoff history: got err=%v out=%+v, want UncertainApply(Unknown=1)", err, ua.Output)
+		}
+		if _, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(6*time.Second)); err == nil {
+			t.Fatal("Status with missing handoff history: expected error")
+		}
+	})
+}
+
+// Finding 3: Handoff current rating must match append-only Ratings history.
+func TestF3_HandoffRatingVsHistoryMismatchRefused(t *testing.T) {
+	e := newTestEnv(t)
+	h1 := e.addNoCardHandoff("Consistency H1", e.now)
+	if _, err := e.hs.RateNoCard(h1, inbox.RatingDisagree, "personal note", "user", "cli", "", e.now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	hPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "handoffs", config.ServerKey(e.socket)+".json")
+	raw, err := os.ReadFile(hPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var all []inbox.Handoff
+	if err := json.Unmarshal(raw, &all); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case A: Personal rating in Ratings history, but Rating cleared to nil -> Pending must refuse (never treat as unrated!).
+	caseA := append([]inbox.Handoff(nil), all...)
+	caseA[0].Rating = nil
+	dataA, _ := json.Marshal(caseA)
+	_ = os.WriteFile(hPath, dataA, 0o600)
+	if _, err := e.store.Pending("dev", e.now.Add(2*time.Second)); err == nil || !strings.Contains(err.Error(), "disagrees with ratings history") {
+		t.Fatalf("Pending with nil Rating & personal Ratings: got %v, want mismatch error", err)
+	}
+
+	// Case B: Active chat Rating present, but Ratings array emptied -> Pending must refuse!
+	caseB := append([]inbox.Handoff(nil), all...)
+	caseB[0].Rating = &inbox.HandoffRating{Verdict: inbox.RatingAgree, Actor: "bot:" + AllowedBot, Via: inbox.RatingViaOpenBotChat, Unverified: true, BatchID: "rb1", BatchHash: "sha256:x"}
+	caseB[0].Ratings = nil
+	dataB, _ := json.Marshal(caseB)
+	_ = os.WriteFile(hPath, dataB, 0o600)
+	if _, err := e.store.Pending("dev", e.now.Add(2*time.Second)); err == nil || !strings.Contains(err.Error(), "disagrees with ratings history") {
+		t.Fatalf("Pending with Rating & empty Ratings: got %v, want mismatch error", err)
+	}
+}
+
+// Finding 5: Every outgoing text field on decisions, handoffs, and bot Status goes through secret screening.
+func TestF5_EveryOutboundFieldScreenedAndBotStatusFiltered(t *testing.T) {
+	tok := "ghp_1234567890abcdefghij1234567890ab"
+	e := newTestEnv(t)
+	d1 := e.addBossDecision("Clean question?", e.now)
+	r1 := fmt.Sprintf("dev:%d", d1)
+
+	// Token in Type / Obvious / Rule.SHA256 / Source / Delivery -> screened out!
+	if !DecisionContainsSecret(todo.DecisionRecord{Type: tok}) ||
+		!DecisionContainsSecret(todo.DecisionRecord{Obvious: tok}) ||
+		!DecisionContainsSecret(todo.DecisionRecord{Rule: &todo.RuleRef{ID: 1, SHA256: tok}}) ||
+		!DecisionContainsSecret(todo.DecisionRecord{Who: tok}) ||
+		!HandoffContainsSecret(inbox.Handoff{Source: tok}) ||
+		!HandoffContainsSecret(inbox.Handoff{Delivery: tok}) {
+		t.Fatal("DecisionContainsSecret/HandoffContainsSecret missed metadata token")
+	}
+
+	// Token in handoff Source/Delivery leaves ONLY ref in Pending SkippedSecretRefs.
+	hSec := e.addHandoff("boss-dev", inbox.TypedGo, "Clean line", "Clean brief", "go", e.now.Add(time.Second))
+	hPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "handoffs", config.ServerKey(e.socket)+".json")
+	rawH, _ := os.ReadFile(hPath)
+	_ = os.WriteFile(hPath, []byte(strings.Replace(string(rawH), `"delivery":"message"`, `"delivery":"`+tok+`"`, 1)), 0o600)
+
+	pend, err := e.store.Pending("dev", e.now.Add(2*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pend.SkippedSecretRefs) != 1 || pend.SkippedSecretRefs[0] != hSec {
+		t.Fatalf("expected %s in SkippedSecretRefs, got %+v (items=%+v)", hSec, pend.SkippedSecretRefs, pend.Items)
+	}
+
+	// Token in user_reply / confirm_reply / undo_reason suppressed in bot Status, preserved in user Status.
+	prop := e.proposeGreen("req-f5-p1", r1)
+	if _, err := e.store.Apply(ApplyRequest{
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f5-a1",
+		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1}, UserReply: "ok " + tok, ConfirmReply: "tak " + tok},
+	}, e.now.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.store.Undo(prop.BatchID, "reason "+tok, e.now.Add(4*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	botSt, err := e.store.Status(prop.BatchID, AllowedBot, true, nil, e.now.Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if botSt.UserReply != "" || botSt.ConfirmReply != "" || botSt.UndoReason != "" {
+		t.Fatalf("bot Status leaked secret text: user=%q confirm=%q undo=%q", botSt.UserReply, botSt.ConfirmReply, botSt.UndoReason)
+	}
+	userSt, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(userSt.UserReply, tok) || !strings.Contains(userSt.UndoReason, tok) {
+		t.Fatalf("local user Status lost audit text: %+v", userSt)
+	}
+}
+
+// Finding 6 + Parked 2: First-item handoff & journal lock waits refuse with zero writes (apply_aborted),
+// and mid-batch disable after item 0 commits returns UncertainApply with partial report.
+func TestF6Parked2_SwitchRecheckedUnderLockJournalAndHandoff(t *testing.T) {
+	// Parked 2: First-item HANDOFF lock-wait probe (fails if handoff_batch.go RecheckPolicy is removed!).
+	t.Run("first-item handoff lock wait disables switch and writes zero ratings", func(t *testing.T) {
+		e := newTestEnv(t)
+		h1 := e.addNoCardHandoff("Locked handoff H1", e.now)
+		prop := e.proposeGreen("req-p2-hp", h1)
+
+		var mu sync.Mutex
 		enabled := true
-		checkPolicy := func(project string) error {
-			policyMu.Lock()
+		checkPolicy := func(string) error {
+			mu.Lock()
 			ok := enabled
-			policyMu.Unlock()
+			mu.Unlock()
 			if !ok {
-				return Refused{Code: "disabled", Err: errors.New("bot_decision_ratings disabled mid-flight")}
+				return Refused{Code: "disabled", Err: errors.New("disabled while waiting on handoff lock")}
 			}
 			return nil
 		}
 
-		stateDir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev")
-		listPath := filepath.Join(stateDir, "todo", config.ServerKey(e.socket)+"-boss-dev.json")
-		if _, err := os.Stat(listPath); err != nil {
-			t.Fatalf("expected todo list at %s: %v", listPath, err)
-		}
-		listLock, err := openbot.LockSnapshot(listPath)
+		hPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "handoffs", config.ServerKey(e.socket)+".json")
+		hLock, err := openbot.LockSnapshot(hPath)
 		if err != nil {
-			t.Fatalf("LockSnapshot(%s): %v", listPath, err)
+			t.Fatal(err)
 		}
 		entered := make(chan struct{})
 		e.store.OnBeforeWriteItem = func(ref string) error {
-			if ref == dRef {
+			if ref == h1 {
 				close(entered)
 			}
 			return nil
 		}
-
 		errCh := make(chan error, 1)
 		go func() {
 			_, aerr := e.store.Apply(ApplyRequest{
-				BatchID:             prop.BatchID,
-				BatchHash:           prop.BatchHash,
-				By:                  AllowedBot,
-				RequestID:           "req-h1-lock-apply",
+				BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-p2-ha",
 				CheckProjectAllowed: checkPolicy,
-				Payload: ApplyPayload{
-					ApproveGreen:  true,
-					ConfirmedRefs: []string{dRef},
-					UserReply:     "zielone ok",
-					ConfirmReply:  "tak",
-				},
+				Payload:             ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{h1}, UserReply: "ok", ConfirmReply: "tak"},
 			}, e.now.Add(time.Minute))
 			errCh <- aerr
 		}()
-
 		<-entered
 		time.Sleep(40 * time.Millisecond)
-		policyMu.Lock()
+		mu.Lock()
 		enabled = false
-		policyMu.Unlock()
-		_ = listLock.Close()
+		mu.Unlock()
+		_ = hLock.Close()
 
-		aerr := <-errCh
-		if !isRefusedCode(aerr, "disabled") {
-			t.Fatalf("Apply after mid-lock disable: got %v, want Refused(disabled)", aerr)
+		if aerr := <-errCh; !isRefusedCode(aerr, "disabled") {
+			t.Fatalf("handoff lock-wait disable: got %v, want Refused(disabled)", aerr)
 		}
-		// Batch must roll back to StatusProposed (not stay wedged in StatusApplying).
-		stAfter, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(2*time.Minute))
-		if err != nil {
-			t.Fatalf("Status after mid-lock disable: %v", err)
+		hs, _ := e.hs.RecentNoCard(10)
+		if hs[0].Rating != nil || len(hs[0].Ratings) != 0 {
+			t.Fatalf("handoff rated despite lock-wait disable: %+v", hs[0])
 		}
-		if stAfter.Status != StatusProposed || stAfter.ApplyRequestID != "" {
-			t.Fatalf("batch wedged after item-0 refusal: status=%s apply_req=%q, want proposed and empty", stAfter.Status, stAfter.ApplyRequestID)
+		// Batch returned to proposed via apply_aborted, while req-p2-ha remains burned!
+		st, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(2*time.Minute))
+		if err != nil || st.Status != StatusProposed {
+			t.Fatalf("expected proposed after apply_aborted, got status=%s err=%v", st.Status, err)
 		}
-
-		// Zero ratings written to journal.
-		recs, err := e.dev.ReadDecisions(todo.DecisionReadOptions{}, e.now.Add(2*time.Minute))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range recs {
-			if r.Rating != nil {
-				t.Fatalf("journal decision %d unexpectedly rated: %+v", r.Seq, r.Rating)
-			}
+		mu.Lock()
+		enabled = true
+		mu.Unlock()
+		e.store.OnBeforeWriteItem = nil
+		if _, err := e.store.Apply(ApplyRequest{
+			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-p2-ha",
+			CheckProjectAllowed: checkPolicy,
+			Payload:             ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{h1}, UserReply: "ok", ConfirmReply: "tak"},
+		}, e.now.Add(2*time.Minute)); !isRefusedCode(err, CodeRequestIDConflict) {
+			t.Fatalf("reusing aborted request_id: got %v, want request_id_conflict", err)
 		}
 	})
 
-	t.Run("switch disabled between item 1 and item 2 stops immediately before item 2", func(t *testing.T) {
+	// Finding 6: Mid-apply disable after item 0 commits returns UncertainApply with Committed=nil and partial report.
+	t.Run("mid-apply disable after item 0 returns UncertainApply with partial report", func(t *testing.T) {
 		e := newTestEnv(t)
-		d1 := e.addBossDecision("Item 2 after disable?", e.now)
-		h1 := e.addNoCardHandoff("Item 1 before disable", e.now.Add(time.Second))
-		dRef := fmt.Sprintf("dev:%d", d1)
+		// Sibling *.policy.json and *.approvals.json in handoffs/ must never break first Propose.
+		hDir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "handoffs")
+		_ = os.MkdirAll(hDir, 0o700)
+		_ = os.WriteFile(filepath.Join(hDir, "other.policy.json"), []byte(`{"require_cards":false}`), 0o600)
+		_ = os.WriteFile(filepath.Join(hDir, "other.approvals.json"), []byte(`[{"id":"a1"}]`), 0o600)
 
-		prop, err := e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        AllowedBot,
-			RequestID: "req-h1-mid-propose",
-			Items: []ProposeItemInput{
-				{Ref: dRef, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."},
-				{Ref: h1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."},
-			},
-		}, e.now.Add(2*time.Second))
-		if err != nil {
-			t.Fatalf("Propose: %v", err)
-		}
+		d1 := e.addBossDecision("Item 2 decision?", e.now)
+		h1 := e.addNoCardHandoff("Item 1 handoff", e.now.Add(time.Second))
+		r1 := fmt.Sprintf("dev:%d", d1)
+		prop := e.proposeGreen("req-f6-p", h1, r1)
 
-		// Items are sorted by Ref ("H1" before "dev:1"), so disable policy right before the second item (dRef).
 		enabled := true
 		e.store.OnBeforeWriteItem = func(ref string) error {
-			if ref == dRef {
+			if ref == r1 {
 				enabled = false
 			}
 			return nil
 		}
-		out, err := e.store.Apply(ApplyRequest{
-			BatchID:   prop.BatchID,
-			BatchHash: prop.BatchHash,
-			By:        AllowedBot,
-			RequestID: "req-h1-mid-apply",
-			CheckProjectAllowed: func(project string) error {
+		var ua UncertainApply
+		_, err := e.store.Apply(ApplyRequest{
+			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f6-a",
+			CheckProjectAllowed: func(string) error {
 				if !enabled {
-					return Refused{Code: "disabled", Err: errors.New("disabled mid-batch")}
+					return Refused{Code: "disabled", Err: errors.New("disabled mid-apply")}
 				}
 				return nil
 			},
-			Payload: ApplyPayload{
-				ApproveGreen:  true,
-				ConfirmedRefs: []string{dRef, h1},
-				UserReply:     "zielone ok",
-				ConfirmReply:  "tak",
-			},
+			Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{h1, r1}, UserReply: "ok", ConfirmReply: "tak"},
 		}, e.now.Add(time.Minute))
-		if !errors.As(err, new(UncertainApply)) {
-			t.Fatalf("mid-batch disable: got err=%v out=%+v, want UncertainApply", err, out)
-		}
-		// Item 2 (journal decision) MUST NOT be written.
-		recs, err := e.dev.ReadDecisions(todo.DecisionReadOptions{}, e.now.Add(2*time.Minute))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, r := range recs {
-			if r.Rating != nil {
-				t.Fatalf("journal decision %d should not have been rated after mid-batch disable: %+v", r.Seq, r.Rating)
-			}
-		}
-	})
-}
-
-// Probe 2 (store/journal level): Journal bound to another project or missing source binding,
-// or todo list owned by a differently-cased boss, is refused.
-func TestHardening_ForeignJournalOrCaseMismatchedOwnerRefused(t *testing.T) {
-	t.Run("journal source bound to another project on same server", func(t *testing.T) {
-		e := newTestEnv(t)
-		_ = e.addBossDecision("Owned by dev?", e.now)
-		stateDir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev")
-		srcPath := filepath.Join(stateDir, "openbot", "dev", "source")
-		foreignSource := config.ServerKey(e.socket) + "-boss-vitay.json"
-		if err := os.WriteFile(srcPath, []byte(foreignSource), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.store.Pending("dev", e.now.Add(time.Second)); err == nil || !errors.Is(err, openbot.ErrAlias) {
-			t.Fatalf("Pending with foreign source: got %v, want ErrAlias", err)
+		if !errors.As(err, &ua) || ua.Output.Committed != nil || ua.Output.Summary.Applied != 1 || ua.Output.Summary.Errors != 1 {
+			t.Fatalf("mid-apply disable: err=%v out=%+v, want UncertainApply(Applied=1, Errors=1, Committed=nil)", err, ua.Output)
 		}
 	})
 
-	t.Run("nonempty journal missing source binding refused", func(t *testing.T) {
+	t.Run("resumed applying batch target-0 refusal never appends apply_aborted", func(t *testing.T) {
 		e := newTestEnv(t)
-		_ = e.addBossDecision("Unbound journal?", e.now)
-		stateDir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev")
-		srcPath := filepath.Join(stateDir, "openbot", "dev", "source")
-		if err := os.Remove(srcPath); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.store.Pending("dev", e.now.Add(time.Second)); err == nil || !errors.Is(err, openbot.ErrNoSource) {
-			t.Fatalf("Pending with missing source binding: got %v, want ErrNoSource", err)
-		}
-	})
-
-	t.Run("todo list persisted boss differs only in case", func(t *testing.T) {
-		e := newTestEnv(t)
-		seq := e.addBossDecision("Case owner?", e.now)
-		stateDir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev")
-		listPath := filepath.Join(stateDir, "todo", config.ServerKey(e.socket)+"-boss-dev.json")
-		raw, err := os.ReadFile(listPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		mutated := strings.Replace(string(raw), `"boss": "boss-dev"`, `"boss": "boss-DEV"`, 1)
-		if mutated == string(raw) {
-			mutated = strings.Replace(string(raw), `"boss":"boss-dev"`, `"boss":"boss-DEV"`, 1)
-		}
-		if mutated == string(raw) {
-			t.Fatalf("could not find boss-dev in list file:\n%s", string(raw))
-		}
-		if err := os.WriteFile(listPath, []byte(mutated), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.store.Pending("dev", e.now.Add(time.Second)); err == nil || !strings.Contains(err.Error(), "belongs to") {
-			t.Fatalf("Pending with boss-DEV list owner: got %v, want owner mismatch error", err)
-		}
-		if _, err := e.dev.RateFromChatBatch(todo.ChatRatingInput{
-			DecisionSeq: seq,
-			Verdict:     "agree",
-			BatchID:     "rb1",
-			Bot:         AllowedBot,
-		}, e.now.Add(time.Second)); err == nil || !strings.Contains(err.Error(), "belongs to") {
-			t.Fatalf("RateFromChatBatch with boss-DEV list owner: got %v, want owner mismatch error", err)
-		}
-	})
-}
-
-// Probe 3: Batch store, handoffs, or journal missing, emptied, shortened, {}, null, or duplicate line -> refuse loudly.
-func TestHardening_CorruptMissingOrTruncatedFilesRefused(t *testing.T) {
-	t.Run("corrupt or malformed batch store refused", func(t *testing.T) {
-		e := newTestEnv(t)
-		seq := e.addBossDecision("Valid decision?", e.now)
-		ref := fmt.Sprintf("dev:%d", seq)
-		prop, err := e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        AllowedBot,
-			RequestID: "req-h3-init",
-			Items:     []ProposeItemInput{{Ref: ref, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}},
-		}, e.now.Add(time.Second))
-		if err != nil {
-			t.Fatal(err)
-		}
-		origBytes, err := os.ReadFile(e.store.path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var validFile batchFile
-		if err := json.Unmarshal(origBytes, &validFile); err != nil {
-			t.Fatal(err)
-		}
-
-		dupBatch := validFile
-		dupBatch.Batches = append(dupBatch.Batches, dupBatch.Batches[0])
-		dupBytes, _ := json.Marshal(dupBatch)
-
-		badNext := validFile
-		badNext.Next = 0
-		badNextBytes, _ := json.Marshal(badNext)
-
-		missingApply := validFile
-		bCopy := validFile.Batches[0]
-		bCopy.Status = StatusApplied
-		bCopy.Apply = nil
-		missingApply.Batches = []Batch{bCopy}
-		missingApplyBytes, _ := json.Marshal(missingApply)
-
-		cases := []struct {
-			name string
-			data []byte
-		}{
-			{"empty", []byte("")},
-			{"null", []byte("null")},
-			{"empty_object", []byte("{}")},
-			{"truncated", origBytes[:len(origBytes)/2]},
-			{"duplicate_batch_id", dupBytes},
-			{"next_too_small", badNextBytes},
-			{"applied_missing_apply_record", missingApplyBytes},
-		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				if err := os.WriteFile(e.store.path, tc.data, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(2*time.Second)); err == nil {
-					t.Fatalf("Status(%s): expected error, got nil", tc.name)
-				}
-				if _, err := e.store.Apply(ApplyRequest{
-					BatchID:   prop.BatchID,
-					BatchHash: prop.BatchHash,
-					By:        AllowedBot,
-					RequestID: "req-h3-apply-" + tc.name,
-					Payload: ApplyPayload{
-						ApproveGreen:  true,
-						ConfirmedRefs: []string{ref},
-						UserReply:     "ok",
-						ConfirmReply:  "tak",
-					},
-				}, e.now.Add(2*time.Second)); err == nil {
-					t.Fatalf("Apply(%s): expected error, got nil", tc.name)
-				}
-			})
-		}
-	})
-
-	t.Run("missing batch store while history already has batch_id refuses Propose", func(t *testing.T) {
-		e := newTestEnv(t)
-		d1 := e.addBossDecision("First decision?", e.now)
-		d2 := e.addBossDecision("Second decision?", e.now.Add(time.Second))
+		d1 := e.addBossDecision("Resumed item 2?", e.now)
+		h1 := e.addNoCardHandoff("Resumed item 1", e.now.Add(time.Second))
 		r1 := fmt.Sprintf("dev:%d", d1)
-		r2 := fmt.Sprintf("dev:%d", d2)
+		prop := e.proposeGreen("req-f6-res-p", h1, r1)
 
-		prop, err := e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        AllowedBot,
-			RequestID: "req-h3-miss-p1",
-			Items:     []ProposeItemInput{{Ref: r1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}},
-		}, e.now.Add(2*time.Second))
-		if err != nil {
-			t.Fatal(err)
+		e.store.OnBeforeWriteItem = func(ref string) error {
+			if ref == h1 {
+				return errors.New("transient io failure on target 0")
+			}
+			return nil
 		}
-		if _, err := e.store.Apply(ApplyRequest{
-			BatchID:   prop.BatchID,
-			BatchHash: prop.BatchHash,
-			By:        AllowedBot,
-			RequestID: "req-h3-miss-a1",
-			Payload: ApplyPayload{
-				ApproveGreen:  true,
-				ConfirmedRefs: []string{r1},
-				UserReply:     "ok",
-				ConfirmReply:  "tak",
-			},
-		}, e.now.Add(3*time.Second)); err != nil {
-			t.Fatal(err)
+		applyReq := ApplyRequest{
+			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f6-res-a",
+			Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{h1, r1}, UserReply: "ok", ConfirmReply: "tak"},
 		}
-
-		if err := os.Remove(e.store.path); err != nil {
-			t.Fatal(err)
+		if _, err := e.store.Apply(applyReq, e.now.Add(time.Minute)); !errors.As(err, new(UncertainApply)) {
+			t.Fatalf("attempt 1: got %v, want UncertainApply", err)
 		}
-		if _, err := e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        AllowedBot,
-			RequestID: "req-h3-miss-p2",
-			Items:     []ProposeItemInput{{Ref: r2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}},
-		}, e.now.Add(4*time.Second)); err == nil || !strings.Contains(err.Error(), "missing while history already contains") {
-			t.Fatalf("Propose with deleted batch store: got %v, want missing-store refusal", err)
+		enabled := true
+		e.store.OnBeforeWriteItem = func(ref string) error {
+			if ref == h1 {
+				enabled = false
+			}
+			return nil
+		}
+		applyReq.CheckProjectAllowed = func(string) error {
+			if !enabled {
+				return Refused{Code: "disabled", Err: errors.New("disabled on resumed target 0")}
+			}
+			return nil
+		}
+		var ua UncertainApply
+		if _, err := e.store.Apply(applyReq, e.now.Add(2*time.Minute)); !errors.As(err, &ua) || ua.Output.Committed != nil || ua.Output.Status != StatusApplying {
+			t.Fatalf("resumed target-0 disable: err=%v out=%+v, want UncertainApply(StatusApplying)", err, ua.Output)
+		}
+		if uOut, err := e.store.Undo(prop.BatchID, "clean up partial", e.now.Add(3*time.Minute)); err != nil || uOut.UndoneCount != 1 {
+			t.Fatalf("Undo after resumed partial refusal: out=%+v err=%v", uOut, err)
 		}
 	})
+}
 
-	t.Run("corrupt missing emptied or duplicate handoffs file refused", func(t *testing.T) {
+// Finding 7: Interrupted undo shows as "undoing" (no UndoneAt), blocks Apply, and finishes with its FIRST reason.
+func TestF7_TwoPhaseCrashSafeUndoPreservesFirstReason(t *testing.T) {
+	e := newTestEnv(t)
+	d1 := e.addBossDecision("Undo D1?", e.now)
+	h1 := e.addNoCardHandoff("Undo H1", e.now.Add(time.Second))
+	r1 := fmt.Sprintf("dev:%d", d1)
+	prop := e.proposeGreen("req-f7-p", r1, h1)
+	e.applyGreen(prop, "req-f7-a", r1, h1)
+
+	// Interrupt Undo right after journal clear and BEFORE handoff undo.
+	e.store.OnBeforeUndoHandoffs = func() error { return errors.New("simulated crash before handoff undo") }
+	if _, err := e.store.Undo(prop.BatchID, "first reason", e.now.Add(4*time.Second)); err == nil {
+		t.Fatal("expected simulated crash error")
+	}
+
+	// Status must report "undoing" with nil UndoneAt, and Apply must refuse.
+	st, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(5*time.Second))
+	if err != nil {
+		t.Fatalf("Status during undoing: %v", err)
+	}
+	if st.Status != StatusUndoing || st.UndoneAt != nil || st.UndoReason != "first reason" {
+		t.Fatalf("Status during undoing: status=%s undoneAt=%v reason=%q", st.Status, st.UndoneAt, st.UndoReason)
+	}
+	if _, err := e.store.Apply(ApplyRequest{
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f7-a",
+		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1, h1}, UserReply: "zielone ok", ConfirmReply: "tak"},
+	}, e.now.Add(5*time.Second)); !errors.As(err, new(Refused)) {
+		t.Fatalf("Apply during undoing: got %v, want Refused", err)
+	}
+
+	// Retry Undo with a DIFFERENT reason, but crash right BEFORE undo_done (both stores already cleared!).
+	e.store.OnBeforeUndoHandoffs = nil
+	e.store.OnBeforeUndoDone = func() error { return errors.New("simulated crash before undo_done") }
+	if _, err := e.store.Undo(prop.BatchID, "changed reason", e.now.Add(6*time.Second)); err == nil {
+		t.Fatal("expected simulated crash before undo_done")
+	}
+	stMid, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(6*time.Second))
+	if err != nil || stMid.Status != StatusUndoing || stMid.UndoneAt != nil {
+		t.Fatalf("Status before undo_done: status=%s undoneAt=%v err=%v", stMid.Status, stMid.UndoneAt, err)
+	}
+	hs, _ := e.hs.RecentNoCard(10)
+	if hs[0].Rating != nil || hs[0].Ratings[len(hs[0].Ratings)-1].UndoReason != "first reason" {
+		t.Fatalf("H1 undo reason mismatch: %+v", hs[0].Ratings)
+	}
+
+	// Final retry finishes undo_done cleanly with zero duplicate clears and preserves "first reason".
+	e.store.OnBeforeUndoDone = nil
+	out, err := e.store.Undo(prop.BatchID, "third reason", e.now.Add(7*time.Second))
+	if err != nil {
+		t.Fatalf("Undo final retry: %v", err)
+	}
+	if out.Status != StatusUndone || out.UndoReason != "first reason" || out.UndoneCount != 0 || out.AlreadyUndoneCount != 2 {
+		t.Fatalf("Undo final output: %+v", out)
+	}
+	stDone, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(8*time.Second))
+	if err != nil || stDone.Status != StatusUndone || stDone.UndoneAt == nil {
+		t.Fatalf("Status after undo_done: %+v err=%v", stDone, err)
+	}
+}
+
+// Finding 9: State fingerprint covers Rule, Obvious, Source/Delivery, and last rating/clear seq (overlapping batches),
+// plus concurrent user mutations between check and write.
+func TestF9_ExpandedStateHashOverlappingBatchesAndConcurrentMutations(t *testing.T) {
+	t.Run("changed rule, obvious->secret, source, delivery, and apply+undo of overlapping batch all skipped", func(t *testing.T) {
 		e := newTestEnv(t)
-		h1 := e.addNoCardHandoff("Handoff 1", e.now)
-		prop, err := e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        AllowedBot,
-			RequestID: "req-h3-hf-prop",
-			Items:     []ProposeItemInput{{Ref: h1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}},
-		}, e.now.Add(time.Second))
-		if err != nil {
+		dRule := e.addManagerRuleDecision("Rule decision?", e.now)
+		dObv := e.addManagerDecision("Obvious decision?", e.now.Add(3*time.Second))
+		dOverlap := e.addBossDecision("Overlapping decision?", e.now.Add(6*time.Second))
+		hSrc := e.addNoCardHandoff("Handoff source change", e.now.Add(7*time.Second))
+		hOverlap := e.addNoCardHandoff("Handoff overlap", e.now.Add(8*time.Second))
+
+		rRule, rObv, rOver := fmt.Sprintf("dev:%d", dRule), fmt.Sprintf("dev:%d", dObv), fmt.Sprintf("dev:%d", dOverlap)
+		propA := e.proposeGreen("req-f9-pA", rOver, hOverlap)
+		propB := e.proposeGreen("req-f9-pB", rRule, rObv, rOver, hSrc, hOverlap)
+
+		// Apply and Undo batch A on (rOver, hOverlap) -> both now have cleared history!
+		e.applyGreen(propA, "req-f9-aA", rOver, hOverlap)
+		if _, err := e.store.Undo(propA.BatchID, "undo A", e.now.Add(10*time.Second)); err != nil {
 			t.Fatal(err)
 		}
+
+		// Mutate hSrc's Delivery on disk.
 		hPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "handoffs", config.ServerKey(e.socket)+".json")
-		origH, err := os.ReadFile(hPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var hsList []inbox.Handoff
-		if err := json.Unmarshal(origH, &hsList); err != nil {
-			t.Fatal(err)
-		}
-		dupH, _ := json.Marshal(append(hsList, hsList[0]))
+		rawH, _ := os.ReadFile(hPath)
+		_ = os.WriteFile(hPath, []byte(strings.Replace(string(rawH), `"delivery":"message"`, `"delivery":"paste"`, 1)), 0o600)
 
-		cases := []struct {
-			name   string
-			remove bool
-			data   []byte
-		}{
-			{"empty", false, []byte("")},
-			{"null", false, []byte("null")},
-			{"empty_object", false, []byte("{}")},
-			{"empty_entry", false, []byte("[{}]")},
-			{"truncated", false, origH[:len(origH)/2]},
-			{"duplicate_id", false, dupH},
-			{"emptied_array", false, []byte("[]")},
-			{"missing_file", true, nil},
+		// Mutate dRule's rule sha256 and dObv's obvious field to a token (removing list outbox so Recover accepts edits).
+		stateDir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev")
+		_ = os.Remove(filepath.Join(stateDir, "todo", config.ServerKey(e.socket)+"-boss-dev.json"))
+		jPath := filepath.Join(stateDir, "openbot", "dev", "events.jsonl")
+		rawJ, _ := os.ReadFile(jPath)
+		mutJ := strings.ReplaceAll(string(rawJ), `"obvious":"obvious duplicate"`, `"obvious":"ghp_1234567890abcdefghij1234567890ab"`)
+		mutJ = strings.ReplaceAll(mutJ, `"sha256":"`, `"sha256":"0`)
+		if mutJ == string(rawJ) {
+			t.Fatalf("failed to mutate obvious/rule sha256 in journal:\n%s", string(rawJ))
 		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				if tc.remove {
-					_ = os.Remove(hPath)
-				} else if err := os.WriteFile(hPath, tc.data, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(2*time.Second)); err == nil {
-					t.Fatalf("Status(handoffs=%s): expected error, got nil", tc.name)
-				}
-				if tc.name != "emptied_array" && tc.name != "missing_file" {
-					if _, err := e.store.Pending("dev", e.now.Add(2*time.Second)); err == nil {
-						t.Fatalf("Pending(handoffs=%s): expected error, got nil", tc.name)
-					}
-				}
-			})
-		}
-		_ = os.Remove(hPath)
-		if _, err := e.store.Undo(prop.BatchID, "missing handoffs", e.now.Add(3*time.Second)); err == nil {
-			t.Fatalf("Undo with missing handoffs file: expected error, got nil")
-		}
-		if _, err := e.store.Apply(ApplyRequest{
-			BatchID:   prop.BatchID,
-			BatchHash: prop.BatchHash,
-			By:        AllowedBot,
-			RequestID: "req-h3-hf-apply-missing",
-			Payload: ApplyPayload{
-				ApproveGreen:  true,
-				ConfirmedRefs: []string{h1},
-				UserReply:     "ok",
-				ConfirmReply:  "tak",
-			},
-		}, e.now.Add(3*time.Second)); !errors.As(err, new(UncertainApply)) {
-			t.Fatalf("Apply with missing handoffs file: got %v, want UncertainApply", err)
+		_ = os.WriteFile(jPath, []byte(mutJ), 0o600)
+
+		outB := e.applyGreen(propB, "req-f9-aB", rRule, rObv, rOver, hSrc, hOverlap)
+		if outB.Summary.Applied != 0 || outB.Summary.SkippedChanged != 5 {
+			t.Fatalf("stale batch B should skip all 5 changed items: summary=%+v results=%+v", outB.Summary, outB.Results)
 		}
 	})
 
-	t.Run("corrupt emptied truncated or duplicate journal refused", func(t *testing.T) {
+	t.Run("concurrent user mutations right before locked write are all skipped", func(t *testing.T) {
 		e := newTestEnv(t)
-		seq := e.addBossDecision("Journal integrity?", e.now)
-		ref := fmt.Sprintf("dev:%d", seq)
-		prop, err := e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        AllowedBot,
-			RequestID: "req-h3-j-prop",
-			Items:     []ProposeItemInput{{Ref: ref, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}},
-		}, e.now.Add(time.Second))
-		if err != nil {
-			t.Fatal(err)
-		}
-		jPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "openbot", "dev", "events.jsonl")
-		origJ, err := os.ReadFile(jPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		lines := strings.Split(strings.TrimRight(string(origJ), "\n"), "\n")
-		dupLine := string(origJ) + lines[len(lines)-1] + "\n"
-		corruptRatingLine := fmt.Sprintf(`{"seq":%d,"at":"2026-12-16T10:00:05Z","type":"rating","project":"dev","actor":"user","via":"cli","data":{}}`+"\n", len(lines)+1)
+		dPers := e.addBossDecision("Race personal?", e.now)
+		dOver := e.addBossDecision("Race overrule?", e.now.Add(time.Second))
+		dReopen := e.addBossDecision("Race reopen?", e.now.Add(2*time.Second))
+		relayID, dBack := e.addManagerRelayedAnswer("Race relay?", "ok", e.now.Add(3*time.Second))
+		hPers := e.addNoCardHandoff("Race H personal", e.now.Add(6*time.Second))
+		hStop := e.addNoCardHandoff("Race H stop", e.now.Add(7*time.Second))
 
-		cases := []struct {
-			name   string
-			remove bool
-			data   []byte
-		}{
-			{"emptied", false, []byte("")},
-			{"empty_object_line", false, []byte("{}\n")},
-			{"null_line", false, []byte("null\n")},
-			{"truncated_trailing", false, origJ[:len(origJ)-5]},
-			{"duplicate_line", false, []byte(dupLine)},
-			{"corrupt_rating_row", false, append(append([]byte{}, origJ...), []byte(corruptRatingLine)...)},
-			{"missing_events_file", true, nil},
+		rPers, rOver, rReopen, rBack := fmt.Sprintf("dev:%d", dPers), fmt.Sprintf("dev:%d", dOver), fmt.Sprintf("dev:%d", dReopen), fmt.Sprintf("dev:%d", dBack)
+		recs, _ := e.dev.ReadDecisions(todo.DecisionReadOptions{IncludeAnswers: true}, e.now.Add(8*time.Second))
+		recBySeq := map[uint64]todo.DecisionRecord{}
+		for _, r := range recs {
+			recBySeq[r.Seq] = r
 		}
-		for _, tc := range cases {
-			t.Run(tc.name, func(t *testing.T) {
-				if tc.remove {
-					_ = os.Remove(jPath)
-				} else if err := os.WriteFile(jPath, tc.data, 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := e.store.Status(prop.BatchID, "", false, nil, e.now.Add(2*time.Second)); err == nil {
-					t.Fatalf("Status(journal=%s): expected error, got nil", tc.name)
-				}
-				if _, err := e.store.Pending("dev", e.now.Add(2*time.Second)); err == nil {
-					t.Fatalf("Pending(journal=%s): expected error, got nil", tc.name)
-				}
-			})
+		prop := e.proposeGreen("req-f9-race-p", rPers, rOver, rReopen, rBack, hPers, hStop)
+
+		e.store.OnBeforeWriteItem = func(ref string) error {
+			switch ref {
+			case rPers:
+				_, err := e.dev.Rate(dPers, "disagree", "user", "--fmt", "cli", nil, e.now.Add(9*time.Second))
+				return err
+			case rOver:
+				_, _, err := e.dev.Overrule(recBySeq[dOver].Item, recBySeq[dOver].Question, "--fmt", "cli", e.now.Add(9*time.Second))
+				return err
+			case rReopen:
+				_, err := e.dev.Reopen(recBySeq[dReopen].Item, recBySeq[dReopen].Question, e.now.Add(9*time.Second))
+				return err
+			case rBack:
+				_, err := e.dev.Reopen(relayID, recBySeq[dBack].Question, e.now.Add(9*time.Second))
+				return err
+			case hPers:
+				_, err := e.hs.RateNoCard(hPers, inbox.RatingDisagree, "user", "user", "cli", "", e.now.Add(9*time.Second))
+				return err
+			case hStop:
+				_, _, _, _, err := e.hs.MarkFalseStart(hStop, "user", e.now.Add(9*time.Second))
+				return err
+			}
+			return nil
 		}
-		// Removing the entire openbot/dev directory while todo list still expects an initialized journal must fail Pending and Undo loudly.
-		if err := os.RemoveAll(filepath.Dir(jPath)); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := e.store.Pending("dev", e.now.Add(3*time.Second)); err == nil || !strings.Contains(err.Error(), "missing") {
-			t.Fatalf("Pending after removing openbot/dev dir: got %v, want missing journal error", err)
-		}
-		if _, err := e.store.Undo(prop.BatchID, "missing journal dir", e.now.Add(3*time.Second)); err == nil {
-			t.Fatalf("Undo after removing openbot/dev dir: expected error, got nil")
+		out := e.applyGreen(prop, "req-f9-race-a", rPers, rOver, rReopen, rBack, hPers, hStop)
+		if out.Summary.Applied != 0 || out.Summary.SkippedPersonalRating != 2 || out.Summary.SkippedOverruled != 1 || out.Summary.SkippedChanged != 3 {
+			t.Fatalf("race summary=%+v results=%+v", out.Summary, out.Results)
 		}
 	})
 }
 
-// Probe 4: Same request_id used twice on one server OR across two tmux servers sharing XDG_STATE_HOME.
-func TestHardening_RequestIDUniqueAcrossReuseAndTwoTmuxServers(t *testing.T) {
+// Parked 1 + Forged text: preserve exact reply whitespace/newlines, bound untrimmed length, reject unsafe runes.
+func TestParked1AndForgedText_ReplyWhitespaceAndUnsafeRunes(t *testing.T) {
 	e := newTestEnv(t)
-	d1 := e.addBossDecision("Server A decision 1?", e.now)
-	d2 := e.addBossDecision("Server A decision 2?", e.now.Add(time.Second))
+	d1 := e.addBossDecision("Whitespace check?", e.now)
 	r1 := fmt.Sprintf("dev:%d", d1)
-	r2 := fmt.Sprintf("dev:%d", d2)
+	prop := e.proposeGreen("req-p1-p", r1)
 
-	sockB := e.socket + "-serverB"
-	storeB, err := Open(sockB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hsB, err := inbox.OpenHandoffs(sockB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hB, err := hsB.AddRecord(inbox.Handoff{
-		Kind:     inbox.TypedGo,
-		Boss:     "boss-dev2",
-		Line:     "Server B handoff",
-		Brief:    "Server B handoff brief",
-		Go:       "run test",
-		Why:      "routine",
-		Source:   "page",
-		Delivery: "message",
-		At:       e.now.Unix(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	hBRef := inbox.NormalizeHandoffID(hB.ID)
-
-	propA, err := e.store.Propose(ProposeRequest{
-		Project:   "dev",
-		By:        AllowedBot,
-		RequestID: "req-shared-1",
-		Items:     []ProposeItemInput{{Ref: r1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}},
-	}, e.now.Add(2*time.Second))
-	if err != nil {
-		t.Fatalf("Propose A: %v", err)
-	}
-
-	if _, err := e.store.Propose(ProposeRequest{
-		Project:   "dev",
-		By:        AllowedBot,
-		RequestID: "req-shared-1",
-		Items:     []ProposeItemInput{{Ref: r2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Different."}},
-	}, e.now.Add(3*time.Second)); !isRefusedCode(err, CodeRequestIDConflict) {
-		t.Fatalf("same-server propose conflict: got %v, want request_id_conflict", err)
-	}
-
+	// Reject padded reply exceeding MaxConfirmReplyRunes.
 	if _, err := e.store.Apply(ApplyRequest{
-		BatchID:   propA.BatchID,
-		BatchHash: propA.BatchHash,
-		By:        AllowedBot,
-		RequestID: "req-shared-1",
-		Payload: ApplyPayload{
-			ApproveGreen:  true,
-			ConfirmedRefs: []string{r1},
-			UserReply:     "ok",
-			ConfirmReply:  "tak",
-		},
-	}, e.now.Add(4*time.Second)); !isRefusedCode(err, CodeRequestIDConflict) {
-		t.Fatalf("propose->apply same request_id: got %v, want request_id_conflict", err)
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-p1-long",
+		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1}, UserReply: "ok", ConfirmReply: strings.Repeat(" ", MaxConfirmReplyRunes) + "x"},
+	}, e.now.Add(time.Minute)); !errors.As(err, new(InvalidInput)) {
+		t.Fatalf("over-length padded reply: got %v, want InvalidInput", err)
+	}
+	// Reject unsafe runes in rationale, reply, undo reason.
+	for _, bad := range []string{"a\rb", "a\u2028b", "a\u2029b", "a\u202eb", "a\x1b[31mb"} {
+		if _, err := checkSingleLineText("f", bad, 100, true); err == nil {
+			t.Fatalf("checkSingleLineText accepted %q", bad)
+		}
+		if _, err := checkReplyText("f", bad, 100); err == nil {
+			t.Fatalf("checkReplyText accepted %q", bad)
+		}
 	}
 
-	if _, err := storeB.Propose(ProposeRequest{
-		Project:   "dev2",
-		By:        AllowedBot,
-		RequestID: "req-shared-1",
-		Items:     []ProposeItemInput{{Ref: hBRef, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Server B."}},
-	}, e.now.Add(5*time.Second)); !isRefusedCode(err, CodeRequestIDConflict) {
-		t.Fatalf("cross-server propose reuse: got %v, want request_id_conflict", err)
-	}
-
+	// Preserve exact whitespace and trailing newline in user_reply and confirm_reply.
+	rawUser, rawConfirm := "  OK \n", "tak\n"
 	if _, err := e.store.Apply(ApplyRequest{
-		BatchID:   propA.BatchID,
-		BatchHash: propA.BatchHash,
-		By:        AllowedBot,
-		RequestID: "req-apply-shared",
-		Payload: ApplyPayload{
-			ApproveGreen:  true,
-			ConfirmedRefs: []string{r1},
-			UserReply:     "ok",
-			ConfirmReply:  "tak",
-		},
-	}, e.now.Add(6*time.Second)); err != nil {
-		t.Fatalf("Apply A: %v", err)
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-p1-a",
+		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1}, UserReply: rawUser, ConfirmReply: rawConfirm},
+	}, e.now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := storeB.Propose(ProposeRequest{
-		Project:   "dev2",
-		By:        AllowedBot,
-		RequestID: "req-apply-shared",
-		Items:     []ProposeItemInput{{Ref: hBRef, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Server B."}},
-	}, e.now.Add(7*time.Second)); !isRefusedCode(err, CodeRequestIDConflict) {
-		t.Fatalf("cross-server apply->propose reuse: got %v, want request_id_conflict", err)
-	}
-
-	// Concurrent race across server A and server B with identical new request_id -> 1 wins, 1 conflicts.
-	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		_, errs[0] = e.store.Propose(ProposeRequest{
-			Project:   "dev",
-			By:        AllowedBot,
-			RequestID: "req-concurrent-race",
-			Items:     []ProposeItemInput{{Ref: r2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Race A."}},
-		}, e.now.Add(8*time.Second))
-	}()
-	go func() {
-		defer wg.Done()
-		_, errs[1] = storeB.Propose(ProposeRequest{
-			Project:   "dev2",
-			By:        AllowedBot,
-			RequestID: "req-concurrent-race",
-			Items:     []ProposeItemInput{{Ref: hBRef, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Race B."}},
-		}, e.now.Add(8*time.Second))
-	}()
-	wg.Wait()
-	okCount, conflictCount := 0, 0
-	for _, err := range errs {
-		if err == nil {
-			okCount++
-		} else if isRefusedCode(err, CodeRequestIDConflict) {
-			conflictCount++
-		} else {
-			t.Fatalf("unexpected concurrent error: %v", err)
-		}
-	}
-	if okCount != 1 || conflictCount != 1 {
-		t.Fatalf("concurrent cross-server race: ok=%d conflict=%d errs=%v, want 1 ok and 1 conflict", okCount, conflictCount, errs)
-	}
-}
-
-// Probe 5: Crash at every step followed by retry with the same request_id:
-// nothing lost, doubled, or reported for another batch or decision.
-func TestHardening_CrashAtEveryStepAndSameRequestRetry(t *testing.T) {
-	e := newTestEnv(t)
-	d1 := e.addBossDecision("Crash D1?", e.now)
-	d2 := e.addBossDecision("Crash D2?", e.now.Add(time.Second))
-	h1 := e.addNoCardHandoff("Crash H1", e.now.Add(2*time.Second))
-	h2 := e.addNoCardHandoff("Crash H2", e.now.Add(3*time.Second))
-	dOther := e.addBossDecision("Other batch decision?", e.now.Add(4*time.Second))
-	r1 := fmt.Sprintf("dev:%d", d1)
-	r2 := fmt.Sprintf("dev:%d", d2)
-	rOther := fmt.Sprintf("dev:%d", dOther)
-
-	// Cut (a): Propose succeeds on disk, reply lost -> retry same request_id returns Again:true.
-	pReq := ProposeRequest{
-		Project:   "dev",
-		By:        AllowedBot,
-		RequestID: "req-crash-propose",
-		Items: []ProposeItemInput{
-			{Ref: r1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "R1."},
-			{Ref: r2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "R2."},
-			{Ref: h1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "H1."},
-			{Ref: h2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "H2."},
-		},
-	}
-	prop1, err := e.store.Propose(pReq, e.now.Add(5*time.Second))
-	if err != nil {
-		t.Fatalf("Propose1: %v", err)
-	}
-	propRetry, err := e.store.Propose(pReq, e.now.Add(6*time.Second))
-	if err != nil || !propRetry.Again || propRetry.BatchID != prop1.BatchID || propRetry.BatchHash != prop1.BatchHash {
-		t.Fatalf("Propose retry: out=%+v err=%v", propRetry, err)
-	}
-
-	prop2, err := e.store.Propose(ProposeRequest{
-		Project:   "dev",
-		By:        AllowedBot,
-		RequestID: "req-crash-propose-2",
-		Items:     []ProposeItemInput{{Ref: rOther, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Other."}},
-	}, e.now.Add(7*time.Second))
-	if err != nil {
-		t.Fatalf("Propose2: %v", err)
-	}
-
-	applyReq := ApplyRequest{
-		BatchID:   prop1.BatchID,
-		BatchHash: prop1.BatchHash,
-		By:        AllowedBot,
-		RequestID: "req-crash-apply-1",
-		Payload: ApplyPayload{
-			ApproveGreen:  true,
-			ConfirmedRefs: []string{r1, r2, h1, h2},
-			UserReply:     "zielone ok",
-			ConfirmReply:  "tak",
-		},
-	}
-
-	// Cut (b): Crash right after write-ahead StatusApplying BEFORE item 1 writes.
-	e.store.OnBeforeWriteItem = func(ref string) error {
-		return errors.New("simulated crash before item 1")
-	}
-	if _, err := e.store.Apply(applyReq, e.now.Add(8*time.Second)); !errors.As(err, new(UncertainApply)) {
-		t.Fatalf("Cut (b): got %v, want UncertainApply", err)
-	}
-
-	// Cut (c): Retry same request_id, crash halfway after r1 and r2 wrote.
-	e.store.OnBeforeWriteItem = func(ref string) error {
-		if ref == h1 || ref == h2 {
-			return errors.New("simulated crash halfway")
-		}
-		return nil
-	}
-	var ua UncertainApply
-	_, err = e.store.Apply(applyReq, e.now.Add(9*time.Second))
-	if !errors.As(err, &ua) {
-		t.Fatalf("Cut (c): got %v, want UncertainApply", err)
-	}
-	seqByRef := map[string]uint64{}
-	for _, r := range ua.Output.Results {
-		if r.Status == todo.ChatRatingApplied && r.RatingSeq > 0 {
-			seqByRef[r.Ref] = r.RatingSeq
-		}
-	}
-	if len(seqByRef) != 2 {
-		t.Fatalf("Cut (c): want 2 journal RatingSeqs, got %v (results=%+v)", seqByRef, ua.Output.Results)
-	}
-
-	// Cut (d): Complete all 4 items, then revert batch back to StatusApplying to simulate crash right before Phase 4 save.
-	e.store.OnBeforeWriteItem = nil
-	if _, err := e.store.Apply(applyReq, e.now.Add(10*time.Second)); err != nil {
-		t.Fatalf("Cut (d) finish: %v", err)
-	}
-	f, _, err := e.store.read()
+	st, err := e.store.Status(prop.BatchID, AllowedBot, true, nil, e.now.Add(2*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.Batches[0].Status = StatusApplying
-	f.Batches[0].Apply.CompletedAt = 0
-	if err := e.store.writeFile(f); err != nil {
-		t.Fatal(err)
-	}
-
-	reconciled, err := e.store.Apply(applyReq, e.now.Add(11*time.Second))
-	if err != nil {
-		t.Fatalf("Cut (d) retry: %v", err)
-	}
-	if reconciled.Status != StatusApplied || reconciled.Summary.Applied != 4 {
-		t.Fatalf("Cut (d) retry: got status=%s summary=%+v", reconciled.Status, reconciled.Summary)
-	}
-	for _, r := range reconciled.Results {
-		if !r.AlreadyPresent {
-			t.Fatalf("Cut (d) retry: %s should be AlreadyPresent", r.Ref)
-		}
-		if wantSeq, ok := seqByRef[r.Ref]; ok && r.RatingSeq != wantSeq {
-			t.Fatalf("Cut (d) retry: %s RatingSeq=%d, want original %d", r.Ref, r.RatingSeq, wantSeq)
-		}
-	}
-
-	// Cut (e): Reply lost after Phase 4 StatusApplied -> retry returns Again:true.
-	againOut, err := e.store.Apply(applyReq, e.now.Add(12*time.Second))
-	if err != nil || !againOut.Again || againOut.Summary.Applied != 4 {
-		t.Fatalf("Cut (e) retry: out=%+v err=%v", againOut, err)
-	}
-
-	// Verify ZERO duplicates and ZERO cross-batch/cross-decision contamination.
-	events, err := e.dev.ReadJournalChecked(e.now.Add(13 * time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ratingCount := map[uint64]int{}
-	for _, ev := range events {
-		if ev.Type == "rating" {
-			var rd struct {
-				DecisionSeq uint64 `json:"decision_seq"`
-				BatchID     string `json:"batch_id"`
-			}
-			_ = json.Unmarshal(ev.Data, &rd)
-			if rd.BatchID != prop1.BatchID {
-				t.Fatalf("unexpected batch_id %q on rating seq %d", rd.BatchID, ev.Seq)
-			}
-			ratingCount[rd.DecisionSeq]++
-		}
-	}
-	if ratingCount[d1] != 1 || ratingCount[d2] != 1 || ratingCount[dOther] != 0 {
-		t.Fatalf("journal rating counts: %v, want d1=1 d2=1 dOther=0", ratingCount)
-	}
-	hs, err := e.hs.RecentNoCard(20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, h := range hs {
-		if len(h.Ratings) != 1 || h.Ratings[0].BatchID != prop1.BatchID {
-			t.Fatalf("handoff %s ratings=%+v, want exactly 1 from %s", h.ID, h.Ratings, prop1.BatchID)
-		}
-	}
-	st2, err := e.store.Status(prop2.BatchID, "", false, nil, e.now.Add(14*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(st2.Items) != 1 || st2.Items[0].InHistory || st2.Items[0].RatingSeq != 0 {
-		t.Fatalf("rb2 Status leaked rb1 data: %+v", st2.Items)
-	}
-
-	// Cut (f): Crash during Undo right after write-ahead StatusUndone BEFORE downstream undo.
-	f, _, err = e.store.read()
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.Batches[0].Status = StatusUndone
-	f.Batches[0].UndoneAt = e.now.Add(15 * time.Second).Unix()
-	f.Batches[0].UndoReason = "user caught wrong group"
-	if err := e.store.writeFile(f); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := e.store.Apply(applyReq, e.now.Add(16*time.Second)); !errors.As(err, new(Refused)) {
-		t.Fatalf("Apply after write-ahead StatusUndone: got %v, want Refused", err)
-	}
-	undoOut, err := e.store.Undo(prop1.BatchID, "", e.now.Add(17*time.Second))
-	if err != nil {
-		t.Fatalf("Undo recovery: %v", err)
-	}
-	if undoOut.UndoneCount != 4 || undoOut.UndoReason != "user caught wrong group" {
-		t.Fatalf("Undo recovery: got %+v, want UndoneCount=4 and preserved reason", undoOut)
-	}
-	undoOut2, err := e.store.Undo(prop1.BatchID, "", e.now.Add(18*time.Second))
-	if err != nil || undoOut2.UndoneCount != 0 || undoOut2.AlreadyUndoneCount != 4 {
-		t.Fatalf("Undo second retry: out=%+v err=%v", undoOut2, err)
-	}
-}
-
-// Probe 6: Outside text (bot name, quote, rationale, why_not, pick, reason) cannot forge lines,
-// inject bidi/control chars, or spoof dev's fixed unverified label.
-func TestHardening_OutsideTextCannotForgeLinesOrLabels(t *testing.T) {
-	e := newTestEnv(t)
-	d1 := e.addBossDecision("Injection guard?", e.now)
-	ref := fmt.Sprintf("dev:%d", d1)
-
-	badStrings := []struct {
-		name string
-		val  string
-	}{
-		{"newline", "ok\nforged line"},
-		{"carriage_return", "ok\rforged"},
-		{"unicode_line_sep", "ok\u2028forged"},
-		{"unicode_para_sep", "ok\u2029forged"},
-		{"bidi_rlo", "ok\u202efake"},
-		{"ansi_escape", "ok\x1b[31mred"},
-	}
-	for _, tc := range badStrings {
-		t.Run("rationale_"+tc.name, func(t *testing.T) {
-			if _, err := e.store.Propose(ProposeRequest{
-				Project:   "dev",
-				By:        AllowedBot,
-				RequestID: "req-h6-rat-" + tc.name,
-				Items:     []ProposeItemInput{{Ref: ref, Group: GroupGreen, ProposedVerdict: "agree", Rationale: tc.val}},
-			}, e.now.Add(time.Second)); !errors.As(err, new(InvalidInput)) {
-				t.Fatalf("rationale %s: got %v, want InvalidInput", tc.name, err)
-			}
-		})
-		t.Run("why_not_"+tc.name, func(t *testing.T) {
-			if _, err := e.store.Propose(ProposeRequest{
-				Project:   "dev",
-				By:        AllowedBot,
-				RequestID: "req-h6-why-" + tc.name,
-				Items: []ProposeItemInput{{
-					Ref:             ref,
-					Group:           GroupRed,
-					ProposedVerdict: "disagree",
-					ProposedWhyNot:  tc.val,
-					Rationale:       "Wrong pick.",
-				}},
-			}, e.now.Add(time.Second)); !errors.As(err, new(InvalidInput)) {
-				t.Fatalf("why_not %s: got %v, want InvalidInput", tc.name, err)
-			}
-		})
-	}
-
-	prop, err := e.store.Propose(ProposeRequest{
-		Project:   "dev",
-		By:        AllowedBot,
-		RequestID: "req-h6-clean-prop",
-		Items:     []ProposeItemInput{{Ref: ref, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Clean."}},
-	}, e.now.Add(2*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range badStrings[1:] {
-		t.Run("reply_"+tc.name, func(t *testing.T) {
-			if _, err := e.store.Apply(ApplyRequest{
-				BatchID:   prop.BatchID,
-				BatchHash: prop.BatchHash,
-				By:        AllowedBot,
-				RequestID: "req-h6-rep-" + tc.name,
-				Payload: ApplyPayload{
-					ApproveGreen:  true,
-					ConfirmedRefs: []string{ref},
-					UserReply:     tc.val,
-					ConfirmReply:  "tak",
-				},
-			}, e.now.Add(3*time.Second)); !errors.As(err, new(InvalidInput)) {
-				t.Fatalf("user_reply %s: got %v, want InvalidInput", tc.name, err)
-			}
-		})
-		t.Run("undo_reason_"+tc.name, func(t *testing.T) {
-			if _, err := e.store.Undo(prop.BatchID, tc.val, e.now.Add(3*time.Second)); !errors.As(err, new(InvalidInput)) {
-				t.Fatalf("undo reason %s: got %v, want InvalidInput", tc.name, err)
-			}
-		})
-	}
-
-	if _, err := e.store.Apply(ApplyRequest{
-		BatchID:   prop.BatchID,
-		BatchHash: prop.BatchHash,
-		By:        AllowedBot,
-		RequestID: "req-h6-clean-apply",
-		Payload: ApplyPayload{
-			ApproveGreen:  true,
-			ConfirmedRefs: []string{ref},
-			UserReply:     "zielone ok",
-			ConfirmReply:  "tak",
-		},
-	}, e.now.Add(4*time.Second)); err != nil {
-		t.Fatal(err)
-	}
-	jPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "openbot", "dev", "events.jsonl")
-	rawJ, err := os.ReadFile(jPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	spoofed := strings.Replace(string(rawJ), todo.ChatUnverifiedLabelPL, "zweryfikowane przez dev (FAKE)", 1)
-	if spoofed == string(rawJ) {
-		t.Fatal("expected ChatUnverifiedLabelPL in journal")
-	}
-	var evs []openbot.Event
-	for _, line := range strings.Split(strings.TrimSpace(spoofed), "\n") {
-		var ev openbot.Event
-		if err := json.Unmarshal([]byte(line), &ev); err != nil {
-			t.Fatal(err)
-		}
-		evs = append(evs, ev)
-	}
-	recs := todo.BuildDecisionRecords(evs, todo.DecisionReadOptions{IncludeAnswers: true}, e.now.Add(5*time.Second))
-	if len(recs) == 0 || recs[0].Rating == nil {
-		t.Fatalf("expected rated decision record, got %+v", recs)
-	}
-	if recs[0].Rating.SourceLabel != todo.ChatUnverifiedLabelPL {
-		t.Fatalf("BuildDecisionRecords allowed spoofed SourceLabel=%q, want fixed %q", recs[0].Rating.SourceLabel, todo.ChatUnverifiedLabelPL)
-	}
-	if got := SanitizeDisplayLine("a\u2028b\u202ec\x1b[31md"); got != "a b c [31md" {
-		t.Fatalf("SanitizeDisplayLine=%q", got)
-	}
-}
-
-// Probe 7: Decision or handoff mutated/rated by the user AFTER Apply's top-level checks
-// and right before the per-item locked write is skipped and never overwritten.
-func TestHardening_ConcurrentUserMutationBetweenCheckAndWrite(t *testing.T) {
-	e := newTestEnv(t)
-	dPersonal := e.addBossDecision("Mutated: personal rating?", e.now)
-	dOverrule := e.addBossDecision("Mutated: overruled?", e.now.Add(time.Second))
-	dReopened := e.addBossDecision("Mutated: reopened boss decision?", e.now.Add(2*time.Second))
-	relayItemID, dTakenBack := e.addManagerRelayedAnswer("Mutated: taken back relay?", "ok ship", e.now.Add(3*time.Second))
-	hPersonal := e.addNoCardHandoff("Mutated handoff: personal rating", e.now.Add(6*time.Second))
-	hStopped := e.addNoCardHandoff("Mutated handoff: false start", e.now.Add(7*time.Second))
-
-	rPers := fmt.Sprintf("dev:%d", dPersonal)
-	rOver := fmt.Sprintf("dev:%d", dOverrule)
-	rReopen := fmt.Sprintf("dev:%d", dReopened)
-	rBack := fmt.Sprintf("dev:%d", dTakenBack)
-
-	recs, err := e.dev.ReadDecisions(todo.DecisionReadOptions{IncludeAnswers: true}, e.now.Add(8*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	itemBySeq := map[uint64]todo.DecisionRecord{}
-	for _, r := range recs {
-		itemBySeq[r.Seq] = r
-	}
-	if itemBySeq[dOverrule].Item == 0 || itemBySeq[dReopened].Item == 0 || relayItemID == 0 {
-		t.Fatalf("missing item ids: overrule=%+v reopened=%+v relay=%d", itemBySeq[dOverrule], itemBySeq[dReopened], relayItemID)
-	}
-
-	prop, err := e.store.Propose(ProposeRequest{
-		Project:   "dev",
-		By:        AllowedBot,
-		RequestID: "req-h7-prop",
-		Items: []ProposeItemInput{
-			{Ref: rPers, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "R1."},
-			{Ref: rOver, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "R2."},
-			{Ref: rReopen, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "R3."},
-			{Ref: rBack, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "R4."},
-			{Ref: hPersonal, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "H1."},
-			{Ref: hStopped, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "H2."},
-		},
-	}, e.now.Add(9*time.Second))
-	if err != nil {
-		t.Fatalf("Propose: %v", err)
-	}
-
-	e.store.OnBeforeWriteItem = func(ref string) error {
-		switch ref {
-		case rPers:
-			_, err := e.dev.Rate(dPersonal, "disagree", "user rated right before write", "--fmt", "cli", nil, e.now.Add(10*time.Second))
-			return err
-		case rOver:
-			_, _, err := e.dev.Overrule(itemBySeq[dOverrule].Item, itemBySeq[dOverrule].Question, "--fmt", "cli", e.now.Add(10*time.Second))
-			return err
-		case rReopen:
-			_, err := e.dev.Reopen(itemBySeq[dReopened].Item, itemBySeq[dReopened].Question, e.now.Add(10*time.Second))
-			return err
-		case rBack:
-			_, err := e.dev.Reopen(relayItemID, itemBySeq[dTakenBack].Question, e.now.Add(10*time.Second))
-			return err
-		case hPersonal:
-			_, err := e.hs.RateNoCard(hPersonal, inbox.RatingDisagree, "user rated handoff right before write", "user", "cli", "", e.now.Add(10*time.Second))
-			return err
-		case hStopped:
-			_, _, _, _, err := e.hs.MarkFalseStart(hStopped, "user", e.now.Add(10*time.Second))
-			return err
-		}
-		return nil
-	}
-
-	out, err := e.store.Apply(ApplyRequest{
-		BatchID:   prop.BatchID,
-		BatchHash: prop.BatchHash,
-		By:        AllowedBot,
-		RequestID: "req-h7-apply",
-		Payload: ApplyPayload{
-			ApproveGreen:  true,
-			ConfirmedRefs: []string{rPers, rOver, rReopen, rBack, hPersonal, hStopped},
-			UserReply:     "zielone ok",
-			ConfirmReply:  "tak",
-		},
-	}, e.now.Add(11*time.Second))
-	if err != nil {
-		t.Fatalf("Apply: %v", err)
-	}
-	if out.Summary.Applied != 0 ||
-		out.Summary.SkippedPersonalRating != 2 ||
-		out.Summary.SkippedOverruled != 1 ||
-		out.Summary.SkippedChanged != 3 {
-		t.Fatalf("unexpected summary after race mutations: %+v (results=%+v)", out.Summary, out.Results)
-	}
-
-	afterRecs, err := e.dev.ReadDecisions(todo.DecisionReadOptions{IncludeAnswers: true}, e.now.Add(12*time.Second))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, r := range afterRecs {
-		switch r.Seq {
-		case dPersonal:
-			if !r.Rating.IsPersonal() || r.Rating.Verdict != "disagree" {
-				t.Fatalf("dPersonal lost personal rating: %+v", r.Rating)
-			}
-		case dOverrule:
-			if r.Overrule == nil || r.Rating == nil || !r.Rating.Derived || r.Rating.Unverified {
-				t.Fatalf("dOverrule corrupted: overrule=%+v rating=%+v", r.Overrule, r.Rating)
-			}
-		case dReopened:
-			if r.Rating != nil {
-				t.Fatalf("dReopened unexpectedly rated: %+v", r.Rating)
-			}
-		case dTakenBack:
-			if !r.TakenBack || r.Rating != nil {
-				t.Fatalf("dTakenBack unexpectedly rated: takenBack=%v rating=%+v", r.TakenBack, r.Rating)
-			}
-		}
-	}
-	afterH, err := e.hs.RecentNoCard(20)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, h := range afterH {
-		switch inbox.NormalizeHandoffID(h.ID) {
-		case hPersonal:
-			if !h.Rating.IsPersonal() || h.Rating.Verdict != inbox.RatingDisagree || len(h.Ratings) != 1 {
-				t.Fatalf("hPersonal corrupted: rating=%+v ratings=%+v", h.Rating, h.Ratings)
-			}
-		case hStopped:
-			if !h.FalseStart || h.Rating != nil || len(h.Ratings) != 0 {
-				t.Fatalf("hStopped corrupted: falseStart=%v rating=%+v", h.FalseStart, h.Rating)
-			}
-		}
+	if st.UserReply != rawUser || st.ConfirmReply != rawConfirm {
+		t.Fatalf("Status trimmed replies: got user=%q confirm=%q, want %q and %q", st.UserReply, st.ConfirmReply, rawUser, rawConfirm)
 	}
 }

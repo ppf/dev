@@ -3421,6 +3421,15 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       textOf(row('handoff:H104')).includes('paczka rb1') &&
       textOf(row('handoff:H104')).includes('zielone poza H101'));
 
+    // Forged HTML/script in user_quote/bot/batch_id stays literal textContent (zero innerHTML injection).
+    run(`ui.decisions[0].rating.user_quote = '<img src=x onerror=alert(1)>';
+      ui.decisions[0].rating.bot = '<b>Evil</b>';
+      renderDecisionsInbox();`);
+    const forgedNode = row('decision:dev:818');
+    const hasInnerHTML = n => !!(n && ((n.innerHTML && n.innerHTML.includes('<img')) || (n.children || []).some(hasInnerHTML)));
+    check('forged HTML in chat rating metadata renders safely via textContent without innerHTML injection',
+      textOf(forgedNode).includes('<img src=x onerror=alert(1)>') && !hasInnerHTML(forgedNode));
+
     // Upgrading to a personal rating removes the unverified badge, mutes the row, and hides the matching agree button.
     run(`ui.decisions[0] = { ...ui.decisions[0], rating: { seq: 830, verdict: 'agree', via: 'web', unverified: false } };
       ui.managerState.recent_handoffs[0] = { ...ui.managerState.recent_handoffs[0], rating: { verdict: 'agree', actor: 'user', via: 'page', at: 1765880200 } };
