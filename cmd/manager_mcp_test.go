@@ -636,7 +636,7 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 			{"toml approval_policy table", "[approval_policy.reject]\n", "approval_policy"},
 			{"toml features.shell_tool", "[features]\nshell_tool = true\n", "features.shell_tool"},
 		} {
-			if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), append([]byte(tc.extra), origCfg...), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), append(slices.Clone(origCfg), []byte("\n"+tc.extra)...), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := checkManagerPolicyFiles(codexHome, mgrDir); err == nil || !strings.Contains(err.Error(), tc.want) {
