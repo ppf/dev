@@ -255,8 +255,11 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 	case manager:
 		err = offerUser(c, r.Pane, fmt.Sprintf("idle %s, context %d%%", inbox.Span(idle), *b.Context), now)
 	default:
-		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.ClearIt, Key: clearKey,
-			Text: fmt.Sprintf("idle %s, no worker running, context %d%%: clear it? (dev agent clear %s, in the background)", inbox.Span(idle), *b.Context, r.Session)}, now)
+		text := fmt.Sprintf("idle %s, no worker running, context %d%%: clear it? (dev agent clear %s, in the background)", inbox.Span(idle), *b.Context, r.Session)
+		if inbox.ManagerAgent(c) == agent.Codex {
+			text = fmt.Sprintf("idle %s, no worker running, context %d%%: clear it? (pass to the user to run dev agent clear %s)", inbox.Span(idle), *b.Context, r.Session)
+		}
+		_, err = m.Box.Add(inbox.Note{Worker: r.Session, Kind: inbox.ClearIt, Key: clearKey, Text: text}, now)
 	}
 	if err != nil {
 		return err

@@ -88,6 +88,11 @@ A new call replaces the previous progress; --clear removes it.`,
 				return nil
 			}
 			c := tmux.New()
+			if on != "" {
+				if err := refuseCodexManager(c, "dev agent progress --on"); err != nil {
+					return err
+				}
+			}
 			a, err := control.Resolve(c, cmp.Or(on, pane))
 			if err != nil {
 				return err

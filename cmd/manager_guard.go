@@ -57,6 +57,75 @@ func refuseCodexManager(c *tmux.Client, action string) error {
 	return nil
 }
 
+// refuseCodexManagerEnv refuses action only for a confirmed Codex manager (DEV_CODEX_MANAGER set, or DEV_AGENT=codex
+// on a pane verified as the Codex manager), so tmux server hooks inheriting DEV_AGENT=codex for other panes keep working.
+func refuseCodexManagerEnv(c *tmux.Client, action string) error {
+	if os.Getenv(agent.CodexManagerEnv) != "" {
+		return fmt.Errorf("refused in the Codex manager: %s is outside the manager's role", action)
+	}
+	if os.Getenv(agent.MarkerEnv) != agent.Codex {
+		return nil
+	}
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" {
+		return nil
+	}
+	w, err := inbox.CurrentMemoryWriter(c, pane)
+	if err == nil && w.IsCodexManager() {
+		return fmt.Errorf("refused in the Codex manager: %s is outside the manager's role", action)
+	}
+	return nil
+}
+
+// refuseCodexManagerBot refuses bot commands invoked from a Codex manager (by DEV_CODEX_MANAGER, a Codex manager
+// pane, or a pane verification error when marked Codex or inside manager), while preserving OpenBot tests with no pane.
+func refuseCodexManagerBot(c *tmux.Client, action string) error {
+	if os.Getenv(agent.CodexManagerEnv) != "" {
+		return fmt.Errorf("refused in the Codex manager: %s is outside the manager's role", action)
+	}
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" {
+		return nil
+	}
+	w, err := inbox.CurrentMemoryWriter(c, pane)
+	if err != nil {
+		if os.Getenv(agent.MarkerEnv) == agent.Codex {
+			return fmt.Errorf("refused in the Codex manager: cannot verify caller pane for %s: %w", action, err)
+		}
+		if !tmux.IsNoServer(err) && !errors.Is(err, tmux.ErrNoSocket) && !strings.Contains(err.Error(), "can't find pane") && inManager(c, pane) {
+			return fmt.Errorf("refused in the Codex manager: cannot verify caller pane for %s: %w", action, err)
+		}
+		return nil
+	}
+	if w.IsCodexManager() {
+		return fmt.Errorf("refused in the Codex manager: %s is outside the manager's role", action)
+	}
+	return nil
+}
+
+// refuseCodexManagerTodoWrite refuses writes to any to-do list other than the manager's own when called from
+// a Codex manager session (preventing work injection onto another boss's list without a confirmed hand-on card).
+func refuseCodexManagerTodoWrite(c *tmux.Client, targetBoss, action string) error {
+	target := strings.TrimSpace(targetBoss)
+	if target == "" || strings.EqualFold(target, inbox.Manager) {
+		return nil
+	}
+	return refuseCodexManager(c, action)
+}
+
+// verifyApprovalTarget re-checks under the approval lock that pane still belongs to session before pasting.
+func verifyApprovalTarget(c *tmux.Client, pane, session string) error {
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}")
+	if err != nil {
+		return fmt.Errorf("verifying target pane %s for %s: %w", pane, session, err)
+	}
+	got := strings.TrimSpace(out)
+	if got != session {
+		return fmt.Errorf("target pane %s now belongs to %q, not %q: nothing sent", pane, got, session)
+	}
+	return nil
+}
+
 func checkAllowedScopeContained(scope string) error {
 	memRoot, err := config.MemoryDir()
 	if err != nil {

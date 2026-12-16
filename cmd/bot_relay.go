@@ -32,6 +32,9 @@ func newBotRelayCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerBot(todoTmux(), cmd.CommandPath()); err != nil {
+				return botFailure(cmd, 3, err)
+			}
 			if !agent.InOpenBot() {
 				return botFailure(cmd, 3, errors.New("OpenBot answers require OPENBOT_AGENT_PROCESS"))
 			}
