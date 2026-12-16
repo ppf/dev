@@ -257,6 +257,16 @@ type Started struct {
 	CardAdded   int64  `json:"card_added,omitempty"`
 }
 
+// HasBotMetadata reports whether s carries any bot-start provenance field (complete or partial).
+func (s *Started) HasBotMetadata() bool {
+	return s != nil && (s.Via != "" || s.By != "" || s.Quote != "" || s.RequestID != "" || s.ContentHash != "" || s.CardAdded != 0)
+}
+
+// ValidBotMetadata reports whether s carries complete bot-start provenance.
+func (s *Started) ValidBotMetadata() bool {
+	return s != nil && s.Via == ViaBot && s.RequestID != "" && s.By != "" && s.ContentHash != ""
+}
+
 // BotStartMeta holds bot provenance attached to Started on a bot-initiated start.
 type BotStartMeta struct {
 	By        string
@@ -625,6 +635,9 @@ func (s Store) ByUser() Store {
 
 // Boss is the name of the boss session whose list it is, when known.
 func (s Store) Boss() string { return s.boss }
+
+// Socket is the tmux socket path s was opened for, if known.
+func (s Store) Socket() string { return s.socket }
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -1563,6 +1576,14 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 	})
 }
 
+// clearStaleBotStart clears an untaken bot start marker when an in-place edit changes the card's content hash.
+func clearStaleBotStart(items []Item, i int, prevHash string) {
+	p := &items[i]
+	if p.Started != nil && p.Started.Via == ViaBot && p.Doing == nil && ContentHash(resolveItemPartOf(items, *p)) != prevHash {
+		p.Started = nil
+	}
+}
+
 // SetContext gives open item id, while it reads text, context, its times kept: it is the same question still.
 func (s Store) SetContext(id int, text string, context []string, now time.Time) error {
 	if err := CheckContext(context); err != nil {
@@ -1573,7 +1594,9 @@ func (s Store) SetContext(id int, text string, context []string, now time.Time) 
 		if i < 0 {
 			return fmt.Errorf("no open item %d reading %q", id, text)
 		}
+		prevHash := ContentHash(resolveItemPartOf(f.Items, f.Items[i]))
 		f.Items[i].Context = context
+		clearStaleBotStart(f.Items, i, prevHash)
 		return nil
 	})
 }
@@ -1684,6 +1707,15 @@ func BotStartEligibility(sh Shown, o Owner, now time.Time) (string, error) {
 		return StartErrNotStartable, fmt.Errorf("item %d waits on open question #%d", id, sh.WaitsOn.ID)
 	case !o.Closed && o.Unread:
 		return StartErrNotStartable, fmt.Errorf("item %d: sessions not read", id)
+	case o.Closed && sh.Session != nil:
+		if o.Unread {
+			return StartErrNotStartable, fmt.Errorf("item %d: sessions not read", id)
+		}
+		for _, s := range o.Live {
+			if (sh.Session.ID != "" && (s.ID == sh.Session.ID || s.Name == sh.Session.ID)) || (sh.Session.Name != "" && s.Name == sh.Session.Name) {
+				return StartErrNotStartable, fmt.Errorf("item %d is on live worker %s", id, cmp.Or(s.Name, sh.Session.Name))
+			}
+		}
 	}
 	base := sh
 	base.Started = nil
