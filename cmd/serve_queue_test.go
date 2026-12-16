@@ -75,7 +75,14 @@ func TestManagerDrainerDelayedDrainProvenanceAgyAndPicture(t *testing.T) {
 		mu.Lock()
 		delivered = append(delivered, text)
 		capture = agyWorking
+		tr := transcriptPath
+		step := len(delivered)
+		ts := nowTime
 		mu.Unlock()
+		if f, ferr := os.OpenFile(tr, os.O_APPEND|os.O_WRONLY, 0o600); ferr == nil {
+			_, _ = f.WriteString(agyTestUserRow(t, step, ts, text, nil))
+			_ = f.Close()
+		}
 		return false, nil
 	}
 	clk := control.Clock{
@@ -539,14 +546,21 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 		resolve := func(*tmux.Client, string) (control.Agent, error) {
 			return control.Agent{Pane: "%1", Label: "Agy", State: agent.Idle}, nil
 		}
+		now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
 		prompt := func(_ *tmux.Client, _ control.Clock, _, text string) (bool, error) {
 			mu.Lock()
 			delivered = append(delivered, text)
 			capture = agyWorking
+			step := len(delivered)
 			mu.Unlock()
+			f, ferr := os.OpenFile(tr, os.O_APPEND|os.O_WRONLY, 0o600)
+			if ferr != nil {
+				return false, ferr
+			}
+			_, _ = f.WriteString(agyTestUserRow(t, step, now, text, nil))
+			_ = f.Close()
 			return false, nil
 		}
-		now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
 		clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
 		dev := &openbot.Device{ID: "pair-1", Label: "Phone"}
 
@@ -567,7 +581,7 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 			if _, nonce := inbox.StripAgyPageMarker(got); nonce != "" {
 				t.Fatalf("count=%d got unexpected dev-page nonce %q in %q", count, nonce, got)
 			}
-			body, hasMarker := inbox.StripAgyImageMarker(got)
+			body, hasMarker := inbox.StripAgyImageMarker(got, false)
 			if !hasMarker {
 				t.Fatalf("count=%d delivered %q missing dev-images marker", count, got)
 			}
@@ -733,89 +747,234 @@ func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
 		}
 	})
 
-	t.Run("verifyAgyDelivery guards empty captures, transient errors, and confirms real pickup signals", func(t *testing.T) {
+	t.Run("verifyAgyDelivery requires matching USER_INPUT in same conversation and handles slow starts", func(t *testing.T) {
 		tmp := t.TempDir()
 		tr := filepath.Join(tmp, "transcript_full.jsonl")
 		if err := os.WriteFile(tr, []byte("initial\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		initialOff := int64(len("initial\n"))
-		advancingClk := func() control.Clock {
-			cur := time.Date(2026, 12, 16, 11, 20, 0, 0, time.UTC)
+		now := time.Date(2026, 12, 16, 11, 20, 0, 0, time.UTC)
+		advancingClk := func() (control.Clock, *time.Duration) {
+			cur := now
+			var slept time.Duration
 			return control.Clock{
 				Now:   func() time.Time { return cur },
-				Sleep: func(d time.Duration) { cur = cur.Add(d) },
-			}
+				Sleep: func(d time.Duration) { cur = cur.Add(d); slept += d },
+			}, &slept
 		}
+		nonce, _ := inbox.NewPageNonce()
+		wrongNonce, _ := inbox.NewPageNonce()
+		p1 := "/Users/alice/.local/state/dev/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png"
+		p2 := "/Users/alice/.local/state/dev/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2.png"
 
-		// 1. Unchanged empty idle box (or blank capture) on non-slash send MUST fail closed (uncertain).
-		for _, badCap := range []string{agyIdle, ""} {
-			c := tmux.NewFake(func(args []string) (string, error) {
-				if args[0] == "capture-pane" {
-					return badCap, nil
-				}
-				return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv", "1700000000"), nil
-			})
-			if err := verifyAgyDelivery(c, advancingClk(), "%1", true, "1", tr, &initialOff, false); err == nil {
-				t.Fatalf("verifyAgyDelivery(non-slash cap=%q) = nil, want error", badCap)
-			}
-		}
-
-		// 2. hasPromptsBefore=false (pre-send ReadChecked failed) and beforeOff=nil (pre-send Stat failed) must NOT falsely confirm.
-		cNoBase := tmux.NewFake(func(args []string) (string, error) {
-			if args[0] == "capture-pane" {
-				return agyStuckMedia, nil
-			}
-			return tmux.FormatRow("agy", agent.Idle, "agy", "5", "", "1700000000", "conv", "1700000000"), nil
-		})
-		if err := verifyAgyDelivery(cNoBase, advancingClk(), "%1", false, "", tr, nil, false); err == nil {
-			t.Fatal("verifyAgyDelivery with unknown baseline confirmed stuck media, want error")
-		}
-
-		// 3. Prompt-count increment confirms on poll 2 (multi-poll recovery).
-		polls := 0
-		cPrompt := tmux.NewFake(func(args []string) (string, error) {
-			if args[0] == "capture-pane" {
-				return agyIdle, nil
-			}
-			polls++
-			prompts := "1"
-			if polls >= 3 {
-				prompts = "2"
-			}
-			return tmux.FormatRow("agy", agent.Idle, "agy", prompts, "", "1700000000", "conv", "1700000000"), nil
-		})
-		if err := verifyAgyDelivery(cPrompt, advancingClk(), "%1", true, "1", tr, &initialOff, false); err != nil {
-			t.Fatalf("verifyAgyDelivery(prompt increment) = %v, want nil", err)
-		}
-
-		// 4. Transcript file growth confirms immediately even when screen/hooks still look idle.
-		if err := os.WriteFile(tr, []byte("initial\nnew turn\n"), 0o600); err != nil {
+		// 1. Unrelated activity (SYSTEM_MESSAGE, Working screen, prompt counter increment, dialog, arbitrary bytes,
+		// wrong nonce) MUST NOT confirm a failed/stuck send!
+		sysRow := `{"step_index":1,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","created_at":"2026-12-16T11:20:01Z","content":"hook"}` + "\n"
+		wrongRow := agyTestUserRow(t, 2, now.Add(time.Second), inbox.AppendAgyPageMarker("other", wrongNonce), nil)
+		if err := os.WriteFile(tr, []byte("initial\n"+sysRow+wrongRow+"not-json\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cTr := tmux.NewFake(func(args []string) (string, error) {
+		for _, tc := range []struct {
+			name    string
+			cap     string
+			state   string
+			prompts string
+		}{
+			{"SYSTEM_MESSAGE + stuck media tray", agyStuckMedia, agent.Idle, "1"},
+			{"unrelated Working screen + prompt bump", agyWorking, agent.Working, "2"},
+			{"unrelated trust dialog", "Accessing workspace:\n/tmp\nDo you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit\n", agent.Idle, "1"},
+			{"blank capture", "", agent.Idle, "1"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				c := tmux.NewFake(func(args []string) (string, error) {
+					switch args[0] {
+					case "capture-pane":
+						return tc.cap, nil
+					case "display-message":
+						if args[len(args)-1] == "#{@agent_session}\x1f#{@agent_transcript}" {
+							return "conv-1\x1f" + tr + "\n", nil
+						}
+						return tmux.FormatRow("agy", tc.state, "agy", tc.prompts, "", "1700000000", "conv-1", "1700000000"), nil
+					}
+					return "", nil
+				})
+				clk, _ := advancingClk()
+				if err := verifyAgyDelivery(c, clk, "%1", "conv-1", true, "1", tr, &initialOff, inbox.AgyDeliveryExpect{PageNonce: nonce}); err == nil {
+					t.Fatalf("%s: verifyAgyDelivery = nil, want error", tc.name)
+				}
+			})
+		}
+
+		// 2. Idle stuck send with zero activity stops at agySubmitIdleWait (3s), not agySubmitActiveWait (10s).
+		if err := os.WriteFile(tr, []byte("initial\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cStuck := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "capture-pane":
+				return agyStuckMedia, nil
+			case "display-message":
+				if args[len(args)-1] == "#{@agent_session}\x1f#{@agent_transcript}" {
+					return "conv-1\x1f" + tr + "\n", nil
+				}
+				return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv-1", "1700000000"), nil
+			}
+			return "", nil
+		})
+		clkStuck, sleptStuck := advancingClk()
+		if err := verifyAgyDelivery(cStuck, clkStuck, "%1", "conv-1", true, "1", tr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err == nil {
+			t.Fatal("stuck idle send returned nil, want error")
+		}
+		if *sleptStuck > agySubmitIdleWait+agySubmitVerifyPoll {
+			t.Fatalf("stuck idle send waited %s, want <= %s (should not hold lock for active window)", *sleptStuck, agySubmitIdleWait+agySubmitVerifyPoll)
+		}
+
+		// 3. Slow agy start (>3s): Working activity seen early extends wait, and matching USER_INPUT at 5s confirms!
+		slowTr := filepath.Join(tmp, "slow_transcript_full.jsonl")
+		if err := os.WriteFile(slowTr, []byte("initial\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cur := now
+		wrote := false
+		slowClk := control.Clock{
+			Now: func() time.Time { return cur },
+			Sleep: func(d time.Duration) {
+				cur = cur.Add(d)
+				if !wrote && cur.Sub(now) >= 5*time.Second {
+					wrote = true
+					_ = os.WriteFile(slowTr, []byte("initial\n"+agyTestUserRow(t, 3, cur, inbox.AppendAgyImageMarker(p1+"\n"+p2), nil)), 0o600)
+				}
+			},
+		}
+		cSlow := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "capture-pane":
+				return agyWorking, nil
+			case "display-message":
+				if args[len(args)-1] == "#{@agent_session}\x1f#{@agent_transcript}" {
+					return "conv-1\x1f" + slowTr + "\n", nil
+				}
+				return tmux.FormatRow("agy", agent.Working, "agy", "2", "", "1700000000", "conv-1", "1700000000"), nil
+			}
+			return "", nil
+		})
+		if err := verifyAgyDelivery(cSlow, slowClk, "%1", "conv-1", true, "1", slowTr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err != nil {
+			t.Fatalf("slow agy start at 5s = %v, want nil", err)
+		}
+
+		// 4. Different conversation (@agent_session changed) MUST NOT confirm even if file has matching row.
+		cOtherConv := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "capture-pane":
+				return agyIdle, nil
+			case "display-message":
+				if args[len(args)-1] == "#{@agent_session}\x1f#{@agent_transcript}" {
+					return "conv-other\x1f" + slowTr + "\n", nil
+				}
+				return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv-other", "1700000000"), nil
+			}
+			return "", nil
+		})
+		clkOther, _ := advancingClk()
+		if err := verifyAgyDelivery(cOtherConv, clkOther, "%1", "conv-1", true, "1", slowTr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err == nil {
+			t.Fatal("different conversation returned nil, want error")
+		}
+
+		// 5. Media-converted image-only turn (marker + matching media count) confirms; wrong count does not.
+		mediaTr := filepath.Join(tmp, "media_transcript_full.jsonl")
+		twoMedia := []map[string]string{{"mime_type": "image/png", "uri": "/tmp/.user_uploaded/0.png"}, {"mime_type": "image/png", "uri": "/tmp/.user_uploaded/1.png"}}
+		if err := os.WriteFile(mediaTr, []byte("initial\n"+agyTestUserRow(t, 4, now, "<!-- dev-images -->", twoMedia)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cMedia := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "capture-pane":
+				return agyWorking, nil
+			case "display-message":
+				if args[len(args)-1] == "#{@agent_session}\x1f#{@agent_transcript}" {
+					return "conv-1\x1f" + mediaTr + "\n", nil
+				}
+				return tmux.FormatRow("agy", agent.Working, "agy", "2", "", "1700000000", "conv-1", "1700000000"), nil
+			}
+			return "", nil
+		})
+		clkM1, _ := advancingClk()
+		if err := verifyAgyDelivery(cMedia, clkM1, "%1", "conv-1", true, "1", mediaTr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err != nil {
+			t.Fatalf("media-converted matching count = %v, want nil", err)
+		}
+		clkM2, _ := advancingClk()
+		if err := verifyAgyDelivery(cMedia, clkM2, "%1", "conv-1", true, "1", mediaTr, &initialOff, inbox.AgyDeliveryExpect{ImagePaths: []string{p1}}); err == nil {
+			t.Fatal("media-converted wrong count = nil, want error")
+		}
+
+		// 6. Brand-new agy session (empty transcriptPath/convID before send) discovers transcript and confirms.
+		freshTr := filepath.Join(tmp, "fresh_transcript_full.jsonl")
+		if err := os.WriteFile(freshTr, []byte(agyTestUserRow(t, 0, now, inbox.AppendAgyPageMarker("first", nonce), nil)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cFresh := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "capture-pane":
+				return agyWorking, nil
+			case "display-message":
+				if args[len(args)-1] == "#{@agent_session}\x1f#{@agent_transcript}" {
+					return "conv-fresh\x1f" + freshTr + "\n", nil
+				}
+				return tmux.FormatRow("agy", agent.Working, "agy", "1", "", "1700000000", "conv-fresh", "1700000000"), nil
+			}
+			return "", nil
+		})
+		clkFresh, _ := advancingClk()
+		if err := verifyAgyDelivery(cFresh, clkFresh, "%1", "", false, "", "", nil, inbox.AgyDeliveryExpect{PageNonce: nonce}); err != nil {
+			t.Fatalf("brand-new session discovery = %v, want nil", err)
+		}
+
+		// 7. Slash command (/clear) confirms on empty settled box or session switch; pane gone exits fast.
+		clkSlash, _ := advancingClk()
+		cSlash := tmux.NewFake(func(args []string) (string, error) {
 			if args[0] == "capture-pane" {
 				return agyIdle, nil
 			}
-			return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv", "1700000000"), nil
+			return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv-1", "1700000000"), nil
 		})
-		if err := verifyAgyDelivery(cTr, advancingClk(), "%1", true, "1", tr, &initialOff, false); err != nil {
-			t.Fatalf("verifyAgyDelivery(transcript growth) = %v, want nil", err)
+		if err := verifyAgyDelivery(cSlash, clkSlash, "%1", "conv-1", true, "1", "", nil, inbox.AgyDeliveryExpect{SlashText: "/clear"}); err != nil {
+			t.Fatalf("slash /clear settle = %v, want nil", err)
 		}
-
-		// 5. Slash command confirms after settling on empty idle box (poll > 0).
-		if err := verifyAgyDelivery(cTr, advancingClk(), "%1", true, "1", "", nil, true); err != nil {
-			t.Fatalf("verifyAgyDelivery(slash settle) = %v, want nil", err)
+		// Slash text + attached image is NOT treated as a local slash/reset command: empty box alone must fail,
+		// while the delivered kept-path transcript row confirms.
+		clkSlashImgFail, _ := advancingClk()
+		if err := verifyAgyDelivery(cSlash, clkSlashImgFail, "%1", "conv-1", true, "1", tr, &initialOff, inbox.AgyDeliveryExpect{SlashText: "/clear", ImagePaths: []string{p1}}); err == nil {
+			t.Fatal("slash+image confirmed on empty box without transcript row, want error")
 		}
-
-		// 6. Pane gone exits immediately with wrapped tmux error.
+		slashImgTr := filepath.Join(tmp, "slash_img_transcript_full.jsonl")
+		if err := os.WriteFile(slashImgTr, []byte("initial\n"+agyTestUserRow(t, 5, now, "/review\n\n"+p1, nil)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cSlashImgOK := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "capture-pane":
+				return agyWorking, nil
+			case "display-message":
+				if args[len(args)-1] == "#{@agent_session}\x1f#{@agent_transcript}" {
+					return "conv-1\x1f" + slashImgTr + "\n", nil
+				}
+				return tmux.FormatRow("agy", agent.Working, "agy", "2", "", "1700000000", "conv-1", "1700000000"), nil
+			}
+			return "", nil
+		})
+		clkSlashImgOK, _ := advancingClk()
+		if err := verifyAgyDelivery(cSlashImgOK, clkSlashImgOK, "%1", "conv-1", true, "1", slashImgTr, &initialOff, inbox.AgyDeliveryExpect{SlashText: "/review", ImagePaths: []string{p1}}); err != nil {
+			t.Fatalf("slash+image matching transcript = %v, want nil", err)
+		}
 		gonePolls := 0
 		cGone := tmux.NewFake(func(args []string) (string, error) {
 			gonePolls++
 			return "", errors.New("can't find pane: %1")
 		})
-		if err := verifyAgyDelivery(cGone, advancingClk(), "%1", true, "1", "", nil, false); err == nil || !strings.Contains(err.Error(), "can't find pane") || gonePolls > 2 {
-			t.Fatalf("verifyAgyDelivery(pane gone) = (%v, polls=%d), want fast wrapped error", err, gonePolls)
+		clkGone, _ := advancingClk()
+		if err := verifyAgyDelivery(cGone, clkGone, "%1", "conv-1", true, "1", "", nil, inbox.AgyDeliveryExpect{PageNonce: nonce}); err == nil || !strings.Contains(err.Error(), "can't find pane") || gonePolls > 2 {
+			t.Fatalf("pane gone = (%v, polls=%d), want fast wrapped error", err, gonePolls)
 		}
 	})
 }

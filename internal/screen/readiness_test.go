@@ -81,6 +81,24 @@ func TestClassifyPanelGoldenAgy(t *testing.T) {
 			want:      PanelReady,
 		},
 		{
+			name:      "agy submitted turn summary followed by prose saying attached directly above box is ready",
+			capture:   "> earlier turn\n  ▸ 📎 4 image(s) (1.9 MB)  (ctrl+o to expand)\n  Files attached successfully.\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelReady,
+		},
+		{
+			name:      "agy wrapped pending media header with count and label is terminal_draft",
+			capture:   "\n  ▸ 📎 1 media\n    attached (file, 75 B,\n    image/png) (ctrl+o to\n    expand)\n" + rule + "\n> \n" + rule + "\n? for shortcuts\n",
+			hookState: agent.Idle,
+			want:      PanelTerminalDraft,
+		},
+		{
+			name:      "agy pending header followed by trailing prose is ready",
+			capture:   "\n  ▸ 📎 1 media attached (file, 75 B, image/png)  (ctrl+o to expand)\n  Trailing prose line.\n" + rule + "\n> \n" + rule + "\n? for shortcuts\n",
+			hookState: agent.Idle,
+			want:      PanelReady,
+		},
+		{
 			name:      "agy news banner directly above pending media bar is terminal_draft",
 			capture:   "┃ New model available  esc to dismiss ┃\n  ▸ 📎 1 media attached (file, 75 B, image/png)  (ctrl+o to expand)\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
 			hookState: agent.Idle,

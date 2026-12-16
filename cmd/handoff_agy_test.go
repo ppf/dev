@@ -580,6 +580,12 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			delivered = append(delivered, text)
 			if !strings.HasPrefix(strings.TrimSpace(text), "/") {
 				working = true
+				f, ferr := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+				if ferr != nil {
+					return false, ferr
+				}
+				_, _ = f.WriteString(agyTestUserRow(t, len(delivered)-1, time.Now(), text, nil))
+				_ = f.Close()
 			}
 			return false, nil
 		}
@@ -743,6 +749,12 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				prompt := func(_ *tmux.Client, _ control.Clock, _ string, text string) (bool, error) {
 					delivered = append(delivered, text)
 					working = true
+					f, ferr := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+					if ferr != nil {
+						return false, ferr
+					}
+					_, _ = f.WriteString(agyTestUserRow(t, 100+len(delivered), time.Now(), text, nil))
+					_ = f.Close()
 					return false, nil
 				}
 				dev := &openbot.Device{ID: "dev-phone-1", Label: "iPhone"}

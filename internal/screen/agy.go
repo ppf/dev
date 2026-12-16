@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -139,10 +140,13 @@ func AgyInputEmpty(capture string) bool {
 	return !strings.HasPrefix(dim, "[Pasted text") && !strings.HasPrefix(dim, "[Image")
 }
 
+var agyPendingMediaHeaderRe = regexp.MustCompile(`^[▸▾]\s*📎\s+\d+\s+media(?:\(s\))?\s+attached(?:\b|$)`)
+
 // agyMediaAttached reports agy's pending media attachment bar directly above plain[top]:
 // collapsed ("▸ 📎 N media attached ... (ctrl+o to expand)") or expanded
-// ("▾ 📎 N Media(s) attached ... (ctrl+o to collapse)"). Submitted-turn summaries ("▸ 📎 N image(s) ...")
-// lack "attached" and do not match.
+// ("▾ 📎 N Media(s) attached ... (ctrl+o to collapse)"). Submitted-turn summaries
+// ("▸ 📎 N image(s) ...") and prose never match because the anchored header requires a count +
+// "media[(s)] attached" and the matching trailing shortcut.
 func agyMediaAttached(plain []string, top int) bool {
 	if top <= 0 {
 		return false
@@ -162,8 +166,14 @@ func agyMediaAttached(plain []string, top int) bool {
 	if start < 0 {
 		return false
 	}
-	joined := strings.ToLower(strings.Join(plain[start:top], " "))
-	return strings.Contains(joined, "attached") && strings.Contains(joined, "ctrl+o to")
+	joined := strings.ToLower(strings.Join(strings.Fields(strings.Join(plain[start:top], " ")), " "))
+	if !agyPendingMediaHeaderRe.MatchString(joined) {
+		return false
+	}
+	if strings.HasPrefix(plain[start], "▾") {
+		return strings.HasSuffix(joined, "(ctrl+o to collapse)")
+	}
+	return strings.HasSuffix(joined, "(ctrl+o to expand)")
 }
 
 // AgyInterrupted reports agy's screen after a turn ended without a Stop hook (a declined permission prompt, Esc):

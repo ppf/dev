@@ -817,21 +817,102 @@ func TestAgyImageMarkerAndProvenance(t *testing.T) {
 	if _, nonce := StripAgyPageMarker(marked); nonce != "" {
 		t.Fatalf("StripAgyPageMarker(AppendAgyImageMarker) returned nonce %q, want empty", nonce)
 	}
-	if got, ok := StripAgyImageMarker(marked); !ok || got != "/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2.png" {
-		t.Fatalf("StripAgyImageMarker(marked) = (%q, %v)", got, ok)
+	if got, ok := StripAgyImageMarker(marked, false); !ok || got != "/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2.png" {
+		t.Fatalf("StripAgyImageMarker(marked, false) = (%q, %v)", got, ok)
 	}
-	// Standalone marker (including horizontal whitespace padding) strips cleanly to empty.
+	// Standalone marker strips ONLY when real media is present (hasMedia=true).
 	for _, standalone := range []string{"<!-- dev-images -->\n", "  <!-- dev-images -->  \n"} {
-		if got, ok := StripAgyImageMarker(standalone); !ok || got != "" {
-			t.Fatalf("StripAgyImageMarker(%q) = (%q, %v), want (\"\", true)", standalone, got, ok)
+		if got, ok := StripAgyImageMarker(standalone, true); !ok || got != "" {
+			t.Fatalf("StripAgyImageMarker(%q, true) = (%q, %v), want (\"\", true)", standalone, got, ok)
+		}
+		if got, ok := StripAgyImageMarker(standalone, false); ok || got != standalone {
+			t.Fatalf("StripAgyImageMarker(%q, false) = (%q, %v), want unchanged false", standalone, got, ok)
 		}
 	}
-	// Non-marker, inline, or non-trailing forms stay untouched.
-	for _, unchanged := range []string{"plain text", "text <!-- dev-images -->", "<!-- dev-images -->\nmore"} {
-		if got, ok := StripAgyImageMarker(unchanged); ok || got != unchanged {
-			t.Fatalf("StripAgyImageMarker(%q) = (%q, %v), want unchanged false", unchanged, got, ok)
+	// Ordinary terminal text, slash commands, mixed text+path, or inline forms ending with <!-- dev-images --> stay whole.
+	for _, unchanged := range []string{
+		"plain text",
+		"text <!-- dev-images -->",
+		"<!-- dev-images -->\nmore",
+		"Hello from terminal\n<!-- dev-images -->",
+		"/clear\n<!-- dev-images -->",
+		"Check this\n/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n<!-- dev-images -->",
+		"/tmp/not-web/photo.png\n<!-- dev-images -->",
+	} {
+		if got, ok := StripAgyImageMarker(unchanged, false); ok || got != unchanged {
+			t.Fatalf("StripAgyImageMarker(%q, false) = (%q, %v), want unchanged false", unchanged, got, ok)
+		}
+		if got, ok := StripAgyImageMarker(unchanged, true); ok || got != unchanged {
+			t.Fatalf("StripAgyImageMarker(%q, true) = (%q, %v), want unchanged false", unchanged, got, ok)
 		}
 	}
+
+	// Literal terminal text ending with <!-- dev-images --> (no media, no nonce) keeps exact RawText and hash in LatestAgyGo.
+	termLiteral := "Remember this marker\n<!-- dev-images -->"
+	pTerm := writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-16T09:59:00Z", termLiteral, meta, nil))
+	gTerm, err := LatestAgyGo(pTerm, "conv-term-lit", "Remember this marker")
+	if err != nil {
+		t.Fatalf("LatestAgyGo(term literal): %v", err)
+	}
+	if gTerm.RawText != termLiteral {
+		t.Fatalf("terminal literal RawText = %q, want %q", gTerm.RawText, termLiteral)
+	}
+
+	// MatchAgyTranscript verifies exact nonce, ordered paths, or marker+media count; ignores SYSTEM_MESSAGE and mismatches.
+	t.Run("MatchAgyTranscript", func(t *testing.T) {
+		n1, _ := NewPageNonce()
+		n2, _ := NewPageNonce()
+		p1 := "/Users/alice/.local/state/dev/screenshots/web-11111111111111111111111111111111-1.png"
+		p2 := "/Users/alice/.local/state/dev/screenshots/web-11111111111111111111111111111111-2.png"
+		sysLine := `{"step_index":0,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","created_at":"2026-12-16T10:00:00Z","content":"rules"}` + "\n"
+		trPath := writeAgyFixture(t, sysLine)
+		if m, saw, err := MatchAgyTranscript(trPath, 0, AgyDeliveryExpect{PageNonce: n1}); err != nil || m || !saw {
+			t.Fatalf("SYSTEM_MESSAGE only = (%v, %v, %v), want (false, true, nil)", m, saw, err)
+		}
+		// Wrong nonce must not match; right nonce matches.
+		trNonce := writeAgyFixture(t, sysLine+agyUserLine(t, 1, "USER_EXPLICIT", "2026-12-16T10:00:01Z", AppendAgyPageMarker("hi", n2), meta, nil))
+		if m, _, err := MatchAgyTranscript(trNonce, 0, AgyDeliveryExpect{PageNonce: n1}); err != nil || m {
+			t.Fatalf("wrong nonce = (%v, %v), want false", m, err)
+		}
+		if m, _, err := MatchAgyTranscript(trNonce, 0, AgyDeliveryExpect{PageNonce: n2}); err != nil || !m {
+			t.Fatalf("right nonce = (%v, %v), want true", m, err)
+		}
+		// Ordered image paths: exact order matches, reversed order does not.
+		trPaths := writeAgyFixture(t, agyUserLine(t, 2, "USER_EXPLICIT", "2026-12-16T10:00:02Z", AppendAgyImageMarker(p1+"\n"+p2), meta, nil))
+		if m, _, err := MatchAgyTranscript(trPaths, 0, AgyDeliveryExpect{ImagePaths: []string{p2, p1}}); err != nil || m {
+			t.Fatalf("reversed paths = (%v, %v), want false", m, err)
+		}
+		if m, _, err := MatchAgyTranscript(trPaths, 0, AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err != nil || !m {
+			t.Fatalf("ordered paths = (%v, %v), want true", m, err)
+		}
+		// Media-converted form: marker + exact media count matches; wrong count or missing marker does not.
+		twoMedia := []map[string]string{{"mime_type": "image/png", "uri": "/tmp/.user_uploaded/0.png"}, {"mime_type": "image/png", "uri": "/tmp/.user_uploaded/1.png"}}
+		trMedia := writeAgyFixture(t, agyUserLine(t, 3, "USER_EXPLICIT", "2026-12-16T10:00:03Z", "<!-- dev-images -->", meta, twoMedia))
+		if m, _, err := MatchAgyTranscript(trMedia, 0, AgyDeliveryExpect{ImagePaths: []string{p1}}); err != nil || m {
+			t.Fatalf("wrong media count = (%v, %v), want false", m, err)
+		}
+		if m, _, err := MatchAgyTranscript(trMedia, 0, AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err != nil || !m {
+			t.Fatalf("matching marker+media count = (%v, %v), want true", m, err)
+		}
+		trNoMarker := writeAgyFixture(t, agyUserLine(t, 4, "USER_EXPLICIT", "2026-12-16T10:00:04Z", "", meta, twoMedia))
+		if m, _, err := MatchAgyTranscript(trNoMarker, 0, AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err != nil || m {
+			t.Fatalf("missing marker with media = (%v, %v), want false", m, err)
+		}
+		// Slash-prefixed text with attached images matches kept-path and media-converted forms, not bare slash text.
+		slashExpect := AgyDeliveryExpect{SlashText: "/review", ImagePaths: []string{p1, p2}}
+		trSlashKept := writeAgyFixture(t, agyUserLine(t, 5, "USER_EXPLICIT", "2026-12-16T10:00:05Z", "/review\n\n"+p1+"\n"+p2, meta, nil))
+		if m, _, err := MatchAgyTranscript(trSlashKept, 0, slashExpect); err != nil || !m {
+			t.Fatalf("slash+images kept paths = (%v, %v), want true", m, err)
+		}
+		trSlashMedia := writeAgyFixture(t, agyUserLine(t, 6, "USER_EXPLICIT", "2026-12-16T10:00:06Z", "/review", meta, twoMedia))
+		if m, _, err := MatchAgyTranscript(trSlashMedia, 0, slashExpect); err != nil || !m {
+			t.Fatalf("slash+images media form = (%v, %v), want true", m, err)
+		}
+		trSlashBare := writeAgyFixture(t, agyUserLine(t, 7, "USER_EXPLICIT", "2026-12-16T10:00:07Z", "/review", meta, nil))
+		if m, _, err := MatchAgyTranscript(trSlashBare, 0, slashExpect); err != nil || m {
+			t.Fatalf("bare slash without images = (%v, %v), want false", m, err)
+		}
+	})
 
 	// Both kept-path and media-stripped image-only turns with dev-images marker stay refused for --go and --chat.
 	for _, tc := range []struct {

@@ -30,9 +30,13 @@ import (
 const (
 	defaultDrainerPollInterval = time.Second
 	defaultDrainerPickupGrace  = 2 * time.Second
-	agySubmitVerifyWait        = 3 * time.Second
-	agySubmitVerifyPoll        = 150 * time.Millisecond
-	maxQueuePreviewRunes       = 140
+	// agySubmitIdleWait bounds verification when agy stays completely idle (no activity);
+	// agySubmitActiveWait extends polling when agy shows activity (working, cleared box, system row, etc.)
+	// while waiting for the matching USER_INPUT row to flush to transcript_full.jsonl.
+	agySubmitIdleWait    = 3 * time.Second
+	agySubmitActiveWait  = 10 * time.Second
+	agySubmitVerifyPoll  = 150 * time.Millisecond
+	maxQueuePreviewRunes = 140
 )
 
 // turnBarrier enforces strict 1-by-1 FIFO draining: after item #1 is delivered, item #2 waits
@@ -501,8 +505,16 @@ func deliverManagerMessage(
 	}
 	queued, err := promptFn(c, clk, a.Pane, deliveredText)
 	if err == nil && a.Label == "Agy" {
-		isSlash := strings.HasPrefix(strings.TrimSpace(text), "/")
-		err = verifyAgyDelivery(c, clk, a.Pane, st.Command != "", st.Prompts, transcriptPath, pageDev.BeforeOffset, isSlash)
+		expect := inbox.AgyDeliveryExpect{PageNonce: pageDev.PageNonce}
+		if expect.PageNonce == "" {
+			if strings.HasPrefix(strings.TrimSpace(text), "/") {
+				expect.SlashText = text
+			}
+			if len(imagePaths) > 0 {
+				expect.ImagePaths = imagePaths
+			}
+		}
+		err = verifyAgyDelivery(c, clk, a.Pane, convID, st.Command != "", st.Prompts, transcriptPath, pageDev.BeforeOffset, expect)
 	}
 	barrier := &turnBarrier{
 		pane:           a.Pane,
@@ -533,45 +545,86 @@ func deliverManagerMessage(
 	return deliveryOutcome{state: state, barrier: barrier}, nil
 }
 
-// verifyAgyDelivery confirms right after paste+Enter on an agy pane that agy accepted the turn rather
-// than leaving the draft or media tray stuck in an idle input box. Non-slash sends require positive pickup
-// evidence (prompt count, working state, transcript growth, working screen, or an agy dialog); slash commands
-// may also confirm on an empty idle box after settling. On timeout it returns an error so the caller marks
-// the send uncertain without pressing Enter a second time.
-func verifyAgyDelivery(c *tmux.Client, clk control.Clock, pane string, hasPromptsBefore bool, promptsBefore, transcriptPath string, beforeOff *int64, isSlash bool) error {
+// verifyAgyDelivery confirms right after paste+Enter on an agy pane that THIS exact message landed as a
+// new USER_INPUT row in the same conversation (matched by page nonce, ordered image paths, or image marker +
+// media count). Other activity (working screen, cleared box, prompt count, dialogs, non-matching rows) is
+// treated only as a reason to keep polling up to agySubmitActiveWait, never as confirmation; slash commands
+// may additionally confirm on session switch (/clear) or a settled empty box. Never sends a second Enter.
+func verifyAgyDelivery(c *tmux.Client, clk control.Clock, pane, convBefore string, hasPromptsBefore bool, promptsBefore, transcriptPath string, beforeOff *int64, expect inbox.AgyDeliveryExpect) error {
 	start := clk.Now()
-	maxPolls := int(agySubmitVerifyWait/agySubmitVerifyPoll) + 1
+	maxIdlePolls := int(agySubmitIdleWait/agySubmitVerifyPoll) + 1
+	maxActivePolls := int(agySubmitActiveWait/agySubmitVerifyPoll) + 1
+	isSlash := expect.SlashText != "" && len(expect.ImagePaths) == 0
+	isReset := isSlash && (strings.TrimSpace(expect.SlashText) == "/clear" || strings.TrimSpace(expect.SlashText) == "/reset" || strings.TrimSpace(expect.SlashText) == "/new")
+	// Scan from beforeOff when known before send; if no transcript existed on a brand-new session
+	// (transcriptPath == "" before send), discover it from pane options and scan from offset 0.
+	curTranscript := transcriptPath
+	scanOff := int64(-1)
+	if beforeOff != nil {
+		scanOff = *beforeOff
+	} else if transcriptPath == "" {
+		scanOff = 0
+	}
+
 	var (
-		sawCapture bool
-		lastErr    error
+		sawActivity bool
+		sawCapture  bool
+		lastErr     error
 	)
 	for poll := 0; ; poll++ {
+		curConv := convBefore
+		if meta, merr := c.Run("display-message", "-p", "-t", pane, "#{@agent_session}\x1f#{@agent_transcript}"); merr == nil {
+			cRaw, tRaw, _ := strings.Cut(strings.TrimSuffix(meta, "\n"), "\x1f")
+			if cTrim := strings.TrimSpace(cRaw); cTrim != "" {
+				curConv = cTrim
+			}
+			if curTranscript == "" {
+				if tTrim := strings.TrimSpace(tRaw); tTrim != "" {
+					curTranscript = tTrim
+					sawActivity = true
+				}
+			}
+		} else if isTmuxGone(merr) {
+			return fmt.Errorf("agy pane unavailable after Enter: %w", merr)
+		}
+
+		sameConv := convBefore == "" || curConv == "" || curConv == convBefore
+		if isReset && convBefore != "" && curConv != "" && curConv != convBefore {
+			return nil
+		}
+		if sameConv && curTranscript != "" && scanOff >= 0 {
+			matched, sawOther, terr := inbox.MatchAgyTranscript(curTranscript, scanOff, expect)
+			if terr == nil {
+				if matched {
+					return nil
+				}
+				if sawOther {
+					sawActivity = true
+				}
+			} else if !errors.Is(terr, fs.ErrNotExist) {
+				lastErr = terr
+			}
+		}
+
 		if st, rerr := control.ReadChecked(c, pane); rerr == nil {
 			if (hasPromptsBefore && st.Prompts != "" && st.Prompts != promptsBefore) || st.Trusted() == agent.Working {
-				return nil
+				sawActivity = true
 			}
 		} else if isTmuxGone(rerr) {
 			return fmt.Errorf("agy pane unavailable after Enter: %w", rerr)
 		} else {
 			lastErr = rerr
 		}
-		if transcriptPath != "" && beforeOff != nil {
-			if info, serr := os.Stat(transcriptPath); serr == nil && info.Size() > *beforeOff {
-				return nil
-			}
-		}
+
 		if capture, cerr := c.Run("capture-pane", "-p", "-e", "-t", pane); cerr == nil {
 			sawCapture = true
 			if screen.AgyWorking(capture) {
-				return nil
-			}
-			if _, _, _, ok := screen.AgyPermission(capture); ok {
-				return nil
-			}
-			if _, _, ok := screen.AgyTrust(capture); ok {
-				return nil
-			}
-			if isSlash && poll > 0 && screen.AgyInputEmpty(capture) {
+				sawActivity = true
+			} else if _, _, _, ok := screen.AgyPermission(capture); ok {
+				sawActivity = true
+			} else if _, _, ok := screen.AgyTrust(capture); ok {
+				sawActivity = true
+			} else if isSlash && poll > 0 && screen.AgyInputEmpty(capture) {
 				return nil
 			}
 		} else if isTmuxGone(cerr) {
@@ -579,11 +632,18 @@ func verifyAgyDelivery(c *tmux.Client, clk control.Clock, pane string, hasPrompt
 		} else {
 			lastErr = cerr
 		}
-		if poll >= maxPolls || clk.Now().Sub(start) >= agySubmitVerifyWait {
+
+		waitLimit := agySubmitIdleWait
+		pollLimit := maxIdlePolls
+		if sawActivity {
+			waitLimit = agySubmitActiveWait
+			pollLimit = maxActivePolls
+		}
+		if poll >= pollLimit || clk.Now().Sub(start) >= waitLimit {
 			if !sawCapture && lastErr != nil {
 				return fmt.Errorf("could not verify agy delivery after Enter: %w", lastErr)
 			}
-			return errors.New("agy did not accept the message after Enter")
+			return errors.New("agy did not record this message in its transcript after Enter")
 		}
 		clk.Sleep(agySubmitVerifyPoll)
 	}
