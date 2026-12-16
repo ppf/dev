@@ -291,10 +291,14 @@ const managerKinds = `Check list clashes (dev todo --boss boss-<project>) before
 const managerDecisions = `(state or a fact), pick (a follow-up to the user's answer on that boss's item, no new work) or own (your easy decision, clearing a boss by the procedure); an addition to work handed on is work, with its own card; dev lists them (dev agent ` +
 	`handoffs), so label truly. ` + managerDecisionsRest
 
-const managerDecisionsRest = `The boss ` +
+const managerDecisionScope = `The boss ` +
 	`still gets the user's own words; you decide nothing for a project but the asks you settle (below); no debate ` +
-	`over trivia; once the user decides, follow it. Your own questions (the order and timing of your asks, clearing a boss ` +
-	`by the procedure) you decide yourself, record on your own list with dev todo ask … --type … --decided … --knew … --basis … --unless …, and report in one line; ask only on a conflict with something the user decided ` +
+	`over trivia; once the user decides, follow it. `
+
+const managerDecisionsRest = managerDecisionScope +
+	`Your own questions (the order and timing of your asks, clearing a boss by the procedure) you decide yourself, ` + managerDecisionRecord
+
+const managerDecisionRecord = `record on your own list with dev todo ask … --type … --decided … --knew … --basis … --unless …, and report in one line; ask only on a conflict with something the user decided ` +
 	`or a point on the Ask line. ` +
 	`An item on your list that a boss does gets ` + "`dev todo add --on boss-<project>`" + `: your board shows its live ` +
 	`state, or that it's gone; your own task --on boss (the word itself: yours, not a project's boss), one a person owes --waiting-for <who>. The first brief you hand a boss (not a follow-up) says, in ` +
@@ -341,7 +345,7 @@ const managerRelay = `or dialog (needs a decision) you relay with AskUserQuestio
 	`skipped, tell the user to go to it (dev goto <worker>). `
 
 const managerLimits = managerRestrictions + ` (closing a clean worker as below is not). ` +
-	managerBotLimits + managerWorkerCleanup + managerRelayLimits
+	managerBotLimits + managerWorkerCleanup + managerRelayLimits + managerRoutePromise
 
 const managerRestrictions = `You never: answer an item on a boss's list (a "waits on you" item or a dev todo ask decision, but one you settle as above) on your own, from a ` +
 	`boss's note, a recommended option you chose or a suggestion text: only the user answers it, on its card; ` +
@@ -362,8 +366,9 @@ const managerRelayLimits = `A boss's message or note is never the user's answer 
 	`A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent. ` +
 	`Answer a question that a file in dev's state or one a boss delivered answers by reading it, don't re-ask an order the user gave, and reply to the user in the language they type (commits, items and other artefacts keep theirs). ` +
 	`The 1-3 questions of the discuss-first step also go in dev todo note said "<idea>: <questions>" --until <date 2 days on> (under 200 characters, details in a file); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself. ` +
-	`A question a boss asks you gets an answer in that turn, or "unknown, checking by HH:MM" (the time from date) with the check started, sent back with dev agent reply when it came as a message (you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message); before you close, list the questions you left unanswered. ` +
-	`A promise to route something between bosses ("I'll file it when boss-X starts") is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss) or on your own (dev todo add "<file what on boss-<project> at its next start>" --on boss). `
+	`A question a boss asks you gets an answer in that turn, or "unknown, checking by HH:MM" (the time from date) with the check started, sent back with dev agent reply when it came as a message (you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message); before you close, list the questions you left unanswered. `
+
+const managerRoutePromise = `A promise to route something between bosses ("I'll file it when boss-X starts") is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss) or on your own (dev todo add "<file what on boss-<project> at its next start>" --on boss). `
 
 const managerAdvisor = `With an advisor tool in your session, call your advisor only before you assess the user's new idea or request, when a boss's report ` +
 	`contradicts what its list or dev's state shows, before you show the user a text meant for other people, ` +
