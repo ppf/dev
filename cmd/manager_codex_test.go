@@ -249,7 +249,7 @@ echo "$STUB_PID 1 codex"
 	if _, err := toml.Decode("developer_instructions="+settings, &rules); err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"You are the manager", "You run on Codex", "--hand-on", "Your own memory scope in dev memory is manager"} {
+	for _, part := range []string{"You are the manager", "You run on Codex", "dev_manager", "hand_on:", "Your own memory scope in dev memory is manager"} {
 		if !strings.Contains(rules.Text, part) {
 			t.Errorf("missing %q", part)
 		}
@@ -440,7 +440,10 @@ echo "$STUB_PID 1 codex"
 				t.Fatalf("restore: %v %.400s", err, out)
 			}
 			text := reply.HookSpecificOutput.AdditionalContext
-			for _, part := range []string{rules.Text, local, indexes["manager"], indexes["_global"], "fictional open item", "fictional note"} {
+			if strings.Contains(text, strings.TrimSpace(rules.Text)) {
+				t.Errorf("%s snapshot should omit CodexManagerPrompt already kept in developer_instructions (item #1065)", source)
+			}
+			for _, part := range []string{local, indexes["manager"], indexes["_global"], "fictional open item", "fictional note"} {
 				if strings.Count(text, strings.TrimSpace(part)) != 1 {
 					t.Errorf("want %.32q once", part)
 				}
