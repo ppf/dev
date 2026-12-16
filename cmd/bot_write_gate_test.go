@@ -40,6 +40,12 @@ func TestBotWriteCallerErr(t *testing.T) {
 	noServer := tmux.NewFake(func(args []string) (string, error) {
 		return "", &tmux.Error{Stderr: "no server running on /tmp/tmux-501/default", Err: errors.New("exit 1")}
 	})
+	noSocket := tmux.NewFake(func(args []string) (string, error) {
+		return "", tmux.ErrNoSocket
+	})
+	missingPane := tmux.NewFake(func(args []string) (string, error) {
+		return "", &tmux.Error{Stderr: "can't find pane: %99999", Err: errors.New("exit 1")}
+	})
 	brokenTmux := tmux.NewFake(func(args []string) (string, error) {
 		return "", errors.New("permission denied")
 	})
@@ -108,13 +114,38 @@ func TestBotWriteCallerErr(t *testing.T) {
 		},
 		{
 			name: "plain user tmux shell with DEV_BOT_PROCESS allowed",
-			env:  map[string]string{agent.BotMarkerEnv: "1", "TMUX_PANE": "%1"},
+			env:  map[string]string{agent.BotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0", "TMUX_PANE": "%1"},
 			c:    plainPane,
 		},
 		{
-			name: "stale TMUX_PANE with no server allowed for OpenBot",
+			name: "TMUX set without TMUX_PANE fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0"},
+			c:    plainPane,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE nonexistent pane fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0", "TMUX_PANE": "%99999"},
+			c:    missingPane,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE malformed pane fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0", "TMUX_PANE": "shell"},
+			c:    plainPane,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE with no server fails closed",
 			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX_PANE": "%99"},
 			c:    noServer,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE with ErrNoSocket fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX_PANE": "%99"},
+			c:    noSocket,
+			want: "cannot verify caller tmux pane",
 		},
 		{
 			name: "TMUX_PANE unexpected tmux error fails closed",

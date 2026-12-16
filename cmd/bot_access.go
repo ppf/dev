@@ -46,9 +46,10 @@ type botCallerPaneView struct {
 }
 
 // botWriteCallerErr is the stricter caller gate for sensitive bot commands (such as bot todo start and batch ratings):
-// it always refuses dev agent sessions (DEV_AGENT, DEV_CODEX_MANAGER, DEV_BOSS_VERSION, or a dev/agent tmux pane)
-// regardless of bot markers, while allowing OpenBot (OPENBOT_AGENT_PROCESS, including with CLAUDECODE for Claude bots)
-// and DEV_BOT_PROCESS outside any dev agent or Claude Code session.
+// it always refuses dev agent sessions (DEV_AGENT, DEV_CODEX_MANAGER, DEV_BOSS_VERSION, or any tmux caller whose pane
+// is a dev/agent pane, missing, unknown, or unreadable) regardless of bot markers, while allowing OpenBot
+// (OPENBOT_AGENT_PROCESS, including with CLAUDECODE for Claude bots) and DEV_BOT_PROCESS outside any dev agent or
+// Claude Code session.
 func botWriteCallerErr(cmd *cobra.Command) error {
 	return botWriteCallerErrWith(todoTmux(), cmd)
 }
@@ -63,16 +64,19 @@ func botWriteCallerErrWith(c *tmux.Client, cmd *cobra.Command) error {
 	case os.Getenv(agent.VersionEnv) != "":
 		return fmt.Errorf("%s is not for dev agents (%s set)", path, agent.VersionEnv)
 	}
-	if pane := os.Getenv("TMUX_PANE"); pane != "" {
+	if os.Getenv("TMUX") != "" || os.Getenv("TMUX_PANE") != "" {
+		pane := strings.TrimSpace(os.Getenv("TMUX_PANE"))
+		if pane == "" || !strings.HasPrefix(pane, "%") {
+			return fmt.Errorf("%s cannot verify caller tmux pane %q", path, pane)
+		}
 		if c == nil {
 			return fmt.Errorf("%s cannot verify caller tmux pane %s", path, pane)
 		}
 		row, err := tmux.Display[botCallerPaneView](c, pane)
 		if err != nil {
-			if !tmux.IsNoServer(err) && !errors.Is(err, tmux.ErrNoSocket) && !strings.Contains(err.Error(), "can't find pane") {
-				return fmt.Errorf("%s cannot verify caller tmux pane %s: %w", path, pane, err)
-			}
-		} else if isDevOrAgentPane(row) {
+			return fmt.Errorf("%s cannot verify caller tmux pane %s: %w", path, pane, err)
+		}
+		if isDevOrAgentPane(row) {
 			return fmt.Errorf("%s is not for dev agents (caller is in a dev or agent tmux pane)", path)
 		}
 	}
