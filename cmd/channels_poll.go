@@ -49,6 +49,9 @@ Only the channel's name and the IDs' file reach the boss. A channel that stops a
 The launchd agent (dev channels install) runs this every minute.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev channels poll"); err != nil {
+				return err
+			}
 			// Each tick also wakes a closed manager when urgent or mature notes wait in pending, channels or not.
 			defer wakeManagerIfDue(cmd.Context(), tmux.New(), cmd.ErrOrStderr())
 			store, err := loadChannelStore(cmd)

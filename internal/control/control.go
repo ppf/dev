@@ -3,6 +3,7 @@ package control
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"maps"
@@ -869,6 +870,11 @@ func paste(c *tmux.Client, clk Clock, pane, text string, agy bool, guard func() 
 		}
 	}
 	if _, err := c.Run("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane); err != nil {
+		// A paste-buffer timeout has an unknown outcome (tmux may already have pasted): do not treat as notSent
+		// and do not spend another timeout trying to delete the buffer while holding a lock.
+		if errors.Is(err, context.DeadlineExceeded) {
+			return err
+		}
 		// -d only deletes after a paste
 		_, _ = c.Run("delete-buffer", "-b", buffer)
 		return notSent{err}
@@ -914,6 +920,28 @@ func PromptWaitGuarded(c *tmux.Client, clk Clock, pane, text string, stall, time
 	return promptWait(c, clk, pane, text, stall, timeout, nil, sent, guard)
 }
 
+// CheckPromptWaitReady verifies that pane is settled, promptable, and showing its input box (not a dialog).
+// Used inside WithApprovalLock to re-verify pane state after waiting for the approvals lock.
+func CheckPromptWaitReady(c *tmux.Client, pane string) error {
+	st, err := ReadChecked(c, pane)
+	if err != nil {
+		return err
+	}
+	switch tr := st.Trusted(); {
+	case tr == "":
+		return errNoState
+	case !st.Settled():
+		return fmt.Errorf("agent is %s: wait for it first", tr)
+	}
+	if err := st.checkPromptable(); err != nil {
+		return err
+	}
+	if err := checkAgyBox(c, pane, st); err != nil {
+		return err
+	}
+	return checkCodexBox(c, pane, st)
+}
+
 // PromptWaitWithLock is PromptWaitSent, wrapping only the irreversible paste step in wrapSend when non-nil
 // (releasing any lock before sent() and before the wait poll loop).
 func PromptWaitWithLock(c *tmux.Client, clk Clock, pane, text string, stall, timeout time.Duration, wrapSend func(func() error) error, sent func()) (Status, error) {
@@ -948,15 +976,19 @@ func promptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout tim
 		return before, notSent{errors.New("--wait confirms /clear by the new session its hook records, and this agent's hook records none at it (Codex, agy): send it without --wait")}
 	}
 	called := false
+	sendC := c
+	if wrapSend != nil && c.Timeout() == 0 {
+		sendC = c.WithTimeout(5 * time.Second)
+	}
 	doSend := func() error {
 		called = true
 		if agent.OpenCodeCommand(before.Command) {
 			if guard != nil {
 				return notSent{errors.New("guarded delivery requires a terminal agent")}
 			}
-			return openCodePrompt(c, pane, text)
+			return openCodePrompt(sendC, pane, text)
 		}
-		return paste(c, clk, pane, text, agent.AgyCommand(before.Command), guard)
+		return paste(sendC, clk, pane, text, agent.AgyCommand(before.Command), guard)
 	}
 	if wrapSend != nil {
 		err = wrapSend(doSend)

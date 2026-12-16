@@ -44,6 +44,9 @@ worker sets its own (no --on): the boss's board shows it and gets a wake due not
 			return cobra.ExactArgs(2)(cmd, args)
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev agent wait-until"); err != nil {
+				return err
+			}
 			var w wait.Wait
 			if !cancel {
 				until, err := wait.Parse(args[0], time.Now())

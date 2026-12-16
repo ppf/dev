@@ -1,9 +1,12 @@
 package tmux
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -320,5 +323,30 @@ func TestNewFake(t *testing.T) {
 	}
 	if err := c.Interactive("attach-session"); !errors.Is(err, ErrNoSocket) {
 		t.Errorf("Interactive err = %v, want ErrNoSocket", err)
+	}
+}
+
+func TestClientWithTimeout(t *testing.T) {
+	dir := t.TempDir()
+	fakeTmux := filepath.Join(dir, "tmux")
+	if err := os.WriteFile(fakeTmux, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	base := NewIsolated("sock-timeout", "")
+	if base.Timeout() != 0 {
+		t.Fatalf("base.Timeout() = %s, want 0", base.Timeout())
+	}
+	bounded := base.WithTimeout(150 * time.Millisecond)
+	if base.Timeout() != 0 || bounded.Timeout() != 150*time.Millisecond {
+		t.Fatalf("WithTimeout mutated base (%s) or wrong bounded (%s)", base.Timeout(), bounded.Timeout())
+	}
+	start := time.Now()
+	if _, err := bounded.Run("list-sessions"); err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("hung tmux under WithTimeout = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("hung tmux took %s under 150ms WithTimeout", elapsed)
 	}
 }

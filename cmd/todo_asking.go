@@ -45,6 +45,9 @@ prints the exact prefix that ask's question starts with ("<project> #<n>: "). On
 				return fmt.Errorf("asking needs one --question with the ask's text per <boss> <n>, in order: %d for %d", len(questions), len(args)/2)
 			}
 			c := tmux.New()
+			if err := refuseCodexManager(c, "dev todo asking"); err != nil {
+				return err
+			}
 			self, err := managerSelf(c, "dev todo asking")
 			if err != nil {
 				return err
