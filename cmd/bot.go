@@ -21,19 +21,37 @@ type botExit struct {
 
 func (e botExit) Unwrap() error { return e.error }
 
+// Shared machine-readable error codes for `dev bot` JSON failure responses.
+const (
+	botErrDisabled          = "disabled"
+	botErrForbiddenCaller   = "forbidden_caller"
+	botErrForbiddenBot      = "forbidden_bot"
+	botErrForbiddenProject  = "forbidden_project"
+	botErrRequestIDConflict = "request_id_conflict"
+)
+
 func botFailure(cmd *cobra.Command, code int, err error) error {
+	return botFailureCode(cmd, code, "", err)
+}
+
+func botFailureCode(cmd *cobra.Command, exitCode int, errCode string, err error) error {
 	var committed *bool
-	if code != 1 {
+	if exitCode != 1 {
 		value := false
 		committed = &value
 	}
+	return botFailureCodeCommitted(cmd, exitCode, errCode, committed, err)
+}
+
+func botFailureCodeCommitted(cmd *cobra.Command, exitCode int, errCode string, committed *bool, err error) error {
 	if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 		Error     string `json:"error"`
+		Code      string `json:"code,omitempty"`
 		Committed *bool  `json:"committed"`
-	}{err.Error(), committed}); writeErr != nil {
+	}{err.Error(), errCode, committed}); writeErr != nil {
 		return writeErr
 	}
-	return botExit{code, err}
+	return botExit{exitCode, err}
 }
 
 func newBotCmd() *cobra.Command {
