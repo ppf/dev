@@ -67,15 +67,15 @@ var byName = map[string]string{"dev-agents": DevAgents, "desktop-boss": DesktopB
 var printed = map[string]string{
 	"dev-agents": devAgentsBoss, "dev-agents-manager": devAgentsManager, "desktop-boss": DesktopBoss,
 	"second-reader": SecondReader, "draft-reply": DraftReply,
-	"worker-rules": WorkerRules(false) + "\n", "worker-rules-claude": WorkerRules(true) + "\n",
+	"worker-rules": WorkerRules("") + "\n", "worker-rules-claude": WorkerRules("claude") + "\n", "worker-rules-agy": WorkerRules("agy") + "\n",
 }
 
 // Text returns the skill named name (its directory): dev-agents without its manager section, which dev-agents-manager
-// prints alone; worker-rules and worker-rules-claude are WorkerRules, for a brief to a worker dev gives none.
+// prints alone; worker-rules, worker-rules-claude and worker-rules-agy are WorkerRules, for a brief to a worker dev gives none.
 func Text(name string) (string, error) {
 	text, ok := printed[name]
 	if !ok {
-		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, desktop-boss, second-reader, draft-reply, worker-rules or worker-rules-claude", name)
+		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude or worker-rules-agy", name)
 	}
 	return text, nil
 }

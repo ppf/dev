@@ -459,6 +459,7 @@ func TestWorkerRules(t *testing.T) {
 	for _, want := range []string{
 		"Every brief to a worker also carries the network rule (the Preconditions paragraph below has the general form):\n\n> " + networkRule + "\n",
 		"Every brief to a Claude worker also carries the advisor rule (your own subagent prompts say \"Do not call the advisor.\"):\n\n> " + advisorRule + "\n",
+		"Every brief to a Claude worker also carries the subagent model rule:\n\n> " + claudeSubagentRule + "\n",
 		"\nA brief for work with reviews says: " + review + "\n",
 		"For important texts (request, agreement, date, document; not thanks/confirmations/live): check if we have it first, then load `dev agent skill second-reader` for a fresh Claude review before showing the user.",
 		"commit, push and open the PR unasked only when repo, push and PR targets are verified personal",
@@ -470,10 +471,41 @@ func TestWorkerRules(t *testing.T) {
 	if want := "still failing: run `dev agent wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end your turn there and re-probe on wake; never stop or ask"; !strings.Contains(networkRule, want) {
 		t.Errorf("a Claude's network rule changed: %s", networkRule)
 	}
-	other, claude := WorkerRules(false), WorkerRules(true)
-	if strings.Contains(other, "dvisor") || strings.Contains(other, "wait-until") ||
-		strings.Replace(strings.Replace(claude, advisorRule+"\n\n", "", 1), networkRule, networkRuleOther, 1) != other {
-		t.Errorf("only a Claude worker gets the advisor rule and the planned wait:\n%s", other)
+	for name, text := range byName {
+		for _, want := range []string{
+			"A small feature with a clear spec is `scoped-code`, so it goes to `sonnet` on Claude; `opus` is for the unclear or large ones.",
+			"Work `sonnet` fell short on before goes as `feature`:",
+			"agy `gemini-4-neon-medium`; agy `gemini-4-hydrogen-high`",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s/SKILL.md: missing %q", name, want)
+			}
+		}
+	}
+	other, claude, agy := WorkerRules(""), WorkerRules("claude"), WorkerRules("agy")
+	if strings.Contains(other, "dvisor") || strings.Contains(other, "wait-until") || strings.Contains(other, "invoke_subagent") || strings.Contains(other, "Agent tool") ||
+		strings.Replace(strings.Replace(strings.Replace(claude, advisorRule+"\n\n", "", 1), claudeSubagentRule+"\n\n", "", 1), networkRule, networkRuleOther, 1) != other {
+		t.Errorf("only a Claude worker gets the advisor/subagent rules and the planned wait:\n%s", other)
+	}
+	if strings.Contains(claude, "invoke_subagent") || strings.Contains(claude, "200k tokens") {
+		t.Errorf("Claude worker rules should not include agy subagent/compaction rules:\n%s", claude)
+	}
+	for _, want := range []string{"Agent tool", "`model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "Never `fable` unless the project's rules name it.", "A review subagent runs on `opus`"} {
+		if !strings.Contains(claude, want) {
+			t.Errorf("Claude WorkerRules missing %q:\n%s", want, claude)
+		}
+	}
+	if strings.Contains(agy, "dvisor") || strings.Contains(agy, "wait-until") || strings.Contains(agy, "Agent tool") ||
+		strings.Replace(agy, agyRule+"\n\n", "", 1) != other {
+		t.Errorf("only an agy worker gets the agy rule:\n%s", agy)
+	}
+	for _, want := range []string{"`invoke_subagent`", "`Model` `flash`", "`flash_lite`", "`inherit`", "security or consent review", "hard bug", "200k tokens", "saved to a file first"} {
+		if !strings.Contains(agy, want) {
+			t.Errorf("agy WorkerRules missing %q:\n%s", want, agy)
+		}
+	}
+	if got, err := Text("worker-rules-agy"); err != nil || got != agy+"\n" {
+		t.Errorf("Text(worker-rules-agy) = %q, %v", got, err)
 	}
 	for _, want := range []string{workerHead, networkRule, commitPRRule, secondReaderRule, "If your work has reviews: list the review findings you declined", backgroundRule} {
 		if strings.Count(claude, want) != 1 {

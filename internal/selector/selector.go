@@ -48,7 +48,7 @@ var Table = []Row{
 	{PeopleText, "text for people: analysis, review findings, comparison, report, mail, draft, a note for a client or a disputed one",
 		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}}},
 	{Feature, "features, debugging, multi-PR work, anything unsure, flaky or integration tests",
-		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-hydrogen-high", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
+		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-neon-medium", ""}, {"agy", "gemini-4-hydrogen-high", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
 	{Hardest, "migrations, architecture, long unattended runs",
 		[]Option{{"claude", "opus", "high"}, {"agy", "claude-opus-5-5-high", ""}, {"claude", "fable", "medium"}, {"codex", "gpt-6.3-astra", "high"}}},
 	{ScopedCode, "a fix or tests against a clear spec, docs for existing code, release chores",

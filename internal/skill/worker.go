@@ -52,19 +52,31 @@ const (
 	secondReaderRule = "Important texts to people (not thanks/confirmations/live): check if we have it first, then load " +
 		"`dev agent skill second-reader` for a new Claude."
 
+	claudeSubagentRule = "For the Agent tool, pass `model` `sonnet` (or `haiku` for plain file finding) on subagents for lighter " +
+		"work (searching, reading, checking a list, a simple edit to a clear spec); keep `opus` for reviews, hard bugs, " +
+		"security or consent code, and text for people. Never `fable` unless the project's rules name it."
+
+	agyRule = "For `invoke_subagent`, pass `Model` `flash` (or `flash_lite` for trivial lookups) on subagents that search, " +
+		"read or check; keep `inherit` only for a security or consent review, or a hard bug. " +
+		"Compact after exploring, when the context passes about 200k tokens, with the plan and findings saved to a file first."
+
 	backgroundRule = "Before your last message, stop every background command or subagent you no longer need: while one runs, " +
 		"your boss is not told that you finished."
 )
 
-// WorkerRules is the start text of a worker: for a Claude the advisor rule too, and a network rule that plans a wait.
-func WorkerRules(claude bool) string {
+// WorkerRules is the start text of a worker: for a Claude the advisor and subagent model rules too and a network rule
+// that plans a wait; for an agy worker the subagent model and compaction rule.
+func WorkerRules(agentKind string) string {
 	network := networkRuleOther
-	if claude {
+	if agentKind == "claude" {
 		network = networkRule
 	}
 	rules := []string{workerHead, network, commitPRRule, secondReaderRule}
-	if claude {
-		rules = append(rules, advisorRule)
+	switch agentKind {
+	case "claude":
+		rules = append(rules, advisorRule, claudeSubagentRule)
+	case "agy":
+		rules = append(rules, agyRule)
 	}
 	return strings.Join(append(rules, "If your work has reviews: "+reviewRule, backgroundRule), "\n\n")
 }

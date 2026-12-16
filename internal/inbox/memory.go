@@ -213,7 +213,7 @@ func workerRules(c *tmux.Client, pane, agentKind string) (string, error) {
 	if by, boss, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t"); by == "" || boss != "" {
 		return "", nil
 	}
-	return skill.WorkerRules(agentKind == agent.Claude), nil
+	return skill.WorkerRules(agentKind), nil
 }
 
 // workerStart is the start text of a non-boss pane running agentKind: its standing rules (a Codex worker has them as
