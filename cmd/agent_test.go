@@ -109,8 +109,8 @@ func TestAgentSkill(t *testing.T) {
 	if err != nil || !strings.HasPrefix(manager, "## Manager\n") || !strings.Contains(manager, "**You manage, the bosses work.**") || strings.Contains(manager, "## Messages between bosses") {
 		t.Errorf("agent skill dev-agents-manager = %.60q, %v, want the manager section alone", manager, err)
 	}
-	for name, claude := range map[string]bool{"worker-rules": false, "worker-rules-claude": true} {
-		if out, _, err := execute(t, "", "agent", "skill", name); err != nil || out != skill.WorkerRules(claude)+"\n" {
+	for name, kind := range map[string]string{"worker-rules": "", "worker-rules-claude": "claude", "worker-rules-agy": "agy"} {
+		if out, _, err := execute(t, "", "agent", "skill", name); err != nil || out != skill.WorkerRules(kind)+"\n" {
 			t.Errorf("agent skill %s = %q, %v", name, out, err)
 		}
 	}
@@ -120,7 +120,7 @@ func TestAgentSkill(t *testing.T) {
 	if out, _, err := execute(t, "", "agent", "skill", "draft-reply"); err != nil || !strings.Contains(out, "dev todo ask --type draft") {
 		t.Errorf("agent skill draft-reply = %.40q, %v", out, err)
 	}
-	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, desktop-boss, second-reader, draft-reply, worker-rules or worker-rules-claude` {
+	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude or worker-rules-agy` {
 		t.Errorf("agent skill boss = %v, want an unknown-skill error", err)
 	}
 }
@@ -487,7 +487,7 @@ func TestCodexWorkerRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got struct{ V string }
-		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(false)+"\n\n"+inbox.CodexWorkerMemoryRule("app") {
+		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(agent.Codex)+"\n\n"+inbox.CodexWorkerMemoryRule("app") {
 			t.Errorf("%s: %q, %v; want %q before the rules", tt.name, got.V, err, tt.want)
 		}
 	}
@@ -995,8 +995,8 @@ agy = ["gemini-4-hydrogen"]
 		}, nil
 	}
 	_, stderrHi, _ := execute(t, "", "agent", "start", "pilot", "w5", "--kind", "feature", "--agent", "codex", "--change", "hard", "--reason", "race", "--effort", "high")
-	if !strings.Contains(stderrHi, "picked agy gemini-4-neon-high") || !strings.Contains(stderrHi, "codex high cap 1/1 reached (pilot-hi)") {
-		t.Errorf("start over 1/1 high cap stderr = %q; want fallback to agy gemini-4-neon-high naming pilot-hi (not boss-pilot)", stderrHi)
+	if !strings.Contains(stderrHi, "picked agy gemini-4-neon-medium") || !strings.Contains(stderrHi, "codex high cap 1/1 reached (pilot-hi)") {
+		t.Errorf("start over 1/1 high cap stderr = %q; want fallback to agy gemini-4-neon-medium naming pilot-hi (not boss-pilot)", stderrHi)
 	}
 	// Taking over pilot-hi (--from) excludes pilot-hi from the cap count, so its replacement is within cap.
 	capExcl, err := readCodexCap(tmux.New(), config.SelectorConfig{}, "pilot-hi")
