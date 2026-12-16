@@ -37,10 +37,17 @@ var managerWakeTrigger func(socket string, force bool, reason string)
 func newManagerCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "manager",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 		Short: "Manage the background manager session",
 		Long:  `Commands for operating the manager session (e.g. waking a closed manager under flock and quota checks).`,
 	}
-	cmd.AddCommand(newManagerWakeCmd())
+	cmd.AddCommand(newManagerWakeCmd(), &cobra.Command{
+		Use: "check-profile", Hidden: true, Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			return checkCurrentManagerProfile(true)
+		},
+	})
 	return cmd
 }
 
@@ -59,6 +66,9 @@ Disabled when projects.toml sets manager_auto_start = false (or DEV_MANAGER_AUTO
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c := tmux.New()
+			if err := refuseCodexManager(c, "dev manager wake"); err != nil {
+				return err
+			}
 			w, err := newManagerWaker(c, cmd.ErrOrStderr(), timeout, false)
 			if err != nil {
 				return err

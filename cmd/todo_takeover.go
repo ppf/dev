@@ -54,6 +54,9 @@ over 12 notes together besides state, or either list's project has OpenBot enabl
 			if len(args) == 0 {
 				return printCandidates(out, own, ownProject, cands, anyProject, asJSON, now)
 			}
+			if err := refuseCodexManager(takeOverTmux(), "dev todo take-over"); err != nil {
+				return err
+			}
 			c, err := findCandidate(cands, args[0])
 			if err != nil {
 				return err

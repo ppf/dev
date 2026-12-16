@@ -33,6 +33,9 @@ func newBotMessageCmd(reply bool) *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerBot(todoTmux(), cmd.CommandPath()); err != nil {
+				return botFailure(cmd, 3, err)
+			}
 			if !agent.InOpenBot() {
 				return botFailure(cmd, 3, errors.New("OpenBot messages require OPENBOT_AGENT_PROCESS"))
 			}
@@ -115,6 +118,9 @@ func agentMessageFlagError(cmd *cobra.Command, err error) error {
 }
 
 func agentBotMessage(cmd *cobra.Command, target, text string, in inbox.BotMessageInput) error {
+	if err := refuseCodexManager(tmux.New(), "dev agent "+cmd.Name()); err != nil {
+		return botFailure(cmd, 3, err)
+	}
 	if json, _ := cmd.Flags().GetBool("json"); !json || !cmd.Flags().Changed("request-id") {
 		return botFailure(cmd, 2, inbox.ErrBotMessageFlags)
 	}

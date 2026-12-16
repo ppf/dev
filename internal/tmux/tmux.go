@@ -4,6 +4,7 @@ package tmux
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -62,11 +63,30 @@ type runner func(args, env []string, dir string) (stdout, stderr []byte, err err
 
 // Client runs tmux commands against one server.
 type Client struct {
-	socket string
-	config string
-	env    []string
-	run    runner
-	fake   bool // run is a test double: no tmux process starts, so no socket is needed
+	socket  string
+	config  string
+	env     []string
+	run     runner
+	fake    bool // run is a test double: no tmux process starts, so no socket is needed
+	timeout time.Duration
+}
+
+// WithTimeout returns a shallow copy of c whose tmux subprocess calls are bounded by d.
+func (c *Client) WithTimeout(d time.Duration) *Client {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.timeout = d
+	return &cp
+}
+
+// Timeout returns the per-command timeout configured on c (0 means unbounded).
+func (c *Client) Timeout() time.Duration {
+	if c == nil {
+		return 0
+	}
+	return c.timeout
 }
 
 // New returns a client for the server tmux itself picks (TMUX env, else default socket).
@@ -166,7 +186,13 @@ func (c *Client) runIn(dir string, args []string) (string, error) {
 		return "", ErrNoSocket
 	}
 	argv := c.argv(args)
-	stdout, stderr, err := c.run(argv, c.env, dir)
+	var stdout, stderr []byte
+	var err error
+	if !c.fake && c.timeout > 0 {
+		stdout, stderr, err = execTmuxTimeout(c.timeout, argv, c.env, dir)
+	} else {
+		stdout, stderr, err = c.run(argv, c.env, dir)
+	}
 	if err != nil {
 		return "", &Error{Args: argv, Stderr: strings.TrimSpace(string(stderr)), Err: err}
 	}
@@ -190,13 +216,31 @@ func SessionTarget(name string) string {
 }
 
 func execTmux(args, env []string, dir string) ([]byte, []byte, error) {
+	return execTmuxContext(context.Background(), args, env, dir)
+}
+
+func execTmuxTimeout(timeout time.Duration, args, env []string, dir string) ([]byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return execTmuxContext(ctx, args, env, dir)
+}
+
+func execTmuxContext(ctx context.Context, args, env []string, dir string) ([]byte, []byte, error) {
 	// -u: in a non-UTF-8 locale outside tmux the client prints control characters (Query's \x1f) as "_"
-	cmd := exec.Command("tmux", append([]string{"-u"}, args...)...)
+	cmd := exec.CommandContext(ctx, "tmux", append([]string{"-u"}, args...)...)
+	if _, ok := ctx.Deadline(); ok {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = 500 * time.Millisecond
+	}
 	cmd.Env, cmd.Dir = env, dir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
+	if err != nil && ctx.Err() != nil {
+		err = errors.Join(ctx.Err(), err)
+	}
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 

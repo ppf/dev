@@ -201,8 +201,9 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 		}
 		if droppedAny {
 			confirmStoppedHandoffs(b.socket, droppedIDs)
-			if len(bt.Notes) == 0 && bt.id != "" {
-				werr = errors.Join(werr, b.Box.got(bt.id))
+			if empty, ferr := b.finishEmptyOrQuiet(bt, e.Name == "Stop"); empty {
+				bt.Notes = nil
+				werr = errors.Join(werr, ferr)
 			}
 		}
 	}
@@ -236,42 +237,85 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 	if len(bt.Notes) == 0 && actionNote == "" && (e.Name != "UserPromptSubmit" || !strings.Contains(e.Prompt, Header)) {
 		return "", false, werr
 	}
-	text := bt.String()
-	if actionNote != "" {
-		if text == "" {
-			text = actionNote
-		} else {
-			text = actionNote + "\n\n" + text
-		}
-	}
 	var list string
 	var listErr error
 	if len(bt.Notes) > 0 || (e.Name == "UserPromptSubmit" && strings.Contains(e.Prompt, Header)) {
 		list, listErr = openList(c, pane, e.Session)
 	}
 	listErr = errors.Join(werr, listErr)
-	switch {
-	case text == "":
-		text = list
-	case list != "":
-		text += "\n\n" + list
-	}
-	if text == "" {
-		return "", false, listErr
-	}
-	var v any = map[string]any{"decision": "block", "reason": text}
-	if e.Name == "UserPromptSubmit" {
-		v = promptContext(text)
-	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		if rerr := b.Box.Restore(bt); rerr != nil {
-			return "", false, rerr
+	buildPayload := func() (string, any) {
+		text := bt.String()
+		if actionNote != "" {
+			if text == "" {
+				text = actionNote
+			} else {
+				text = actionNote + "\n\n" + text
+			}
 		}
-		return "", false, err
+		if len(bt.Notes) > 0 || (e.Name == "UserPromptSubmit" && strings.Contains(e.Prompt, Header)) {
+			switch {
+			case text == "":
+				text = list
+			case list != "":
+				text += "\n\n" + list
+			}
+		}
+		if text == "" {
+			return "", nil
+		}
+		var v any = map[string]any{"decision": "block", "reason": text}
+		if e.Name == "UserPromptSubmit" {
+			v = promptContext(text)
+		}
+		return text, v
 	}
-	markApprovalsSent(b.socket, BatchApprovalIDs(bt), time.Now())
-	return string(data), e.Name == "Stop", listErr
+	for range len(bt.Notes) + 1 {
+		text, v := buildPayload()
+		if text == "" {
+			return "", false, listErr
+		}
+		var data []byte
+		blocked, merr := b.withBatchApprovals(bt, time.Now(), func() (bool, error) {
+			var jerr error
+			data, jerr = json.Marshal(v)
+			return jerr == nil, jerr
+		})
+		if len(blocked) > 0 {
+			var unconfirmed []Note
+			var derr error
+			bt, unconfirmed, derr = b.dropBlockedApprovals(bt, blocked)
+			rerr := b.reportUnconfirmedApprovals(c, control.RealClock, unconfirmed)
+			if derr != nil {
+				if len(BatchHandoffIDs(bt)) > 0 {
+					ClearBossActiveHandoff(c, pane)
+				}
+				return "", false, errors.Join(listErr, derr, rerr, b.Box.Restore(bt))
+			}
+			listErr = errors.Join(listErr, rerr)
+			if empty, ferr := b.finishEmptyOrQuiet(bt, e.Name == "Stop"); empty {
+				bt.Notes = nil
+				listErr = errors.Join(listErr, ferr)
+				if e.Name == "Stop" {
+					ClearBossActiveHandoff(c, pane)
+				}
+			}
+			continue
+		}
+		if merr != nil {
+			if len(BatchHandoffIDs(bt)) > 0 {
+				ClearBossActiveHandoff(c, pane)
+			}
+			return "", false, errors.Join(listErr, merr, b.Box.Restore(bt))
+		}
+		return string(data), e.Name == "Stop", listErr
+	}
+	if len(bt.Notes) > 0 {
+		if len(BatchHandoffIDs(bt)) > 0 {
+			ClearBossActiveHandoff(c, pane)
+		}
+		return "", false, errors.Join(listErr, errors.New("inbox: approval filter loop exhausted"), b.Box.Restore(bt))
+	}
+	return "", false, listErr
 }
 
 // openList is the open to do list of the boss session pane is in, after its items ticked by themselves, told once
@@ -987,6 +1031,9 @@ func handOver(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note) (
 	}
 	// One per wait: a dialog read or not, its Notification and PermissionRequest are one question
 	n.Of, n.Key = b.Name, Decision+"\x00"+w.Since
+	if coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex {
+		n.DirectOnly = true
+	}
 	if gone, err := m.admit(c, func() error {
 		_, err := m.Box.Add(n, clk.Now())
 		return err
@@ -1075,6 +1122,9 @@ func deliverNote(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note
 	if n.Kind == Decision {
 		// Record already moved @agent_since into this wait: two dialogs alike in one turn are two notes
 		n.Key += "\x00" + w.Since
+		if b.Name == Manager && coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex {
+			n.DirectOnly = true
+		}
 	}
 	var added bool
 	gone, err := b.admit(c, func() (aerr error) {

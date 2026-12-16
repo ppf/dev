@@ -856,12 +856,13 @@ func checkPRs(c *tmux.Client, clk control.Clock, b Boss, due []paneRow) error {
 // still wait, and delivers them: it may have lost the first note to a /clear. Not while that first note still waits
 // there: the Manager would get the one dialog twice.
 func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note) error {
+	directOnly := coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex
 	queued := false
 	for _, n := range holding {
 		if n.Kind != Stuck || !n.Handed {
 			continue
 		}
-		n.Handed, n.Of = false, b.Name
+		n.Handed, n.Of, n.DirectOnly = false, b.Name, directOnly
 		var added bool
 		if err := m.Box.update(func(s *state) error {
 			if !slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Worker == n.Worker && q.Of != "" }) {
