@@ -65,12 +65,28 @@ echo "$STUB_PID 1 codex"
 	if err := os.Chmod(ps, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	build := exec.Command("go", "build", "-o", filepath.Join(home, "codex"), "testdata/manager_codex.go")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
+	if cmdTestGoModCache == "" {
+		t.Fatal("verified GOMODCACHE unavailable before HOME isolation")
 	}
-	if out, err := exec.Command("go", "build", "-o", filepath.Join(home, "dev"), "..").CombinedOutput(); err != nil {
-		t.Fatalf("%v %s", err, out)
+	if cmdTestGoModCache == home || strings.HasPrefix(cmdTestGoModCache, home+string(filepath.Separator)) {
+		t.Fatalf("GOMODCACHE %q must stay outside disposable HOME %q", cmdTestGoModCache, home)
+	}
+	buildEnv := append(os.Environ(), "GOMODCACHE="+cmdTestGoModCache)
+	if cmdTestGoCache != "" && cmdTestGoCache != home && !strings.HasPrefix(cmdTestGoCache, home+string(filepath.Separator)) {
+		buildEnv = append(buildEnv, "GOCACHE="+cmdTestGoCache)
+	}
+	buildBin := func(out, target string) {
+		t.Helper()
+		b := exec.Command("go", "build", "-o", out, target)
+		b.Env = buildEnv
+		if raw, err := b.CombinedOutput(); err != nil {
+			t.Fatalf("%v %s", err, raw)
+		}
+	}
+	buildBin(filepath.Join(home, "codex"), "testdata/manager_codex.go")
+	buildBin(filepath.Join(home, "dev"), "..")
+	if _, err := os.Stat(filepath.Join(home, "go")); !os.IsNotExist(err) {
+		t.Fatalf("child go build must not populate disposable HOME/go (stat err=%v)", err)
 	}
 	bin, err := exec.LookPath("tmux")
 	if err != nil {
