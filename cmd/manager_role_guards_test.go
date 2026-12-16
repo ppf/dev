@@ -427,8 +427,8 @@ func TestCodexManagerCommandRoutesRefused(t *testing.T) {
 		})
 	}
 
-	// Verify dev boss --previews is not blocked by refuseCodexManager (it fails on missing TMUX_PANE instead).
-	t.Run("boss previews not blocked by Codex manager guard", func(t *testing.T) {
+	t.Run("unmarked boss previews need tmux", func(t *testing.T) {
+		t.Setenv(herd.CodexManagerEnv, "")
 		root := newRootCmd()
 		root.SetArgs([]string{"boss", "--previews"})
 		err := root.Execute()
@@ -551,10 +551,11 @@ func TestCodexManagerMemoryReadBoundary(t *testing.T) {
 
 	run := func(args ...string) (string, error) {
 		var out bytes.Buffer
-		root := newRootCmd()
+		// Exercise memory authorization independently of the shell identity gate.
+		root := newMemoryCmd()
 		root.SetOut(&out)
 		root.SetErr(&out)
-		root.SetArgs(args)
+		root.SetArgs(args[1:])
 		err := root.Execute()
 		return out.String(), err
 	}
@@ -744,7 +745,8 @@ func TestCodexManagerMemoryReadBoundary(t *testing.T) {
 		if err := checkManagerShellPolicyAt(codexHome, mgrDir); err != nil {
 			t.Fatalf("clean config rejected: %v", err)
 		}
-		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_AGENT\", \"DEV_CODEX_MANAGER\", \"TMUX\", \"TMUX_PANE\", \"CODEX_HOME\"]\n"), 0o600); err != nil {
+		// include_only retaining markers, tmux and profile paths passes.
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_AGENT\", \"DEV_CODEX_MANAGER\", \"TMUX\", \"TMUX_PANE\", \"CODEX_HOME\", \"HOME\", \"XDG_CONFIG_HOME\", \"XDG_STATE_HOME\"]\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := checkManagerShellPolicyAt(codexHome, mgrDir); err != nil {
@@ -764,6 +766,7 @@ func TestCodexManagerMemoryReadBoundary(t *testing.T) {
 			{"set DEV_AGENT wrong", "[shell_environment_policy.set]\nDEV_AGENT = \"claude\"\n"},
 			{"set CODEX_HOME", "[shell_environment_policy.set]\nCODEX_HOME = \"/other\"\n"},
 			{"set DEV_CODEX_MANAGER empty", "[shell_environment_policy.set]\nDEV_CODEX_MANAGER = \"\"\n"},
+			{"profile scripts", "[shell_environment_policy]\nexperimental_use_profile=true\n"},
 			{"malformed toml", "[shell_environment_policy\n"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {

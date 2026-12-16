@@ -25,7 +25,10 @@ import (
 )
 
 func TestCodexManagerStartup(t *testing.T) {
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := filepath.Join(home, "config")
 	for k, v := range map[string]string{
 		"HOME": home, "CODEX_HOME": home, "XDG_CONFIG_HOME": cfg,
@@ -146,7 +149,11 @@ echo "$STUB_PID 1 codex"
 		if err := start(); err == nil || !strings.Contains(err.Error(), "include_only drops DEV_AGENT") {
 			t.Fatalf("effective policy: %v", err)
 		}
-		writeTestFile(t, policy, "{}")
+		writeTestFile(t, policy, `{"experimental_use_profile":true}`)
+		if _, _, err := prepareManager(cmd, c, agent.Codex); err == nil || !strings.Contains(err.Error(), "experimental_use_profile") {
+			t.Errorf("profile scripts: %v", err)
+		}
+		writeTestFile(t, policy, `{"inherit":null,"ignore_default_excludes":null,"exclude":null,"set":null,"include_only":null,"filters":null,"experimental_use_profile":null}`)
 	})
 	t.Run("removed startup hook before exec", func(t *testing.T) {
 		_, verified, err := prepareManager(cmd, c, agent.Codex)
@@ -156,6 +163,10 @@ echo "$STUB_PID 1 codex"
 		inventory := filepath.Join(home, "inventory")
 		writeTestFile(t, inventory, "["+fixtureTurnHooks[1:]+"]")
 		defer writeTestFile(t, inventory, "["+fixtureStartHook+fixtureTurnHooks+"]")
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
 		checked := false
 		capture := tmux.NewFake(func(args []string) (string, error) {
 			switch args[0] {
@@ -168,6 +179,9 @@ echo "$STUB_PID 1 codex"
 				j := slices.Index(args, ";")
 				if i < 0 || j <= i {
 					t.Fatal("missing launch command")
+				}
+				if !strings.Contains(args[j-1], exe) {
+					t.Error("launch uses PATH instead of running dev")
 				}
 				launch := exec.Command(shell, args[i+1:j]...)
 				if out, err := launch.CombinedOutput(); err == nil || !strings.Contains(string(out), "SessionStart") {
@@ -325,29 +339,54 @@ echo "$STUB_PID 1 codex"
 	childCommand := func(args ...string) *exec.Cmd {
 		child := exec.Command(filepath.Join(home, "dev"), args...)
 		child.Dir = dir
-		child.Env = append(os.Environ(), "PATH="+home+":/usr/bin:/bin", "DEV_CODEX_MANAGER=manager", "DEV_AGENT=codex", "TMUX_PANE="+a.Pane, "TMUX="+parts[3])
+		child.Env = []string{"HOME=" + home, "CODEX_HOME=" + profile, "XDG_CONFIG_HOME=" + cfg, "XDG_STATE_HOME=" + filepath.Join(home, "state"), "PATH=" + home + ":/usr/bin:/bin", "DEV_PROOF=1", "DEV_CODEX_MANAGER=manager", "DEV_AGENT=codex", "TMUX_PANE=" + a.Pane, "TMUX=" + parts[3]}
 		return child
 	}
 	if out, err := childCommand("todo").CombinedOutput(); err != nil || !strings.Contains(string(out), "fictional open item") {
 		t.Fatalf("valid manager read: %v %.200s", err, out)
 	}
+	t.Run("shell outside manager directory", func(t *testing.T) {
+		child := childCommand("todo")
+		child.Dir = home
+		if out, err := child.CombinedOutput(); err != nil || !strings.Contains(string(out), "fictional open item") {
+			t.Fatalf("outside read: %v %.200s", err, out)
+		}
+	})
+	t.Run("different pane home", func(t *testing.T) {
+		child := childCommand("todo")
+		child.Env = append(child.Env, "CODEX_HOME="+t.TempDir())
+		if out, err := child.CombinedOutput(); err == nil || !strings.Contains(string(out), "pane") {
+			t.Fatalf("decoy: %v %.200s", err, out)
+		}
+	})
 	write := func(overrides ...string) ([]byte, error) {
 		child := childCommand("todo", "add", "fictional blocked write", "--on", "boss")
 		child.Env = append(child.Env, overrides...)
 		return child.CombinedOutput()
 	}
-	for _, missing := range []string{"DEV_AGENT", "TMUX", "TMUX_PANE"} {
-		if out, err := write(missing + "="); err == nil || !strings.Contains(string(out), "Codex manager requires "+missing) {
-			t.Fatalf("missing %s: %v %.200s", missing, err, out)
+	for _, marker := range []string{"manager", "1", string(launch)} {
+		for _, missing := range []string{"DEV_AGENT", "TMUX", "TMUX_PANE", "HOME", "CODEX_HOME", "PATH"} {
+			if out, err := write("DEV_CODEX_MANAGER="+marker, missing+"="); err == nil || !strings.Contains(string(out), "Codex manager requires "+missing) {
+				t.Fatalf("missing %s: %v %.200s", missing, err, out)
+			}
 		}
 	}
+	t.Run("launch still requires manager directory", func(t *testing.T) {
+		child := childCommand("manager", "check-profile")
+		child.Dir = home
+		if out, err := child.CombinedOutput(); err == nil || !strings.Contains(string(out), "working directory") {
+			t.Fatalf("launch outside manager directory: %v %.200s", err, out)
+		}
+	})
 	t.Run("removed submit hook without hook invocation", func(t *testing.T) {
 		inventory := filepath.Join(home, "inventory")
 		stop, _, _ := strings.Cut(fixtureTurnHooks, "},")
 		writeTestFile(t, inventory, "["+fixtureStartHook+stop+"}]")
 		defer writeTestFile(t, inventory, "["+fixtureStartHook+fixtureTurnHooks+"]")
-		if out, err := write(); err == nil || !strings.Contains(string(out), "userPromptSubmit") {
-			t.Fatalf("write after hook removal: %v %.200s", err, out)
+		for _, marker := range []string{"manager", "1", string(launch)} {
+			if out, err := write("DEV_CODEX_MANAGER=" + marker); err == nil || !strings.Contains(string(out), "userPromptSubmit") {
+				t.Errorf("write after hook removal: %v %.200s", err, out)
+			}
 		}
 	})
 	var diagnostics strings.Builder

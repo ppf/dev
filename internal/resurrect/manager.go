@@ -51,7 +51,7 @@ func restoreManager(c *tmux.Client, bosses []bossEntry, entries []entry, start a
 	if err != nil {
 		return err
 	}
-	if b.CodexHome == nil || b.CodexPath != dir || b.Coordinator == "" || b.Previews == "" || b.Coordinator == b.Previews {
+	if b.CodexHome == nil || !filepath.IsAbs(*b.CodexHome) || b.CodexPath != dir || b.Coordinator == "" || b.Previews == "" || b.Coordinator == b.Previews {
 		return errors.New("missing or inconsistent manager snapshot")
 	}
 	home := *b.CodexHome

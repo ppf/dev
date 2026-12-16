@@ -53,6 +53,11 @@ func resolveVerifiedGoCache(key string) string {
 // TestMain keeps the user's HOME, XDG dirs, provider homes, live tmux socket dir, agent/tmux session marks, and real
 // agent CLIs out of the tests: a test that wants a config or fake provider writes its own.
 func TestMain(m *testing.M) {
+	// The coordinator calls its own executable for the final profile check.
+	if len(os.Args) == 3 && os.Args[1] == "manager" && os.Args[2] == "check-profile" {
+		Execute()
+		return
+	}
 	// A run from an agent's or tmux session is none of a test's: each sets the marks it needs
 	for _, mark := range cmdTestClearedMarks {
 		if err := os.Unsetenv(mark); err != nil {

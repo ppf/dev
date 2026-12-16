@@ -62,7 +62,7 @@ const CodexManagerPrompt = managerRole +
 // drop). Any -c makes codex run embedded, without the shared app server, so its hooks get the pane's environment and
 // codex queue reaches it.
 func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, error) {
-	argv, err := codexCommand("boss-codex", prompt, args...)
+	argv, err := codexCommand("boss-codex", prompt, "", args...)
 	if err != nil {
 		return nil, err
 	}
@@ -78,7 +78,7 @@ func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, er
 	return append(argv, "-c", `shell_environment_policy.inherit="all"`, "-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex), nil
 }
 
-func codexCommand(role, prompt string, args ...string) ([]string, error) {
+func codexCommand(role, prompt, exe string, args ...string) ([]string, error) {
 	rules, err := os.ReadFile(prompt)
 	if err != nil {
 		return nil, err
@@ -89,7 +89,7 @@ func codexCommand(role, prompt string, args ...string) ([]string, error) {
 	}
 	script := `r=$(cat "$0") || exit; exec codex "$@" -c "developer_instructions=$r"`
 	if role == "manager-codex" {
-		script = `dev manager check-profile || exit; export ` + CodexManagerEnv + `="` + rand.Text() + `:$$:$TMUX_PANE:$TMUX"; ` + script
+		script = tmux.ShellJoin(exe) + ` manager check-profile || exit; export ` + CodexManagerEnv + `="` + rand.Text() + `:$$:$TMUX_PANE:$TMUX"; ` + script
 	}
 	argv := []string{"sh", "-c", script, file}
 	return append(argv, args...), nil

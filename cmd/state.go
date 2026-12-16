@@ -165,7 +165,7 @@ func newStateCmd() *cobra.Command {
 						}()
 					}
 					if err == nil {
-						err = checkCurrentManagerProfile()
+						err = checkCurrentManagerProfile(true)
 					}
 					if err != nil {
 						fmt.Fprintln(cmd.ErrOrStderr(), err)

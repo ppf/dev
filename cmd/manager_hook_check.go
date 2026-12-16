@@ -18,6 +18,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
@@ -57,30 +58,34 @@ func checkManagerHooks(c *tmux.Client, dir, codexHome string) error {
 	return managerInventory(ctx, cancel, cmd, dir, codexHome)
 }
 
-// Check the launch shell itself just before exec, and the embedded Codex environment on each hook.
-func checkCurrentManagerProfile() error {
+// Launch and hooks run in the manager directory. Child commands can run elsewhere.
+func checkCurrentManagerProfile(requireCWD bool) error {
 	dir, err := config.ManagerDir()
 	if err != nil {
 		return err
 	}
 	home := os.Getenv("CODEX_HOME")
-	if err := managerhome.Check(home); err != nil {
-		return err
-	}
 	dir, err = filepath.EvalSymlinks(dir)
 	if err != nil {
 		return err
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
+	if requireCWD {
+		cwd, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+		real, err := filepath.EvalSymlinks(cwd)
+		if err != nil {
+			return err
+		}
+		if real != dir {
+			return errors.New("unexpected Codex manager working directory")
+		}
+	} else if err := checkManagerShellPane(tmux.New(), dir, home); err != nil {
 		return err
 	}
-	real, err := filepath.EvalSymlinks(cwd)
-	if err != nil {
+	if err := managerhome.Check(home); err != nil {
 		return err
-	}
-	if real != dir {
-		return errors.New("unexpected Codex manager working directory")
 	}
 	if err := checkManagerShellPolicyAt(home, dir); err != nil {
 		return err
@@ -90,6 +95,26 @@ func checkCurrentManagerProfile() error {
 	cmd := exec.CommandContext(ctx, "codex", "app-server", "--listen", "stdio://")
 	cmd.Dir = dir
 	return managerInventory(ctx, cancel, cmd, dir, home)
+}
+
+func checkManagerShellPane(c *tmux.Client, dir, home string) error {
+	pane := os.Getenv("TMUX_PANE")
+	v, err := tmux.Display[struct {
+		Pane string `tmux:"pane_id"`
+		Name string `tmux:"session_name"`
+		Kind string `tmux:"@dev_boss_agent"`
+		Role string `tmux:"@dev_boss_pane"`
+		Herd string `tmux:"@dev_herd"`
+		Home string `tmux:"@dev_codex_home"`
+		Dir  string `tmux:"pane_current_path"`
+	}](c, pane)
+	if err != nil {
+		return fmt.Errorf("cannot verify manager pane: %w", err)
+	}
+	if v.Pane != pane || v.Name != herd.Manager || v.Kind != agent.Codex || v.Role != herd.RoleCoordinator || v.Herd == "" || v.Home != home || v.Dir != dir {
+		return errors.New("unverified Codex manager pane or profile")
+	}
+	return nil
 }
 
 func managerInventory(ctx context.Context, cancel context.CancelFunc, cmd *exec.Cmd, dir, home string) error {
@@ -274,23 +299,28 @@ func checkManagerShellPolicyAt(codexHomeDir, dir string) error {
 }
 
 type managerShellPolicy struct {
-	Inherit     string            `toml:"inherit" json:"inherit"`
-	Exclude     []string          `toml:"exclude" json:"exclude"`
-	IncludeOnly []string          `toml:"include_only" json:"include_only"`
-	Set         map[string]string `toml:"set" json:"set"`
-	Filters     any               `toml:"filters" json:"filters"`
+	Inherit                string            `toml:"inherit" json:"inherit"`
+	Exclude                []string          `toml:"exclude" json:"exclude"`
+	IncludeOnly            []string          `toml:"include_only" json:"include_only"`
+	Set                    map[string]string `toml:"set" json:"set"`
+	ExperimentalUseProfile bool              `toml:"experimental_use_profile" json:"experimental_use_profile"`
+	Filters                any               `toml:"filters" json:"filters"`
 }
 
 func (policy managerShellPolicy) check(p string) error {
+	if policy.ExperimentalUseProfile {
+		return fmt.Errorf("manager shell policy (%s): experimental_use_profile may change manager identity", p)
+	}
 	if policy.Inherit != "" && policy.Inherit != "all" || policy.Filters != nil {
 		return fmt.Errorf("manager shell policy (%s): cannot verify tmux inheritance", p)
 	}
-	for _, key := range []string{"TMUX", "TMUX_PANE", "CODEX_HOME"} {
+	inherited := []string{"TMUX", "TMUX_PANE", "CODEX_HOME", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "PATH"}
+	for _, key := range inherited {
 		if _, ok := policy.Set[key]; ok {
 			return fmt.Errorf("manager shell policy (%s): cannot override %s", p, key)
 		}
 	}
-	markers := []string{agent.MarkerEnv, agent.CodexManagerEnv, "TMUX", "TMUX_PANE", "CODEX_HOME"}
+	markers := append([]string{agent.MarkerEnv, agent.CodexManagerEnv}, inherited...)
 	for _, pat := range policy.Exclude {
 		for _, m := range markers {
 			matched, merr := filepath.Match(strings.ToUpper(pat), strings.ToUpper(m))
@@ -320,8 +350,8 @@ func (policy managerShellPolicy) check(p string) error {
 	if v, ok := policy.Set[agent.MarkerEnv]; ok && v != agent.Codex {
 		return fmt.Errorf("manager shell policy (%s): shell_environment_policy.set.%s overrides required %q", p, agent.MarkerEnv, agent.Codex)
 	}
-	if v, ok := policy.Set[agent.CodexManagerEnv]; ok && strings.TrimSpace(v) == "" {
-		return fmt.Errorf("manager shell policy (%s): shell_environment_policy.set.%s cannot be empty", p, agent.CodexManagerEnv)
+	if v, ok := policy.Set[agent.CodexManagerEnv]; ok && v != herd.Manager {
+		return fmt.Errorf("manager shell policy (%s): shell_environment_policy.set.%s must be manager", p, agent.CodexManagerEnv)
 	}
 	return nil
 }

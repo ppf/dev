@@ -38,6 +38,8 @@ var managerWakeTrigger func(socket string, force bool, reason string)
 func newManagerCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "manager",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 		Short: "Manage the background manager session",
 		Long:  `Commands for operating the manager session (e.g. waking a closed manager under flock and quota checks).`,
 	}
@@ -57,7 +59,7 @@ func newManagerCmd() *cobra.Command {
 	}, &cobra.Command{
 		Use: "check-profile", Short: "Verify Codex manager sign-in and hooks from the manager directory with CODEX_HOME set", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			return checkCurrentManagerProfile()
+			return checkCurrentManagerProfile(true)
 		},
 	})
 	return cmd
