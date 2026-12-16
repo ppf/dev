@@ -786,9 +786,12 @@ func TestFinding8_RecoveryBindingObsolescenceAndAskStartsReplace(t *testing.T) {
 		h.mu.Unlock()
 
 		// Replaying old request A must be refused and must NOT queue a note.
+		// Request A stays pending until its replay proves it was never delivered (so uncertain
+		// starts keep their daily quota slot), at which point recovery marks it superseded and
+		// refuses it with not_startable.
 		outA, _, err := execute(t, "", "bot", "todo", "start", "dev", strconv.Itoa(id),
 			"--by", "Szef", "--hash", sh.ContentHash, "--quote", "order A", "--request-id", "req-f8-A")
-		decodeBotErrCode(t, outA, err, 3, botErrRequestIDConflict)
+		decodeBotErrCode(t, outA, err, 3, botErrNotStartable)
 		takenA, _ := inbox.Taken(h.socket, "boss-dev", "bot-start:req-f8-A")
 		if takenA {
 			t.Fatal("obsolete request A queued a note")

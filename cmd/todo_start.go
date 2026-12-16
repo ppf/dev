@@ -193,7 +193,9 @@ func startItemWith(c *tmux.Client, opts startOpts) (startResult, error) {
 					return todo.Owner{}, cerr
 				}
 			}
-			return todo.OwnerOf(live, opts.Boss, closed, todo.WorkerCounts(live)), nil
+			o := todo.OwnerOf(live, opts.Boss, closed, todo.WorkerCounts(live))
+			o.Live = live
+			return o, nil
 		}
 	}
 	it, prev, err := s.StartWith(sh, todo.StartCheck{
@@ -428,6 +430,9 @@ func startReceiverWith(c *tmux.Client, name, socket string, now time.Time, allow
 		}
 		s, err = todo.ForPane(c, pane)
 		if err == nil && allowOfflineBot {
+			if err = verifyBotStoreTarget(s, name, socket); err != nil {
+				return s, to, false, false, err
+			}
 			s = s.WithStrictBoss().WithStrictChecks()
 		}
 		return s, to, false, false, err

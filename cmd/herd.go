@@ -355,7 +355,12 @@ func askStarts(c *tmux.Client, session string, warn io.Writer) error {
 		if it.Done || it.Started == nil {
 			continue
 		}
-		isBot := it.Started.Via == todo.ViaBot && it.Started.RequestID != ""
+		hasBot := it.Started.HasBotMetadata()
+		isBot := it.Started.ValidBotMetadata()
+		if hasBot && !isBot {
+			errs = append(errs, fmt.Errorf("#%d: damaged bot start provenance; refusing handoff", it.ID))
+			continue
+		}
 		if !isBot && it.Started.To != inbox.Manager {
 			continue
 		}
@@ -378,6 +383,10 @@ func askStarts(c *tmux.Client, session string, warn io.Writer) error {
 				if taken {
 					continue
 				}
+			}
+			if berr := verifyFinalizedBotStart(sock, session, it); berr != nil {
+				errs = append(errs, fmt.Errorf("#%d: %w", it.ID, berr))
+				continue
 			}
 			if to.Name == "" {
 				if to, err = inbox.Recipient(c, session); err != nil {
@@ -450,6 +459,29 @@ func askStarts(c *tmux.Client, session string, warn io.Writer) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func verifyFinalizedBotStart(socket, session string, it todo.Shown) error {
+	startStore, err := todo.OpenBotStarts()
+	if err != nil {
+		return err
+	}
+	var rec todo.BotStartRecord
+	var ok bool
+	if err := startStore.WithReadLock(func(st *todo.BotStartState) error {
+		rec, ok = st.Get(it.Started.RequestID)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if !ok || !rec.Committed || (rec.Delivery != todo.BotStartDeliveryQueued && rec.Delivery != todo.BotStartDeliveryPending) {
+		return fmt.Errorf("bot start %q is not finalized; skipping startup delivery until replay", it.Started.RequestID)
+	}
+	if rec.Socket != socket || rec.Boss != session || rec.ID != it.ID || !recordMatchesCard(rec, it.UID, it.Gen) ||
+		(rec.ContentHash != "" && it.Started.ContentHash != "" && rec.ContentHash != it.Started.ContentHash) {
+		return fmt.Errorf("bot start %q does not match stored record; skipping startup delivery", it.Started.RequestID)
+	}
+	return nil
 }
 
 func botStartCardStillMatches(orig, fresh todo.Shown) bool {

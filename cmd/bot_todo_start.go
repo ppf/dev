@@ -298,6 +298,16 @@ func nonNilStrings(s []string) []string {
 	return s
 }
 
+func verifyBotStoreTarget(s todo.Store, boss, socket string) error {
+	if s.Boss() != boss {
+		return fmt.Errorf("todo store resolved to %q, not %q; try again", s.Boss(), boss)
+	}
+	if socket != "" && s.Socket() != socket {
+		return fmt.Errorf("todo store resolved on socket %q, not %q; try again", s.Socket(), socket)
+	}
+	return nil
+}
+
 func probeBotStartStoreAndReceiver(c *tmux.Client, project, boss, socket string) (s todo.Store, bossState, receiver string, closed, receiverReady bool, receiverErr string, err error) {
 	pane, perr := control.BossPane(c, boss)
 	if perr == nil {
@@ -305,6 +315,9 @@ func probeBotStartStoreAndReceiver(c *tmux.Client, project, boss, socket string)
 		closed = false
 		s, err = todo.ForPane(c, pane)
 		if err != nil {
+			return s, bossState, boss, closed, false, "", err
+		}
+		if err = verifyBotStoreTarget(s, boss, socket); err != nil {
 			return s, bossState, boss, closed, false, "", err
 		}
 		s = s.WithStrictBoss().WithStrictChecks()
@@ -389,6 +402,7 @@ func runBotTodoShow(cmd *cobra.Command, c *tmux.Client, project string, id int, 
 		l.Items = l.Items[idx : idx+1]
 		live, lerr := liveSessions(c, cmd.ErrOrStderr())
 		o := todo.OwnerOf(live, boss, closed, todo.WorkerCounts(live))
+		o.Live = live
 		if lerr != nil && (!closed || !tmux.IsNoServer(lerr)) {
 			o.Unread = true
 		}
@@ -681,6 +695,9 @@ func reconcileReplayBossDelivery(c *tmux.Client, rec todo.BotStartRecord, now ti
 	if err != nil {
 		return err
 	}
+	if err := verifyBotStoreTarget(s, rec.Boss, rec.Socket); err != nil {
+		return err
+	}
 	s = s.WithStrictBoss().WithStrictChecks()
 	l, err := s.Read(now)
 	if err != nil {
@@ -943,18 +960,6 @@ func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int,
 			return nil
 		}
 
-		// If this start superseded an older undelivered bot start request on the same card, mark the old request
-		// superseded so it can never be replayed as a fresh start or leak a quota slot.
-		if res.Prev.Started != nil && res.Prev.Started.RequestID != "" && res.Prev.Started.RequestID != requestID {
-			if oldRec, ok := st.Get(res.Prev.Started.RequestID); ok &&
-				(oldRec.Delivery == todo.BotStartDeliveryPendingCommit || oldRec.Delivery == todo.BotStartDeliveryFailed) {
-				if _, inHist := st.HistoryEntry(oldRec.RequestID); !inHist {
-					oldRec.Delivery = todo.BotStartDeliverySuperseded
-					_ = st.Put(oldRec)
-				}
-			}
-		}
-
 		commitNow := time.Unix(res.Item.Started.At, 0).In(now.Location())
 		rec := todo.BotStartRecord{
 			RequestID:            requestID,
@@ -1149,8 +1154,12 @@ func recoverBotTodoStart(cmd *cobra.Command, c *tmux.Client, st *todo.BotStartSt
 			slices.ContainsFunc(l.Finished, func(fin todo.Finished) bool { return fin.ID == rec.ID && recordMatchesCard(rec, fin.UID, fin.Gen) }) {
 			return recoveryResult{}, false, botFailureCode(cmd, 3, botErrDone, fmt.Errorf("item %d is already done; undelivered start aborted", rec.ID))
 		}
-		if !slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.ID == rec.ID && !it.Done }) {
+		openIdx := slices.IndexFunc(l.Items, func(it todo.Shown) bool { return it.ID == rec.ID && !it.Done })
+		if openIdx < 0 {
 			return recoveryResult{}, false, botFailureCode(cmd, 3, botErrNotFound, fmt.Errorf("no item %d on %s; undelivered start aborted", rec.ID, rec.Boss))
+		}
+		if open := l.Items[openIdx]; recordMatchesCard(rec, open.UID, open.Gen) && open.ContentHash() != rec.ContentHash {
+			return recoveryResult{}, false, botFailureCode(cmd, 3, botErrContentChanged, fmt.Errorf("item %d content changed before delivery; undelivered start superseded", rec.ID))
 		}
 		return recoveryResult{}, false, botFailureCode(cmd, 3, botErrNotStartable, fmt.Errorf("item %d is no longer waiting on request %q; undelivered start superseded", rec.ID, rec.RequestID))
 	}
