@@ -22,6 +22,10 @@ const (
 	agyPageMarkerSuffix = " -->"
 	agyPageNonceBytes   = 16
 	agyPageNonceHexLen  = agyPageNonceBytes * 2
+
+	// agyImageMarker keeps image-only /manager sends out of agy's path-only media paste tray
+	// without carrying a dev-page correlation nonce (image-only turns stay on approval cards).
+	agyImageMarker = "<!-- dev-images -->"
 )
 
 // NewPageNonce generates a fresh 128-bit cryptographic correlation nonce (32 lowercase hex chars)
@@ -60,6 +64,24 @@ func StripAgyPageMarker(s string) (string, string) {
 		return s, ""
 	}
 	return trimmed[:start], nonce
+}
+
+// AppendAgyImageMarker appends the non-nonce image-only submission marker for /manager deliveries to agy.
+func AppendAgyImageMarker(text string) string {
+	return strings.TrimRight(text, "\r\n") + "\n" + agyImageMarker
+}
+
+// StripAgyImageMarker removes an optional trailing agy image-only submission marker (either preceded by a
+// newline or standalone if agy moved the image paths into media). Call only when StripAgyPageMarker found no nonce.
+func StripAgyImageMarker(s string) (string, bool) {
+	trimmed := strings.TrimRight(s, "\r\n")
+	if strings.TrimSpace(trimmed) == agyImageMarker {
+		return "", true
+	}
+	if idx := strings.LastIndexByte(trimmed, '\n'); idx >= 0 && strings.TrimSpace(trimmed[idx+1:]) == agyImageMarker {
+		return trimmed[:idx], true
+	}
+	return s, false
 }
 
 func isValidPageNonce(s string) bool {
@@ -301,6 +323,9 @@ func readAgyTurnWithTail(path, convID, flag, tail string) (agyTurnEntry, []Human
 			var pageNonce string
 			if rawOK {
 				rawText, pageNonce = StripAgyPageMarker(rawText)
+				if pageNonce == "" {
+					rawText, _ = StripAgyImageMarker(rawText)
+				}
 			}
 			hasImg := hasAgyMedia(row.Media) ||
 				(rawOK && (strings.Contains(rawText, "[image]") || imageMarker.MatchString(rawText) || ContainsImagePath(rawText)))

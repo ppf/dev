@@ -30,6 +30,8 @@ import (
 const (
 	defaultDrainerPollInterval = time.Second
 	defaultDrainerPickupGrace  = 2 * time.Second
+	agySubmitVerifyWait        = 3 * time.Second
+	agySubmitVerifyPoll        = 150 * time.Millisecond
 	maxQueuePreviewRunes       = 140
 )
 
@@ -228,7 +230,9 @@ func (d *managerDrainer) drainLocked(ctx context.Context, actions *atomic.Int64,
 	}
 	if err != nil && res.state == inbox.UserSendUncertain {
 		// Uncertain delivery (paste entered, Enter/ack uncertain): remove from queue, never auto-retry/duplicate.
-		_, _, _ = q.Consume(head.ID)
+		if _, _, cerr := q.Consume(head.ID); cerr != nil {
+			log.Printf("dev serve: consume uncertain manager queue item %s: %v", head.ID, cerr)
+		}
 		d.lastWarn = fmt.Sprintf("manager queue item %s (%s) had uncertain delivery: %v", head.ID, head.ClientMsgID, err)
 		log.Printf("dev serve: %s", d.lastWarn)
 		d.barrier = res.barrier
@@ -465,6 +469,9 @@ func deliverManagerMessage(
 		}
 		pageDev.PageNonce = nonce
 		deliveredText = inbox.AppendAgyPageMarker(deliveredText, nonce)
+	} else if a.Label == "Agy" && strings.TrimSpace(text) == "" && len(imagePaths) > 0 {
+		// Prevent agy from swallowing path-only pastes into its media tray without submitting; carries no SourcePage nonce.
+		deliveredText = inbox.AppendAgyImageMarker(deliveredText)
 	}
 
 	now := clk.Now()
@@ -493,6 +500,10 @@ func deliverManagerMessage(
 		}
 	}
 	queued, err := promptFn(c, clk, a.Pane, deliveredText)
+	if err == nil && a.Label == "Agy" {
+		isSlash := strings.HasPrefix(strings.TrimSpace(text), "/")
+		err = verifyAgyDelivery(c, clk, a.Pane, st.Command != "", st.Prompts, transcriptPath, pageDev.BeforeOffset, isSlash)
+	}
 	barrier := &turnBarrier{
 		pane:           a.Pane,
 		promptsBefore:  st.Prompts,
@@ -520,6 +531,62 @@ func deliverManagerMessage(
 		log.Printf("dev serve: record manager send state %s: %v", clientMsgID, ferr)
 	}
 	return deliveryOutcome{state: state, barrier: barrier}, nil
+}
+
+// verifyAgyDelivery confirms right after paste+Enter on an agy pane that agy accepted the turn rather
+// than leaving the draft or media tray stuck in an idle input box. Non-slash sends require positive pickup
+// evidence (prompt count, working state, transcript growth, working screen, or an agy dialog); slash commands
+// may also confirm on an empty idle box after settling. On timeout it returns an error so the caller marks
+// the send uncertain without pressing Enter a second time.
+func verifyAgyDelivery(c *tmux.Client, clk control.Clock, pane string, hasPromptsBefore bool, promptsBefore, transcriptPath string, beforeOff *int64, isSlash bool) error {
+	start := clk.Now()
+	maxPolls := int(agySubmitVerifyWait/agySubmitVerifyPoll) + 1
+	var (
+		sawCapture bool
+		lastErr    error
+	)
+	for poll := 0; ; poll++ {
+		if st, rerr := control.ReadChecked(c, pane); rerr == nil {
+			if (hasPromptsBefore && st.Prompts != "" && st.Prompts != promptsBefore) || st.Trusted() == agent.Working {
+				return nil
+			}
+		} else if isTmuxGone(rerr) {
+			return fmt.Errorf("agy pane unavailable after Enter: %w", rerr)
+		} else {
+			lastErr = rerr
+		}
+		if transcriptPath != "" && beforeOff != nil {
+			if info, serr := os.Stat(transcriptPath); serr == nil && info.Size() > *beforeOff {
+				return nil
+			}
+		}
+		if capture, cerr := c.Run("capture-pane", "-p", "-e", "-t", pane); cerr == nil {
+			sawCapture = true
+			if screen.AgyWorking(capture) {
+				return nil
+			}
+			if _, _, _, ok := screen.AgyPermission(capture); ok {
+				return nil
+			}
+			if _, _, ok := screen.AgyTrust(capture); ok {
+				return nil
+			}
+			if isSlash && poll > 0 && screen.AgyInputEmpty(capture) {
+				return nil
+			}
+		} else if isTmuxGone(cerr) {
+			return fmt.Errorf("agy pane unavailable after Enter: %w", cerr)
+		} else {
+			lastErr = cerr
+		}
+		if poll >= maxPolls || clk.Now().Sub(start) >= agySubmitVerifyWait {
+			if !sawCapture && lastErr != nil {
+				return fmt.Errorf("could not verify agy delivery after Enter: %w", lastErr)
+			}
+			return errors.New("agy did not accept the message after Enter")
+		}
+		clk.Sleep(agySubmitVerifyPoll)
+	}
 }
 
 func pageManagerQueueRemoveWith(c *tmux.Client, drainer *managerDrainer, id string) (serve.ManagerQueueDeleteResult, error) {

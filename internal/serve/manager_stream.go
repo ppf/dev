@@ -474,12 +474,25 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 	}
 
 	hasMore := false
-	if cursor == "" && len(out) > limit {
+	if cOff < 0 && len(out) > limit {
 		hasMore = true
 		out = out[len(out)-limit:]
 	} else if len(out) > limit {
 		hasMore = true
-		out = out[:limit]
+		cut := limit
+		if droppedOff, droppedSess := out[cut].endOffset, out[cut].SessionID; droppedOff > 0 {
+			for cut > 0 && out[cut-1].SessionID == droppedSess && out[cut-1].endOffset == droppedOff {
+				cut--
+			}
+			if cut == 0 {
+				// A single transcript line emitted more than limit messages (e.g. limit=1 on :media + inbox_pill):
+				// return the whole line atomically so advancing lastCursor never drops sibling messages.
+				for cut < len(out) && out[cut].SessionID == droppedSess && out[cut].endOffset == droppedOff {
+					cut++
+				}
+			}
+		}
+		out = out[:cut]
 		last := out[len(out)-1]
 		if last.Kind == "divider" && last.endOffset == 0 {
 			if len(out) > 1 {
@@ -702,13 +715,7 @@ func formatUserFeedMessage(text string, imageCount int, scrubUser func(string) s
 	s = scrubUser(s)
 	s = webShotPathRe.ReplaceAllString(s, "[image]")
 	s = claudeImgRe.ReplaceAllString(s, "[image]")
-	for {
-		next := multiImgSepRe.ReplaceAllString(s, "[image] $1")
-		if next == s {
-			break
-		}
-		s = next
-	}
+	s = collapseImageMarkers(s)
 	s = strings.TrimSpace(s)
 	have := strings.Count(s, "[image]") + len(images)
 	if imageCount > have {
@@ -720,6 +727,100 @@ func formatUserFeedMessage(text string, imageCount int, scrubUser func(string) s
 		}
 	}
 	return s, images
+}
+
+func collapseImageMarkers(s string) string {
+	for {
+		next := multiImgSepRe.ReplaceAllString(s, "[image] $1")
+		if next == s {
+			return s
+		}
+		s = next
+	}
+}
+
+func appendFeedImages(text string, images []ManagerMessageImage, extraWebIDs []string, extraOpaque int) (string, []ManagerMessageImage) {
+	if len(extraWebIDs) > 0 {
+		seen := make(map[string]bool, len(images)+len(extraWebIDs))
+		for _, im := range images {
+			seen[im.ID] = true
+		}
+		for _, id := range extraWebIDs {
+			if !seen[id] {
+				seen[id] = true
+				images = append(images, ManagerMessageImage{ID: id})
+			}
+		}
+	}
+	if extraOpaque > 0 {
+		markers := strings.TrimSpace(strings.Repeat("[image] ", extraOpaque))
+		if text == "" {
+			text = markers
+		} else {
+			text = collapseImageMarkers(markers + "\n\n" + text)
+		}
+	}
+	return text, images
+}
+
+// extractMediaItems pulls allowlisted web-* screenshot IDs from structured media/local_images entries
+// and counts remaining non-web attachments without ever exposing local filesystem paths.
+func extractMediaItems(items []json.RawMessage) (webIDs []string, opaque int) {
+	seen := map[string]bool{}
+	addIDs := func(s string) bool {
+		if strings.TrimSpace(s) == "" {
+			return false
+		}
+		_, ids := inbox.ExtractWebScreenshotIDs(s)
+		if len(ids) == 0 {
+			return false
+		}
+		for _, id := range ids {
+			if !seen[id] {
+				seen[id] = true
+				webIDs = append(webIDs, id)
+			}
+		}
+		return true
+	}
+	for _, raw := range items {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			continue
+		}
+		var str string
+		if json.Unmarshal(trimmed, &str) == nil {
+			if !addIDs(str) {
+				opaque++
+			}
+			continue
+		}
+		var obj struct {
+			URI      string `json:"uri"`
+			Path     string `json:"path"`
+			FilePath string `json:"file_path"`
+		}
+		if json.Unmarshal(trimmed, &obj) == nil {
+			if !addIDs(obj.URI) && !addIDs(obj.Path) && !addIDs(obj.FilePath) {
+				opaque++
+			}
+			continue
+		}
+		opaque++
+	}
+	return webIDs, opaque
+}
+
+func extractAgyMedia(raw json.RawMessage) (webIDs []string, opaque int) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("{}")) {
+		return nil, 0
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(trimmed, &items) == nil {
+		return extractMediaItems(items)
+	}
+	return extractMediaItems([]json.RawMessage{trimmed})
 }
 
 // Read chat from event_msg to avoid duplicate turns and private context in response_item.
@@ -751,7 +852,10 @@ func parseCodexRows(sessionID string, complete []byte, fromOff int64, _ map[stri
 				continue
 			}
 			msg.Role = "user"
-			msg.Text, msg.Images = formatUserFeedMessage(body, len(row.Payload.Images)+len(row.Payload.LocalImages), scrubUser)
+			localWebIDs, localOpaque := extractMediaItems(row.Payload.LocalImages)
+			msg.Text, msg.Images = formatUserFeedMessage(body, 0, scrubUser)
+			extraOpaque := max(0, len(row.Payload.Images)+localOpaque-strings.Count(msg.Text, "[image]"))
+			msg.Text, msg.Images = appendFeedImages(msg.Text, msg.Images, localWebIDs, extraOpaque)
 		case "agent_message":
 			msg.Role = "manager"
 			msg.Text = scrubUser(body)
@@ -767,16 +871,21 @@ func parseCodexRows(sessionID string, complete []byte, fromOff int64, _ map[stri
 
 func cleanAgyUserInput(raw string) string {
 	s := strings.TrimSpace(raw)
+	body, found := "", false
 	if start := strings.Index(s, "<USER_REQUEST>"); start >= 0 {
 		rest := s[start+len("<USER_REQUEST>"):]
 		if end := strings.LastIndex(rest, "</USER_REQUEST>"); end >= 0 {
-			body, _ := inbox.StripAgyPageMarker(rest[:end])
-			return strings.TrimSpace(body)
+			body, found = rest[:end], true
 		}
 	}
-	s = agyMetaRe.ReplaceAllString(s, "")
-	s = agySettingsRe.ReplaceAllString(s, "")
-	body, _ := inbox.StripAgyPageMarker(s)
+	if !found {
+		s = agyMetaRe.ReplaceAllString(s, "")
+		body = agySettingsRe.ReplaceAllString(s, "")
+	}
+	body, nonce := inbox.StripAgyPageMarker(body)
+	if nonce == "" {
+		body, _ = inbox.StripAgyImageMarker(body)
+	}
 	return strings.TrimSpace(body)
 }
 
@@ -808,6 +917,7 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 			Type      string            `json:"type"`
 			CreatedAt string            `json:"created_at"`
 			Content   string            `json:"content"`
+			Media     json.RawMessage   `json:"media"`
 			ToolCalls []json.RawMessage `json:"tool_calls"`
 		}
 		if err := json.Unmarshal(line, &row); err != nil {
@@ -846,10 +956,25 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 			})
 		case "USER_INPUT":
 			trimmed := cleanAgyUserInput(row.Content)
-			if trimmed == "" {
+			mediaWebIDs, mediaOpaque := extractAgyMedia(row.Media)
+			hasMedia := len(mediaWebIDs) > 0 || mediaOpaque > 0
+			if trimmed == "" && !hasMedia {
 				continue
 			}
-			if isInboxBurst(trimmed) {
+			if trimmed != "" && isInboxBurst(trimmed) {
+				if hasMedia {
+					mediaText, mediaImages := appendFeedImages("", nil, mediaWebIDs, mediaOpaque)
+					out = append(out, ManagerMessage{
+						ID:        id + ":media",
+						SessionID: sessionID,
+						Timestamp: ts,
+						Role:      "user",
+						Kind:      "chat",
+						Text:      mediaText,
+						Images:    mediaImages,
+						endOffset: endOffset,
+					})
+				}
 				if pill := summarizeInboxBurst(trimmed); pill != "" {
 					out = append(out, ManagerMessage{
 						ID:        id,
@@ -864,6 +989,7 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 				continue
 			}
 			formatted, images := formatUserFeedMessage(trimmed, 0, scrubUser)
+			formatted, images = appendFeedImages(formatted, images, mediaWebIDs, mediaOpaque)
 			if formatted == "" && len(images) == 0 {
 				continue
 			}

@@ -808,3 +808,70 @@ func TestLatestAgyGoTextWithImage(t *testing.T) {
 		})
 	}
 }
+
+func TestAgyImageMarkerAndProvenance(t *testing.T) {
+	meta := "\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"
+	marked := AppendAgyImageMarker("/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2.png")
+
+	// Image-only marker MUST NEVER parse as a dev-page correlation nonce.
+	if _, nonce := StripAgyPageMarker(marked); nonce != "" {
+		t.Fatalf("StripAgyPageMarker(AppendAgyImageMarker) returned nonce %q, want empty", nonce)
+	}
+	if got, ok := StripAgyImageMarker(marked); !ok || got != "/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2.png" {
+		t.Fatalf("StripAgyImageMarker(marked) = (%q, %v)", got, ok)
+	}
+	// Standalone marker (including horizontal whitespace padding) strips cleanly to empty.
+	for _, standalone := range []string{"<!-- dev-images -->\n", "  <!-- dev-images -->  \n"} {
+		if got, ok := StripAgyImageMarker(standalone); !ok || got != "" {
+			t.Fatalf("StripAgyImageMarker(%q) = (%q, %v), want (\"\", true)", standalone, got, ok)
+		}
+	}
+	// Non-marker, inline, or non-trailing forms stay untouched.
+	for _, unchanged := range []string{"plain text", "text <!-- dev-images -->", "<!-- dev-images -->\nmore"} {
+		if got, ok := StripAgyImageMarker(unchanged); ok || got != unchanged {
+			t.Fatalf("StripAgyImageMarker(%q) = (%q, %v), want unchanged false", unchanged, got, ok)
+		}
+	}
+
+	// Both kept-path and media-stripped image-only turns with dev-images marker stay refused for --go and --chat.
+	for _, tc := range []struct {
+		name  string
+		body  string
+		media any
+	}{
+		{
+			name: "kept paths with dev-images marker",
+			body: marked,
+		},
+		{
+			name:  "media-stripped standalone dev-images marker",
+			body:  "<!-- dev-images -->",
+			media: []map[string]string{{"mime_type": "image/png", "uri": "/tmp/.user_uploaded/uploaded_media_0_abc.png"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-16T10:00:00Z", tc.body, meta, tc.media))
+			if _, err := LatestAgyGo(p, "conv-img-only", "dev-images"); err == nil || !strings.Contains(err.Error(), "image without typed text") {
+				t.Fatalf("LatestAgyGo(%s) = %v, want image-without-typed-text refusal", tc.name, err)
+			}
+			if _, err := LatestAgyChatAnswer(p, "conv-img-only", "dev-images"); err == nil || !strings.Contains(err.Error(), "messages with images cannot close a card") {
+				t.Fatalf("LatestAgyChatAnswer(%s) = %v, want image refusal", tc.name, err)
+			}
+		})
+	}
+
+	// A genuine text+nonce message whose text literally ends with <!-- dev-images --> keeps its exact text.
+	nonce, err := NewPageNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	literalBody := "Check this tag\n<!-- dev-images -->"
+	p := writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-16T10:01:00Z", AppendAgyPageMarker(literalBody, nonce), meta, nil))
+	g, err := LatestAgyGo(p, "conv-lit", "Check this tag")
+	if err != nil {
+		t.Fatalf("LatestAgyGo(literal): %v", err)
+	}
+	if g.RawText != literalBody || g.PageNonce != nonce {
+		t.Fatalf("literal RawText=%q PageNonce=%q, want (%q, %q)", g.RawText, g.PageNonce, literalBody, nonce)
+	}
+}

@@ -107,11 +107,11 @@ func AgyModel(capture string) string {
 }
 
 // AgyInputEmpty reports whether agy's input box in capture (capture-pane -p -e) is idle and empty (holding nothing
-// but optional gray/dim placeholder text, never a user draft or paste chip).
+// but optional gray/dim placeholder text, never a user draft, paste chip, or attached media tray above the box).
 func AgyInputEmpty(capture string) bool {
 	plain := plainScreen(capture)
 	top, bottom, ok := AgyInput(plain)
-	if !ok {
+	if !ok || agyMediaAttached(plain, top) {
 		return false
 	}
 	lines := strings.Split(strings.TrimRight(capture, "\n"), "\n")
@@ -137,6 +137,33 @@ func AgyInputEmpty(capture string) bool {
 	}
 	dim := box(shown)
 	return !strings.HasPrefix(dim, "[Pasted text") && !strings.HasPrefix(dim, "[Image")
+}
+
+// agyMediaAttached reports agy's pending media attachment bar directly above plain[top]:
+// collapsed ("▸ 📎 N media attached ... (ctrl+o to expand)") or expanded
+// ("▾ 📎 N Media(s) attached ... (ctrl+o to collapse)"). Submitted-turn summaries ("▸ 📎 N image(s) ...")
+// lack "attached" and do not match.
+func agyMediaAttached(plain []string, top int) bool {
+	if top <= 0 {
+		return false
+	}
+	lo := max(0, top-agyDialogLines)
+	start := -1
+	for i := top - 1; i >= lo; i-- {
+		l := plain[i]
+		if l == "" || isRule(l) || isAgyTurnStop(l) {
+			break
+		}
+		if strings.HasPrefix(l, "▸ 📎") || strings.HasPrefix(l, "▾ 📎") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return false
+	}
+	joined := strings.ToLower(strings.Join(plain[start:top], " "))
+	return strings.Contains(joined, "attached") && strings.Contains(joined, "ctrl+o to")
 }
 
 // AgyInterrupted reports agy's screen after a turn ended without a Stop hook (a declined permission prompt, Esc):

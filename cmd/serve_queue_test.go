@@ -72,7 +72,10 @@ func TestManagerDrainerDelayedDrainProvenanceAgyAndPicture(t *testing.T) {
 	}
 	var delivered []string
 	prompt := func(_ *tmux.Client, _ control.Clock, _, text string) (bool, error) {
+		mu.Lock()
 		delivered = append(delivered, text)
+		capture = agyWorking
+		mu.Unlock()
 		return false, nil
 	}
 	clk := control.Clock{
@@ -163,6 +166,7 @@ func TestManagerDrainerDelayedDrainProvenanceAgyAndPicture(t *testing.T) {
 	// 4. Advance clock past pickupGrace (or flip working->idle) and drain item #2 (picture).
 	mu.Lock()
 	nowTime = nowTime.Add(5 * time.Second)
+	capture = agyIdle
 	mu.Unlock()
 
 	drained2, err := drainer.DrainOnce(context.Background(), nil)
@@ -482,4 +486,336 @@ func TestManagerSendQueueFull429(t *testing.T) {
 	if _, statErr := os.Stat(overPaths[0]); !os.IsNotExist(statErr) {
 		t.Fatalf("overflow 429 left image file on disk: %v", statErr)
 	}
+}
+
+func TestManagerAgyImageOnlyMarkerAndDeliveryVerification(t *testing.T) {
+	const rule = "────────────────────────────────────────"
+	agyIdle := rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n"
+	agyWorking := rule + "\n> \n" + rule + "\nesc to cancel   auto · Gemini 4 Neon · medium\n"
+	agyStuckMedia := "\n  ▸ 📎 4 media attached  (ctrl+o to expand)\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n"
+
+	makeImg := func(n int) serve.ManagerImage {
+		return serve.ManagerImage{
+			Ext:    ".png",
+			SHA256: fmt.Sprintf("img-sha-%d", n),
+			Data:   []byte(fmt.Sprintf("\x89PNG-fake-%d", n)),
+		}
+	}
+
+	t.Run("image-only 1, 3, 4 pictures on agy append dev-images marker, preserve order, and deduplicate retries", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+		sock := filepath.Join(tmp, "tmux.sock")
+		tr := filepath.Join(tmp, "transcript_full.jsonl")
+		if err := os.WriteFile(tr, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			mu        sync.Mutex
+			capture   = agyIdle
+			delivered []string
+		)
+		c := tmux.NewFake(func(args []string) (string, error) {
+			mu.Lock()
+			capStr := capture
+			mu.Unlock()
+			switch args[0] {
+			case "display-message":
+				fmtStr := args[len(args)-1]
+				switch {
+				case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
+					return "conv-img\x1f" + tr + "\n", nil
+				case strings.Contains(fmtStr, "#{pane_current_command}"):
+					return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv-img", "1700000000"), nil
+				default:
+					return sock + "\n", nil
+				}
+			case "capture-pane":
+				return capStr, nil
+			}
+			return "", nil
+		})
+		resolve := func(*tmux.Client, string) (control.Agent, error) {
+			return control.Agent{Pane: "%1", Label: "Agy", State: agent.Idle}, nil
+		}
+		prompt := func(_ *tmux.Client, _ control.Clock, _, text string) (bool, error) {
+			mu.Lock()
+			delivered = append(delivered, text)
+			capture = agyWorking
+			mu.Unlock()
+			return false, nil
+		}
+		now := time.Date(2026, 12, 16, 11, 0, 0, 0, time.UTC)
+		clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
+		dev := &openbot.Device{ID: "pair-1", Label: "Phone"}
+
+		for _, count := range []int{1, 3, 4} {
+			mu.Lock()
+			capture = agyIdle
+			mu.Unlock()
+			imgs := make([]serve.ManagerImage, count)
+			for i := range count {
+				imgs[i] = makeImg(count*10 + i + 1)
+			}
+			msgID := fmt.Sprintf("agy-img-only-%d", count)
+			res, err := pageManagerSendWith(c, clk, resolve, prompt, msgID, "", imgs, dev)
+			if err != nil || res.State != inbox.UserSendDispatched {
+				t.Fatalf("count=%d send = (%+v, %v), want dispatched", count, res, err)
+			}
+			got := delivered[len(delivered)-1]
+			if _, nonce := inbox.StripAgyPageMarker(got); nonce != "" {
+				t.Fatalf("count=%d got unexpected dev-page nonce %q in %q", count, nonce, got)
+			}
+			body, hasMarker := inbox.StripAgyImageMarker(got)
+			if !hasMarker {
+				t.Fatalf("count=%d delivered %q missing dev-images marker", count, got)
+			}
+			lines := strings.Split(body, "\n")
+			if len(lines) != count {
+				t.Fatalf("count=%d delivered paths = %v, want %d lines", count, lines, count)
+			}
+			for i, line := range lines {
+				wantSuffix := fmt.Sprintf("-%d.png", i+1)
+				if !strings.HasSuffix(line, wantSuffix) {
+					t.Errorf("count=%d path[%d] = %q, want suffix %q", count, i, line, wantSuffix)
+				}
+			}
+
+			// Exact retry with same client_msg_id must NOT send a second time.
+			before := len(delivered)
+			resDup, err := pageManagerSendWith(c, clk, resolve, prompt, msgID, "", imgs, dev)
+			if err != nil || resDup.State != inbox.UserSendDispatched || len(delivered) != before {
+				t.Fatalf("count=%d retry = (%+v, %v, delivered=%d->%d), want idempotent no-resend", count, resDup, err, before, len(delivered))
+			}
+		}
+	})
+
+	t.Run("stuck agy media tray after Enter reports uncertain without double-send", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+		sock := filepath.Join(tmp, "tmux.sock")
+		tr := filepath.Join(tmp, "transcript_full.jsonl")
+		if err := os.WriteFile(tr, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		var (
+			mu          sync.Mutex
+			capture     = agyIdle
+			promptCalls int
+		)
+		c := tmux.NewFake(func(args []string) (string, error) {
+			mu.Lock()
+			capStr := capture
+			mu.Unlock()
+			switch args[0] {
+			case "display-message":
+				fmtStr := args[len(args)-1]
+				switch {
+				case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
+					return "conv-stuck\x1f" + tr + "\n", nil
+				case strings.Contains(fmtStr, "#{pane_current_command}"):
+					return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv-stuck", "1700000000"), nil
+				default:
+					return sock + "\n", nil
+				}
+			case "capture-pane":
+				return capStr, nil
+			}
+			return "", nil
+		})
+		resolve := func(*tmux.Client, string) (control.Agent, error) {
+			return control.Agent{Pane: "%1", Label: "Agy", State: agent.Idle}, nil
+		}
+		prompt := func(_ *tmux.Client, _ control.Clock, _, _ string) (bool, error) {
+			mu.Lock()
+			promptCalls++
+			// Simulate agy swallowing the paste into its media tray and ignoring Enter.
+			capture = agyStuckMedia
+			mu.Unlock()
+			return false, nil
+		}
+		// Frozen clock tests that verifyAgyDelivery never hangs on a frozen fake clock!
+		now := time.Date(2026, 12, 16, 11, 6, 53, 0, time.UTC)
+		clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
+		dev := &openbot.Device{ID: "pair-1", Label: "Phone"}
+		imgs := []serve.ManagerImage{makeImg(1), makeImg(2), makeImg(3), makeImg(4)}
+
+		res, err := pageManagerSendWith(c, clk, resolve, prompt, "agy-stuck-4", "", imgs, dev)
+		if err != nil {
+			t.Fatalf("stuck send err = %v, want nil with uncertain result", err)
+		}
+		if res.State != inbox.UserSendUncertain {
+			t.Fatalf("stuck send state = %q, want %q", res.State, inbox.UserSendUncertain)
+		}
+		if promptCalls != 1 {
+			t.Fatalf("promptCalls = %d, want 1 (never double-send)", promptCalls)
+		}
+		// Retry with same client_msg_id stays uncertain and never re-pastes.
+		res2, err := pageManagerSendWith(c, clk, resolve, prompt, "agy-stuck-4", "", imgs, dev)
+		if err != nil || res2.State != inbox.UserSendUncertain || promptCalls != 1 {
+			t.Fatalf("retry after stuck = (%+v, %v, calls=%d), want uncertain with 1 call", res2, err, promptCalls)
+		}
+		// Queued drainer path also marks uncertain, consumes item, records warning, and never retries.
+		drainer := &managerDrainer{
+			c:           c,
+			clk:         clk,
+			resolveFn:   resolve,
+			promptFn:    prompt,
+			pickupGrace: time.Second,
+			wake:        make(chan struct{}, 1),
+		}
+		mu.Lock()
+		capture = agyWorking
+		mu.Unlock()
+		qRes, err := drainer.Send("agy-stuck-q", "", []serve.ManagerImage{makeImg(9)}, dev)
+		if err != nil || qRes.State != inbox.UserSendQueued {
+			t.Fatalf("enqueue while working = (%+v, %v)", qRes, err)
+		}
+		mu.Lock()
+		capture = agyIdle
+		mu.Unlock()
+		drained, err := drainer.DrainOnce(context.Background(), nil)
+		if err != nil || !drained {
+			t.Fatalf("DrainOnce stuck = (%v, %v), want (true, nil)", drained, err)
+		}
+		if promptCalls != 2 || !strings.Contains(drainer.LastWarning(), "uncertain") {
+			t.Fatalf("drainer stuck calls=%d warn=%q", promptCalls, drainer.LastWarning())
+		}
+		q, err := inbox.OpenManagerQueue(sock)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if items, _ := q.List(); len(items) != 0 {
+			t.Fatalf("queue after uncertain drain = %+v, want empty (never auto-retry)", items)
+		}
+	})
+
+	t.Run("Claude image-only send omits agy marker", func(t *testing.T) {
+		tmp := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+		sock := filepath.Join(tmp, "tmux.sock")
+		const claudeRule = "────────────────────────────────────────\n"
+		claudeIdle := claudeRule + "❯\u00a0\n" + claudeRule
+
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				fmtStr := args[len(args)-1]
+				if fmtStr == "#{@agent_session}\x1f#{@agent_transcript}" {
+					return "sess-claude\x1f\n", nil
+				}
+				return sock + "\n", nil
+			case "capture-pane":
+				return claudeIdle, nil
+			}
+			return "", nil
+		})
+		resolve := func(*tmux.Client, string) (control.Agent, error) {
+			return control.Agent{Pane: "%1", Label: "Claude", State: agent.Idle}, nil
+		}
+		var delivered string
+		prompt := func(_ *tmux.Client, _ control.Clock, _, text string) (bool, error) {
+			delivered = text
+			return false, nil
+		}
+		clk := control.Clock{Now: func() time.Time { return time.Date(2026, 12, 16, 11, 10, 0, 0, time.UTC) }, Sleep: func(time.Duration) {}}
+		res, err := pageManagerSendWith(c, clk, resolve, prompt, "claude-img-3", "", []serve.ManagerImage{makeImg(1), makeImg(2), makeImg(3)}, &openbot.Device{ID: "pair-1"})
+		if err != nil || res.State != inbox.UserSendDispatched {
+			t.Fatalf("claude send = (%+v, %v)", res, err)
+		}
+		if strings.Contains(delivered, "dev-images") || strings.Contains(delivered, "dev-page") {
+			t.Fatalf("claude image-only delivered unexpected marker: %q", delivered)
+		}
+		if len(strings.Split(delivered, "\n")) != 3 {
+			t.Fatalf("claude image-only delivered = %q, want 3 paths", delivered)
+		}
+	})
+
+	t.Run("verifyAgyDelivery guards empty captures, transient errors, and confirms real pickup signals", func(t *testing.T) {
+		tmp := t.TempDir()
+		tr := filepath.Join(tmp, "transcript_full.jsonl")
+		if err := os.WriteFile(tr, []byte("initial\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		initialOff := int64(len("initial\n"))
+		advancingClk := func() control.Clock {
+			cur := time.Date(2026, 12, 16, 11, 20, 0, 0, time.UTC)
+			return control.Clock{
+				Now:   func() time.Time { return cur },
+				Sleep: func(d time.Duration) { cur = cur.Add(d) },
+			}
+		}
+
+		// 1. Unchanged empty idle box (or blank capture) on non-slash send MUST fail closed (uncertain).
+		for _, badCap := range []string{agyIdle, ""} {
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] == "capture-pane" {
+					return badCap, nil
+				}
+				return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv", "1700000000"), nil
+			})
+			if err := verifyAgyDelivery(c, advancingClk(), "%1", true, "1", tr, &initialOff, false); err == nil {
+				t.Fatalf("verifyAgyDelivery(non-slash cap=%q) = nil, want error", badCap)
+			}
+		}
+
+		// 2. hasPromptsBefore=false (pre-send ReadChecked failed) and beforeOff=nil (pre-send Stat failed) must NOT falsely confirm.
+		cNoBase := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "capture-pane" {
+				return agyStuckMedia, nil
+			}
+			return tmux.FormatRow("agy", agent.Idle, "agy", "5", "", "1700000000", "conv", "1700000000"), nil
+		})
+		if err := verifyAgyDelivery(cNoBase, advancingClk(), "%1", false, "", tr, nil, false); err == nil {
+			t.Fatal("verifyAgyDelivery with unknown baseline confirmed stuck media, want error")
+		}
+
+		// 3. Prompt-count increment confirms on poll 2 (multi-poll recovery).
+		polls := 0
+		cPrompt := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "capture-pane" {
+				return agyIdle, nil
+			}
+			polls++
+			prompts := "1"
+			if polls >= 3 {
+				prompts = "2"
+			}
+			return tmux.FormatRow("agy", agent.Idle, "agy", prompts, "", "1700000000", "conv", "1700000000"), nil
+		})
+		if err := verifyAgyDelivery(cPrompt, advancingClk(), "%1", true, "1", tr, &initialOff, false); err != nil {
+			t.Fatalf("verifyAgyDelivery(prompt increment) = %v, want nil", err)
+		}
+
+		// 4. Transcript file growth confirms immediately even when screen/hooks still look idle.
+		if err := os.WriteFile(tr, []byte("initial\nnew turn\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cTr := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "capture-pane" {
+				return agyIdle, nil
+			}
+			return tmux.FormatRow("agy", agent.Idle, "agy", "1", "", "1700000000", "conv", "1700000000"), nil
+		})
+		if err := verifyAgyDelivery(cTr, advancingClk(), "%1", true, "1", tr, &initialOff, false); err != nil {
+			t.Fatalf("verifyAgyDelivery(transcript growth) = %v, want nil", err)
+		}
+
+		// 5. Slash command confirms after settling on empty idle box (poll > 0).
+		if err := verifyAgyDelivery(cTr, advancingClk(), "%1", true, "1", "", nil, true); err != nil {
+			t.Fatalf("verifyAgyDelivery(slash settle) = %v, want nil", err)
+		}
+
+		// 6. Pane gone exits immediately with wrapped tmux error.
+		gonePolls := 0
+		cGone := tmux.NewFake(func(args []string) (string, error) {
+			gonePolls++
+			return "", errors.New("can't find pane: %1")
+		})
+		if err := verifyAgyDelivery(cGone, advancingClk(), "%1", true, "1", "", nil, false); err == nil || !strings.Contains(err.Error(), "can't find pane") || gonePolls > 2 {
+			t.Fatalf("verifyAgyDelivery(pane gone) = (%v, polls=%d), want fast wrapped error", err, gonePolls)
+		}
+	})
 }
