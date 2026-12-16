@@ -628,7 +628,8 @@ body.lb-open, body.drawer-open {
 .msg-img-grid[data-count="3"],
 .msg-img-grid[data-count="4"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  width: min(352px, 100%);
+  width: 352px;
+  max-width: 100%;
 }
 .msg-thumb {
   position: relative;
@@ -2327,9 +2328,6 @@ body.lb-open, body.drawer-open {
   .composer-card.is-dragover { padding: 9px 11px 9px 13px; }
   .msg-prose, .msg-user-pill { font-size: 16px; line-height: 1.6; }
   .msg-user-pill { max-width: 90%; }
-  .msg-img-grid[data-count="2"],
-  .msg-img-grid[data-count="3"],
-  .msg-img-grid[data-count="4"] { width: 100%; }
   .msg-img-expired-pill { font-size: 11.5px; padding: 3px 7px; }
   .lb-topbar { padding: calc(12px + env(safe-area-inset-top)) 12px 10px; }
   .lb-stage { padding: 8px 12px 12px; }
