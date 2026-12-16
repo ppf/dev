@@ -182,6 +182,9 @@ func buildDoing(args []string, pf doingProgressFlags, stop bool) (*todo.Doing, e
 
 // bossDoing is dev todo doing <n> [text] in a boss's own session: its own item, no one told.
 func bossDoing(cmd *cobra.Command, boss string, args []string, pf doingProgressFlags, stop bool) error {
+	if err := refuseCodexManagerTodoWrite(todoTmux(), boss, "dev todo doing"); err != nil {
+		return err
+	}
 	id, _ := strconv.Atoi(args[0])
 	d, err := buildDoing(args[1:], pf, stop)
 	if err != nil {
@@ -189,6 +192,9 @@ func bossDoing(cmd *cobra.Command, boss string, args []string, pf doingProgressF
 	}
 	s, err := todoStore(boss, true, cmd.ErrOrStderr())
 	if err != nil {
+		return err
+	}
+	if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo doing"); err != nil {
 		return err
 	}
 	if _, err := s.SetDoing(id, "", false, nil, d, time.Now()); err != nil {

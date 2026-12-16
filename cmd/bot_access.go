@@ -17,6 +17,9 @@ var errOpenBotAccess = errors.New("bot callers may only use dev bot and these re
 
 // botCallerErr is why cmd, a bot-only command, refuses its caller: nil for a bot caller (agent.BotCaller).
 func botCallerErr(cmd *cobra.Command) error {
+	if err := refuseCodexManagerBot(todoTmux(), cmd.CommandPath()); err != nil {
+		return err
+	}
 	if agent.BotCaller() {
 		return nil
 	}

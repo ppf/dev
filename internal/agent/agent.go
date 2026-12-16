@@ -842,7 +842,7 @@ const CodexManagerEnv = "DEV_CODEX_MANAGER"
 // OpenBotMarkerEnv is OpenBot's own bot marker; BotMarkerEnv is the neutral one.
 const OpenBotMarkerEnv = "OPENBOT_AGENT_PROCESS"
 
-func InOpenBot() bool { return os.Getenv(OpenBotMarkerEnv) != "" }
+func InOpenBot() bool { return os.Getenv(OpenBotMarkerEnv) != "" && os.Getenv(CodexManagerEnv) == "" }
 
 // BotMarkerEnv, nonempty, marks a bot's call to dev bot (any bot, not only OpenBot).
 const BotMarkerEnv = "DEV_BOT_PROCESS"

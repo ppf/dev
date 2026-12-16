@@ -132,8 +132,14 @@ func newTodoSetCmd(boss *string) *cobra.Command {
 		Use:   "set [item...]",
 		Short: "Replace the list (items from the arguments, else stdin, one per line), numbered from 1",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo set"); err != nil {
+				return err
+			}
 			s, err := todoStore(*boss, false, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo set"); err != nil {
 				return err
 			}
 			items := make([]string, len(args))
@@ -281,6 +287,9 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 		Short: "Add an item (or put it in place of an open one, --replaces, which may leave out its text); prints its number",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo add"); err != nil {
+				return err
+			}
 			it.On, person = todo.Clean(it.On), todo.Clean(person)
 			waiting := cmd.Flags().Changed("waiting-for")
 			switch {
@@ -291,6 +300,9 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 			}
 			s, closed, err := listStoreOf(*boss, false, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo add"); err != nil {
 				return err
 			}
 			switch {
@@ -459,6 +471,9 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 with a new question warn too.`,
 		Args: cobra.RangeArgs(0, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo ask"); err != nil {
+				return err
+			}
 			replace := cmd.Flags().Changed("replaces")
 			switch {
 			case len(args) == 1:
@@ -580,6 +595,9 @@ with a new question warn too.`,
 				if err != nil {
 					return err
 				}
+				if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo ask"); err != nil {
+					return err
+				}
 				if !it.Quiet && s.Boss() != todo.ViaManager {
 					if todo.IsBossRestrictedType(it.Type) {
 						return fmt.Errorf("--decided cannot be used for --type %s: communication, preference, and custom-kind decisions go to the manager as an open dev todo ask", it.Type)
@@ -609,6 +627,9 @@ with a new question warn too.`,
 			}
 			s, err := todoStore(*boss, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo ask"); err != nil {
 				return err
 			}
 			if replace {
@@ -989,6 +1010,9 @@ mark's why, --why or rule name, and the boss's note says so: "you answered #<n> 
 // managerPrompt is the manager and the user's latest pick in it, typed messages since or not, else their latest
 // prompt to it (a typed message), for an answer relayed from its coordinator pane.
 func managerPrompt(c *tmux.Client) (inbox.Boss, *inbox.Prompt, error) {
+	if err := refuseCodexManager(c, "dev todo answer --via manager"); err != nil {
+		return inbox.Boss{}, nil, err
+	}
 	notHere := errors.New("--via manager runs only in the manager's coordinator pane")
 	pane := os.Getenv("TMUX_PANE")
 	if pane == "" {
@@ -1134,6 +1158,9 @@ says what was done; an ask needs it: the user's answer, or why it is moot); run 
 boss is told. --text, the user's tick from a board, is refused in an agent's session.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo done"); err != nil {
+				return err
+			}
 			ids := make([]int, len(args))
 			for i, a := range args {
 				n, err := strconv.Atoi(a)
@@ -1168,6 +1195,9 @@ boss is told. --text, the user's tick from a board, is refused in an agent's ses
 			}
 			s, closed, err := listStore(*boss, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo done"); err != nil {
 				return err
 			}
 			s = s.WithResult(result)
@@ -1231,8 +1261,14 @@ desktop app boss every tick, is in the boss's next reminder. A desktop app boss 
 on stderr; the list still prints.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo check"); err != nil {
+				return err
+			}
 			s, closed, err := listStore(*boss, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo check"); err != nil {
 				return err
 			}
 			// Its rules first; a failure, as a lookup's, still prints the list
@@ -1329,6 +1365,9 @@ func newTodoNoteAddCmd(boss *string, kind string) *cobra.Command {
 		Long:  fmt.Sprintf("Add a %s note; prints its number. The text and --why are at most %d characters each (counted before anything is written); a list keeps %d notes plus its state note, see dev todo note.", kind, todo.MaxNote, todo.MaxNotes),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo note "+kind); err != nil {
+				return err
+			}
 			n.Kind, n.Text, n.Why = kind, todo.Clean(args[0]), todo.Clean(n.Why)
 			now := time.Now()
 			if until != "" {
@@ -1344,6 +1383,9 @@ func newTodoNoteAddCmd(boss *string, kind string) *cobra.Command {
 			}
 			s, err := todoStore(*boss, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo note "+kind); err != nil {
 				return err
 			}
 			id, dropped, err := s.AddNoteDropping(n, now)
@@ -1369,12 +1411,18 @@ func newTodoNoteDropCmd(boss *string) *cobra.Command {
 		Short: "Remove note n (n3 or 3)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo note drop"); err != nil {
+				return err
+			}
 			id, err := strconv.Atoi(strings.TrimPrefix(strings.ToLower(args[0]), "n"))
 			if err != nil {
 				return fmt.Errorf("note number %q: %w", args[0], err)
 			}
 			s, err := todoStore(*boss, false, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo note drop"); err != nil {
 				return err
 			}
 			if err := s.DropNote(id, time.Now()); err != nil {
@@ -1392,8 +1440,14 @@ func newTodoClearCmd(boss *string) *cobra.Command {
 		Short: "Empty the list: its items leave the board's TO DO",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo clear"); err != nil {
+				return err
+			}
 			s, err := todoStore(*boss, false, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo clear"); err != nil {
 				return err
 			}
 			now := time.Now()

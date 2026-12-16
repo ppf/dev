@@ -45,10 +45,25 @@ type Approval struct {
 	ConsumedAt  int64  `json:"consumed_at,omitempty"`
 	SentAt      int64  `json:"sent_at,omitempty"`
 	RevokedAt   int64  `json:"revoked_at,omitempty"`
+	ReportedAt  int64  `json:"reported_at,omitempty"`
 }
 
+// ApprovalBlockReason classifies why WithBatchApprovalLock refused to deliver an approval-gated note.
+type ApprovalBlockReason string
+
+const (
+	BlockRevoked        ApprovalBlockReason = "revoked"
+	BlockAlreadySent    ApprovalBlockReason = "already_sent"
+	BlockTargetMismatch ApprovalBlockReason = "target_mismatch"
+)
+
 // ErrApprovalRevoked is returned when a hand-on approval is revoked before the order is queued or pasted.
-var ErrApprovalRevoked = errors.New("approval revoked before delivery")
+var (
+	ErrApprovalRevoked        = errors.New("approval revoked before delivery")
+	ErrApprovalExpired        = errors.New("approval expired before delivery")
+	ErrApprovalAlreadySent    = errors.New("approval already sent")
+	ErrApprovalTargetMismatch = errors.New("approval target boss mismatch")
+)
 
 // RevokeStatus reports what RevokeApprovalWithStatus found when revoking an approval.
 type RevokeStatus struct {
@@ -183,7 +198,7 @@ func (s Handoffs) ReleaseApproval(id string) error {
 		return err
 	}
 	i := slices.IndexFunc(all, func(a Approval) bool { return a.ID == id })
-	if i < 0 || all[i].ConsumedAt == 0 || all[i].RevokedAt > 0 {
+	if i < 0 || all[i].ConsumedAt == 0 || all[i].RevokedAt > 0 || all[i].SentAt > 0 {
 		return nil
 	}
 	all[i].ConsumedAt = 0
@@ -275,6 +290,175 @@ func (s Handoffs) WithApprovalLock(id, targetBoss, brief string, now time.Time, 
 		}
 	}
 	return sendErr
+}
+
+// ApprovalReadyToQueue verifies under the approvals lock that id is claimed, unrevoked, unsent,
+// unexpired, and bound to targetBoss before queuing a note into pending.json or a boss inbox.
+func (s Handoffs) ApprovalReadyToQueue(id, targetBoss string, now time.Time) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ErrApprovalRevoked
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(all, func(a Approval) bool { return a.ID == id })
+	if i < 0 || all[i].RevokedAt > 0 || all[i].ConsumedAt == 0 {
+		return fmt.Errorf("--approval %s: %w", id, ErrApprovalRevoked)
+	}
+	a := all[i]
+	switch {
+	case a.SentAt > 0:
+		return fmt.Errorf("--approval %s: %w", id, ErrApprovalAlreadySent)
+	case now.Unix() >= a.ExpiresAt:
+		return fmt.Errorf("--approval %s: %w", id, ErrApprovalExpired)
+	case targetBoss != "" && !strings.EqualFold(a.TargetBoss, targetBoss):
+		return fmt.Errorf("--approval %s: %w (approved for %s, not %s)", id, ErrApprovalTargetMismatch, a.TargetBoss, targetBoss)
+	}
+	return nil
+}
+
+// WithBatchApprovalLock holds the approvals file lock across the final consent check and an irreversible batch send.
+// Any id that is missing, unclaimed, revoked, already sent, or bound to another boss is returned in blocked with its
+// distinct ApprovalBlockReason without calling fn. When fn returns sent=true (including unknown transport outcomes),
+// SentAt is stamped before releasing the lock so concurrent revocations see AlreadySent and no second delivery can occur.
+// Callers must never acquire pending or inbox locks inside fn (lock order: deliveries -> legacy -> pending -> inbox -> approvals).
+func (s Handoffs) WithBatchApprovalLock(targetBoss string, ids []string, now time.Time, fn func() (sent bool, err error)) (blocked map[string]ApprovalBlockReason, err error) {
+	want := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		if id := strings.TrimSpace(raw); id != "" {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		_, err := fn()
+		return nil, err
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return nil, err
+	}
+	foundIdx := make(map[string]int, len(want))
+	for i, a := range all {
+		if want[a.ID] {
+			foundIdx[a.ID] = i
+		}
+	}
+	validIdx := make(map[string]int, len(want))
+	for id := range want {
+		idx, ok := foundIdx[id]
+		if !ok {
+			if blocked == nil {
+				blocked = make(map[string]ApprovalBlockReason)
+			}
+			blocked[id] = BlockRevoked
+			continue
+		}
+		a := all[idx]
+		switch {
+		case a.ConsumedAt == 0 || a.RevokedAt > 0:
+			if blocked == nil {
+				blocked = make(map[string]ApprovalBlockReason)
+			}
+			blocked[id] = BlockRevoked
+		case targetBoss != "" && !strings.EqualFold(a.TargetBoss, targetBoss):
+			if blocked == nil {
+				blocked = make(map[string]ApprovalBlockReason)
+			}
+			blocked[id] = BlockTargetMismatch
+		case a.SentAt > 0:
+			if blocked == nil {
+				blocked = make(map[string]ApprovalBlockReason)
+			}
+			blocked[id] = BlockAlreadySent
+		default:
+			validIdx[id] = idx
+		}
+	}
+	if len(blocked) > 0 {
+		return blocked, nil
+	}
+	sent, sendErr := fn()
+	if sent {
+		ts := now.Unix()
+		for _, idx := range validIdx {
+			if all[idx].SentAt == 0 {
+				all[idx].SentAt = ts
+			}
+		}
+		if werr := writeJSON(p, all); werr != nil {
+			return nil, errors.Join(sendErr, werr)
+		}
+	}
+	return nil, sendErr
+}
+
+// ClaimApprovalReport atomically marks id as reported (ReportedAt = now) once so unconfirmed-delivery reports
+// are emitted at most once across concurrent hooks, Watch ticks, and restarts.
+func (s Handoffs) ClaimApprovalReport(id string, now time.Time) (a Approval, claimed bool, err error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return Approval{}, false, nil
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return Approval{}, false, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return Approval{}, false, err
+	}
+	i := slices.IndexFunc(all, func(cur Approval) bool { return cur.ID == id })
+	if i < 0 {
+		return Approval{}, false, nil
+	}
+	if all[i].ReportedAt > 0 || all[i].RevokedAt > 0 {
+		return all[i], false, nil
+	}
+	all[i].ReportedAt = now.Unix()
+	if err := writeJSON(p, all); err != nil {
+		return Approval{}, false, err
+	}
+	return all[i], true, nil
+}
+
+// UnclaimApprovalReport clears ReportedAt when every attempt to queue the unconfirmed-delivery report failed.
+func (s Handoffs) UnclaimApprovalReport(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return nil
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(all, func(cur Approval) bool { return cur.ID == id })
+	if i < 0 || all[i].ReportedAt == 0 {
+		return nil
+	}
+	all[i].ReportedAt = 0
+	return writeJSON(p, all)
 }
 
 // ApprovalExists reports whether approval id is still present (not revoked) in approvals.json.

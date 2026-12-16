@@ -39,6 +39,9 @@ the OpenCode TUI on that session in its place. The bridge stops the server once 
 		Hidden: true,
 		Args:   cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
+			if err := refuseCodexManager(tmux.New(), "dev opencode-run"); err != nil {
+				return err
+			}
 			pane := os.Getenv("TMUX_PANE")
 			if pane == "" {
 				return errors.New("dev opencode-run runs in a tmux pane")

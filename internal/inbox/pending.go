@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -1412,8 +1413,12 @@ func (s *state) hold(now time.Time) Batch {
 	return bt
 }
 
-// batchID is a held ("h") or pasted ("p") batch's own: Seq counts only those queued to Codex, which it shows.
-func batchID(kind string) string { return kind + strconv.FormatInt(time.Now().UnixNano(), 10) }
+var batchSeq atomic.Uint64
+
+// batchID is a held ("h"), pasted ("p") or socket-sent ("s") batch's own: Seq counts only those queued to Codex, which it shows.
+func batchID(kind string) string {
+	return kind + strconv.FormatInt(time.Now().UnixNano(), 10) + "-" + strconv.FormatUint(batchSeq.Add(1), 10)
+}
 
 func (bt Batch) flight(now time.Time) *flight {
 	return &flight{Notes: bt.Notes, Dropped: bt.Dropped, DroppedIn: bt.DroppedIn, At: now.Unix(), ID: bt.id}
