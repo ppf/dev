@@ -60,22 +60,67 @@ func (s Store) scrub(v string) string {
 	return s.Scrub(v)
 }
 
-func (s Store) read() (batchFile, error) {
-	var f batchFile
+func (s Store) stateLockPath() string {
+	return filepath.Join(filepath.Dir(s.path), "state")
+}
+
+func (s Store) read() (batchFile, bool, error) {
 	data, err := os.ReadFile(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return f, nil
+		return batchFile{}, false, nil
 	}
 	if err != nil {
-		return f, err
+		return batchFile{}, false, err
 	}
-	if err := json.Unmarshal(data, &f); err != nil {
-		return f, fmt.Errorf("rating-batches %s: %w", s.path, err)
+	f, err := validateBatchFileData(s.path, data)
+	return f, true, err
+}
+
+// checkRequestIDAcrossOtherServers scans every sibling <serverKey>.json in rating-batches/
+// under the state-wide lock so a single request_id can never be used across two tmux servers.
+func (s Store) checkRequestIDAcrossOtherServers(requestID string) error {
+	dir := filepath.Dir(s.path)
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	return f, nil
+	if err != nil {
+		return err
+	}
+	selfBase := filepath.Base(s.path)
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || name == selfBase || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		p := filepath.Join(dir, name)
+		data, err := os.ReadFile(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		other, err := validateBatchFileData(p, data)
+		if err != nil {
+			return err
+		}
+		for _, b := range other.Batches {
+			if b.ProposeRequestID == requestID || (b.Apply != nil && b.Apply.RequestID == requestID) {
+				return Refused{
+					Code: CodeRequestIDConflict,
+					Err:  fmt.Errorf("request id %q was already used on another tmux server (batch %s)", requestID, b.ID),
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s Store) writeFile(f batchFile) error {
+	if f.Batches == nil {
+		f.Batches = []Batch{}
+	}
 	data, err := json.Marshal(f)
 	if err != nil {
 		return err
@@ -94,9 +139,9 @@ type liveCandidate struct {
 	handoff     *inbox.Handoff
 }
 
-func (s Store) loadLivePending(project string, now time.Time) (items []PendingItem, byRef map[string]liveCandidate, skippedRefs []string, counts PendingCounts, err error) {
+func (s Store) loadLivePending(project string, now time.Time) (items []PendingItem, byRef map[string]liveCandidate, skippedRefs []string, counts PendingCounts, existingBatchIDs []string, err error) {
 	if err := validProjectForBatch(project); err != nil {
-		return nil, nil, nil, PendingCounts{}, err
+		return nil, nil, nil, PendingCounts{}, nil, err
 	}
 	if now.IsZero() {
 		now = time.Now()
@@ -108,12 +153,13 @@ func (s Store) loadLivePending(project string, now time.Time) (items []PendingIt
 	// 1. Journal decisions & manager-relayed answers for project (never openbot/manager/events.jsonl).
 	ds, err := todo.DecisionStore(project, s.socket)
 	if err != nil {
-		return nil, nil, nil, PendingCounts{}, err
+		return nil, nil, nil, PendingCounts{}, nil, err
 	}
-	events, err := ds.ReadJournalReadOnly(now)
+	events, err := ds.ReadJournalChecked(now)
 	if err != nil {
-		return nil, nil, nil, PendingCounts{}, err
+		return nil, nil, nil, PendingCounts{}, nil, err
 	}
+	existingBatchIDs = append(existingBatchIDs, todo.ExistingBatchIDs(events)...)
 	hashes := todo.DecisionStateHashes(events, project)
 	recs := todo.BuildDecisionRecords(events, todo.DecisionReadOptions{Days: 0, Unrated: true}, now)
 	for _, rec := range recs {
@@ -182,12 +228,13 @@ func (s Store) loadLivePending(project string, now time.Time) (items []PendingIt
 	// 2. Delivered no-card handoffs strictly for "boss-" + project (all ages).
 	hs, err := inbox.OpenHandoffs(s.socket)
 	if err != nil {
-		return nil, nil, nil, PendingCounts{}, err
+		return nil, nil, nil, PendingCounts{}, nil, err
 	}
-	recent, _, err := hs.RecentNoCardPage(0)
+	recent, hBatchIDs, err := hs.ReadNoCardChecked()
 	if err != nil {
-		return nil, nil, nil, PendingCounts{}, err
+		return nil, nil, nil, PendingCounts{}, nil, err
 	}
+	existingBatchIDs = append(existingBatchIDs, hBatchIDs...)
 	wantBoss := "boss-" + project
 	seenHandoff := make(map[string]bool)
 	for _, h := range recent {
@@ -243,7 +290,9 @@ func (s Store) loadLivePending(project string, now time.Time) (items []PendingIt
 		return cmp.Or(b.At.Compare(a.At), strings.Compare(a.Ref, b.Ref))
 	})
 	slices.Sort(skippedRefs)
-	return items, byRef, skippedRefs, counts, nil
+	slices.Sort(existingBatchIDs)
+	existingBatchIDs = slices.Compact(existingBatchIDs)
+	return items, byRef, skippedRefs, counts, existingBatchIDs, nil
 }
 
 // Pending returns every unrated rateable decision and no-card handoff for project (all ages),
@@ -252,7 +301,7 @@ func (s Store) Pending(project string, now time.Time) (PendingOutput, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	items, _, skippedRefs, counts, err := s.loadLivePending(project, now)
+	items, _, skippedRefs, counts, _, err := s.loadLivePending(project, now)
 	if err != nil {
 		return PendingOutput{}, err
 	}
@@ -275,6 +324,12 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 	}
 	if strings.TrimSpace(req.By) == "" {
 		return ProposeOutput{}, InvalidInput{errors.New("--by is required")}
+	}
+	if req.By != AllowedBot {
+		return ProposeOutput{}, Refused{
+			Code: CodeForbiddenBot,
+			Err:  fmt.Errorf("only %q may propose decision rating batches, not %q", AllowedBot, req.By),
+		}
 	}
 	if len(req.Items) == 0 {
 		return ProposeOutput{}, InvalidInput{errors.New("items must contain at least 1 entry")}
@@ -371,13 +426,17 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 		return out
 	}())
 
-	lock, err := openbot.LockSnapshot(s.path)
+	lock, err := openbot.LockSnapshot(s.stateLockPath())
 	if err != nil {
 		return ProposeOutput{}, err
 	}
 	defer func() { _ = lock.Close() }()
 
-	f, err := s.read()
+	if err := s.checkRequestIDAcrossOtherServers(req.RequestID); err != nil {
+		return ProposeOutput{}, err
+	}
+
+	f, existed, err := s.read()
 	if err != nil {
 		return ProposeOutput{}, err
 	}
@@ -414,9 +473,14 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 	}
 
 	// Re-check live state & secret filter for every proposed ref.
-	_, liveByRef, skippedSecretRefs, _, err := s.loadLivePending(req.Project, now)
+	_, liveByRef, skippedSecretRefs, _, existingBatchIDs, err := s.loadLivePending(req.Project, now)
 	if err != nil {
 		return ProposeOutput{}, err
+	}
+	if !existed && len(existingBatchIDs) > 0 {
+		return ProposeOutput{}, Refused{
+			Err: fmt.Errorf("rating batch store %s is missing while history already contains batch %s", filepath.Base(s.path), existingBatchIDs[0]),
+		}
 	}
 	secretSet := make(map[string]bool, len(skippedSecretRefs))
 	for _, sr := range skippedSecretRefs {
@@ -510,6 +574,12 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 	if strings.TrimSpace(req.By) == "" {
 		return ApplyOutput{}, InvalidInput{errors.New("--by is required")}
 	}
+	if req.By != AllowedBot {
+		return ApplyOutput{}, Refused{
+			Code: CodeForbiddenBot,
+			Err:  fmt.Errorf("only %q may apply decision rating batches, not %q", AllowedBot, req.By),
+		}
+	}
 	if err := openbot.CheckRequestID(req.RequestID); err != nil {
 		return ApplyOutput{}, InvalidInput{err}
 	}
@@ -531,13 +601,13 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 		now = time.Now()
 	}
 
-	lock, err := openbot.LockSnapshot(s.path)
+	lock, err := openbot.LockSnapshot(s.stateLockPath())
 	if err != nil {
 		return ApplyOutput{}, err
 	}
 	defer func() { _ = lock.Close() }()
 
-	f, err := s.read()
+	f, _, err := s.read()
 	if err != nil {
 		return ApplyOutput{}, err
 	}
@@ -557,10 +627,18 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 	if err := validProjectForBatch(batch.Project); err != nil {
 		return ApplyOutput{}, err
 	}
-	if req.CheckProjectAllowed != nil {
-		if err := req.CheckProjectAllowed(batch.Project); err != nil {
-			return ApplyOutput{}, err
+	recheckPolicy := func() error {
+		if req.CheckProjectAllowed != nil {
+			return req.CheckProjectAllowed(batch.Project)
 		}
+		return nil
+	}
+	if err := recheckPolicy(); err != nil {
+		return ApplyOutput{}, err
+	}
+
+	if err := s.checkRequestIDAcrossOtherServers(req.RequestID); err != nil {
+		return ApplyOutput{}, err
 	}
 
 	// Check request_id collision against OTHER batches or propose requests.
@@ -579,11 +657,7 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 		}
 	}
 
-	// Integrity & substitution checks.
-	computed := ComputeBatchHash(batch)
-	if computed != batch.BatchHash {
-		return ApplyOutput{}, Refused{Err: fmt.Errorf("batch %s failed integrity check (stored hash does not match frozen items)", batch.ID)}
-	}
+	// Substitution check (stored integrity was already verified by s.read()).
 	if req.BatchHash != batch.BatchHash {
 		return ApplyOutput{}, Refused{Err: fmt.Errorf("batch %s hash mismatch (does not match frozen proposal)", batch.ID)}
 	}
@@ -597,6 +671,7 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 		return ApplyOutput{}, err
 	}
 	payloadHash := hashApplyPayload(batch.ID, batch.BatchHash, req.By, normSelection, userReply, confirmReply)
+	wasProposed := batch.Status == StatusProposed
 
 	switch batch.Status {
 	case StatusApplied:
@@ -712,6 +787,7 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 			continue
 		}
 
+		var itemErr error
 		if isHandoff {
 			hRes, herr := hs.RateNoCardFromChatBatch(inbox.HandoffChatRatingInput{
 				ID:                handoffID,
@@ -726,15 +802,10 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 				UserQuote:         userReply,
 				ConfirmQuote:      confirmReply,
 				ExpectedStateHash: it.StateHash,
+				RecheckPolicy:     recheckPolicy,
 			}, now)
-			if herr != nil {
-				itemRes.Status = "unknown"
-				itemRes.Reason = herr.Error()
-				summary.Unknown++
-				if firstUnknownErr == nil {
-					firstUnknownErr = herr
-				}
-			} else {
+			itemErr = herr
+			if herr == nil {
 				itemRes.Status = hRes.Status
 				itemRes.AlreadyPresent = hRes.AlreadyPresent
 				itemRes.Reason = hRes.Reason
@@ -754,15 +825,10 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 				UserQuote:         userReply,
 				ConfirmQuote:      confirmReply,
 				ExpectedStateHash: it.StateHash,
+				RecheckPolicy:     recheckPolicy,
 			}, now)
-			if derr != nil {
-				itemRes.Status = "unknown"
-				itemRes.Reason = derr.Error()
-				summary.Unknown++
-				if firstUnknownErr == nil {
-					firstUnknownErr = derr
-				}
-			} else {
+			itemErr = derr
+			if derr == nil {
 				itemRes.Status = dRes.Status
 				itemRes.RatingSeq = dRes.RatingSeq
 				itemRes.AlreadyPresent = dRes.AlreadyPresent
@@ -770,10 +836,50 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 				tallyApplyStatus(&summary, dRes.Status)
 			}
 		}
+		if itemErr != nil {
+			if errors.As(itemErr, new(Refused)) {
+				if summary.Applied == 0 && len(results) == 0 {
+					if wasProposed {
+						batch.Status = StatusProposed
+						batch.Apply = nil
+						f.Batches[idx] = batch
+						if werr := s.writeFile(f); werr != nil {
+							return ApplyOutput{}, UncertainApply{
+								Output: ApplyOutput{
+									BatchID:   batch.ID,
+									BatchHash: batch.BatchHash,
+									Project:   batch.Project,
+									Status:    StatusApplying,
+									Summary:   summary,
+									Results:   results,
+									Error:     werr.Error(),
+								},
+								Err: fmt.Errorf("%w (also failed to roll back applying status: %v)", itemErr, werr),
+							}
+						}
+					}
+					return ApplyOutput{}, itemErr
+				}
+				itemRes.Status = "error"
+				itemRes.Reason = itemErr.Error()
+				summary.Errors++
+				if firstUnknownErr == nil {
+					firstUnknownErr = itemErr
+				}
+				results = append(results, itemRes)
+				break
+			}
+			itemRes.Status = "unknown"
+			itemRes.Reason = itemErr.Error()
+			summary.Unknown++
+			if firstUnknownErr == nil {
+				firstUnknownErr = itemErr
+			}
+		}
 		results = append(results, itemRes)
 	}
 
-	remItems, _, remSecrets, _, remErr := s.loadLivePending(batch.Project, now)
+	remItems, _, remSecrets, _, _, remErr := s.loadLivePending(batch.Project, now)
 	remRefs := make([]string, 0, len(remItems))
 	if remErr != nil {
 		if firstUnknownErr == nil {
@@ -835,7 +941,13 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 	if now.IsZero() {
 		now = time.Now()
 	}
-	f, err := s.read()
+	if checkBy && by != AllowedBot {
+		return StatusOutput{}, Refused{
+			Code: CodeForbiddenBot,
+			Err:  fmt.Errorf("only %q may inspect decision rating batches, not %q", AllowedBot, by),
+		}
+	}
+	f, _, err := s.read()
 	if err != nil {
 		return StatusOutput{}, err
 	}
@@ -857,9 +969,6 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 		if err := checkProject(batch.Project); err != nil {
 			return StatusOutput{}, err
 		}
-	}
-	if ComputeBatchHash(batch) != batch.BatchHash {
-		return StatusOutput{}, Refused{Err: fmt.Errorf("batch %s failed integrity check (stored hash does not match frozen items)", batch.ID)}
 	}
 
 	var decisionSeqs []uint64
@@ -944,7 +1053,7 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 		itemViews = append(itemViews, v)
 	}
 
-	remItems, _, _, _, err := s.loadLivePending(batch.Project, now)
+	remItems, _, _, _, _, err := s.loadLivePending(batch.Project, now)
 	if err != nil {
 		return StatusOutput{}, err
 	}
@@ -998,13 +1107,13 @@ func (s Store) Undo(batchID, reason string, now time.Time) (UndoOutput, error) {
 		now = time.Now()
 	}
 
-	lock, err := openbot.LockSnapshot(s.path)
+	lock, err := openbot.LockSnapshot(s.stateLockPath())
 	if err != nil {
 		return UndoOutput{}, err
 	}
 	defer func() { _ = lock.Close() }()
 
-	f, err := s.read()
+	f, _, err := s.read()
 	if err != nil {
 		return UndoOutput{}, err
 	}
@@ -1015,6 +1124,43 @@ func (s Store) Undo(batchID, reason string, now time.Time) (UndoOutput, error) {
 	batch := f.Batches[idx]
 	if err := validProjectForBatch(batch.Project); err != nil {
 		return UndoOutput{}, err
+	}
+
+	var hasDecisionRefs, hasHandoffRefs bool
+	for _, it := range batch.Items {
+		if _, isH, _, _, perr := parseRef(batch.Project, it.Ref); perr == nil {
+			if isH {
+				hasHandoffRefs = true
+			} else {
+				hasDecisionRefs = true
+			}
+		}
+	}
+	ds, err := todo.DecisionStore(batch.Project, s.socket)
+	if err != nil {
+		return UndoOutput{}, err
+	}
+	hs, err := inbox.OpenHandoffs(s.socket)
+	if err != nil {
+		return UndoOutput{}, err
+	}
+	if hasDecisionRefs {
+		events, err := ds.ReadJournalChecked(now)
+		if err != nil {
+			return UndoOutput{}, err
+		}
+		if len(events) == 0 {
+			return UndoOutput{}, fmt.Errorf("decision journal for project %q is missing or empty", batch.Project)
+		}
+	}
+	if hasHandoffRefs {
+		noCard, _, err := hs.ReadNoCardChecked()
+		if err != nil {
+			return UndoOutput{}, err
+		}
+		if len(noCard) == 0 {
+			return UndoOutput{}, fmt.Errorf("handoffs store for project %q is missing or empty", batch.Project)
+		}
 	}
 
 	// Write-ahead StatusUndone before mutating downstream stores so an interrupted undo on a
@@ -1031,19 +1177,12 @@ func (s Store) Undo(batchID, reason string, now time.Time) (UndoOutput, error) {
 		}
 	}
 
-	ds, err := todo.DecisionStore(batch.Project, s.socket)
+	effectiveReason := cmp.Or(cleanReason, batch.UndoReason)
+	dItems, err := ds.UndoChatBatch(batch.ID, effectiveReason, now)
 	if err != nil {
 		return UndoOutput{}, err
 	}
-	dItems, err := ds.UndoChatBatch(batch.ID, cleanReason, now)
-	if err != nil {
-		return UndoOutput{}, err
-	}
-	hs, err := inbox.OpenHandoffs(s.socket)
-	if err != nil {
-		return UndoOutput{}, err
-	}
-	hItems, err := hs.UndoChatBatch(batch.ID, "boss-"+batch.Project, cleanReason, now)
+	hItems, err := hs.UndoChatBatch(batch.ID, "boss-"+batch.Project, effectiveReason, now)
 	if err != nil {
 		return UndoOutput{}, err
 	}

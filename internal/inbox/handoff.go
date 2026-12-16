@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"bytes"
 	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
@@ -628,7 +629,11 @@ func (s Handoffs) read() ([]Handoff, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &all); err != nil {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, fmt.Errorf("handoffs %s: expected JSON array", s.path)
+	}
+	if err := json.Unmarshal(trimmed, &all); err != nil {
 		return nil, fmt.Errorf("handoffs %s: %w", s.path, err)
 	}
 	return all, nil

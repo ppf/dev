@@ -592,14 +592,19 @@ func toServeRating(r *inbox.HandoffRating) *serve.ManagerHandoffRating {
 		return nil
 	}
 	scrub := homeScrubber()
+	unverified := !r.IsPersonal() && r.Verdict != inbox.RatingCleared
+	sourceLabel := ""
+	if unverified {
+		sourceLabel = inbox.ChatUnverifiedLabelPL
+	}
 	return &serve.ManagerHandoffRating{
 		Verdict:      r.Verdict,
 		WhyNot:       scrub(r.WhyNot),
 		Actor:        r.Actor,
 		Via:          r.Via,
 		At:           r.At,
-		Unverified:   r.Unverified,
-		SourceLabel:  r.SourceLabel,
+		Unverified:   unverified,
+		SourceLabel:  sourceLabel,
 		BatchID:      r.BatchID,
 		Mode:         r.Mode,
 		Bot:          r.Bot,

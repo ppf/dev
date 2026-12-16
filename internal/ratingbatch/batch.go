@@ -25,6 +25,9 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
+// AllowedBot is the only bot name permitted for batch decision ratings under the binding contract.
+const AllowedBot = "Audytor Decyzji"
+
 // Lifecycle statuses of a rating batch.
 const (
 	StatusProposed = "proposed"
@@ -479,9 +482,16 @@ func batchCounts(items []BatchItem) BatchCounts {
 	return c
 }
 
+func isUnsafeDisplayRune(r rune) bool {
+	if unicode.IsControl(r) {
+		return true
+	}
+	return unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)
+}
+
 func checkSingleLineText(field, raw string, maxRunes int, required bool) (string, error) {
-	if strings.ContainsFunc(raw, unicode.IsControl) {
-		return "", fmt.Errorf("%s cannot contain control characters", field)
+	if strings.ContainsFunc(raw, isUnsafeDisplayRune) {
+		return "", fmt.Errorf("%s cannot contain control, line-separator, or bidi format characters", field)
 	}
 	clean := todo.Clean(raw)
 	n := utf8.RuneCountInString(clean)
@@ -496,9 +506,9 @@ func checkSingleLineText(field, raw string, maxRunes int, required bool) (string
 
 func checkReplyText(field, raw string, maxRunes int) (string, error) {
 	if strings.ContainsFunc(raw, func(r rune) bool {
-		return unicode.IsControl(r) && r != '\n'
+		return r != '\n' && isUnsafeDisplayRune(r)
 	}) {
-		return "", fmt.Errorf("%s cannot contain control characters", field)
+		return "", fmt.Errorf("%s cannot contain control, line-separator, or bidi format characters", field)
 	}
 	clean := strings.TrimSpace(raw)
 	n := utf8.RuneCountInString(clean)
@@ -509,6 +519,89 @@ func checkReplyText(field, raw string, maxRunes int) (string, error) {
 		return "", fmt.Errorf("%s is %d characters, at most %d", field, n, maxRunes)
 	}
 	return clean, nil
+}
+
+// SanitizeDisplayLine strips line/paragraph separators, control chars, and bidi overrides for safe single-line output.
+func SanitizeDisplayLine(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if isUnsafeDisplayRune(r) {
+			b.WriteByte(' ')
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return todo.Clean(b.String())
+}
+
+func validateBatchFileData(path string, data []byte) (batchFile, error) {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || !strings.HasPrefix(trimmed, "{") {
+		return batchFile{}, fmt.Errorf("rating-batches %s: expected JSON object", path)
+	}
+	var raw struct {
+		Next    *int     `json:"next"`
+		Batches *[]Batch `json:"batches"`
+	}
+	if err := decodeStrictJSON(data, &raw); err != nil {
+		return batchFile{}, fmt.Errorf("rating-batches %s: %w", path, err)
+	}
+	if raw.Next == nil || *raw.Next < 0 || raw.Batches == nil {
+		return batchFile{}, fmt.Errorf("rating-batches %s: missing required next or batches field", path)
+	}
+	f := batchFile{Next: *raw.Next, Batches: *raw.Batches}
+	seenID := make(map[string]bool, len(f.Batches))
+	seenReq := make(map[string]bool, len(f.Batches)*2)
+	for i, b := range f.Batches {
+		normID, err := ParseBatchID(b.ID)
+		if err != nil || normID != b.ID {
+			return batchFile{}, fmt.Errorf("rating-batches %s: batches[%d]: invalid batch id %q", path, i, b.ID)
+		}
+		idNum, _ := strconv.Atoi(b.ID[2:])
+		if idNum > f.Next {
+			return batchFile{}, fmt.Errorf("rating-batches %s: batch %s exceeds next=%d", path, b.ID, f.Next)
+		}
+		if seenID[b.ID] {
+			return batchFile{}, fmt.Errorf("rating-batches %s: duplicate batch id %s", path, b.ID)
+		}
+		seenID[b.ID] = true
+		if err := validProjectForBatch(b.Project); err != nil {
+			return batchFile{}, fmt.Errorf("rating-batches %s: batch %s: %w", path, b.ID, err)
+		}
+		if strings.TrimSpace(b.By) == "" || strings.ContainsFunc(b.By, isUnsafeDisplayRune) || strings.TrimSpace(b.ProposeRequestID) == "" {
+			return batchFile{}, fmt.Errorf("rating-batches %s: batch %s missing or invalid by or propose_request_id", path, b.ID)
+		}
+		if seenReq[b.ProposeRequestID] {
+			return batchFile{}, fmt.Errorf("rating-batches %s: duplicate request_id %q", path, b.ProposeRequestID)
+		}
+		seenReq[b.ProposeRequestID] = true
+		if b.CreatedAt <= 0 || b.ExpiresAt <= b.CreatedAt || len(b.Items) == 0 {
+			return batchFile{}, fmt.Errorf("rating-batches %s: batch %s has invalid timestamps or empty items", path, b.ID)
+		}
+		switch b.Status {
+		case StatusProposed, StatusApplying, StatusApplied, StatusUndone:
+		default:
+			return batchFile{}, fmt.Errorf("rating-batches %s: batch %s has invalid status %q", path, b.ID, b.Status)
+		}
+		if ComputeBatchHash(b) != b.BatchHash {
+			return batchFile{}, Refused{
+				Err: fmt.Errorf("rating-batches %s: batch %s failed integrity check", path, b.ID),
+			}
+		}
+		if b.Status == StatusApplying || b.Status == StatusApplied {
+			if b.Apply == nil || b.Apply.RequestID == "" || b.Apply.PayloadHash == "" || len(b.Apply.Targets) == 0 {
+				return batchFile{}, fmt.Errorf("rating-batches %s: batch %s (%s) missing apply record", path, b.ID, b.Status)
+			}
+		}
+		if b.Apply != nil && b.Apply.RequestID != "" {
+			if seenReq[b.Apply.RequestID] {
+				return batchFile{}, fmt.Errorf("rating-batches %s: duplicate request_id %q", path, b.Apply.RequestID)
+			}
+			seenReq[b.Apply.RequestID] = true
+		}
+	}
+	return f, nil
 }
 
 func validProjectForBatch(project string) error {

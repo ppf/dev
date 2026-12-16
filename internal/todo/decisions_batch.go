@@ -49,6 +49,8 @@ type ChatRatingInput struct {
 	UserQuote         string
 	ConfirmQuote      string
 	ExpectedStateHash string
+	// RecheckPolicy, when non-nil, is called under the list and journal locks right before committing a write.
+	RecheckPolicy func() error
 }
 
 // ChatRatingResult reports the outcome of applying one unverified chat-batch rating to a journal decision.
@@ -95,12 +97,19 @@ func DecisionStateHashes(events []openbot.Event, project string) map[uint64]stri
 		askKey string
 		rev    uint64
 	})
+	latestAskSeq := make(map[string]uint64)
 	for _, ev := range events {
-		if ev.Project == project && (ev.Type == "settle" || ev.Type == "answer") {
+		if ev.Project != project {
+			continue
+		}
+		if ev.Type == "settle" || ev.Type == "answer" {
 			meta[ev.Seq] = struct {
 				askKey string
 				rev    uint64
 			}{askKey: ev.AskKey, rev: ev.Rev}
+		}
+		if ev.AskKey != "" && (ev.Type == "ask" || ev.Type == "ask_changed") && ev.Seq > latestAskSeq[ev.AskKey] {
+			latestAskSeq[ev.AskKey] = ev.Seq
 		}
 	}
 	recs := BuildDecisionRecords(events, DecisionReadOptions{IncludeAnswers: true}, time.Time{})
@@ -110,12 +119,16 @@ func DecisionStateHashes(events []openbot.Event, project string) map[uint64]stri
 			continue
 		}
 		m := meta[rec.Seq]
-		out[rec.Seq] = hashDecisionRecord(rec, m.askKey, m.rev)
+		var latestAsk uint64
+		if m.askKey != "" && latestAskSeq[m.askKey] > rec.Seq {
+			latestAsk = latestAskSeq[m.askKey]
+		}
+		out[rec.Seq] = hashDecisionRecord(rec, m.askKey, m.rev, latestAsk)
 	}
 	return out
 }
 
-func hashDecisionRecord(rec DecisionRecord, askKey string, rev uint64) string {
+func hashDecisionRecord(rec DecisionRecord, askKey string, rev uint64, latestAskSeq uint64) string {
 	var overruleSeq, lastRatingSeq uint64
 	var lastVerdict string
 	var lastUnverified bool
@@ -133,11 +146,19 @@ func hashDecisionRecord(rec DecisionRecord, askKey string, rev uint64) string {
 		AskKey               string           `json:"ask_key"`
 		Rev                  uint64           `json:"rev"`
 		Kind                 string           `json:"kind"`
+		Item                 int              `json:"item"`
+		Type                 string           `json:"type"`
 		Question             string           `json:"question"`
 		Options              []DecisionOption `json:"options,omitempty"`
 		Pick                 string           `json:"pick"`
 		Who                  string           `json:"who"`
+		Knew                 string           `json:"knew"`
+		Why                  string           `json:"why"`
+		Quote                string           `json:"quote"`
+		Basis                string           `json:"basis"`
+		Unless               string           `json:"unless"`
 		TakenBack            bool             `json:"taken_back"`
+		LatestAskSeq         uint64           `json:"latest_ask_seq"`
 		Superseded           bool             `json:"superseded"`
 		OverruleSeq          uint64           `json:"overrule_seq"`
 		LastRatingSeq        uint64           `json:"last_rating_seq"`
@@ -149,11 +170,19 @@ func hashDecisionRecord(rec DecisionRecord, askKey string, rev uint64) string {
 		AskKey:               askKey,
 		Rev:                  rev,
 		Kind:                 rec.Kind,
+		Item:                 rec.Item,
+		Type:                 rec.Type,
 		Question:             rec.Question,
 		Options:              rec.Options,
 		Pick:                 rec.Pick,
 		Who:                  rec.Who,
+		Knew:                 rec.Knew,
+		Why:                  rec.Why,
+		Quote:                rec.Quote,
+		Basis:                rec.Basis,
+		Unless:               rec.Unless,
 		TakenBack:            rec.TakenBack,
+		LatestAskSeq:         latestAskSeq,
 		Superseded:           rec.Superseded,
 		OverruleSeq:          overruleSeq,
 		LastRatingSeq:        lastRatingSeq,
@@ -202,8 +231,7 @@ func (s Store) RateFromChatBatch(in ChatRatingInput, now time.Time) (ChatRatingR
 			return err
 		}
 		if !hasJournal {
-			res = ChatRatingResult{Status: ChatRatingSkippedChanged, Reason: "no decision journal for project"}
-			return nil
+			return fmt.Errorf("decision journal for project %q is missing", project)
 		}
 		hasList, err := s.hasListFiles()
 		if err != nil {
@@ -213,21 +241,27 @@ func (s Store) RateFromChatBatch(in ChatRatingInput, now time.Time) (ChatRatingR
 		if err != nil {
 			return err
 		}
+		if hasList && f.Boss != "" && f.Boss != s.boss {
+			return fmt.Errorf("todo list belongs to %q, not %q", f.Boss, s.boss)
+		}
 		return s.withJournal(project, f, false, func(j *openbot.Journal) error {
 			if err := s.recoverJournal(j, &f, false); err != nil {
 				return err
 			}
 			events := j.Events(0, int(j.Tail()))
+			if len(events) == 0 {
+				return fmt.Errorf("decision journal for project %q is empty", project)
+			}
 
 			// Per-item dedup across all raw journal rows so retries after a crash or later personal upgrade
-			// never append a duplicate row for the same batch.
+			// never append a duplicate row for the same batch. Fail loud on corrupt rating rows.
 			for _, ev := range events {
 				if ev.Type != "rating" {
 					continue
 				}
 				var rt ratingData
-				if json.Unmarshal(ev.Data, &rt) != nil {
-					continue
+				if err := json.Unmarshal(ev.Data, &rt); err != nil || rt.DecisionSeq == 0 || rt.Verdict == "" {
+					return fmt.Errorf("corrupt rating row %s:%d in journal", project, ev.Seq)
 				}
 				if rt.DecisionSeq == in.DecisionSeq && rt.BatchID == in.BatchID && rt.Verdict != "cleared" {
 					res = ChatRatingResult{
@@ -236,6 +270,12 @@ func (s Store) RateFromChatBatch(in ChatRatingInput, now time.Time) (ChatRatingR
 						AlreadyPresent: true,
 					}
 					return nil
+				}
+			}
+
+			if in.RecheckPolicy != nil {
+				if err := in.RecheckPolicy(); err != nil {
+					return err
 				}
 			}
 
@@ -282,7 +322,15 @@ func (s Store) RateFromChatBatch(in ChatRatingInput, now time.Time) (ChatRatingR
 				res = ChatRatingResult{Status: ChatRatingSkippedChanged, Reason: "decision is no longer rateable"}
 				return nil
 			}
-			liveHash := hashDecisionRecord(rec, target.AskKey, target.Rev)
+			var latestAsk uint64
+			if target.AskKey != "" {
+				for _, ev := range events {
+					if ev.Project == project && ev.AskKey == target.AskKey && (ev.Type == "ask" || ev.Type == "ask_changed") && ev.Seq > rec.Seq && ev.Seq > latestAsk {
+						latestAsk = ev.Seq
+					}
+				}
+			}
+			liveHash := hashDecisionRecord(rec, target.AskKey, target.Rev, latestAsk)
 			if in.ExpectedStateHash != "" && liveHash != in.ExpectedStateHash {
 				res = ChatRatingResult{Status: ChatRatingSkippedChanged, Reason: "decision state changed after batch proposal"}
 				return nil
@@ -401,6 +449,9 @@ func (s Store) UndoChatBatch(batchID, reason string, now time.Time) ([]ChatUndoI
 		if err != nil {
 			return err
 		}
+		if hasList && f.Boss != "" && f.Boss != s.boss {
+			return fmt.Errorf("todo list belongs to %q, not %q", f.Boss, s.boss)
+		}
 		return s.withJournal(project, f, false, func(j *openbot.Journal) error {
 			if err := s.recoverJournal(j, &f, false); err != nil {
 				return err
@@ -423,8 +474,8 @@ func (s Store) UndoChatBatch(batchID, reason string, now time.Time) ([]ChatUndoI
 					continue
 				}
 				var rt ratingData
-				if json.Unmarshal(ev.Data, &rt) != nil || rt.DecisionSeq == 0 {
-					continue
+				if err := json.Unmarshal(ev.Data, &rt); err != nil || rt.DecisionSeq == 0 || rt.Verdict == "" {
+					return fmt.Errorf("corrupt rating row %s:%d in journal", project, ev.Seq)
 				}
 				if rt.Verdict == "cleared" && ev.Actor == "user" && rt.UndoesBatchID == batchID {
 					undoneSeqs[rt.DecisionSeq] = ev.Seq
@@ -553,16 +604,100 @@ func (s Store) UndoChatBatch(batchID, reason string, now time.Time) ([]ChatUndoI
 	return items, err
 }
 
-// BatchHistory reads s's project journal read-only and reports the live state of every decisionSeq
+// ReadJournalChecked reads events from s's project journal strictly: unlike ReadJournalReadOnly,
+// it refuses a nonempty journal whose source binding is missing (openbot.ErrNoSource), a mismatched
+// persisted list owner (f.Boss != s.boss), or any corrupt rating row.
+func (s Store) ReadJournalChecked(now time.Time) ([]openbot.Event, error) {
+	project, ok := s.recordProject()
+	if !ok {
+		return nil, errors.New("this list has no decision journal")
+	}
+	if !openbot.ValidProjectName(project) || openbot.SameProjectDir(project, sidebar.Manager) {
+		return nil, fmt.Errorf("project %q is not allowed for chat batch ratings", project)
+	}
+	stateDir := filepath.Dir(filepath.Dir(s.path))
+	var events []openbot.Event
+	err := s.locked(func() error {
+		hasJournal, err := openbot.HasJournal(stateDir, project)
+		if err != nil {
+			return err
+		}
+		hasList, err := s.hasListFiles()
+		if err != nil {
+			return err
+		}
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		if hasList && f.Boss != "" && f.Boss != s.boss {
+			return fmt.Errorf("todo list belongs to %q, not %q", f.Boss, s.boss)
+		}
+		if !hasJournal {
+			if hasList && f.OpenBot != nil && (f.OpenBot.Enabled || f.OpenBot.Ack > 0 || len(f.OpenBot.Pending) > 0) {
+				return fmt.Errorf("decision journal for project %q is missing (todo list expects ack=%d)", project, f.OpenBot.Ack)
+			}
+			return nil
+		}
+		return s.withJournal(project, f, false, func(j *openbot.Journal) error {
+			if err := s.recoverJournal(j, &f, false); err != nil {
+				return err
+			}
+			events = j.Events(0, int(j.Tail()))
+			for _, ev := range events {
+				if ev.Type != "rating" {
+					continue
+				}
+				var rt ratingData
+				if err := json.Unmarshal(ev.Data, &rt); err != nil || rt.DecisionSeq == 0 || rt.Verdict == "" {
+					return fmt.Errorf("corrupt rating row %s:%d in journal", project, ev.Seq)
+				}
+			}
+			return nil
+		})
+	})
+	if errors.Is(err, openbot.ErrNoSource) {
+		return nil, fmt.Errorf("journal for project %q has rows but no source binding: %w", project, err)
+	}
+	return events, err
+}
+
+// ExistingBatchIDs scans journal events and returns any distinct batch_id / undoes_batch_id values present.
+func ExistingBatchIDs(events []openbot.Event) []string {
+	seen := make(map[string]bool)
+	var out []string
+	for _, ev := range events {
+		if ev.Type != "rating" {
+			continue
+		}
+		var rt ratingData
+		if json.Unmarshal(ev.Data, &rt) != nil {
+			continue
+		}
+		for _, id := range []string{rt.BatchID, rt.UndoesBatchID} {
+			if id != "" && !seen[id] {
+				seen[id] = true
+				out = append(out, id)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// BatchHistory reads s's project journal strictly and reports the live state of every decisionSeq
 // referenced by batchID or listed in decisionSeqs.
 func (s Store) BatchHistory(batchID string, decisionSeqs []uint64, now time.Time) (map[uint64]BatchHistoryEntry, error) {
 	project, ok := s.recordProject()
 	if !ok {
 		return nil, errors.New("this list has no decision journal")
 	}
-	events, err := s.ReadJournalReadOnly(now)
+	events, err := s.ReadJournalChecked(now)
 	if err != nil {
 		return nil, err
+	}
+	if len(decisionSeqs) > 0 && len(events) == 0 {
+		return nil, fmt.Errorf("decision journal for project %q is missing or empty", project)
 	}
 	recs := BuildDecisionRecords(events, DecisionReadOptions{IncludeAnswers: true}, now)
 	recBySeq := make(map[uint64]DecisionRecord, len(recs))
@@ -586,8 +721,8 @@ func (s Store) BatchHistory(batchID string, decisionSeqs []uint64, now time.Time
 			continue
 		}
 		var rt ratingData
-		if json.Unmarshal(ev.Data, &rt) != nil || rt.DecisionSeq == 0 {
-			continue
+		if err := json.Unmarshal(ev.Data, &rt); err != nil || rt.DecisionSeq == 0 || rt.Verdict == "" {
+			return nil, fmt.Errorf("corrupt rating row %s:%d in journal", project, ev.Seq)
 		}
 		if rt.BatchID == batchID && rt.Verdict != "cleared" {
 			e := out[rt.DecisionSeq]

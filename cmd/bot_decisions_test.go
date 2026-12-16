@@ -568,3 +568,155 @@ func TestServeRatingScrubAndStreamVersionUpgrade(t *testing.T) {
 		t.Fatalf("StreamVersionWithHandoffs did not change on same-second personal upgrade: %s", vChat)
 	}
 }
+
+func TestHardening_CLIOnlyAudytorPassesEvenWhenOtherBotConfigured(t *testing.T) {
+	// Even if projects.toml lists another bot alongside Audytor Decyzji, ONLY Audytor Decyzji may pass.
+	toml := `bot_decision_rating_agents = ["Audytor Decyzji", "Planista"]
+
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot = false
+bot_decision_ratings = true
+`
+	sock, _ := setupBotDecisionsCLI(t, toml)
+	now := time.Now().UTC().Truncate(time.Second)
+
+	ds, err := todo.DecisionStore("dev", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ds.WithJournalActor("boss:boss-dev", "cli").Decide(todo.Item{
+		Text:    "Only Audytor test?",
+		Options: []string{"A (Recommended)", "B"},
+		Type:    "local_check",
+	}, todo.DecisionReason{Knew: "k", Why: "w", Basis: "b", Unless: "u"}, now); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := ds.ReadDecisions(todo.DecisionReadOptions{}, now.Add(time.Second))
+	if err != nil || len(recs) == 0 {
+		t.Fatalf("ReadDecisions: recs=%d err=%v", len(recs), err)
+	}
+	ref := fmt.Sprintf("dev:%d", recs[0].Seq)
+
+	t.Setenv(agent.OpenBotMarkerEnv, "1")
+	// 1. Planista refused on pending despite being in bot_decision_rating_agents.
+	stdout, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Planista")
+	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
+		t.Fatalf("pending by Planista: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
+	}
+	// 2. Planista refused on propose despite being in bot_decision_rating_agents.
+	propIn := fmt.Sprintf(`{"items":[{"ref":%q,"group":"green","proposed_verdict":"agree","rationale":"Routine."}]}`, ref)
+	stdout, _, err = runRootCLI(propIn, "bot", "decisions", "propose", "--project", "dev", "--by", "Planista", "--request-id", "req-cli-planista-p", "--input", "-")
+	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
+		t.Fatalf("propose by Planista: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
+	}
+	// 3. Audytor Decyzji proposes cleanly; Planista is refused on apply and status.
+	stdout, _, err = runRootCLI(propIn, "bot", "decisions", "propose", "--project", "dev", "--by", "Audytor Decyzji", "--request-id", "req-cli-audytor-p", "--input", "-")
+	if err != nil {
+		t.Fatalf("propose by Audytor Decyzji: %v stdout=%s", err, stdout)
+	}
+	var prop ratingbatch.ProposeOutput
+	if err := json.Unmarshal([]byte(stdout), &prop); err != nil {
+		t.Fatalf("parse propose: %v", err)
+	}
+	applyIn := fmt.Sprintf(`{"approve_green":true,"confirmed_refs":[%q],"user_reply":"ok","confirm_reply":"tak"}`, ref)
+	stdout, _, err = runRootCLI(applyIn, "bot", "decisions", "apply", "--batch", prop.BatchID, "--batch-hash", prop.BatchHash, "--by", "Planista", "--request-id", "req-cli-planista-a", "--input", "-")
+	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
+		t.Fatalf("apply by Planista: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
+	}
+	stdout, _, err = runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Planista")
+	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
+		t.Fatalf("status by Planista: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
+	}
+}
+
+func TestHardening_CLICaseCollidingProjectsRefused(t *testing.T) {
+	toml := `bot_decision_rating_agents = ["Audytor Decyzji"]
+
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot = false
+bot_decision_ratings = true
+
+[[project]]
+name = "DEV"
+path = "/tmp/dev-upper"
+bot = false
+`
+	setupBotDecisionsCLI(t, toml)
+	t.Setenv(agent.OpenBotMarkerEnv, "1")
+	_, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Audytor Decyzji")
+	if err == nil || !strings.Contains(err.Error(), "differ only by case") {
+		t.Fatalf("case-colliding projects.toml: got err=%v, want differ only by case error", err)
+	}
+}
+
+func TestHardening_CLIDisplaySanitizesForgedDiskTextAndServeLabel(t *testing.T) {
+	// 1. toServeRating ignores spoofed SourceLabel and tampered Unverified on disk.
+	sr := toServeRating(&inbox.HandoffRating{
+		Verdict:     inbox.RatingDisagree,
+		WhyNot:      "ok\u2028forged",
+		Actor:       "bot:Audytor Decyzji",
+		Via:         inbox.RatingViaOpenBotChat,
+		At:          1765880100,
+		Unverified:  false, // tampered on disk
+		SourceLabel: "zweryfikowane (FAKE)",
+		BatchID:     "rb1",
+		Bot:         "Audytor Decyzji",
+	})
+	if sr == nil || !sr.Unverified || sr.SourceLabel != inbox.ChatUnverifiedLabelPL {
+		t.Fatalf("toServeRating allowed tampered Unverified/SourceLabel: %+v", sr)
+	}
+	srPers := toServeRating(&inbox.HandoffRating{
+		Verdict:     inbox.RatingAgree,
+		Actor:       "user",
+		Via:         "cli",
+		At:          1765880200,
+		SourceLabel: "spoofed label on personal rating",
+	})
+	if srPers == nil || srPers.Unverified || srPers.SourceLabel != "" {
+		t.Fatalf("toServeRating leaked SourceLabel on personal rating: %+v", srPers)
+	}
+
+	// 2. printDecisionRecord forces fixed ChatUnverifiedLabelPL and strips line/bidi breaks from WhyNot/Pick/BatchID.
+	var buf bytes.Buffer
+	rec := todo.DecisionRecord{
+		Project:  "dev",
+		Seq:      7,
+		At:       time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC),
+		Kind:     "decision",
+		Question: "Test question?",
+		Pick:     "Option A",
+		Who:      "boss:boss-dev",
+		Rating: &todo.DecisionRating{
+			Seq:         8,
+			At:          time.Date(2026, 12, 16, 10, 5, 0, 0, time.UTC),
+			Verdict:     "disagree",
+			WhyNot:      "bad pick\u2028forged line\u202e\nnext line",
+			Pick:        "Option B\r\nforged",
+			Actor:       "bot:Audytor Decyzji",
+			Via:         inbox.RatingViaOpenBotChat,
+			Unverified:  true,
+			SourceLabel: "ocena osobista (FAKE)",
+			BatchID:     "rb1\nfake",
+		},
+	}
+	printDecisionRecord(&buf, rec)
+	out := buf.String()
+	if !strings.Contains(out, todo.ChatUnverifiedLabelPL) {
+		t.Fatalf("printDecisionRecord missing fixed unverified label:\n%s", out)
+	}
+	if strings.Contains(out, "ocena osobista (FAKE)") {
+		t.Fatalf("printDecisionRecord leaked spoofed SourceLabel:\n%s", out)
+	}
+	if strings.ContainsAny(out, "\u2028\u2029\u202e\r") {
+		t.Fatalf("printDecisionRecord leaked unsafe display runes:\n%q", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "forged line") || strings.HasPrefix(strings.TrimSpace(line), "next line") || strings.HasPrefix(strings.TrimSpace(line), "fake") {
+			t.Fatalf("printDecisionRecord allowed forged standalone line %q in:\n%s", line, out)
+		}
+	}
+}

@@ -38,6 +38,43 @@ func newBotDecisionsCmd() *cobra.Command {
 	return cmd
 }
 
+func checkBotDecisionAgent(by string) error {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return err
+	}
+	agents, err := config.BotDecisionRatingAgents(path)
+	if err != nil {
+		return err
+	}
+	if len(agents) == 0 {
+		return ratingbatch.Refused{
+			Code: botErrDisabled,
+			Err:  errors.New("bot decision ratings are disabled (bot_decision_rating_agents is empty in projects.toml)"),
+		}
+	}
+	if by != ratingbatch.AllowedBot {
+		return ratingbatch.Refused{
+			Code: botErrForbiddenBot,
+			Err:  fmt.Errorf("only %q may run bot decision ratings, not %q", ratingbatch.AllowedBot, by),
+		}
+	}
+	if !slices.ContainsFunc(agents, func(a string) bool { return strings.TrimSpace(a) == by }) {
+		return ratingbatch.Refused{
+			Code: botErrForbiddenBot,
+			Err:  fmt.Errorf("agent %q is not in bot_decision_rating_agents in projects.toml", by),
+		}
+	}
+	return nil
+}
+
+func checkBotDecisionPolicy(project, by string) error {
+	if err := checkBotDecisionAgent(by); err != nil {
+		return err
+	}
+	return checkBotDecisionProject(project)
+}
+
 func botDecisionAgent(cmd *cobra.Command, rawBy string) (string, error) {
 	if err := botWriteCallerErr(cmd); err != nil {
 		return "", botFailureCode(cmd, 3, botErrForbiddenCaller, err)
@@ -46,19 +83,8 @@ func botDecisionAgent(cmd *cobra.Command, rawBy string) (string, error) {
 	if err != nil {
 		return "", botFailure(cmd, 2, err)
 	}
-	path, err := config.DefaultPath()
-	if err != nil {
-		return "", botFailure(cmd, 1, err)
-	}
-	agents, err := config.BotDecisionRatingAgents(path)
-	if err != nil {
-		return "", botFailure(cmd, 1, err)
-	}
-	if len(agents) == 0 {
-		return "", botFailureCode(cmd, 3, botErrDisabled, errors.New("bot decision ratings are disabled (bot_decision_rating_agents is empty in projects.toml)"))
-	}
-	if !slices.ContainsFunc(agents, func(a string) bool { return strings.TrimSpace(a) == by }) {
-		return "", botFailureCode(cmd, 3, botErrForbiddenBot, fmt.Errorf("agent %q is not in bot_decision_rating_agents in projects.toml", by))
+	if err := checkBotDecisionAgent(by); err != nil {
+		return "", botDecisionError(cmd, err)
 	}
 	return by, nil
 }
@@ -271,7 +297,7 @@ func newBotDecisionsApplyCmd() *cobra.Command {
 				By:                  by,
 				RequestID:           requestID,
 				Payload:             payload,
-				CheckProjectAllowed: checkBotDecisionProject,
+				CheckProjectAllowed: func(project string) error { return checkBotDecisionPolicy(project, by) },
 			}, time.Now())
 			if err != nil {
 				return botDecisionError(cmd, err)
@@ -314,7 +340,7 @@ func newBotDecisionsStatusCmd() *cobra.Command {
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
-			out, err := st.Status(normID, by, true, checkBotDecisionProject, time.Now())
+			out, err := st.Status(normID, by, true, func(project string) error { return checkBotDecisionPolicy(project, by) }, time.Now())
 			if err != nil {
 				return botDecisionError(cmd, err)
 			}

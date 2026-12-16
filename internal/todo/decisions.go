@@ -663,7 +663,7 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 				Via:          ev.Via,
 				Derived:      false,
 				Unverified:   true,
-				SourceLabel:  cmp.Or(rt.SourceLabel, ChatUnverifiedLabelPL),
+				SourceLabel:  ChatUnverifiedLabelPL,
 				BatchID:      rt.BatchID,
 				Mode:         rt.Mode,
 				Bot:          rt.Bot,

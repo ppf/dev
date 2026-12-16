@@ -222,7 +222,7 @@ func newTodoDecisionsBatchCmd(boss *string) *cobra.Command {
 			if asJSON {
 				return printJSON(w, out)
 			}
-			fmt.Fprintf(w, "Batch %s (project %s, by %s, status %s)\n", out.BatchID, out.Project, out.By, out.Status)
+			fmt.Fprintf(w, "Batch %s (project %s, by %s, status %s)\n", out.BatchID, out.Project, ratingbatch.SanitizeDisplayLine(out.By), out.Status)
 			fmt.Fprintf(w, "  hash: %s\n", out.BatchHash)
 			fmt.Fprintf(w, "  created: %s  expires: %s\n", out.CreatedAt.Local().Format("2006-01-02 15:04"), out.ExpiresAt.Local().Format("2006-01-02 15:04"))
 			if out.UserReply != "" {
@@ -231,7 +231,7 @@ func newTodoDecisionsBatchCmd(boss *string) *cobra.Command {
 			if out.UndoneAt != nil {
 				fmt.Fprintf(w, "  undone: %s", out.UndoneAt.Local().Format("2006-01-02 15:04"))
 				if out.UndoReason != "" {
-					fmt.Fprintf(w, " — %s", out.UndoReason)
+					fmt.Fprintf(w, " — %q", out.UndoReason)
 				}
 				fmt.Fprintln(w)
 			}
@@ -481,16 +481,16 @@ func printDecisionRecord(out io.Writer, rec todo.DecisionRecord) {
 			parts = append(parts, "(from overrule)")
 		}
 		if rec.Rating.Unverified {
-			parts = append(parts, "("+cmp.Or(rec.Rating.SourceLabel, todo.ChatUnverifiedLabelPL)+")")
+			parts = append(parts, "("+todo.ChatUnverifiedLabelPL+")")
 			if rec.Rating.BatchID != "" {
-				parts = append(parts, "batch: "+rec.Rating.BatchID)
+				parts = append(parts, "batch: "+ratingbatch.SanitizeDisplayLine(rec.Rating.BatchID))
 			}
 		}
 		if rec.Rating.Pick != "" {
-			parts = append(parts, "pick: "+rec.Rating.Pick)
+			parts = append(parts, "pick: "+ratingbatch.SanitizeDisplayLine(rec.Rating.Pick))
 		}
 		if rec.Rating.WhyNot != "" {
-			parts = append(parts, "why not: "+rec.Rating.WhyNot)
+			parts = append(parts, "why not: "+ratingbatch.SanitizeDisplayLine(rec.Rating.WhyNot))
 		}
 		fmt.Fprintf(out, "  rating: %s\n", strings.Join(parts, " · "))
 	}

@@ -45,6 +45,8 @@ type HandoffChatRatingInput struct {
 	UserQuote         string
 	ConfirmQuote      string
 	ExpectedStateHash string
+	// RecheckPolicy, when non-nil, is called under the handoffs lock right before writing.
+	RecheckPolicy func() error
 }
 
 // HandoffChatRatingResult reports the outcome of applying one chat-batch rating to a no-card handoff.
@@ -157,6 +159,12 @@ func (s Handoffs) RateNoCardFromChatBatch(in HandoffChatRatingInput, now time.Ti
 	if err != nil {
 		return HandoffChatRatingResult{}, err
 	}
+	if len(all) == 0 {
+		return HandoffChatRatingResult{}, fmt.Errorf("handoffs store %s is missing or empty", s.path)
+	}
+	if err := validateNoCardHandoffs(all); err != nil {
+		return HandoffChatRatingResult{}, err
+	}
 	for i := len(all) - 1; i >= 0; i-- {
 		if !all[i].IsNoCardWork() || all[i].Pending || NormalizeHandoffID(all[i].ID) != wantID {
 			continue
@@ -167,6 +175,11 @@ func (s Handoffs) RateNoCardFromChatBatch(in HandoffChatRatingInput, now time.Ti
 		for _, prev := range all[i].Ratings {
 			if prev.BatchID == in.BatchID && prev.Verdict != RatingCleared {
 				return HandoffChatRatingResult{Status: HandoffChatApplied, AlreadyPresent: true}, nil
+			}
+		}
+		if in.RecheckPolicy != nil {
+			if err := in.RecheckPolicy(); err != nil {
+				return HandoffChatRatingResult{}, err
 			}
 		}
 		if all[i].FalseStart || all[i].CancelState != "" {
@@ -232,6 +245,9 @@ func (s Handoffs) UndoChatBatch(batchID, expectedBoss, reason string, now time.T
 	defer func() { _ = hLock.Close() }()
 	all, err := s.read()
 	if err != nil {
+		return nil, err
+	}
+	if err := validateNoCardHandoffs(all); err != nil {
 		return nil, err
 	}
 
@@ -304,10 +320,68 @@ func (s Handoffs) UndoChatBatch(batchID, expectedBoss, reason string, now time.T
 	return items, nil
 }
 
-// BatchHistory reads handoffs read-only and reports live rating history for batchID and the requested IDs.
+// ReadNoCardChecked reads all handoffs strictly (refusing null, {}, corrupt entries, or duplicate delivered IDs)
+// and returns them newest-first alongside any batch IDs already recorded in handoff Ratings.
+func (s Handoffs) ReadNoCardChecked() ([]Handoff, []string, error) {
+	all, err := s.read()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := validateNoCardHandoffs(all); err != nil {
+		return nil, nil, err
+	}
+	seenBatch := make(map[string]bool)
+	var batchIDs []string
+	var noCard []Handoff
+	for i := len(all) - 1; i >= 0; i-- {
+		h := all[i]
+		for _, r := range h.Ratings {
+			for _, id := range []string{r.BatchID, r.UndoesBatchID} {
+				if id != "" && !seenBatch[id] {
+					seenBatch[id] = true
+					batchIDs = append(batchIDs, id)
+				}
+			}
+		}
+		if h.IsNoCardWork() && !h.Pending {
+			noCard = append(noCard, h)
+		}
+	}
+	slices.Sort(batchIDs)
+	return noCard, batchIDs, nil
+}
+
+func validateNoCardHandoffs(all []Handoff) error {
+	seenID := make(map[string]bool)
+	for i, h := range all {
+		if h.Kind == "" {
+			return fmt.Errorf("handoffs entry #%d is empty or missing kind", i)
+		}
+		if !h.IsNoCardWork() || h.Pending {
+			continue
+		}
+		normID := NormalizeHandoffID(h.ID)
+		if normID == "" {
+			continue
+		}
+		if seenID[normID] {
+			return fmt.Errorf("handoffs has duplicate delivered id %s", normID)
+		}
+		seenID[normID] = true
+	}
+	return nil
+}
+
+// BatchHistory reads handoffs strictly and reports live rating history for batchID and the requested IDs.
 func (s Handoffs) BatchHistory(batchID, expectedBoss string, ids []string) (map[string]HandoffBatchHistoryEntry, error) {
 	all, err := s.read()
 	if err != nil {
+		return nil, err
+	}
+	if len(ids) > 0 && len(all) == 0 {
+		return nil, fmt.Errorf("handoffs store %s is missing or empty", s.path)
+	}
+	if err := validateNoCardHandoffs(all); err != nil {
 		return nil, err
 	}
 	want := make(map[string]bool, len(ids))
