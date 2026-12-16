@@ -315,7 +315,7 @@ explicitly approves it in a terminal with "dev rules approve <number>".
 					if found == nil {
 						return fmt.Errorf("--decision %s:%d not found in journal", ref.Project, ref.Seq)
 					}
-					isDisagree := found.Overrule != nil || (found.Rating != nil && found.Rating.Verdict == "disagree")
+					isDisagree := found.Overrule != nil || (found.Rating.IsPersonal() && found.Rating.Verdict == "disagree")
 					if !isDisagree {
 						return fmt.Errorf("--decision %s:%d is not a disagree rating or overrule", ref.Project, ref.Seq)
 					}
@@ -324,7 +324,7 @@ explicitly approves it in a terminal with "dev rules approve <number>".
 					}
 					prop.DecisionRef = fmt.Sprintf("%s:%d", ref.Project, ref.Seq)
 					if prop.WhyNot == "" {
-						if found.Rating != nil && found.Rating.WhyNot != "" {
+						if found.Rating.IsPersonal() && found.Rating.WhyNot != "" {
 							prop.WhyNot = found.Rating.WhyNot
 						} else if found.Overrule != nil && found.Overrule.Reason != "" {
 							prop.WhyNot = found.Overrule.Reason

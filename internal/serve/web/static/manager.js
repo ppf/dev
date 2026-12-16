@@ -1487,8 +1487,27 @@ function isDefaultDecisionItem(item) {
   return !!item.id && !item.rating;
 }
 
+function isChatUnverifiedRating(r) {
+  return !!(r && (r.unverified || r.via === 'openbot_chat' || r.batch_id));
+}
+
+function renderChatRatingProvenanceBlock(rating) {
+  if (!isChatUnverifiedRating(rating)) return null;
+  const parts = [rating.source_label || 'z czatu, niepotwierdzone przez dev'];
+  if (rating.batch_id) parts.push(`paczka ${rating.batch_id}`);
+  if (rating.bot) parts.push(rating.bot);
+  const lines = [parts.join(' · ')];
+  if (rating.user_quote) lines.push(`Cytat z czatu: „${rating.user_quote}”`);
+  return el('div', { class: 'decision-detail-block', 'data-rating-provenance': 'chat' },
+    el('div', { class: 'decision-detail-label' }, 'Źródło oceny'),
+    el('div', { class: 'decision-detail-val' }, lines.join(' — '))
+  );
+}
+
 function renderDecisionDetails(item) {
   const fields = [];
+  const chatProv = renderChatRatingProvenanceBlock(item.rating);
+  if (chatProv) fields.push(chatProv);
   if (item.brief) {
     fields.push(el('div', { class: 'decision-detail-block' },
       el('div', { class: 'decision-detail-label' }, 'Pełny brief'),
@@ -1535,8 +1554,9 @@ function renderDecisionHandoffRow(item) {
   const busy = stopBusy || rateBusy;
   const cs = item.cancelState;
   const verdict = item.rating?.verdict || '';
+  const unverified = isChatUnverifiedRating(item.rating);
   const expanded = ui.expandedDecisions.has(item.key);
-  const showDisagreeForm = !!item.id && !item.falseStart && verdict !== 'disagree' && ui.disagreeOpen.has(item.id);
+  const showDisagreeForm = !!item.id && !item.falseStart && (verdict !== 'disagree' || unverified) && ui.disagreeOpen.has(item.id);
 
   let statusTag = null;
   if (item.falseStart) {
@@ -1559,6 +1579,7 @@ function renderDecisionHandoffRow(item) {
 
   const metaParts = [item.handoffKind || '', item.source ? `via ${item.source}` : '', formatTime(item.at)];
   if (item.rating?.at) metaParts.push(`oceniono ${formatTime(item.rating.at)}`);
+  if (unverified && item.rating?.batch_id) metaParts.push(`paczka ${item.rating.batch_id}`);
   const meta = metaParts.filter(Boolean).join(' · ');
 
   const actions = [];
@@ -1569,7 +1590,7 @@ function renderDecisionHandoffRow(item) {
     'aria-expanded': String(expanded),
     onclick: () => toggleDecisionDetails(item.key),
   }, expanded ? 'Ukryj szczegóły' : 'Szczegóły'));
-  if (item.id && !item.falseStart && verdict !== 'agree') {
+  if (item.id && !item.falseStart && (verdict !== 'agree' || unverified)) {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small good',
@@ -1578,7 +1599,7 @@ function renderDecisionHandoffRow(item) {
       onclick: () => rateHandoff(item.id, 'agree'),
     }, rateBusy && ui.pendingRateVerdict[item.id] === 'agree' ? 'Zapisywanie…' : 'Zgadzam się'));
   }
-  if (item.id && !item.falseStart && verdict !== 'disagree') {
+  if (item.id && !item.falseStart && (verdict !== 'disagree' || unverified)) {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small warn',
@@ -1618,7 +1639,7 @@ function renderDecisionHandoffRow(item) {
         }
       },
     });
-    if (ui.disagreeDrafts[item.id]) input.value = ui.disagreeDrafts[item.id];
+    input.value = ui.disagreeDrafts[item.id] ?? item.rating?.why_not ?? '';
     disagreeForm = el('form', {
       class: 'decision-disagree-form',
       onsubmit: ev => {
@@ -1669,12 +1690,13 @@ function renderDecisionHandoffRow(item) {
         item.rating.why_not)
     : null;
 
-  const muted = (item.falseStart && !item.stoppable) || (!item.id && !item.stoppable) || ((verdict === 'agree' || verdict === 'disagree') && !item.stoppable);
+  const muted = (item.falseStart && !item.stoppable) || (!item.id && !item.stoppable) || (!unverified && (verdict === 'agree' || verdict === 'disagree') && !item.stoppable);
   return el('article', { class: 'decision-row' + (muted ? ' is-muted' : '') + (expanded ? ' is-expanded' : ''), 'data-decision-key': item.key },
     el('div', { class: 'decision-head' },
       item.id && el('span', { class: 'tag' }, `#${item.id}`),
       item.target && el('strong', { class: 'decision-target' }, `→ ${item.target}`),
-      statusTag
+      statusTag,
+      unverified && el('span', { class: 'tag wait', 'data-rating-unverified': '1', title: item.rating?.source_label || 'z czatu, niepotwierdzone przez dev' }, 'Z czatu · niepotwierdzone')
     ),
     item.title && el('div', { class: 'decision-line' }, item.title),
     collapsedContext,
@@ -1688,6 +1710,8 @@ function renderDecisionHandoffRow(item) {
 
 function renderDecisionRecordDetails(item) {
   const fields = [];
+  const chatProv = renderChatRatingProvenanceBlock(item.rating);
+  if (chatProv) fields.push(chatProv);
   const hasAnyReason = !!(item.knew || item.why || item.basis || item.unless || item.basisRef);
   const missing = missingReasonFields(item);
   if (item.quote) {
@@ -1796,6 +1820,7 @@ function renderDecisionRecordRow(item) {
   const overruleBusy = ui.pendingOverrule.has(item.key);
   const busy = rateBusy || overruleBusy;
   const verdict = item.rating?.verdict || '';
+  const unverified = isChatUnverifiedRating(item.rating);
   const expanded = ui.expandedDecisions.has(item.key);
   const altOptions = item.options.filter(o => o?.label && o.label !== item.pick);
   const canRate = isRateable(item);
@@ -1819,6 +1844,7 @@ function renderDecisionRecordRow(item) {
 
   const metaParts = [item.who || '', formatTime(item.at)];
   if (item.rating?.at) metaParts.push(`oceniono ${formatTime(item.rating.at)}`);
+  if (unverified && item.rating?.batch_id) metaParts.push(`paczka ${item.rating.batch_id}`);
   const meta = metaParts.filter(Boolean).join(' · ');
 
   const actions = [];
@@ -1830,7 +1856,7 @@ function renderDecisionRecordRow(item) {
     onclick: () => toggleDecisionDetails(item.key),
   }, expanded ? 'Ukryj szczegóły' : 'Szczegóły'));
 
-  if (canRate && !item.overrule && verdict !== 'agree') {
+  if (canRate && !item.overrule && (verdict !== 'agree' || unverified)) {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small good',
@@ -1839,7 +1865,7 @@ function renderDecisionRecordRow(item) {
       onclick: () => rateDecision(item.project, item.seq, 'agree'),
     }, rateBusy && ui.pendingRateVerdict[item.key] === 'agree' ? 'Zapisywanie…' : 'Zgadzam się'));
   }
-  if (canRate && !item.overrule && (verdict !== 'disagree' || !item.rating?.why_not)) {
+  if (canRate && !item.overrule && (verdict !== 'disagree' || unverified || !item.rating?.why_not)) {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small warn',
@@ -1847,7 +1873,7 @@ function renderDecisionRecordRow(item) {
       'aria-expanded': String(showDisagreeForm),
       disabled: busy,
       onclick: () => toggleDisagreeForm(item.key),
-    }, verdict === 'disagree' ? 'Dodaj „Dlaczego nie”' : 'Nie zgadzam się'));
+    }, !unverified && verdict === 'disagree' ? 'Dodaj „Dlaczego nie”' : 'Nie zgadzam się'));
   }
   if (canOverrule) {
     actions.push(el('button', {
@@ -2005,7 +2031,7 @@ function renderDecisionRecordRow(item) {
     ? el('div', { class: 'decision-rating-note' }, savedWhyNotParts.join(' · '))
     : null;
 
-  const muted = !!item.overrule || verdict === 'agree' || verdict === 'disagree' || !canRate;
+  const muted = !!item.overrule || (!unverified && (verdict === 'agree' || verdict === 'disagree')) || !canRate;
   return el('article', {
     class: 'decision-row decision-row-r2' + (muted ? ' is-muted' : '') + (expanded ? ' is-expanded' : ''),
     'data-decision-key': item.key,
@@ -2015,7 +2041,8 @@ function renderDecisionRecordRow(item) {
       item.decisionType && el('span', { class: 'tag' }, item.decisionType),
       item.relayed && el('span', { class: 'tag' }, 'Przekazana przez managera'),
       missing.length > 0 && el('span', { class: 'tag wait' }, 'Niepełny powód'),
-      statusTag
+      statusTag,
+      unverified && el('span', { class: 'tag wait', 'data-rating-unverified': '1', title: item.rating?.source_label || 'z czatu, niepotwierdzone przez dev' }, 'Z czatu · niepotwierdzone')
     ),
     item.question && el('div', { class: 'decision-line' }, item.question),
     pickLine,

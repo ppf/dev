@@ -922,3 +922,84 @@ path = "/tmp/a"
 		}
 	}
 }
+
+func TestBotDecisionRatingsConfig(t *testing.T) {
+	// Missing file -> off (nil, nil)
+	agents, err := BotDecisionRatingAgents(filepath.Join(t.TempDir(), "missing.toml"))
+	if err != nil || len(agents) != 0 {
+		t.Fatalf("missing file: %v, %v", agents, err)
+	}
+
+	// Off by default
+	path := write(t, "projects.toml", `[[project]]
+name = "dev"
+path = "/tmp/dev"
+`)
+	agents, err = BotDecisionRatingAgents(path)
+	if err != nil || len(agents) != 0 {
+		t.Fatalf("default agents: %v, %v", agents, err)
+	}
+	projects, err := Load(path, nil)
+	if err != nil {
+		t.Fatalf("Load default: %v", err)
+	}
+	if p, _ := Find(projects, "dev"); p.BotDecisionRatings {
+		t.Fatalf("BotDecisionRatings = true, want false by default")
+	}
+
+	// Opt-in valid config
+	path = write(t, "projects.toml", `bot_decision_rating_agents = ["Audytor Decyzji"]
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_decision_ratings = true
+
+[[project]]
+name = "vitay"
+path = "/tmp/vitay"
+`)
+	agents, err = BotDecisionRatingAgents(path)
+	if err != nil || !reflect.DeepEqual(agents, []string{"Audytor Decyzji"}) {
+		t.Fatalf("opt-in agents: %v, %v", agents, err)
+	}
+	projects, err = Load(path, nil)
+	if err != nil {
+		t.Fatalf("Load opt-in: %v", err)
+	}
+	if p, _ := Find(projects, "dev"); !p.BotDecisionRatings {
+		t.Error("dev BotDecisionRatings = false, want true")
+	}
+	if p, _ := Find(projects, "vitay"); p.BotDecisionRatings {
+		t.Error("vitay BotDecisionRatings = true, want false")
+	}
+
+	// Misplaced below [[project]] or [selector] rejected
+	for _, section := range []string{"[[project]]\nname = 'dev'\npath = '/tmp/dev'\n", "[selector]\n"} {
+		misplaced := write(t, "projects.toml", section+"bot_decision_rating_agents = ['Audytor Decyzji']\n")
+		if _, err := BotDecisionRatingAgents(misplaced); err == nil || !strings.Contains(err.Error(), "misplaced") {
+			t.Errorf("BotDecisionRatingAgents misplaced (%s): %v", section, err)
+		}
+		if _, err := Load(misplaced, nil); err == nil || !strings.Contains(err.Error(), "misplaced") {
+			t.Errorf("Load misplaced (%s): %v", section, err)
+		}
+	}
+
+	// Empty or control-char agent entry rejected
+	for _, bad := range []string{`bot_decision_rating_agents = [""]`, `bot_decision_rating_agents = ["bad\nagent"]`} {
+		p := write(t, "projects.toml", bad+"\n[[project]]\nname = 'dev'\npath = '/tmp/dev'\n")
+		if _, err := BotDecisionRatingAgents(p); err == nil {
+			t.Errorf("BotDecisionRatingAgents accepted %s", bad)
+		}
+		if _, err := Load(p, nil); err == nil {
+			t.Errorf("Load accepted %s", bad)
+		}
+	}
+
+	// Manager or invalid project name with bot_decision_ratings = true rejected
+	for _, badName := range []string{"manager", "Manager", "group/one"} {
+		p := write(t, "projects.toml", "[[project]]\nname = '"+badName+"'\npath = '/tmp/x'\nbot_decision_ratings = true\n")
+		if _, err := Load(p, nil); err == nil || !strings.Contains(err.Error(), "bot_decision_ratings") {
+			t.Errorf("Load accepted bot_decision_ratings=true on %q: %v", badName, err)
+		}
+	}
+}

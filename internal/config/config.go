@@ -79,7 +79,9 @@ type Project struct {
 	BotTodoAgents    *[]string `toml:"bot_todo_agents,omitempty"`
 	// BotTodoDone false opts the project out of dev bot todo done (bot_todo_done_agents); unset or true: in.
 	BotTodoDone *bool `toml:"bot_todo_done,omitempty"`
-	botAll      bool
+	// BotDecisionRatings opts this project into OpenBot chat batch decision ratings (off by default).
+	BotDecisionRatings bool `toml:"bot_decision_ratings,omitempty"`
+	botAll             bool
 	// BossEffort sets effort for a new Claude boss or a new Codex boss with a resolved model.
 	BossEffort string `toml:"boss_effort,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
@@ -170,6 +172,30 @@ func BotTodoCardAgents(path string) ([]string, error) {
 	return botTodoAgents(path, true)
 }
 
+// BotDecisionRatingAgents is projects.toml's top-level bot_decision_rating_agents at path: the bot agents allowed
+// to run dev bot decisions pending|propose|apply|status; none (off) when unset or with no file.
+func BotDecisionRatingAgents(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	var f file
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	if err := misplacedTop(path, md.Undecoded()); err != nil {
+		return nil, err
+	}
+	if err := validateBotAgents(path, "bot_decision_rating_agents", f.BotDecisionRatingAgents); err != nil {
+		return nil, err
+	}
+	return f.BotDecisionRatingAgents, nil
+}
+
 func botTodoAgents(path string, includeReaders bool) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -195,6 +221,9 @@ func botTodoAgents(path string, includeReaders bool) ([]string, error) {
 	if err := validateBotAgents(path, "bot_todo_read_agents", f.BotTodoReadAgents); err != nil {
 		return nil, err
 	}
+	if err := validateBotAgents(path, "bot_decision_rating_agents", f.BotDecisionRatingAgents); err != nil {
+		return nil, err
+	}
 	return append(f.BotTodoDoneAgents, f.BotTodoReadAgents...), nil
 }
 
@@ -215,7 +244,7 @@ func misplacedTop(path string, undecoded []toml.Key) error {
 	for _, k := range undecoded {
 		if len(k) > 1 {
 			switch last := k[len(k)-1]; last {
-			case "bot_todo_done_agents", "bot_todo_read_agents", "manager_auto_start", "manager_auto_start_agents":
+			case "bot_todo_done_agents", "bot_todo_read_agents", "bot_decision_rating_agents", "manager_auto_start", "manager_auto_start_agents":
 				return fmt.Errorf("config: %s: %s is misplaced: %s goes at the top, before any table", path, strings.Join(k, "."), last)
 			}
 		}
@@ -253,14 +282,15 @@ func validateModelLists(where string, models map[string][]string) error {
 }
 
 type file struct {
-	BotAll                 bool            `toml:"bot_all,omitempty"`
-	BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
-	BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
-	ManagerAutoCompact     *int            `toml:"manager_autocompact"`
-	ManagerAutoStart       *bool           `toml:"manager_auto_start"`
-	ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
-	Selector               *SelectorConfig `toml:"selector"`
-	Project                []Project       `toml:"project"`
+	BotAll                  bool            `toml:"bot_all,omitempty"`
+	BotTodoDoneAgents       []string        `toml:"bot_todo_done_agents,omitempty"`
+	BotTodoReadAgents       []string        `toml:"bot_todo_read_agents,omitempty"`
+	BotDecisionRatingAgents []string        `toml:"bot_decision_rating_agents,omitempty"`
+	ManagerAutoCompact      *int            `toml:"manager_autocompact"`
+	ManagerAutoStart        *bool           `toml:"manager_auto_start"`
+	ManagerAutoStartAgents  []string        `toml:"manager_auto_start_agents"`
+	Selector                *SelectorConfig `toml:"selector"`
+	Project                 []Project       `toml:"project"`
 }
 
 // DefaultManagerAutoStartAgents is the default preference order when auto-starting the manager.
@@ -468,14 +498,15 @@ func Load(path string, reserved []string) ([]Project, error) {
 		return nil, fmt.Errorf("config: %w", err)
 	}
 	var f struct {
-		BotAll                 bool            `toml:"bot_all,omitempty"`
-		BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
-		BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
-		ManagerAutoCompact     *int            `toml:"manager_autocompact"`
-		ManagerAutoStart       *bool           `toml:"manager_auto_start"`
-		ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
-		Selector               *SelectorConfig `toml:"selector"`
-		Project                []struct {
+		BotAll                  bool            `toml:"bot_all,omitempty"`
+		BotTodoDoneAgents       []string        `toml:"bot_todo_done_agents,omitempty"`
+		BotTodoReadAgents       []string        `toml:"bot_todo_read_agents,omitempty"`
+		BotDecisionRatingAgents []string        `toml:"bot_decision_rating_agents,omitempty"`
+		ManagerAutoCompact      *int            `toml:"manager_autocompact"`
+		ManagerAutoStart        *bool           `toml:"manager_auto_start"`
+		ManagerAutoStartAgents  []string        `toml:"manager_auto_start_agents"`
+		Selector                *SelectorConfig `toml:"selector"`
+		Project                 []struct {
 			Project
 			BossEffort *string `toml:"boss_effort"`
 		} `toml:"project"`
@@ -488,6 +519,9 @@ func Load(path string, reserved []string) ([]Project, error) {
 		return nil, err
 	}
 	if err := validateBotAgents(path, "bot_todo_read_agents", f.BotTodoReadAgents); err != nil {
+		return nil, err
+	}
+	if err := validateBotAgents(path, "bot_decision_rating_agents", f.BotDecisionRatingAgents); err != nil {
 		return nil, err
 	}
 	for _, k := range md.Undecoded() {
@@ -527,6 +561,9 @@ func Load(path string, reserved []string) ([]Project, error) {
 		if p.Bot != nil && *p.Bot && !valid {
 			return nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or remove bot = true", path, p.Name)
 		}
+		if p.BotDecisionRatings && (!valid || openbot.SameProjectDir(p.Name, "manager")) {
+			return nil, fmt.Errorf("config: %s: project %q: bot_decision_ratings is not allowed for this project name", path, p.Name)
+		}
 		if p.BotTodoAgents != nil {
 			for _, a := range *p.BotTodoAgents {
 				if strings.TrimSpace(a) == "" {
@@ -553,7 +590,7 @@ func Load(path string, reserved []string) ([]Project, error) {
 func checkBotNames(projects []Project) error {
 	for i, p := range projects {
 		for _, q := range projects[:i] {
-			if !p.BotEnabled() && !q.BotEnabled() {
+			if !p.BotEnabled() && !q.BotEnabled() && !p.BotDecisionRatings && !q.BotDecisionRatings {
 				continue
 			}
 			if strings.EqualFold(p.Name, q.Name) {

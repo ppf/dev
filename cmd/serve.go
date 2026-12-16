@@ -842,6 +842,8 @@ func scrubDecisionRecord(r *todo.DecisionRecord, scrub func(string) string) {
 		rt := *r.Rating
 		rt.WhyNot = scrub(rt.WhyNot)
 		rt.Pick = scrub(rt.Pick)
+		rt.UserQuote = scrub(rt.UserQuote)
+		rt.ConfirmQuote = scrub(rt.ConfirmQuote)
 		r.Rating = &rt
 	}
 }

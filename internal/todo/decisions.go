@@ -19,10 +19,22 @@ import (
 )
 
 type ratingData struct {
-	DecisionSeq uint64 `json:"decision_seq"`
-	Verdict     string `json:"verdict"`
-	WhyNot      string `json:"why_not,omitempty"`
-	Pick        string `json:"pick,omitempty"`
+	DecisionSeq   uint64 `json:"decision_seq"`
+	Verdict       string `json:"verdict"`
+	WhyNot        string `json:"why_not,omitempty"`
+	Pick          string `json:"pick,omitempty"`
+	Unverified    bool   `json:"unverified,omitempty"`
+	SourceLabel   string `json:"source_label,omitempty"`
+	BatchID       string `json:"batch_id,omitempty"`
+	BatchHash     string `json:"batch_hash,omitempty"`
+	Mode          string `json:"mode,omitempty"`
+	Bot           string `json:"bot,omitempty"`
+	Proposed      string `json:"proposed,omitempty"`
+	UserQuote     string `json:"user_quote,omitempty"`
+	ConfirmQuote  string `json:"confirm_quote,omitempty"`
+	UndoesBatchID string `json:"undoes_batch_id,omitempty"`
+	UndoesSeq     uint64 `json:"undoes_seq,omitempty"`
+	UndoReason    string `json:"undo_reason,omitempty"`
 }
 
 // DecisionOption is one option shown in a decision record.
@@ -42,13 +54,32 @@ type DecisionOverrule struct {
 
 // DecisionRating is the effective rating of a settled decision (last explicit rating, or derived from overrule).
 type DecisionRating struct {
-	Seq     uint64    `json:"seq"`
-	At      time.Time `json:"at"`
-	Verdict string    `json:"verdict"`
-	WhyNot  string    `json:"why_not,omitempty"`
-	Pick    string    `json:"pick,omitempty"`
-	Via     string    `json:"via,omitempty"`
-	Derived bool      `json:"derived,omitempty"`
+	Seq          uint64    `json:"seq"`
+	At           time.Time `json:"at"`
+	Verdict      string    `json:"verdict"`
+	WhyNot       string    `json:"why_not,omitempty"`
+	Pick         string    `json:"pick,omitempty"`
+	Actor        string    `json:"actor,omitempty"`
+	Via          string    `json:"via,omitempty"`
+	Derived      bool      `json:"derived,omitempty"`
+	Unverified   bool      `json:"unverified,omitempty"`
+	SourceLabel  string    `json:"source_label,omitempty"`
+	BatchID      string    `json:"batch_id,omitempty"`
+	Mode         string    `json:"mode,omitempty"`
+	Bot          string    `json:"bot,omitempty"`
+	UserQuote    string    `json:"user_quote,omitempty"`
+	ConfirmQuote string    `json:"confirm_quote,omitempty"`
+}
+
+// IsPersonal reports whether r is a confirmed personal user rating (not an unverified chat-batch rating).
+func (r *DecisionRating) IsPersonal() bool {
+	if r == nil {
+		return false
+	}
+	if r.Unverified || r.Via == ViaOpenBotChat || r.BatchID != "" || r.Verdict == "cleared" {
+		return false
+	}
+	return r.Actor == "" || r.Actor == "user"
 }
 
 // DecisionRecord is one settled decision, answer the manager passed on, or (when requested) other answer, projected from a project's journal.
@@ -570,14 +601,16 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 				Pick:   ov.Pick,
 				Reason: reason,
 			}
-			// An overrule counts as a disagreement unless superseded by a later explicit rating.
-			if e.rec.Rating == nil || e.rec.Rating.Derived || !e.rec.Rating.At.After(ev.At) {
+			// An overrule counts as a disagreement unless superseded by a later explicit personal rating.
+			// An overrule always beats an unverified chat-batch rating regardless of timestamp.
+			if e.rec.Rating == nil || e.rec.Rating.Derived || !e.rec.Rating.IsPersonal() || !e.rec.Rating.At.After(ev.At) {
 				e.rec.Rating = &DecisionRating{
 					Seq:     ev.Seq,
 					At:      ev.At,
 					Verdict: "disagree",
 					WhyNot:  reason,
 					Pick:    ov.Pick,
+					Actor:   "user",
 					Via:     ev.Via,
 					Derived: true,
 				}
@@ -592,14 +625,50 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 			if e == nil {
 				continue
 			}
+			if rt.Verdict == "cleared" {
+				if ev.Actor == "user" && rt.UndoesBatchID != "" &&
+					e.rec.Rating != nil && !e.rec.Rating.IsPersonal() && e.rec.Rating.BatchID == rt.UndoesBatchID {
+					e.rec.Rating = nil
+				}
+				continue
+			}
+			if rt.Verdict != "agree" && rt.Verdict != "disagree" {
+				continue
+			}
+			isPersonal := ev.Actor == "user" && !rt.Unverified && ev.Via != ViaOpenBotChat && rt.BatchID == ""
+			if isPersonal {
+				e.rec.Rating = &DecisionRating{
+					Seq:     ev.Seq,
+					At:      ev.At,
+					Verdict: rt.Verdict,
+					WhyNot:  rt.WhyNot,
+					Pick:    rt.Pick,
+					Actor:   ev.Actor,
+					Via:     ev.Via,
+					Derived: false,
+				}
+				continue
+			}
+			// Unverified chat-batch ratings never overwrite a personal rating or an overrule.
+			if e.rec.Overrule != nil || e.rec.Rating.IsPersonal() {
+				continue
+			}
 			e.rec.Rating = &DecisionRating{
-				Seq:     ev.Seq,
-				At:      ev.At,
-				Verdict: rt.Verdict,
-				WhyNot:  rt.WhyNot,
-				Pick:    rt.Pick,
-				Via:     ev.Via,
-				Derived: false,
+				Seq:          ev.Seq,
+				At:           ev.At,
+				Verdict:      rt.Verdict,
+				WhyNot:       rt.WhyNot,
+				Pick:         rt.Pick,
+				Actor:        ev.Actor,
+				Via:          ev.Via,
+				Derived:      false,
+				Unverified:   true,
+				SourceLabel:  cmp.Or(rt.SourceLabel, ChatUnverifiedLabelPL),
+				BatchID:      rt.BatchID,
+				Mode:         rt.Mode,
+				Bot:          rt.Bot,
+				UserQuote:    rt.UserQuote,
+				ConfirmQuote: rt.ConfirmQuote,
 			}
 		}
 	}

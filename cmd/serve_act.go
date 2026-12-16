@@ -591,12 +591,20 @@ func toServeRating(r *inbox.HandoffRating) *serve.ManagerHandoffRating {
 	if r == nil {
 		return nil
 	}
+	scrub := homeScrubber()
 	return &serve.ManagerHandoffRating{
-		Verdict: r.Verdict,
-		WhyNot:  r.WhyNot,
-		Actor:   r.Actor,
-		Via:     r.Via,
-		At:      r.At,
+		Verdict:      r.Verdict,
+		WhyNot:       scrub(r.WhyNot),
+		Actor:        r.Actor,
+		Via:          r.Via,
+		At:           r.At,
+		Unverified:   r.Unverified,
+		SourceLabel:  r.SourceLabel,
+		BatchID:      r.BatchID,
+		Mode:         r.Mode,
+		Bot:          r.Bot,
+		UserQuote:    scrub(r.UserQuote),
+		ConfirmQuote: scrub(r.ConfirmQuote),
 	}
 }
 
@@ -658,6 +666,7 @@ func pageManagerRateDecisionWith(c *tmux.Client, nowFn func() time.Time, project
 		Verdict: verdict,
 		WhyNot:  scrub(cleanWhyNot),
 		Pick:    scrub(cleanPick),
+		Actor:   ev.Actor,
 		Via:     ev.Via,
 	}
 	msg := fmt.Sprintf("Zapisano ocenę „Zgadzam się” dla %s:%d.", project, seq)

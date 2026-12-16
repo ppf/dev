@@ -59,6 +59,21 @@ Each command returns one JSON object. Start at `--after 0` and save `next_after`
 
 `dev bot todo add|cards|done|lists` and `dev bot triage` run only for a bot: `DEV_BOT_PROCESS` set outside a dev agent's session (neither `CLAUDECODE` nor `DEV_AGENT` set), or `OPENBOT_AGENT_PROCESS` set as before. Set the marker for the one call (`DEV_BOT_PROCESS=1 dev bot todo lists --by <agent>`), not in a shell or tmux server. Which bots and projects they may touch still comes from `projects.toml` (`bot_todo`, `bot_todo_agents`, `bot_todo_read_agents`, `bot_todo_done_agents`, `bot_todo_done`). `relay`, `message` and `reply` still need `OPENBOT_AGENT_PROCESS`.
 
+**Batch decision ratings from OpenBot chat (`dev bot decisions`, off by default):** To let an opted-in bot (e.g. `Audytor Decyzji`) propose and apply chat-confirmed ratings for an opted-in project (never `manager`), set `bot_decision_rating_agents = ["Audytor Decyzji"]` before any table in `projects.toml` and `bot_decision_ratings = true` on that project's `[[project]]` entry.
+
+```bash
+dev bot decisions pending --project <project> --by <bot>
+dev bot decisions propose --project <project> --by <bot> --request-id <id> --input <file|->
+dev bot decisions apply --batch <id> --batch-hash <sha256:...> --by <bot> --request-id <id> --input <file|->
+dev bot decisions status --batch <id> --by <bot>
+
+# User terminal only (refused in agent and bot sessions):
+dev todo decisions undo <batch-id> [--reason <text>] [--json]
+dev todo decisions batch <batch-id> [--json]
+```
+
+`pending` returns all unrated boss decisions, manager decisions/relayed answers on that project's journal, and `boss-<project>` no-card handoffs (all ages, excluding `openbot/manager/events.jsonl`), dropping any item whose text matches the secret filter (returning only its opaque ref in `skipped_secret_refs`). `propose` freezes the items with a canonical SHA-256 `batch_hash` and a 24 h TTL. `apply` requires exact `batch_hash`, verbatim user confirmation replies, allows batch approval of `green` items (with optional `exclude`), requires explicit ref numbers for `red` items, never accepts `yellow` items, skips changed or already-rated items, and is idempotent across retries or crashes. Because `dev` cannot verify who typed `"yes"` in chat, every rating written this way is marked `unverified: true` (`"z czatu, niepotwierdzone przez dev"`), never teaches, widens, narrows, pauses, or blocks any rule in either direction, always yields to a personal rating (CLI or `/manager`, where both personal rating buttons stay enabled on unverified chat rows), and can be reverted in one command with `dev todo decisions undo <batch-id>` while keeping full history. `dev todo rate` remains refused in all agent and bot sessions.
+
 `dev bot todo add` returns a permanent `uid` and a title `hash`. `dev bot todo cards --by <agent> [--uid <uid>]` reads only that bot’s own cards from disk, even without tmux. Set `bot_todo_read_agents = ["Reader"]` before any table in `projects.toml` to grant that exact name only `cards` across all lists except the manager’s. Names in `bot_todo_done_agents` already have this access. A project with `bot_todo = true` also grants access to its own list to names explicitly listed in `bot_todo_agents`. States are `open`, `done`, `closed_by_bot`, `removed` and `unknown`. A missing or inaccessible uid gives `unknown`. The tally keeps outcomes after 24 hours without the title.
 
 Bots can use `dev todo --all --disk --json` or `dev todo list --boss boss-<project> --disk` to read saved lists without contacting tmux. The same scope applies with or without `--disk`. Bots still need `--all` or a named `boss-…` for these reads.
