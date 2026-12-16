@@ -263,12 +263,6 @@ func placed(c *tmux.Client, s todo.Store, name string, id int, closed bool, now 
 	return l.Items[0], nil
 }
 
-// startReceiver is the list of dev boss name and the boss a start of its item goes to: name while its session runs,
-// else, for a closed boss's list (closed), the manager (or mgrClosed=true when the manager is closed and auto-start is enabled).
-func startReceiver(c *tmux.Client, name string) (s todo.Store, to inbox.Boss, closed, mgrClosed bool, err error) {
-	return startReceiverWith(c, name, "", time.Now())
-}
-
 func isMissingBossSessionErr(err error) bool {
 	if err == nil {
 		return false
