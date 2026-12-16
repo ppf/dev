@@ -13,6 +13,8 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -151,7 +153,15 @@ func TestCodexArgv(t *testing.T) {
 }
 
 func TestCodexManagerRoleAtCreation(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	home, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	failed := errors.New("stop after session creation")
 	sawNewSession := false
@@ -164,7 +174,7 @@ func TestCodexManagerRoleAtCreation(t *testing.T) {
 		case "new-session":
 			sawNewSession = true
 			line := strings.Join(args, " ")
-			for _, part := range []string{"developer_instructions=", OptAgent + " codex", OptPane + " " + RoleCoordinator, OptHerd + " 1"} {
+			for _, part := range []string{"developer_instructions=", OptAgent + " codex", OptPane + " " + RoleCoordinator, OptHerd + " 1", inbox.OptCodexHome + " " + home, tmux.ShellJoin("env", "CODEX_HOME="+home), CodexManagerEnv + "="} {
 				if !strings.Contains(line, part) {
 					t.Errorf("first tmux command lacks %q", part)
 				}
@@ -174,7 +184,34 @@ func TestCodexManagerRoleAtCreation(t *testing.T) {
 			return "", failed
 		}
 	})
-	if _, _, err := OpenManagerBackground(c, t.TempDir(), agent.Codex, agent.Start{}); !sawNewSession || !errors.Is(err, failed) {
+	if _, _, err := OpenManagerBackground(c, t.TempDir(), agent.Codex, agent.Start{}); sawNewSession || err == nil {
+		t.Fatal("launched without a home")
+	}
+	if _, _, err := OpenManagerBackgroundWithCodexHome(c, t.TempDir(), agent.Codex, &home, agent.Start{}); !sawNewSession || !errors.Is(err, failed) {
 		t.Fatalf("new-session reached: %v, error: %v", sawNewSession, err)
+	}
+}
+
+func TestManagerWorkerClosure(t *testing.T) {
+	for _, s := range []string{"dev agent close <worker>", "closing a clean worker", "cleaning up workers"} {
+		if strings.Contains(CodexManagerPrompt, s) || !strings.Contains(managerPrompt, s) {
+			t.Errorf("worker closure rule %q must be exclusive to Claude and agy", s)
+		}
+	}
+	if !strings.Contains(CodexManagerPrompt, "Only the project boss closes workers") {
+		t.Error("missing worker owner")
+	}
+}
+
+func TestCodexManagerBossActions(t *testing.T) {
+	for _, rule := range []string{"clearing a boss by the procedure", "dev todo --boss boss-<project> add", "dev agent stop [id]"} {
+		if strings.Contains(CodexManagerPrompt, rule) || !strings.Contains(managerPrompt, rule) {
+			t.Errorf("unexpected manager scope for %q", rule)
+		}
+	}
+	for _, rule := range []string{`Pass a "may be cleared" note to the user`, `on your own list with dev todo add "<file what on boss-<project> at its next start>" --on boss`, "reopening the confirmed hand-on card", "on the /manager page or in the session via dev goto <session>"} {
+		if !strings.Contains(CodexManagerPrompt, rule) {
+			t.Errorf("missing Codex manager rule %q", rule)
+		}
 	}
 }

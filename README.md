@@ -104,11 +104,33 @@ Codex CLI hooks give Codex panes the same sidebar state and notifications (needs
 
 Codex 0.177.4 runs the `compact` start hook before the next model request, including an automatic mid-turn continuation. Use one matching synchronous handler per source. A resumed conversation can retain earlier hook output. The CLI normally replaces context above 2,500 estimated tokens with a preview.
 
-The Codex manager remains disabled. Its isolated profile accepts enabled hooks only for `SessionStart`, `UserPromptSubmit` and `Stop`. The additional worker hooks in the table above are incompatible with this profile. The manager sets only `DEV_AGENT=codex` in the child shell policy and leaves inheritance unchanged. A final shell allowlist can still remove the marker, and filtered shells can lack `TMUX` or `TMUX_PANE`.
+### Codex manager
 
-The manager preflight checks the CLI's effective `hooks/list` for exactly one enabled, trusted synchronous command per required event and source. The manager requires the following literal commands and rejects executable paths. Use `dev state --codex idle` for `SessionStart` and `Stop`, and `dev state --codex working` for `UserPromptSubmit`. Use the explicit start matcher above and set `additionalContextLimit` to `16000` on the start command. The manager stops on incomplete context or more than 64,000 UTF-8 bytes. A cold resume can retain older snapshots. The manager still supplies the full current snapshot because it cannot confirm what was retained. A snapshot is reference material and does not acknowledge a queued batch.
+Public start remains disabled. After acceptance, do these steps yourself in a terminal outside tmux. Stop on any error. Keep `CODEX_HOME` local to each command so workers and project bosses keep their own profiles.
 
-If readiness may be stale because neither invalidation nor a pane block was confirmed, or the outcome is unknown, **do not retry or reconnect to that launch**. Keep work stopped until teardown is confirmed, a fresh launch identity is verified and a new `SessionStart` supplies complete context. Never automatically replay the refused input.
+1. Prepare once. Check that the printed path is `$XDG_STATE_HOME/dev/codex-manager` (default `~/.local/state/dev/codex-manager`). Preparation creates a private directory (0700) with only `config.toml` and `hooks.json`. It refuses differing files. Codex may update its config after setup.
+
+   ```sh
+   cd "${XDG_CONFIG_HOME:-$HOME/.config}/dev/manager" &&
+   profile=$(dev manager prepare-profile) && printf '%s\n' "$profile"
+   ```
+
+2. Sign in with ChatGPT using the OS keyring. Continue only if the status confirms ChatGPT and you see `No auth.json`.
+
+   ```sh
+   CODEX_HOME="${profile:?}" codex login -c 'cli_auth_credentials_store="keyring"' &&
+   CODEX_HOME="$profile" codex login status -c 'cli_auth_credentials_store="keyring"' &&
+   test ! -e "$profile/auth.json" && test ! -L "$profile/auth.json" && echo 'No auth.json'
+   ```
+
+3. Run `CODEX_HOME="$profile" codex -c 'cli_auth_credentials_store="keyring"'`. Review the directory prompt and open `/hooks`. Approve only the three synchronous commands below from this profile. Stop on a mismatch or any extra enabled hook, including system or project hooks. Exit Codex.
+4. Run `CODEX_HOME="$profile" dev manager check-profile` in the same directory. Success exits with status zero. If the keyring is unavailable, unlock it and check again. Repeat sign-in or hook review only when needed. Never copy credentials or trust hashes.
+
+Launch, queue, history and resume require the recorded manager home. Restore the original state directory if it is missing or different. The isolated profile accepts enabled hooks only for `SessionStart`, `UserPromptSubmit` and `Stop`. The additional worker hooks in the table above are incompatible with this profile. The manager sets `DEV_AGENT=codex` and `DEV_CODEX_MANAGER=manager` in the child shell policy and leaves inheritance unchanged. Filters must preserve both markers, `TMUX`, `TMUX_PANE`, `CODEX_HOME`, `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `PATH`. The manager rejects overrides of inherited values and `experimental_use_profile = true`. Child commands can run in another directory. Before dispatch, dev verifies the manager pane and its recorded Codex home, then checks the profile in the manager directory. Restore requires a recorded absolute Codex home.
+
+Before launch, immediately before starting Codex, on each verified manager hook and before dispatching manager shell commands, dev checks the effective shell policy and the CLI's `hooks/list` for exactly one enabled, trusted synchronous command per required event and source. The manager requires the following literal commands and rejects executable paths. Use `dev state --codex idle` for `SessionStart` and `Stop`, and `dev state --codex working` for `UserPromptSubmit`. Use the explicit start matcher above and set `additionalContextLimit` to `16000` on the start command. The manager stops on incomplete context or more than 64,000 UTF-8 bytes. A cold resume can retain older snapshots. The manager still supplies the full current snapshot because it cannot confirm what was retained. A snapshot is reference material and does not acknowledge a queued batch.
+
+If both readiness file invalidation and the pane block fail, a retry in the same launch can pass with stale readiness. In that case or if the outcome is unknown, **do not retry or reconnect to that launch**. Close the manager, confirm it has stopped and start a fresh one. Verify the new launch identity and complete `SessionStart` context before resuming work. Never automatically replay the refused input.
 
 After a refused manager restore with confirmed readiness invalidation or a confirmed pane block, keep prompts and queued work stopped. Correct the fault. Reconnecting to a loaded thread can skip `SessionStart`. In the app-server flow, unsubscribe and confirm `thread/closed` for that thread after the refusal. Reload the same thread and verify complete, current `SessionStart` context on a non-action turn before proceeding. Waiting alone proves nothing. Clearing starts a different thread. A submit-only refusal after a successful restore calls for checking the coordinator pane and current context first.
 

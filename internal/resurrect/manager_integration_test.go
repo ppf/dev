@@ -16,16 +16,31 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
 func TestCodexManagerRestart(t *testing.T) {
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := filepath.Join(home, "fixture dev")
+	build := exec.Command("go", "build", "-o", dev, "../..")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build dev: %v %s", err, out)
+	}
+	t.Setenv("DEV_TEST_BINARY", dev)
+	t.Setenv("DEV_PROOF", "1")
 	cfg := filepath.Join(home, "config")
 	dir := filepath.Join(cfg, "dev", "manager")
-	provider := filepath.Join(home, "saved home")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	provider, prepErr := managerhome.Prepare()
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
 	const thread = "019b237a-1111-7777-8222-333333333333"
 	file := filepath.Join(provider, "sessions", "rollout-2026-12-15-"+thread+".jsonl")
 	meta := func(id, cwd string) {
@@ -57,16 +72,41 @@ exec /bin/bash --noprofile --norc "$@"
 	bin, err := exec.LookPath("tmux")
 	check(err)
 	check(os.Symlink(bin, filepath.Join(home, "tmux")))
+	writeFile(t, filepath.Join(home, "dev"), `#!/bin/sh
+echo old > "$HOME/path-dev"
+exit 0
+`)
+	check(os.Chmod(filepath.Join(home, "dev"), 0700))
 	writeFile(t, filepath.Join(home, "codex"), `#!/bin/sh
+if [ "$1" = app-server ]; then
+  printf '%s\n' "$PWD" "$CODEX_HOME" > "$HOME/profile-check"
+  read -r init
+  printf '{"id":1,"result":{"codexHome":"%s"}}\n' "$CODEX_HOME"
+  read -r initialized
+  read -r hooks
+  printf '{"id":2,"result":{"data":[{"cwd":"%s","hooks":%s}]}}\n' "$PWD" "$(cat "$CODEX_HOME/inventory")"
+  read -r policy || exit
+  echo '{"id":3,"result":{"config":{"cli_auth_credentials_store":"keyring","shell_environment_policy":{}}}}'
+  read -r account || exit
+  echo '{"id":4,"result":{"account":{"type":"chatgpt"}}}'
+  exit
+fi
 tmux display-message -p -t "$TMUX_PANE" '#{@dev_herd}/#{@dev_boss_agent}/#{@dev_boss_pane}' > "$HOME/owner"
 printf '%s\n' "$PWD" "$CODEX_HOME" "$@" > "$HOME/argv.tmp"
 mv "$HOME/argv.tmp" "$HOME/argv"
 exec /bin/sleep 120
 `)
 	check(os.Chmod(filepath.Join(home, "codex"), 0700))
+	inventory := filepath.Join(provider, "inventory")
+	const hooks = `[
+	{"eventName":"sessionStart","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex idle","matcher":"^(startup|resume|clear|compact)$","additionalContextLimit":16000},
+	{"eventName":"stop","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex idle"},
+	{"eventName":"userPromptSubmit","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex working"}]`
+	trusted := strings.ReplaceAll(strings.ReplaceAll(hooks, "\n", ""), `{"eventName"`, fmt.Sprintf(`{"source":"user","sourcePath":%q,"eventName"`, filepath.Join(provider, "hooks.json")))
+	writeFile(t, inventory, trusted)
 	t.Setenv("PATH", home+":"+os.Getenv("PATH"))
 	conf := filepath.Join(home, "tmux.conf")
-	writeFile(t, conf, "set -g default-shell "+shell+"\nset -g @dev_notify off\n")
+	writeFile(t, conf, "set -g @resurrect-dir "+home+"/resurrect\nset -g default-shell "+shell+"\nset -g @dev_notify off\n")
 	c := tmux.NewIsolated(fmt.Sprintf("restore-%d-%d", os.Getpid(), time.Now().UnixNano()), conf, "CODEX_HOME="+provider)
 	t.Cleanup(func() { _, _ = c.Run("kill-server") })
 	run := func(args ...string) string {
@@ -99,6 +139,7 @@ exec /bin/sleep 120
 		";", "set", "-t", "=manager:", "@project", "manager",
 		";", "set", "-t", "=manager:", "@sidebar_pane", run("display", "-p", "-t", "=manager:0.0", "#{pane_id}"),
 		";", "set", "-p", "-t", pane, herd.OptPane, "coordinator",
+		";", "set", "-p", "-t", pane, inbox.OptCodexHome, provider,
 		";", "set", "-p", "-t", "=manager:0.2", herd.OptPane, "previews")
 	input := []byte(fmt.Sprintf(`{"hook_event_name":"SessionStart","source":"resume","session_id":%q,"transcript_path":%q}`, thread, file))
 	ok, err := inbox.CodexHook(c, pane, agent.Idle, input)
@@ -148,6 +189,12 @@ exec /bin/sleep 120
 		time.Sleep(10 * time.Millisecond)
 	}
 	args := readFile(t, path)
+	if _, err := os.Stat(filepath.Join(home, "path-dev")); !os.IsNotExist(err) {
+		t.Fatal("restore ran dev from PATH")
+	}
+	if got := readFile(t, filepath.Join(home, "profile-check")); got != dir+"\n"+provider+"\n" {
+		t.Fatalf("profile checked in wrong directory or home: %q", got)
+	}
 	if owner := readFile(t, filepath.Join(home, "owner")); owner != "1/codex/coordinator\n" {
 		t.Fatalf("owner at launch %q", owner)
 	}
@@ -193,7 +240,7 @@ exec /bin/sleep 120
 	identity := func() string {
 		return run("list-panes", "-t", "=manager:", "-F", "#{session_id}/#{pane_id}/#{pane_pid}/#{@dev_herd}/#{@project}/#{@dev_boss_agent}/#{@dev_boss_pane}")
 	}
-	for _, test := range []string{"foreign-id", "foreign-dir", "missing", "replacement", "pane", "claimed", "public", "preflight", "wake"} {
+	for _, test := range []string{"foreign-id", "foreign-dir", "missing", "replacement", "pane", "claimed", "public", "preflight", "bad-profile", "no-home", "wake"} {
 		t.Run(test, func(t *testing.T) {
 			run("kill-session", "-t", "=manager")
 			check(PreRestore(c))
@@ -206,6 +253,9 @@ exec /bin/sleep 120
 				meta(thread, home)
 			case "missing":
 				check(os.Remove(file))
+			case "bad-profile":
+				writeFile(t, inventory, "[]")
+				defer writeFile(t, inventory, trusted)
 			case "preflight":
 				run("set-environment", "-g", "CODEX_HOME", home+"/other")
 				defer run("set-environment", "-g", "CODEX_HOME", provider)
@@ -214,6 +264,15 @@ exec /bin/sleep 120
 			run("set", "-gu", "@dev_resurrect_warnings")
 			preflight := func(c *tmux.Client, dir, home string) error {
 				if err := fixturePreflight(c, dir, home); err != nil {
+					return err
+				}
+				if test == "bad-profile" {
+					probe := exec.Command(dev, "manager", "check-profile")
+					probe.Dir = dir
+					out, err := probe.CombinedOutput()
+					if err == nil || !strings.Contains(string(out), "SessionStart") {
+						t.Fatalf("invalid restore profile: %v %s", err, out)
+					}
 					return err
 				}
 				if test == "claimed" {
@@ -241,6 +300,18 @@ exec /bin/sleep 120
 				return nil
 			}
 			var err error
+			if test == "no-home" {
+				empty := ""
+				b := bossEntry{Session: herd.Manager, Agent: agent.Codex, Coordinator: "0.1", Previews: "0.2", CodexHome: &empty, CodexPath: dir}
+				err = restoreManager(c, []bossEntry{b}, nil, agent.Start{}, "bash", func(*tmux.Client, string, string) error {
+					t.Fatal("checked missing home after pane lookup")
+					return nil
+				})
+				if err == nil || before != identity() || !strings.Contains(err.Error(), "inconsistent manager snapshot") {
+					t.Fatalf("missing home: %v", err)
+				}
+				return
+			}
 			if test == "public" {
 				err = Restore(c)
 			} else {

@@ -171,7 +171,7 @@ func TestBossStart(t *testing.T) {
 func TestArchiveCodexManager(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	for _, ended := range []bool{false, true} {
-		p := map[string]string{"session_name": Manager, "@dev_boss_agent": "codex", "@dev_boss_pane": "coordinator"}
+		p := map[string]string{"session_name": Manager, "@dev_boss_agent": "codex", "@dev_boss_pane": "coordinator", "@dev_codex_home": "/profile"}
 		if ended {
 			p["@agent_ended_session"], p["@agent_ended_transcript"] = "thread", "rollout"
 		} else {
@@ -187,7 +187,7 @@ func TestArchiveCodexManager(t *testing.T) {
 			t.Fatal(err)
 		}
 		var e Ended
-		if err := json.Unmarshal(data, &e); err != nil || e.Conversation != "thread" || e.Transcript != "rollout" || e.Agent != "codex" {
+		if err := json.Unmarshal(data, &e); err != nil || e.Conversation != "thread" || e.Transcript != "rollout" || e.Agent != "codex" || e.CodexHome != "/profile" {
 			t.Errorf("ended %v: %+v, %v", ended, e, err)
 		}
 	}
