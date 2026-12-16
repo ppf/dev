@@ -1155,9 +1155,8 @@ func recoverBotTodoStart(cmd *cobra.Command, c *tmux.Client, st *todo.BotStartSt
 		return recoveryResult{}, false, botFailureCode(cmd, 3, botErrNotStartable, fmt.Errorf("item %d is no longer waiting on request %q; undelivered start superseded", rec.ID, rec.RequestID))
 	}
 
-	delivery := rec.Delivery
-	receiver := rec.Receiver
-	bossClosed := rec.BossClosed
+	var delivery, receiver string
+	var bossClosed bool
 	startedAt := rec.StartedAt
 	if cardStarted && shown.Started != nil {
 		startedAt = shown.Started.At
