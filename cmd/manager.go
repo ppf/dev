@@ -23,6 +23,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
@@ -41,7 +42,20 @@ func newManagerCmd() *cobra.Command {
 		Long:  `Commands for operating the manager session (e.g. waking a closed manager under flock and quota checks).`,
 	}
 	cmd.AddCommand(newManagerWakeCmd(), &cobra.Command{
-		Use: "check-profile", Hidden: true, Args: cobra.NoArgs,
+		Use: "prepare-profile", Short: "Create the private Codex manager profile without signing in or trusting hooks", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev manager prepare-profile"); err != nil {
+				return err
+			}
+			home, err := managerhome.Prepare()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), home)
+			return nil
+		},
+	}, &cobra.Command{
+		Use: "check-profile", Short: "Verify Codex manager sign-in and hooks from the manager directory with CODEX_HOME set", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
 			return checkCurrentManagerProfile()
 		},

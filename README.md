@@ -102,7 +102,22 @@ Codex CLI hooks give Codex panes the same sidebar state and notifications (needs
 
 Codex 0.177.4 runs the `compact` start hook before the next model request, including an automatic mid-turn continuation. Use one matching synchronous handler per source. A resumed conversation can retain earlier hook output. The CLI normally replaces context above 2,500 estimated tokens with a preview.
 
-The Codex manager remains disabled. Its isolated profile accepts enabled hooks only for `SessionStart`, `UserPromptSubmit` and `Stop`. The additional worker hooks in the table above are incompatible with this profile. The manager sets `DEV_AGENT=codex` and `DEV_CODEX_MANAGER=manager` in the child shell policy and leaves inheritance unchanged. Both markers and `TMUX` and `TMUX_PANE` must survive filtering. A marked manager shell missing any of the other three cannot run dev commands.
+### Codex manager
+
+Public start remains disabled. After acceptance, do these steps yourself in a terminal outside tmux. Stop on any error. Keep `CODEX_HOME` local to each command so workers and project bosses keep their own profiles.
+
+1. Prepare once and sign in to ChatGPT using the OS keyring. Check that the printed path is `$XDG_STATE_HOME/dev/codex-manager` (default `~/.local/state/dev/codex-manager`). Preparation creates a private directory (0700) with only `config.toml` and `hooks.json`. It refuses differing files. Codex may update its config after setup.
+
+   ```sh
+   cd "${XDG_CONFIG_HOME:-$HOME/.config}/dev/manager"
+   profile=$(dev manager prepare-profile) && printf '%s\n' "$profile"
+   CODEX_HOME="$profile" codex login
+   ```
+
+2. Run `CODEX_HOME="$profile" codex -c 'cli_auth_credentials_store="keyring"'`. Review the directory prompt and open `/hooks`. Approve only the three synchronous commands below from this profile. Stop on a mismatch or any extra enabled hook, including system or project hooks. Exit Codex.
+3. Run `CODEX_HOME="$profile" dev manager check-profile` in the same directory. Success exits with status zero. If the keyring is unavailable, unlock it and check again. Repeat sign-in or hook review only when needed. Never copy credentials or trust hashes.
+
+Launch, queue, history and resume require the recorded manager home. Restore the original state directory if it is missing or different. The manager sets `DEV_AGENT=codex` and `DEV_CODEX_MANAGER=manager` in the child shell policy and leaves inheritance unchanged. Both markers, `CODEX_HOME`, `TMUX` and `TMUX_PANE` must survive filtering.
 
 Before launch, immediately before starting Codex, on each verified manager hook and before dispatching manager shell commands, dev checks the effective shell policy and the CLI's `hooks/list` for exactly one enabled, trusted synchronous command per required event and source. The manager requires the following literal commands and rejects executable paths. Use `dev state --codex idle` for `SessionStart` and `Stop`, and `dev state --codex working` for `UserPromptSubmit`. Use the explicit start matcher above and set `additionalContextLimit` to `16000` on the start command. The manager stops on incomplete context or more than 64,000 UTF-8 bytes. A cold resume can retain older snapshots. The manager still supplies the full current snapshot because it cannot confirm what was retained. A snapshot is reference material and does not acknowledge a queued batch.
 

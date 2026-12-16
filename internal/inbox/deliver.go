@@ -295,7 +295,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 		expired, err = b.Box.Expire(clk.Now(), rest)
 		lost = fmt.Sprintf("the pasted batch went unshown %s into a rest", flightTimeout)
 	case a.Label == "Codex":
-		expired, err = b.Box.ExpireCodex(clk.Now(), rest, inRollout(c, a.Pane))
+		expired, err = b.Box.ExpireCodex(clk.Now(), rest, b.inRollout(c, a.Pane))
 		lost = fmt.Sprintf("the batch queued to Codex %d times went unshown %s into its rests each time", maxSends, flightTimeout)
 	default:
 		expired, err = b.Box.Expire(clk.Now(), rest)

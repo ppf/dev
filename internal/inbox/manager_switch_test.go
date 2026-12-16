@@ -14,6 +14,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -38,6 +39,7 @@ func (r *switchRig) run(args ...string) string {
 }
 
 func newSwitchRig(t *testing.T) *switchRig {
+	t.Setenv("DEV_PROOF", "1")
 	home := t.TempDir()
 	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME"} {
 		t.Setenv(key, filepath.Join(home, key))
@@ -49,7 +51,7 @@ func newSwitchRig(t *testing.T) *switchRig {
 	t.Setenv("DEV_MANAGER_AUTO_START", "0")
 	conf := filepath.Join(home, "tmux.conf")
 	r := &switchRig{t: t}
-	r.check(os.WriteFile(conf, []byte("set -g base-index 1\nset -g default-shell /bin/sh\n"), 0600))
+	r.check(os.WriteFile(conf, []byte("set -g @resurrect-dir "+home+"/resurrect\nset -g base-index 1\nset -g default-shell /bin/sh\n"), 0600))
 	r.c = tmux.NewIsolated(fmt.Sprintf("switch1049-%d-%d", os.Getpid(), time.Now().UnixNano()), conf)
 	t.Cleanup(func() {
 		_, err := r.c.Run("kill-server")
@@ -62,12 +64,15 @@ func newSwitchRig(t *testing.T) *switchRig {
 }
 
 func (r *switchRig) start(kind string) Boss {
+	home, err := managerhome.Prepare()
+	r.check(err)
 	// Only the foreground command is synthetic. All identities and options come from private tmux.
 	r.pane = r.run("new-session", "-dP", "-F", "#{pane_id}", "-s", Manager, "/bin/sleep", "120")
 	r.run("set", "-t", r.pane, "@dev_herd", "1", ";", "set", "-t", r.pane, "@dev_boss_agent", kind,
 		";", "set", "-p", "-t", r.pane, "@dev_boss_pane", "coordinator", ";", "set", "-p", "-t", r.pane, "@agent_cmd", kind,
 		";", "set", "-p", "-t", r.pane, "@agent_state", "working", ";", "set", "-p", "-t", r.pane, OptAgyInit, "fixture",
-		";", "set", "-p", "-t", r.pane, OptCodexThread, "fixture", ";", "set", "-p", "-t", r.pane, OptCodexBin, "fake-codex")
+		";", "set", "-p", "-t", r.pane, OptCodexThread, "fixture", ";", "set", "-p", "-t", r.pane, OptCodexBin, "fake-codex",
+		";", "set", "-p", "-t", r.pane, OptCodexHome, home)
 	b, err := Recipient(r.c, Manager)
 	r.check(err)
 	return b
@@ -97,7 +102,7 @@ func (r *switchRig) queue(b Boss) string {
 	defer func() { codexQueue = old }()
 	var text string
 	codexQueue = func(bin, home, thread, prompt string) error {
-		if bin != "fake-codex" || thread != "fixture" {
+		if bin != "fake-codex" || thread != "fixture" || managerhome.Check(home) != nil {
 			r.t.Fatal(bin, thread)
 		}
 		text = prompt
@@ -130,6 +135,26 @@ func TestManagerSwitchOwner(t *testing.T) {
 	r.check(err)
 	if len(s.Notes) != 1 {
 		t.Fatal("replacement inbox stolen")
+	}
+}
+
+func TestManagerQueueHome(t *testing.T) {
+	r := newSwitchRig(t)
+	b := r.start(agent.Codex)
+	r.post("preserve this")
+	r.check(b.pull(time.Now()))
+	home, err := managerhome.Path()
+	r.check(err)
+	for _, bad := range []string{"", os.Getenv("CODEX_HOME")} {
+		r.run("set", "-p", "-t", r.pane, OptCodexHome, bad)
+		done, err := sendCodex(r.c, control.RealClock, b, control.Agent{Pane: r.pane}, false)
+		if !done || err == nil || !strings.Contains(err.Error(), "CODEX_HOME") {
+			t.Fatalf("fallback for %q: %v %v", bad, done, err)
+		}
+	}
+	r.run("set", "-p", "-t", r.pane, OptCodexHome, home)
+	if !strings.Contains(r.queue(b), "preserve this") {
+		t.Fatal("lost note")
 	}
 }
 

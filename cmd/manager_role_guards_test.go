@@ -744,8 +744,7 @@ func TestCodexManagerMemoryReadBoundary(t *testing.T) {
 		if err := checkManagerShellPolicyAt(codexHome, mgrDir); err != nil {
 			t.Fatalf("clean config rejected: %v", err)
 		}
-		// include_only retaining both markers and tmux passes.
-		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_AGENT\", \"DEV_CODEX_MANAGER\", \"TMUX\", \"TMUX_PANE\"]\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_AGENT\", \"DEV_CODEX_MANAGER\", \"TMUX\", \"TMUX_PANE\", \"CODEX_HOME\"]\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := checkManagerShellPolicyAt(codexHome, mgrDir); err != nil {
@@ -763,6 +762,7 @@ func TestCodexManagerMemoryReadBoundary(t *testing.T) {
 			{"include_only missing DEV_CODEX_MANAGER", "[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_AGENT\"]\n"},
 			{"include_only missing DEV_AGENT", "[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_CODEX_MANAGER\"]\n"},
 			{"set DEV_AGENT wrong", "[shell_environment_policy.set]\nDEV_AGENT = \"claude\"\n"},
+			{"set CODEX_HOME", "[shell_environment_policy.set]\nCODEX_HOME = \"/other\"\n"},
 			{"set DEV_CODEX_MANAGER empty", "[shell_environment_policy.set]\nDEV_CODEX_MANAGER = \"\"\n"},
 			{"malformed toml", "[shell_environment_policy\n"},
 		} {
@@ -775,176 +775,15 @@ func TestCodexManagerMemoryReadBoundary(t *testing.T) {
 				}
 			})
 		}
-
-		// Launch-environment CODEX_HOME consistency: unverifiable tmux shell fails closed,
-		// and launch shell's CODEX_HOME wins over invoking process's CODEX_HOME.
-		t.Run("unverifiable launch shell fails closed", func(t *testing.T) {
-			cBad := tmux.NewFake(func([]string) (string, error) { return "", errors.New("tmux unavailable") })
-			if _, err := checkManagerShellPolicy(cBad, mgrDir); err == nil {
-				t.Fatal("checkManagerShellPolicy with unreachable tmux = nil, want fail-closed error")
-			}
-		})
-		t.Run("launch shell CODEX_HOME overrides caller env", func(t *testing.T) {
-			cleanHome := t.TempDir()
-			badHome := t.TempDir()
-			if err := os.WriteFile(filepath.Join(badHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\"]\n"), 0o600); err != nil {
+		t.Run("relative state home refuses both launch routes", func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("XDG_STATE_HOME", ".profile")
+			c := tmux.NewFake(func([]string) (string, error) { t.Fatal("tmux reached"); return "", nil })
+			if err := openManager(newHerdCmd(), c, agent.Codex, agent.Start{}, time.Second); err == nil || !strings.Contains(err.Error(), "absolute") {
 				t.Fatal(err)
 			}
-			t.Setenv("CODEX_HOME", cleanHome)
-			cLaunch := tmux.NewFake(func([]string) (string, error) {
-				return "/bin/sh\nCODEX_HOME=" + badHome + "\n", nil
-			})
-			if _, err := checkManagerShellPolicy(cLaunch, mgrDir); err == nil {
-				t.Fatal("checkManagerShellPolicy ignored tmux launch CODEX_HOME config with unsafe include_only")
-			}
-		})
-		t.Run("directory-dependent login shell validated in launch dir and bound to launch", func(t *testing.T) {
-			cleanHome := t.TempDir()
-			badHome := t.TempDir()
-			if err := os.WriteFile(filepath.Join(badHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\"]\n"), 0o600); err != nil {
+			if err := openManagerBackground(newHerdCmd(), c, agent.Codex, agent.Start{}, time.Second, false); err == nil || !strings.Contains(err.Error(), "absolute") {
 				t.Fatal(err)
-			}
-			realMgrDir, err := filepath.EvalSymlinks(mgrDir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// Synthetic login shell that selects cleanHome outside mgrDir and badHome inside mgrDir.
-			dirShell := filepath.Join(t.TempDir(), "dir-shell.sh")
-			script := "#!/bin/sh\n" +
-				"case \"$PWD\" in\n" +
-				"  " + realMgrDir + ") export CODEX_HOME=" + badHome + " ;;\n" +
-				"  *) export CODEX_HOME=" + cleanHome + " ;;\n" +
-				"esac\n" +
-				"exec /bin/sh -c \"$4\"\n"
-			if err := os.WriteFile(dirShell, []byte(script), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			cDirDep := tmux.NewFake(func([]string) (string, error) {
-				return dirShell + "\nHOME=" + cleanHome + "\n", nil
-			})
-			if _, err := checkManagerShellPolicy(cDirDep, mgrDir); err == nil {
-				t.Fatal("checkManagerShellPolicy failed to evaluate directory-dependent login shell in mgrDir")
-			}
-
-			// When mgrDir selects a clean home, checkManagerShellPolicy returns it and OpenManagerBackgroundWithCodexHome
-			// binds CODEX_HOME=<verified> after login-shell init while preserving DEV_CODEX_MANAGER hook nonce.
-			goodShell := filepath.Join(t.TempDir(), "good-shell.sh")
-			goodScript := "#!/bin/sh\n" +
-				"case \"$PWD\" in\n" +
-				"  " + realMgrDir + ") export CODEX_HOME=" + cleanHome + " ;;\n" +
-				"  *) export CODEX_HOME=" + badHome + " ;;\n" +
-				"esac\n" +
-				"exec /bin/sh -c \"$4\"\n"
-			if err := os.WriteFile(goodShell, []byte(goodScript), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			cGood := tmux.NewFake(func([]string) (string, error) {
-				return goodShell + "\nHOME=" + cleanHome + "\n", nil
-			})
-			verifiedHome, err := checkManagerShellPolicy(cGood, mgrDir)
-			if err != nil {
-				t.Fatalf("checkManagerShellPolicy(goodShell, mgrDir) = %v, want nil", err)
-			}
-			realCleanHome, _ := filepath.EvalSymlinks(cleanHome)
-			if verifiedHome != realCleanHome {
-				t.Fatalf("verifiedHome = %q, want %q", verifiedHome, realCleanHome)
-			}
-			var capturedNewSession string
-			cBind := tmux.NewFake(func(args []string) (string, error) {
-				if len(args) == 0 {
-					return "", nil
-				}
-				switch args[0] {
-				case "has-session":
-					return "", errors.New("can't find session")
-				case "start-server", "show-option":
-					return "/bin/sh\n", nil
-				case "new-session":
-					capturedNewSession = strings.Join(args, " ")
-					return "", errors.New("stop-after-capture")
-				}
-				return "", nil
-			})
-			_, _, _ = herd.OpenManagerBackgroundWithCodexHome(cBind, mgrDir, agent.Codex, &verifiedHome, agent.Start{})
-			wantBind := tmux.ShellJoin("env", "CODEX_HOME="+verifiedHome)
-			if !strings.Contains(capturedNewSession, wantBind) {
-				t.Fatalf("launch command did not bind verified CODEX_HOME (%s) after shell init: %q", wantBind, capturedNewSession)
-			}
-			if !strings.Contains(capturedNewSession, herd.CodexManagerEnv+"=") {
-				t.Fatalf("launch command lost hook nonce %s: %q", herd.CodexManagerEnv, capturedNewSession)
-			}
-		})
-
-		t.Run("relative CODEX_HOME=.profile rejected before config read or launch (attached and background)", func(t *testing.T) {
-			cfgRoot := t.TempDir()
-			t.Setenv("XDG_CONFIG_HOME", cfgRoot)
-			callerCwd := t.TempDir()
-			mgrLaunchDir := filepath.Join(cfgRoot, "dev", "manager")
-			if err := os.MkdirAll(filepath.Join(callerCwd, ".profile"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Join(mgrLaunchDir, ".profile"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			// Clean .profile in caller cwd, unsafe include_only in mgrLaunchDir/.profile.
-			if err := os.WriteFile(filepath.Join(mgrLaunchDir, ".profile", "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\"]\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			t.Chdir(callerCwd)
-
-			cRel := tmux.NewFake(func(args []string) (string, error) {
-				if len(args) > 0 && args[0] == "new-session" {
-					t.Error("new-session must not be invoked when CODEX_HOME is relative")
-				}
-				return "/bin/sh\nHOME=" + callerCwd + "\nCODEX_HOME=.profile\n", nil
-			})
-			if _, err := checkManagerShellPolicy(cRel, mgrLaunchDir); err == nil || !strings.Contains(err.Error(), "absolute") {
-				t.Fatalf("checkManagerShellPolicy(CODEX_HOME=.profile) = %v, want absolute-path refusal", err)
-			}
-			if err := checkManagerShellPolicyAt(".profile", mgrLaunchDir); err == nil || !strings.Contains(err.Error(), "absolute") {
-				t.Fatalf("checkManagerShellPolicyAt(.profile) = %v, want absolute-path refusal", err)
-			}
-			// Both attached (openManager) and background (openManagerBackground) must reject before launch.
-			origHasTerm := hasTerminal
-			t.Cleanup(func() { hasTerminal = origHasTerm })
-			hasTerminal = func() bool { return true }
-			if err := openManager(newHerdCmd(), cRel, agent.Codex, agent.Start{}, time.Second); err == nil || !strings.Contains(err.Error(), "absolute") {
-				t.Fatalf("attached openManager(CODEX_HOME=.profile) = %v, want absolute-path refusal", err)
-			}
-			if err := openManagerBackground(newHerdCmd(), cRel, agent.Codex, agent.Start{}, time.Second, false); err == nil || !strings.Contains(err.Error(), "absolute") {
-				t.Fatalf("background openManagerBackground(CODEX_HOME=.profile) = %v, want absolute-path refusal", err)
-			}
-
-			// Leading-space and whitespace-only CODEX_HOME are nonempty relative paths and must be rejected.
-			for _, rawRel := range []string{" /tmp/profile", "   "} {
-				cWS := tmux.NewFake(func([]string) (string, error) {
-					return "/bin/sh\nHOME=" + callerCwd + "\nCODEX_HOME=" + rawRel + "\n", nil
-				})
-				if _, err := checkManagerShellPolicy(cWS, mgrLaunchDir); err == nil || !strings.Contains(err.Error(), "absolute") {
-					t.Fatalf("checkManagerShellPolicy(CODEX_HOME=%q) = %v, want absolute-path refusal", rawRel, err)
-				}
-			}
-
-			// Positive control 1: absolute CODEX_HOME (including legitimate trailing space) is preserved and passes.
-			absHome := filepath.Join(t.TempDir(), "codex home ")
-			if err := os.MkdirAll(absHome, 0o700); err != nil {
-				t.Fatal(err)
-			}
-			realAbsHome, _ := filepath.EvalSymlinks(absHome)
-			cAbs := tmux.NewFake(func([]string) (string, error) {
-				return "/bin/sh\nHOME=" + callerCwd + "\nCODEX_HOME=" + absHome + "\n", nil
-			})
-			if got, err := checkManagerShellPolicy(cAbs, mgrLaunchDir); err != nil || got != realAbsHome {
-				t.Fatalf("absolute CODEX_HOME control = %q, %v; want %q, nil", got, err, realAbsHome)
-			}
-
-			// Positive control 2: default empty CODEX_HOME resolves <HOME>/.codex and passes.
-			cDef := tmux.NewFake(func([]string) (string, error) {
-				return "/bin/sh\nHOME=" + callerCwd + "\n", nil
-			})
-			wantDef := filepath.Join(callerCwd, ".codex")
-			if got, err := checkManagerShellPolicy(cDef, mgrLaunchDir); err != nil || got != wantDef {
-				t.Fatalf("default CODEX_HOME control = %q, %v; want %q, nil", got, err, wantDef)
 			}
 		})
 	})

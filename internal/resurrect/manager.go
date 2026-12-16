@@ -14,6 +14,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -54,6 +55,9 @@ func restoreManager(c *tmux.Client, bosses []bossEntry, entries []entry, start a
 		return errors.New("missing or inconsistent manager snapshot")
 	}
 	home := *b.CodexHome
+	if err := managerhome.Check(home); err != nil {
+		return err
+	}
 	var sidebar string
 	for _, e := range entries {
 		if e.Session == herd.Manager {
@@ -152,27 +156,22 @@ func managerShells(c *tmux.Client, b bossEntry, shell, sidebar string) (managerL
 var threadID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func verifyManagerThread(b bossEntry, home string) error {
-	if home == "" {
-		user, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		home = filepath.Join(user, ".codex")
-	}
 	file := b.CodexFile
 	if !filepath.IsAbs(home) || !threadID.MatchString(b.CodexThread) || !strings.HasSuffix(file, "-"+b.CodexThread+".jsonl") {
 		return errors.New("invalid Codex manager thread or home")
 	}
-	sessions := filepath.Join(home, "sessions")
-	rel, err := filepath.Rel(sessions, file)
-	if err != nil || !filepath.IsLocal(rel) {
-		return errors.New("manager thread outside saved Codex home")
+	if err := managerhome.CheckRollout(home, file); err != nil {
+		return err
 	}
-	root, err := os.OpenRoot(sessions)
+	root, err := os.OpenRoot(home)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	rel, err := filepath.Rel(home, file)
+	if err != nil {
+		return err
+	}
 	info, err := root.Stat(rel)
 	if err != nil || !info.Mode().IsRegular() {
 		return errors.New("manager rollout missing or not a regular file")

@@ -25,7 +25,8 @@ func main() {
 			}
 		}
 		request("initialize", 1)
-		fmt.Println(`{"id":1,"result":{}}`)
+		home := os.Getenv("CODEX_HOME")
+		fmt.Printf(`{"id":1,"result":{"codexHome":%q}}`+"\n", home)
 		request("initialized", 0)
 		request("hooks/list", 2)
 		cwd, err := os.Getwd()
@@ -38,7 +39,8 @@ func main() {
 		} else if err != nil {
 			panic(err)
 		}
-		fmt.Printf(`{"id":2,"result":{"data":[{"cwd":%q,"hooks":%s}]}}`+"\n", cwd, data)
+		hooks := strings.ReplaceAll(string(data), `{"eventName"`, fmt.Sprintf(`{"source":"user","sourcePath":%q,"eventName"`, home+"/hooks.json"))
+		fmt.Printf(`{"id":2,"result":{"data":[{"cwd":%q,"hooks":%s}]}}`+"\n", cwd, hooks)
 		request("config/read", 3)
 		policy, err := os.ReadFile(os.Getenv("HOME") + "/policy")
 		if os.IsNotExist(err) {
@@ -46,8 +48,28 @@ func main() {
 		} else if err != nil {
 			panic(err)
 		}
-		fmt.Printf(`{"id":3,"result":{"config":{"shell_environment_policy":%s}}}`+"\n", policy)
+		store := "keyring"
+		auth, err := os.ReadFile(os.Getenv("HOME") + "/account")
+		if err != nil && !os.IsNotExist(err) {
+			panic(err)
+		}
+		if string(auth) == "file" {
+			store = "file"
+		}
+		fmt.Printf(`{"id":3,"result":{"config":{"cli_auth_credentials_store":%q,"shell_environment_policy":%s}}}`+"\n", store, policy)
+		request("account/read", 4)
+		switch string(auth) {
+		case "locked", "unavailable":
+			fmt.Println(`{"id":4,"error":{"message":"keyring error"}}`)
+		case "signed out":
+			fmt.Println(`{"id":4,"result":{"account":null}}`)
+		default:
+			fmt.Println(`{"id":4,"result":{"account":{"type":"chatgpt"}}}`)
+		}
 		return
+	}
+	if err := os.WriteFile(os.Getenv("HOME")+"/profile", []byte(os.Getenv("CODEX_HOME")), 0o600); err != nil {
+		panic(err)
 	}
 	if err := os.WriteFile(os.Getenv("HOME")+"/argv", []byte(strings.Join(os.Args[1:], "\n")), 0o600); err != nil {
 		panic(err)

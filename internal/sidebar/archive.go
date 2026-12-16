@@ -27,6 +27,7 @@ type Ended struct {
 	Path    string `json:"path,omitempty"`
 	// Conversation is the agent's last conversation or the Codex manager's thread.
 	Conversation    string `json:"conversation,omitempty"`
+	CodexHome       string `json:"codex_home,omitempty"`
 	Transcript      string `json:"transcript,omitempty"`
 	Worktree        string `json:"worktree,omitempty"`
 	WorktreeRemoved bool   `json:"worktree_removed,omitempty"`
@@ -75,6 +76,7 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 		Role            string `tmux:"@dev_boss_pane"`
 		Thread          string `tmux:"@dev_codex_thread"`
 		Rollout         string `tmux:"@dev_codex_transcript"`
+		CodexHome       string `tmux:"@dev_codex_home"`
 		Command         string `tmux:"pane_current_command"`
 	}](c, "list-panes", "-s", "-t", tmux.SessionTarget(session))
 	if err != nil {
@@ -102,6 +104,7 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 		}
 		if session == Manager && e.Agent == agent.Codex {
 			if p.Role == "coordinator" {
+				e.CodexHome = p.CodexHome
 				e.Conversation, e.Transcript = p.Thread, p.Rollout
 				endedID, endedTranscript = p.EndedID, p.EndedTranscript
 			}

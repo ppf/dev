@@ -15,6 +15,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -61,8 +62,9 @@ var codexQueue = func(bin, home, thread, text string) error {
 // state agent.Clear (its session ended); coordinator reports a coordinator's pane, any other is left alone.
 func CodexHook(c *tmux.Client, pane, state string, input []byte) (coordinator bool, err error) {
 	// herd.OptPane and herd.RoleCoordinator: herd imports this package
-	role, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}")
-	if err != nil || strings.TrimSpace(role) != "coordinator" {
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_boss_pane}\t#{session_name}\t#{"+OptCodexHome+"}")
+	role, session, recorded := splitTab3(strings.TrimSuffix(out, "\n"))
+	if err != nil || role != "coordinator" {
 		return false, err
 	}
 	if state == agent.Clear {
@@ -84,8 +86,20 @@ func CodexHook(c *tmux.Client, pane, state string, input []byte) (coordinator bo
 	if err != nil {
 		return true, err
 	}
-	_, err = c.Run("set-option", "-p", "-t", pane, OptCodexThread, s.ID, ";", "set-option", "-p", "-t", pane, OptCodexTranscript, s.Transcript,
-		";", "set-option", "-p", "-t", pane, OptCodexBin, bin, ";", "set-option", "-p", "-t", pane, OptCodexHome, os.Getenv("CODEX_HOME"))
+	args := []string{"set-option", "-p", "-t", pane, OptCodexThread, s.ID, ";", "set-option", "-p", "-t", pane, OptCodexTranscript, s.Transcript,
+		";", "set-option", "-p", "-t", pane, OptCodexBin, bin}
+	home := os.Getenv("CODEX_HOME")
+	if session == Manager {
+		if recorded != home {
+			return true, errors.New("manager hook CODEX_HOME differs from launch")
+		}
+		if err := managerhome.CheckHistory(recorded, s.Transcript); err != nil {
+			return true, err
+		}
+	} else {
+		args = append(args, ";", "set-option", "-p", "-t", pane, OptCodexHome, home)
+	}
+	_, err = c.Run(args...)
 	return true, err
 }
 
@@ -122,7 +136,12 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 	out, err := c.Run("display-message", "-p", "-t", a.Pane, "#{"+OptCodexThread+"}\t#{"+OptCodexBin+"}\t#{"+OptCodexHome+"}")
 	thread, bin, home := splitTab3(strings.TrimRight(out, "\n"))
 	if err != nil {
-		return false, err
+		return b.Name == Manager, err
+	}
+	if b.Name == Manager {
+		if err := managerhome.Check(home); err != nil {
+			return true, err
+		}
 	}
 	if thread == "" || bin == "" {
 		// Nowhere to queue it (its session ended): a batch due again goes back for the paste
@@ -342,10 +361,15 @@ func (b Box) ExpireCodex(now, rest time.Time, shown func(mark string) (bool, err
 // inRollout is ExpireCodex's shown for the Codex coordinator in pane: whether a user message in its rollout file starts
 // with mark (rolloutPrompt), not a quote of it in a reply or a tool's output; no rollout recorded, or its file gone
 // (archived), is false.
-func inRollout(c *tmux.Client, pane string) func(mark string) (bool, error) {
+func (b Boss) inRollout(c *tmux.Client, pane string) func(mark string) (bool, error) {
 	return func(mark string) (bool, error) {
-		out, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptCodexTranscript+"}")
-		path := strings.TrimSpace(out)
+		out, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptCodexTranscript+"}\t#{"+OptCodexHome+"}")
+		path, home, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
+		if err == nil && b.Name == Manager {
+			if err := managerhome.CheckRollout(home, path); err != nil {
+				return false, err
+			}
+		}
 		if err != nil || path == "" {
 			return false, err
 		}
@@ -407,8 +431,12 @@ func (b Boss) codexOwner(c *tmux.Client, pane, thread string) (bool, error) {
 		Role    string `tmux:"@dev_boss_pane"`
 		Kind    string `tmux:"@dev_boss_agent"`
 		Thread  string `tmux:"@dev_codex_thread"`
+		Home    string `tmux:"@dev_codex_home"`
 	}
 	v, err := tmux.Display[owner](c, pane)
+	if err == nil {
+		err = managerhome.Check(v.Home)
+	}
 	return v.Name == Manager && v.Socket == b.socket && v.ID+"-"+v.Created == b.Box.session &&
 		v.Role == "coordinator" && v.Kind == agent.Codex && thread != "" && v.Thread == thread, err
 }

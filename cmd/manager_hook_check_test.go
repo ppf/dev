@@ -31,7 +31,7 @@ func TestManagerHookCoverage(t *testing.T) {
 		{"no compact", strings.Replace(start, "|compact", "", 1) + rest, false},
 		{"duplicate", start + "," + start + rest, false},
 		{"overlap", start + "," + strings.Replace(start, "^(startup|resume|clear|compact)$", "compact", 1) + rest, false},
-		{"split", strings.Replace(start, "|compact", "", 1) + "," + strings.Replace(start, "^(startup|resume|clear|compact)$", "compact", 1) + rest, true},
+		{"split", strings.Replace(start, "|compact", "", 1) + "," + strings.Replace(start, "^(startup|resume|clear|compact)$", "compact", 1) + rest, false},
 		{"async", strings.Replace(start, "false", "true", 1) + rest, false},
 		{"stale", strings.Replace(start, "trusted", "modified", 1) + rest, false},
 		{"disabled", strings.Replace(start, "true", "false", 1) + rest, false},
@@ -47,7 +47,8 @@ func TestManagerHookCoverage(t *testing.T) {
 		{"wrong prompt", start + strings.Replace(rest, "working", "idle", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := checkManagerHookList([]byte(`{"data":[{"cwd":"`+dir+`","hooks":[`+tc.hooks+`]}]}`), dir); (err == nil) != tc.ok {
+			hooks := strings.ReplaceAll(tc.hooks, `{"eventName"`, `{"source":"user","sourcePath":"/manager/hooks.json","eventName"`)
+			if err := checkManagerHookList([]byte(`{"data":[{"cwd":"`+dir+`","hooks":[`+hooks+`]}]}`), dir, "/manager"); (err == nil) != tc.ok {
 				t.Fatalf("got %v", err)
 			}
 		})
@@ -77,7 +78,7 @@ func TestManagerFilteredShell(t *testing.T) {
 }
 
 func TestManagerShellIdentity(t *testing.T) {
-	keys := []string{"DEV_AGENT", "DEV_CODEX_MANAGER", "TMUX", "TMUX_PANE"}
+	keys := []string{"DEV_AGENT", "DEV_CODEX_MANAGER", "TMUX", "TMUX_PANE", "CODEX_HOME"}
 	for _, key := range keys {
 		t.Run(key, func(t *testing.T) {
 			kept := []string{"PATH"}

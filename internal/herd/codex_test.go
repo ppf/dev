@@ -13,6 +13,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -174,7 +175,14 @@ func TestCodexManagerRoleAtCreation(t *testing.T) {
 			return "", failed
 		}
 	})
-	if _, _, err := OpenManagerBackground(c, t.TempDir(), agent.Codex, agent.Start{}); !sawNewSession || !errors.Is(err, failed) {
+	if _, _, err := OpenManagerBackground(c, t.TempDir(), agent.Codex, agent.Start{}); sawNewSession || err == nil {
+		t.Fatal("launched without a home")
+	}
+	home, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := OpenManagerBackgroundWithCodexHome(c, t.TempDir(), agent.Codex, &home, agent.Start{}); !sawNewSession || !errors.Is(err, failed) {
 		t.Fatalf("new-session reached: %v, error: %v", sawNewSession, err)
 	}
 }

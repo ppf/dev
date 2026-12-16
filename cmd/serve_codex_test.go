@@ -15,6 +15,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -27,7 +28,14 @@ func codexPageRig(t *testing.T) (*tmux.Client, string, string) {
 	}
 	t.Setenv("DEV_MANAGER_AUTO_START", "0")
 	t.Setenv("SHELL", "/bin/sh")
-	raw := tmux.NewIsolated(fmt.Sprintf("page-%d-%d", os.Getpid(), time.Now().UnixNano()), "/dev/null")
+	t.Setenv("DEV_PROOF", "1")
+	profile, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conf := filepath.Join(home, "tmux.conf")
+	writeTestFile(t, conf, "set -g @resurrect-dir "+home+"/resurrect\n")
+	raw := tmux.NewIsolated(fmt.Sprintf("page-%d-%d", os.Getpid(), time.Now().UnixNano()), conf)
 	t.Cleanup(func() { raw.Run("kill-server") })
 	run := func(args ...string) string {
 		t.Helper()
@@ -39,7 +47,8 @@ func codexPageRig(t *testing.T) (*tmux.Client, string, string) {
 	}
 	run("new-session", "-d", "-s", "anchor", "/bin/sleep", "120", ";", "set", "-g", "base-index", "1")
 	pane := run("new-session", "-dP", "-F", "#{pane_id}", "-s", "manager", "/bin/sleep", "120")
-	path := filepath.Join(home, "rollout.jsonl")
+	run("set", "-p", "-t", pane, inbox.OptCodexHome, profile)
+	path := filepath.Join(profile, "sessions", "rollout.jsonl")
 	writeTestFile(t, path, `{"type":"turn_context","payload":{"model":"fixture-model"}}`+"\n")
 	run("set", "-t", pane, "@dev_herd", "1", ";", "set", "-t", pane, "@dev_boss_agent", "codex")
 	for k, v := range map[string]string{"@dev_boss_pane": "coordinator", "@agent_cmd": "codex", "@agent_session": "stale", "@agent_transcript": "wrong", "@agent_state": "idle", inbox.OptCodexThread: "current", inbox.OptCodexTranscript: path} {
@@ -60,9 +69,13 @@ func codexPageRig(t *testing.T) (*tmux.Client, string, string) {
 
 func TestCodexManagerPage(t *testing.T) {
 	c, pane, path := codexPageRig(t)
+	profile := filepath.Dir(filepath.Dir(path))
+	archive := filepath.Join(profile, "sessions", "archived.jsonl")
+	writeTestFile(t, archive, "{}")
 	for i, id := range []string{"current", "past", "past"} {
-		writeTestFile(t, filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "archive", fmt.Sprintf("manager.%d", i), "session.json"), fmt.Sprintf(`{"session":"manager","agent":"codex","conversation":%q,"transcript":"archived","ended_at":"2026-12-15T10:00:0%dZ"}`, id, i))
+		writeTestFile(t, filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "archive", fmt.Sprintf("manager.%d", i), "session.json"), fmt.Sprintf(`{"session":"manager","agent":"codex","conversation":%q,"codex_home":%q,"transcript":%q,"ended_at":"2026-12-15T10:00:0%dZ"}`, id, profile, archive, i))
 	}
+	writeTestFile(t, filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "archive", "manager.bad", "session.json"), fmt.Sprintf(`{"session":"manager","agent":"codex","conversation":"other","transcript":%q}`, path))
 	s := managerSessions(c)
 	if len(s) != 2 || s[0].SessionID != "past" || s[1].SessionID != "current" || s[1].TranscriptPath != path {
 		t.Errorf("sessions %+v", s)
@@ -74,7 +87,7 @@ func TestCodexManagerPage(t *testing.T) {
 	if _, err := c.Run("set", "-pu", "-t", pane, inbox.OptCodexTranscript); err != nil {
 		t.Fatal(err)
 	}
-	if got := managerSessions(c); len(got) != 2 || got[1].TranscriptPath != "archived" {
+	if got := managerSessions(c); len(got) != 2 || got[1].TranscriptPath != archive {
 		t.Errorf("missing rollout lost archive: %+v", got)
 	}
 	if _, err := c.Run("set", "-p", "-t", pane, inbox.OptCodexTranscript, path); err != nil {

@@ -16,6 +16,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -26,7 +27,11 @@ func TestCodexManagerRestart(t *testing.T) {
 	home := t.TempDir()
 	cfg := filepath.Join(home, "config")
 	dir := filepath.Join(cfg, "dev", "manager")
-	provider := filepath.Join(home, "saved home")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	provider, prepErr := managerhome.Prepare()
+	if prepErr != nil {
+		t.Fatal(prepErr)
+	}
 	const thread = "019b237a-1111-7777-8222-333333333333"
 	file := filepath.Join(provider, "sessions", "rollout-2026-12-15-"+thread+".jsonl")
 	meta := func(id, cwd string) {
@@ -105,6 +110,7 @@ exec /bin/sleep 120
 		";", "set", "-t", "=manager:", "@project", "manager",
 		";", "set", "-t", "=manager:", "@sidebar_pane", run("display", "-p", "-t", "=manager:0.0", "#{pane_id}"),
 		";", "set", "-p", "-t", pane, herd.OptPane, "coordinator",
+		";", "set", "-p", "-t", pane, inbox.OptCodexHome, provider,
 		";", "set", "-p", "-t", "=manager:0.2", herd.OptPane, "previews")
 	input := []byte(fmt.Sprintf(`{"hook_event_name":"SessionStart","source":"resume","session_id":%q,"transcript_path":%q}`, thread, file))
 	ok, err := inbox.CodexHook(c, pane, agent.Idle, input)

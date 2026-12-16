@@ -12,6 +12,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -119,7 +120,7 @@ func TestInRollout(t *testing.T) {
 		}
 	}
 	c := tmux.NewFake(func(args []string) (string, error) { return path + "\n", nil })
-	shown := inRollout(c, "%1")
+	shown := (Boss{}).inRollout(c, "%1")
 	// b1 queued (a user response_item), b2 a user_message event; b3 only quoted in a reply, a prompt and a tool's output
 	writeRollout(`{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"Each inbox batch carries an id (\"[dev boss inbox] batch b<n>, ...\")"}]}}` + "\n" +
 		`{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"[dev boss inbox] batch b1, 1 worker update(s):"}]}}` + "\n" +
@@ -138,9 +139,31 @@ func TestInRollout(t *testing.T) {
 	if got, err := shown(codexMark("b1")); got || err != nil {
 		t.Errorf("rollout gone: %v, %v; want not shown", got, err)
 	}
-	none := inRollout(tmux.NewFake(func([]string) (string, error) { return "\n", nil }), "%1")
+	none := (Boss{}).inRollout(tmux.NewFake(func([]string) (string, error) { return "\n", nil }), "%1")
 	if got, err := none(codexMark("b1")); got || err != nil {
 		t.Errorf("no rollout recorded: %v, %v; want not shown", got, err)
+	}
+}
+
+func TestManagerRollout(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	home, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, "sessions", "fixture.jsonl")
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"type":"event_msg","payload":{"type":"user_message","message":"[dev boss inbox] batch b1, test"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, recorded := range []string{"", t.TempDir(), home} {
+		c := tmux.NewFake(func([]string) (string, error) { return path + "\t" + recorded + "\n", nil })
+		got, err := (Boss{Name: Manager}).inRollout(c, "%1")(codexMark("b1"))
+		if got != (recorded == home) || (err == nil) != got {
+			t.Errorf("%q: %v %v", recorded, got, err)
+		}
 	}
 }
 
