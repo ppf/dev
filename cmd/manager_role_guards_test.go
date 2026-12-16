@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/spf13/cobra"
+
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
@@ -378,51 +380,59 @@ func TestRefuseCodexManagerMatrix(t *testing.T) {
 	}
 }
 
+// Exercise route guards after preflight. TestManagerFilteredShell covers the root check.
+func managerRouteTestRoot() *cobra.Command {
+	root := newRootCmd()
+	root.PersistentPreRunE = nil
+	return root
+}
+
 func TestCodexManagerCommandRoutesRefused(t *testing.T) {
 	t.Setenv(herd.CodexManagerEnv, "nonce:1:%1:/tmp/s,1,0")
 	t.Setenv("DEV_AGENT", agent.Codex)
 	t.Setenv("TMUX_PANE", "")
 
+	outsideRole := func(action string) string {
+		return "refused in the Codex manager: " + action + " is outside the manager's role"
+	}
+	// A missing file exposes a skipped CheckSave before writer.Save repeats it.
+	missingBody := filepath.Join(t.TempDir(), "missing")
+	const noSave = "codex in manager saves no memory"
 	routes := []struct {
 		name string
 		args []string
+		want string
 	}{
-		{"agent start project", []string{"agent", "start", "synth"}},
-		{"agent start with --boss spoof", []string{"agent", "start", "synth", "--boss", "boss-synth"}},
-		{"agent start --from", []string{"agent", "start", "--from", "synth-w1"}},
-		{"agent send-keys", []string{"agent", "send-keys", "boss-synth", "Enter"}},
-		{"boss project", []string{"boss", "synth"}},
-		{"boss project background", []string{"boss", "synth", "--background"}},
-		{"boss project adopt", []string{"boss", "synth", "--background", "--adopt"}},
-		{"boss bare", []string{"boss"}},
-		{"boss manager", []string{"boss", "manager"}},
-		{"root project launch", []string{"synth"}},
-		{"new picker", []string{"new"}},
-		{"import-projects", []string{"import-projects"}},
-		{"agent close with --boss", []string{"agent", "close", "synth-w1", "--boss", "boss-synth"}},
-		{"call project with spoofed boss pane", []string{"call", "synth", "--agent", "codex", "--topic", "demo"}},
-		{"memory set _global", []string{"memory", "set", "--global", "note", "--body", "x"}},
-		{"memory set manager", []string{"memory", "set", "manager", "note", "--body", "x"}},
-		{"memory set project", []string{"memory", "set", "synth", "note", "--body", "x"}},
-		{"memory rm _global", []string{"memory", "rm", "--global", "note"}},
-		{"memory mcp", []string{"memory", "mcp", "synth", "s1"}},
-		{"memory migrate apply", []string{"memory", "migrate", "--apply"}},
+		{"agent start project", []string{"agent", "start", "synth"}, outsideRole("dev agent start")},
+		{"agent start with --boss spoof", []string{"agent", "start", "synth", "--boss", "boss-synth"}, outsideRole("dev agent start")},
+		{"agent start --from", []string{"agent", "start", "--from", "synth-w1"}, outsideRole("dev agent start")},
+		{"agent send-keys", []string{"agent", "send-keys", "boss-synth", "Enter"}, outsideRole("dev agent send-keys")},
+		{"boss project", []string{"boss", "synth"}, outsideRole("dev boss")},
+		{"boss project background", []string{"boss", "synth", "--background"}, outsideRole("dev boss")},
+		{"boss project adopt", []string{"boss", "synth", "--background", "--adopt"}, outsideRole("dev boss")},
+		{"boss bare", []string{"boss"}, outsideRole("dev boss")},
+		{"boss manager", []string{"boss", "manager"}, outsideRole("dev boss")},
+		{"root project launch", []string{"synth"}, outsideRole("dev")},
+		{"new picker", []string{"new"}, outsideRole("dev new")},
+		{"import-projects", []string{"import-projects"}, outsideRole("dev import-projects")},
+		{"agent close with --boss", []string{"agent", "close", "synth-w1", "--boss", "boss-synth"}, outsideRole("dev agent close --boss")},
+		// Stop at argument validation if the first guard disappears, before activeCallOwner repeats it.
+		{"call before timeout validation", []string{"call", "synth", "--agent", "codex", "--topic", "demo", "--timeout", "0s"}, outsideRole("dev call")},
+		{"memory set _global", []string{"memory", "set", "--global", "note", "--body-file", missingBody}, noSave},
+		{"memory set manager", []string{"memory", "set", "manager", "note", "--body-file", missingBody}, noSave},
+		{"memory set project", []string{"memory", "set", "synth", "note", "--body-file", missingBody}, noSave},
+		{"memory rm _global", []string{"memory", "rm", "--global", "note"}, noSave},
+		{"memory mcp", []string{"memory", "mcp", "synth", "s1"}, noSave},
+		{"memory migrate apply", []string{"memory", "migrate", "--apply"}, outsideRole("dev memory migrate")},
 	}
 
 	for _, tc := range routes {
 		t.Run(tc.name, func(t *testing.T) {
-			root := newRootCmd()
+			root := managerRouteTestRoot()
 			root.SetArgs(tc.args)
-			err := root.Execute()
-			if err == nil {
-				t.Fatalf("dev %s succeeded in Codex manager, want refusal", strings.Join(tc.args, " "))
-			}
-			want := "Codex manager"
-			if tc.args[0] == "memory" {
-				want = "codex"
-			}
-			if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(want)) {
-				t.Fatalf("dev %s error = %q, want substring %q", strings.Join(tc.args, " "), err.Error(), want)
+			root.SetIn(strings.NewReader(""))
+			if err := root.Execute(); err == nil || err.Error() != tc.want {
+				t.Fatalf("dev %s: got %v, want %q", strings.Join(tc.args, " "), err, tc.want)
 			}
 		})
 	}
