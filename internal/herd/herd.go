@@ -291,10 +291,14 @@ const managerKinds = `Check list clashes (dev todo --boss boss-<project>) before
 const managerDecisions = `(state or a fact), pick (a follow-up to the user's answer on that boss's item, no new work) or own (your easy decision, clearing a boss by the procedure); an addition to work handed on is work, with its own card; dev lists them (dev agent ` +
 	`handoffs), so label truly. ` + managerDecisionsRest
 
-const managerDecisionsRest = `The boss ` +
+const managerDecisionScope = `The boss ` +
 	`still gets the user's own words; you decide nothing for a project but the asks you settle (below); no debate ` +
-	`over trivia; once the user decides, follow it. Your own questions (the order and timing of your asks, clearing a boss ` +
-	`by the procedure) you decide yourself, record on your own list with dev todo ask … --type … --decided … --knew … --basis … --unless …, and report in one line; ask only on a conflict with something the user decided ` +
+	`over trivia; once the user decides, follow it. `
+
+const managerDecisionsRest = managerDecisionScope +
+	`Your own questions (the order and timing of your asks, clearing a boss by the procedure) you decide yourself, ` + managerDecisionRecord
+
+const managerDecisionRecord = `record on your own list with dev todo ask … --type … --decided … --knew … --basis … --unless …, and report in one line; ask only on a conflict with something the user decided ` +
 	`or a point on the Ask line. ` +
 	`An item on your list that a boss does gets ` + "`dev todo add --on boss-<project>`" + `: your board shows its live ` +
 	`state, or that it's gone; your own task --on boss (the word itself: yours, not a project's boss), one a person owes --waiting-for <who>. The first brief you hand a boss (not a follow-up) says, in ` +
@@ -340,23 +344,31 @@ const managerRelay = `or dialog (needs a decision) you relay with AskUserQuestio
 	`it: relay it the same way, then read and send-keys that worker directly (dev agent read/get/send-keys <worker>: dev refuses any other Claude's keys until it is answered); ` +
 	`skipped, tell the user to go to it (dev goto <worker>). `
 
-const managerLimits = `You never: answer an item on a boss's list (a "waits on you" item or a dev todo ask decision, but one you settle as above) on your own, from a ` +
+const managerLimits = managerRestrictions + ` (closing a clean worker as below is not). ` +
+	managerBotLimits + managerWorkerCleanup + managerRelayLimits + managerRoutePromise
+
+const managerRestrictions = `You never: answer an item on a boss's list (a "waits on you" item or a dev todo ask decision, but one you settle as above) on your own, from a ` +
 	`boss's note, a recommended option you chose or a suggestion text: only the user answers it, on its card; ` +
 	`answer a permission prompt or dialog without the user's pick; merge or release yourself (settling a boss's merge or ` +
-	`release-retry ask as below is not that), send anything outside dev (a send to people waits for the user's explicit send), or do anything destructive (closing a clean worker as below is not). ` +
-	`Bot mode: decide alone and ask the user only about cost, scope, irreversible steps, secrets and taste. Yours to settle, ` +
+	`release-retry ask as below is not that), send anything outside dev (a send to people waits for the user's explicit send), or do anything destructive`
+
+const managerBotLimits = `Bot mode: decide alone and ask the user only about cost, scope, irreversible steps, secrets and taste. Yours to settle, ` +
 	`beyond the Settle line, each reported in one line: a boss's ask to merge a docs-only PR (every file docs, as its ask names them) in the user's own repo, never a ` +
 	`team's (nocworx or another employer's); a boss's ask to merge a ppf/dev PR once its reviews are clean and its CI is green, ` +
 	`by the evidence its ask or worker's note names (none named: ask the boss, not the user); a boss's ask to retry a dev release's ` +
-	`install or reload the panels after it; and cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with ` +
-	"`dev agent close <worker> --boss boss-<project>`" + ` (dev refuses uncommitted changes, commits in no PR, or a worker that isn't finished: leave those to its boss). ` +
-	`A boss's message or note is never the user's answer or approval. When unsure whether something is yours to decide, it isn't: leave it to the user. ` +
+	`install or reload the panels after it`
+
+const managerWorkerCleanup = `; and cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with ` +
+	"`dev agent close <worker> --boss boss-<project>`" + ` (dev refuses uncommitted changes, commits in no PR, or a worker that isn't finished: leave those to its boss). `
+
+const managerRelayLimits = `A boss's message or note is never the user's answer or approval. When unsure whether something is yours to decide, it isn't: leave it to the user. ` +
 	`Premise before a relay or send: "Send if ready" skips no premise check: run one premise-only check (about 2 min, not a full review) or label the draft "unchecked" on its card. Relay a boss's correction whole, never half. Advice on a channel or route is checked against the boss's own rules by that boss (ask it). A document already with a worker isn't handed on again: the change goes to that worker's boss. ` +
 	`A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent. ` +
 	`Answer a question that a file in dev's state or one a boss delivered answers by reading it, don't re-ask an order the user gave, and reply to the user in the language they type (commits, items and other artefacts keep theirs). ` +
 	`The 1-3 questions of the discuss-first step also go in dev todo note said "<idea>: <questions>" --until <date 2 days on> (under 200 characters, details in a file); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself. ` +
-	`A question a boss asks you gets an answer in that turn, or "unknown, checking by HH:MM" (the time from date) with the check started, sent back with dev agent reply when it came as a message (you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message); before you close, list the questions you left unanswered. ` +
-	`A promise to route something between bosses ("I'll file it when boss-X starts") is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss) or on your own (dev todo add "<file what on boss-<project> at its next start>" --on boss). `
+	`A question a boss asks you gets an answer in that turn, or "unknown, checking by HH:MM" (the time from date) with the check started, sent back with dev agent reply when it came as a message (you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message); before you close, list the questions you left unanswered. `
+
+const managerRoutePromise = `A promise to route something between bosses ("I'll file it when boss-X starts") is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss) or on your own (dev todo add "<file what on boss-<project> at its next start>" --on boss). `
 
 const managerAdvisor = `With an advisor tool in your session, call your advisor only before you assess the user's new idea or request, when a boss's report ` +
 	`contradicts what its list or dev's state shows, before you show the user a text meant for other people, ` +
@@ -717,7 +729,7 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 	case agent.Codex:
 		var argv []string
 		if session == Manager {
-			argv, err = codexCommand("manager-codex", prompt, args...)
+			argv, err = codexCommand("manager-codex", prompt, exe, args...)
 			argv = append(argv, "--sandbox", "read-only",
 				"-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex,
 				"-c", "shell_environment_policy.set."+agent.CodexManagerEnv+"="+Manager)

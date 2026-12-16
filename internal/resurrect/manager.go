@@ -50,7 +50,7 @@ func restoreManager(c *tmux.Client, bosses []bossEntry, entries []entry, start a
 	if err != nil {
 		return err
 	}
-	if b.CodexHome == nil || b.CodexPath != dir || b.Coordinator == "" || b.Previews == "" || b.Coordinator == b.Previews {
+	if b.CodexHome == nil || !filepath.IsAbs(*b.CodexHome) || b.CodexPath != dir || b.Coordinator == "" || b.Previews == "" || b.Coordinator == b.Previews {
 		return errors.New("missing or inconsistent manager snapshot")
 	}
 	home := *b.CodexHome
@@ -152,13 +152,6 @@ func managerShells(c *tmux.Client, b bossEntry, shell, sidebar string) (managerL
 var threadID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
 func verifyManagerThread(b bossEntry, home string) error {
-	if home == "" {
-		user, err := os.UserHomeDir()
-		if err != nil {
-			return err
-		}
-		home = filepath.Join(user, ".codex")
-	}
 	file := b.CodexFile
 	if !filepath.IsAbs(home) || !threadID.MatchString(b.CodexThread) || !strings.HasSuffix(file, "-"+b.CodexThread+".jsonl") {
 		return errors.New("invalid Codex manager thread or home")

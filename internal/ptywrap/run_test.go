@@ -49,6 +49,12 @@ func child(mode string) {
 	// Install handlers before the test sees the child's first line.
 	keys := make(chan os.Signal, 1)
 	if mode == "cooked" {
+		// The pty can process a control byte after the handler prints and flush its acknowledgement.
+		stty := exec.Command("stty", "noflsh")
+		stty.Stdin, stty.Stderr = os.Stdin, os.Stderr
+		if err := stty.Run(); err != nil {
+			panic(err)
+		}
 		signal.Notify(keys, syscall.SIGINT, syscall.SIGQUIT, syscall.SIGTSTP)
 	}
 	fmt.Printf("tty=%v,%v TERM=%s size=%s\n", term.IsTerminal(0), term.IsTerminal(1), os.Getenv("TERM"), size())

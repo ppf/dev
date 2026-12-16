@@ -178,3 +178,27 @@ func TestCodexManagerRoleAtCreation(t *testing.T) {
 		t.Fatalf("new-session reached: %v, error: %v", sawNewSession, err)
 	}
 }
+
+func TestManagerWorkerClosure(t *testing.T) {
+	for _, s := range []string{"dev agent close <worker>", "closing a clean worker", "cleaning up workers"} {
+		if strings.Contains(CodexManagerPrompt, s) || !strings.Contains(managerPrompt, s) {
+			t.Errorf("worker closure rule %q must be exclusive to Claude and agy", s)
+		}
+	}
+	if !strings.Contains(CodexManagerPrompt, "Only the project boss closes workers") {
+		t.Error("missing worker owner")
+	}
+}
+
+func TestCodexManagerBossActions(t *testing.T) {
+	for _, rule := range []string{"clearing a boss by the procedure", "dev todo --boss boss-<project> add", "dev agent stop [id]"} {
+		if strings.Contains(CodexManagerPrompt, rule) || !strings.Contains(managerPrompt, rule) {
+			t.Errorf("unexpected manager scope for %q", rule)
+		}
+	}
+	for _, rule := range []string{`Pass a "may be cleared" note to the user`, `on your own list with dev todo add "<file what on boss-<project> at its next start>" --on boss`, "reopening the confirmed hand-on card", "on the /manager page or in the session via dev goto <session>"} {
+		if !strings.Contains(CodexManagerPrompt, rule) {
+			t.Errorf("missing Codex manager rule %q", rule)
+		}
+	}
+}

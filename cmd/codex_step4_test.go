@@ -175,7 +175,7 @@ func TestStep4_CodexManagerPromptRouteMatrix(t *testing.T) {
 
 	execPrompt := func(extraArgs ...string) error {
 		var out bytes.Buffer
-		root := newRootCmd()
+		root := managerRouteTestRoot()
 		root.SetOut(&out)
 		root.SetErr(&out)
 		root.SetArgs(append([]string{"agent", "prompt"}, extraArgs...))
@@ -730,7 +730,7 @@ func TestStep4_CodexManagerUnguardedRoutesRefused(t *testing.T) {
 				t.Setenv(k, v)
 			}
 			var out bytes.Buffer
-			root := newRootCmd()
+			root := managerRouteTestRoot()
 			root.SetOut(&out)
 			root.SetErr(&out)
 			root.SetIn(strings.NewReader(""))
@@ -771,7 +771,7 @@ func TestStep4_CodexManagerUnguardedRoutesRefused(t *testing.T) {
 		t.Cleanup(func() { todoTmux = origTodo })
 		t.Setenv("TMUX_PANE", "%1")
 		var out bytes.Buffer
-		root := newRootCmd()
+		root := managerRouteTestRoot()
 		root.SetOut(&out)
 		root.SetErr(&out)
 		root.SetArgs([]string{"todo", "take-over", "boss-synth"})
@@ -906,7 +906,7 @@ func TestStep4_CodexManagerDialogsAndNoKeyAfterChange(t *testing.T) {
 		t.Setenv(herd.CodexManagerEnv, "nonce:1:%1:/tmp/s,1,0")
 		t.Setenv("DEV_AGENT", agent.Codex)
 		t.Setenv("TMUX_PANE", "%1")
-		root := newRootCmd()
+		root := managerRouteTestRoot()
 		root.SetArgs([]string{"agent", "send-keys", "w", "1"})
 		if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "Codex manager") {
 			t.Fatalf("Codex manager send-keys = %v, want Codex manager refusal", err)
@@ -983,7 +983,7 @@ func TestStep4_CodexManagerDialogsAndNoKeyAfterChange(t *testing.T) {
 		todoTmux = func() *tmux.Client { return c }
 		t.Cleanup(func() { todoTmux = orig })
 		var out bytes.Buffer
-		root := newRootCmd()
+		root := managerRouteTestRoot()
 		root.SetOut(&out)
 		root.SetErr(&out)
 		root.SetArgs([]string{"todo", "add", "Manager own reminder", "--no-details"})
