@@ -40,7 +40,12 @@ func newManagerCmd() *cobra.Command {
 		Short: "Manage the background manager session",
 		Long:  `Commands for operating the manager session (e.g. waking a closed manager under flock and quota checks).`,
 	}
-	cmd.AddCommand(newManagerWakeCmd())
+	cmd.AddCommand(newManagerWakeCmd(), &cobra.Command{
+		Use: "check-profile", Hidden: true, Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			return checkCurrentManagerProfile()
+		},
+	})
 	return cmd
 }
 

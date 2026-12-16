@@ -39,6 +39,14 @@ func main() {
 			panic(err)
 		}
 		fmt.Printf(`{"id":2,"result":{"data":[{"cwd":%q,"hooks":%s}]}}`+"\n", cwd, data)
+		request("config/read", 3)
+		policy, err := os.ReadFile(os.Getenv("HOME") + "/policy")
+		if os.IsNotExist(err) {
+			policy = []byte("{}")
+		} else if err != nil {
+			panic(err)
+		}
+		fmt.Printf(`{"id":3,"result":{"config":{"shell_environment_policy":%s}}}`+"\n", policy)
 		return
 	}
 	if err := os.WriteFile(os.Getenv("HOME")+"/argv", []byte(strings.Join(os.Args[1:], "\n")), 0o600); err != nil {

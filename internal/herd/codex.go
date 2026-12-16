@@ -52,7 +52,7 @@ const CodexManagerPrompt = managerRole +
 	`Any message or reply to a boss requires its own confirmed hand-on card (--kind work --approval <id>); summarise answers from what the user said here or from another boss's answer, quoting it. ` +
 	cardOpening + cardQuestions + cardAnswer + cardReminder + managerSettle +
 	`or dialog belongs in its pane. Direct the user there with dev goto <session>. Never answer it yourself. ` +
-	managerLimits + managerEnd
+	managerRestrictions + `. Only the project boss closes workers. ` + managerBotLimits + `. ` + managerRelayLimits + managerEnd
 
 // codexArgv is a Codex coordinator's argv in dir with args: its rules from the prompt file as developer_instructions,
 // read by sh from a file (20 KB inline outgrows tmux's command size; a -p profile is rewritten by Codex, which lost
@@ -89,7 +89,7 @@ func codexCommand(role, prompt string, args ...string) ([]string, error) {
 	}
 	script := `r=$(cat "$0") || exit; exec codex "$@" -c "developer_instructions=$r"`
 	if role == "manager-codex" {
-		script = `export ` + CodexManagerEnv + `="` + rand.Text() + `:$$:$TMUX_PANE:$TMUX"; ` + script
+		script = `dev manager check-profile || exit; export ` + CodexManagerEnv + `="` + rand.Text() + `:$$:$TMUX_PANE:$TMUX"; ` + script
 	}
 	argv := []string{"sh", "-c", script, file}
 	return append(argv, args...), nil

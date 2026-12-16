@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -28,7 +29,7 @@ func TestCodexManagerStartup(t *testing.T) {
 	for k, v := range map[string]string{
 		"HOME": home, "CODEX_HOME": home, "XDG_CONFIG_HOME": cfg,
 		"XDG_STATE_HOME": filepath.Join(home, "state"), "XDG_CACHE_HOME": filepath.Join(home, "cache"),
-		"TMUX": "", "TMUX_PANE": "", "DEV_NO_SERVE": "1", "DEV_MANAGER_AUTO_START": "0",
+		"TMUX": "", "TMUX_PANE": "", "DEV_NO_SERVE": "1", "DEV_MANAGER_AUTO_START": "0", "DEV_PROOF": "1",
 	} {
 		t.Setenv(k, v)
 	}
@@ -96,7 +97,7 @@ echo "$STUB_PID 1 codex"
 		t.Fatal(err)
 	}
 	conf := filepath.Join(home, "tmux.conf")
-	writeTestFile(t, conf, "set -g @sidebar_hidden 1\nset -g base-index 1\nset -g default-shell "+shell+"\nset -g @dev_notify off\n")
+	writeTestFile(t, conf, "set -g @resurrect-dir "+home+"/resurrect\nset -g @sidebar_hidden 1\nset -g base-index 1\nset -g default-shell "+shell+"\nset -g @dev_notify off\n")
 	c := tmux.NewIsolated(fmt.Sprintf("manager998-%d-%d", os.Getpid(), time.Now().UnixNano()), conf)
 	t.Cleanup(func() { c.Run("kill-server") })
 	cmd := newHerdCmd()
@@ -105,6 +106,54 @@ echo "$STUB_PID 1 codex"
 		t.Fatalf("missing hooks: %v", err)
 	}
 	writeTestFile(t, filepath.Join(home, "inventory"), "["+fixtureStartHook+fixtureTurnHooks+"]")
+	t.Run("effective allowlist", func(t *testing.T) {
+		policy := filepath.Join(home, "policy")
+		writeTestFile(t, policy, `{"include_only":["PATH"]}`)
+		if err := start(); err == nil || !strings.Contains(err.Error(), "include_only drops DEV_AGENT") {
+			t.Fatalf("effective policy: %v", err)
+		}
+		writeTestFile(t, policy, "{}")
+	})
+	t.Run("removed startup hook before exec", func(t *testing.T) {
+		_, verified, err := prepareManager(cmd, c, agent.Codex)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inventory := filepath.Join(home, "inventory")
+		writeTestFile(t, inventory, "["+fixtureTurnHooks[1:]+"]")
+		defer writeTestFile(t, inventory, "["+fixtureStartHook+fixtureTurnHooks+"]")
+		checked := false
+		capture := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "has-session":
+				return "", fmt.Errorf("missing session")
+			case "start-server":
+				return shell, nil
+			case "new-session":
+				i := slices.Index(args, shell)
+				j := slices.Index(args, ";")
+				if i < 0 || j <= i {
+					t.Fatal("missing launch command")
+				}
+				launch := exec.Command(shell, args[i+1:j]...)
+				if out, err := launch.CombinedOutput(); err == nil || !strings.Contains(string(out), "SessionStart") {
+					t.Fatalf("changed inventory: %v %.200s", err, out)
+				}
+				checked = true
+				return "", fmt.Errorf("fixture launch refused")
+			}
+			return "", nil
+		})
+		_, _, _ = herd.OpenManagerBackgroundWithCodexHome(capture, dir, agent.Codex, verified, agent.Start{})
+		if !checked {
+			t.Fatal("did not check launch")
+		}
+		for _, name := range []string{"argv", "launch"} {
+			if _, err := os.Stat(filepath.Join(home, name)); !os.IsNotExist(err) {
+				t.Fatalf("Codex ran after hook removal: %s", name)
+			}
+		}
+	})
 	if err := openManagerBackground(cmd, c, agent.Codex, agent.Start{}, time.Second, false); err == nil || !strings.Contains(err.Error(), "fixture waiting") {
 		t.Fatalf("unready screen: %v", err)
 	}
@@ -235,6 +284,34 @@ echo "$STUB_PID 1 codex"
 	if len(parts) != 4 || parts[2] != a.Pane || !strings.HasPrefix(parts[3], socket+",") {
 		t.Fatal("manager launch missing hook identity")
 	}
+	childCommand := func(args ...string) *exec.Cmd {
+		child := exec.Command(filepath.Join(home, "dev"), args...)
+		child.Dir = dir
+		child.Env = append(os.Environ(), "PATH="+home+":/usr/bin:/bin", "DEV_CODEX_MANAGER=manager", "DEV_AGENT=codex", "TMUX_PANE="+a.Pane, "TMUX="+parts[3])
+		return child
+	}
+	if out, err := childCommand("todo").CombinedOutput(); err != nil || !strings.Contains(string(out), "fictional open item") {
+		t.Fatalf("valid manager read: %v %.200s", err, out)
+	}
+	write := func(overrides ...string) ([]byte, error) {
+		child := childCommand("todo", "add", "fictional blocked write", "--on", "boss")
+		child.Env = append(child.Env, overrides...)
+		return child.CombinedOutput()
+	}
+	for _, missing := range []string{"DEV_AGENT", "TMUX", "TMUX_PANE"} {
+		if out, err := write(missing + "="); err == nil || !strings.Contains(string(out), "Codex manager requires "+missing) {
+			t.Fatalf("missing %s: %v %.200s", missing, err, out)
+		}
+	}
+	t.Run("removed submit hook without hook invocation", func(t *testing.T) {
+		inventory := filepath.Join(home, "inventory")
+		stop, _, _ := strings.Cut(fixtureTurnHooks, "},")
+		writeTestFile(t, inventory, "["+fixtureStartHook+stop+"}]")
+		defer writeTestFile(t, inventory, "["+fixtureStartHook+fixtureTurnHooks+"]")
+		if out, err := write(); err == nil || !strings.Contains(string(out), "userPromptSubmit") {
+			t.Fatalf("write after hook removal: %v %.200s", err, out)
+		}
+	})
 	var diagnostics strings.Builder
 	runHook := func(t *testing.T, event map[string]string, overrides ...string) []byte {
 		t.Helper()
@@ -252,6 +329,7 @@ echo "$STUB_PID 1 codex"
 			state = agent.Working
 		}
 		hook := exec.Command(filepath.Join(home, "dev"), "state", "--codex", state)
+		hook.Dir = dir
 		hook.Env = append(os.Environ(), "TMUX_PANE="+a.Pane, "STUB_PID="+strings.TrimSpace(pid), "PATH="+home+":/usr/bin:/bin")
 		hook.Env = append(hook.Env, "TMUX="+parts[3], herd.CodexManagerEnv+"="+string(launch))
 		hook.Env = append(hook.Env, overrides...)
@@ -309,6 +387,15 @@ echo "$STUB_PID 1 codex"
 			}
 		}
 		before := prompts(t)
+		inventory := filepath.Join(home, "inventory")
+		writeTestFile(t, inventory, "["+strings.Replace(fixtureStartHook, "trusted", "modified", 1)+fixtureTurnHooks+"]")
+		blocked(runHook(t, prompt))
+		stopped(runHook(t, start))
+		writeTestFile(t, inventory, "["+fixtureStartHook+fixtureTurnHooks+"]")
+		blocked(runHook(t, prompt))
+		if out := runHook(t, start); !strings.Contains(string(out), "LOCAL-RULE-END") {
+			t.Fatal("failed to restore after hook repair")
+		}
 		bad := map[string]string{"hook_event_name": "SessionStart", "source": "unexpected", "session_id": "fixture-thread"}
 		single := runHook(t, bad, "XDG_STATE_HOME="+filepath.Join(home, "launch"))
 		stopped(single)

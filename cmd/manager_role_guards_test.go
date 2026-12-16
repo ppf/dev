@@ -744,8 +744,8 @@ func TestCodexManagerMemoryReadBoundary(t *testing.T) {
 		if err := checkManagerShellPolicyAt(codexHome, mgrDir); err != nil {
 			t.Fatalf("clean config rejected: %v", err)
 		}
-		// include_only retaining both markers passes.
-		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_AGENT\", \"DEV_CODEX_MANAGER\"]\n"), 0o600); err != nil {
+		// include_only retaining both markers and tmux passes.
+		if err := os.WriteFile(filepath.Join(codexHome, "config.toml"), []byte("[shell_environment_policy]\ninclude_only = [\"PATH\", \"DEV_AGENT\", \"DEV_CODEX_MANAGER\", \"TMUX\", \"TMUX_PANE\"]\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if err := checkManagerShellPolicyAt(codexHome, mgrDir); err != nil {

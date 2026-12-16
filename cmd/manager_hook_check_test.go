@@ -35,6 +35,8 @@ func TestManagerHookCoverage(t *testing.T) {
 		{"async", strings.Replace(start, "false", "true", 1) + rest, false},
 		{"stale", strings.Replace(start, "trusted", "modified", 1) + rest, false},
 		{"disabled", strings.Replace(start, "true", "false", 1) + rest, false},
+		{"home path", strings.Replace(start, "dev state", "${HOME}/go/bin/dev state", 1) + rest, false},
+		{"missing limit", strings.Replace(start, `,"additionalContextLimit":16000`, "", 1) + rest, false},
 		{"wrong command", strings.Replace(start, "dev state", "echo dev state", 1) + rest, false},
 		{"limited", strings.Replace(start, "16000", "2500", 1) + rest, false},
 		{"unbounded", strings.Replace(start, "16000", "0", 1) + rest, false},
@@ -49,5 +51,51 @@ func TestManagerHookCoverage(t *testing.T) {
 				t.Fatalf("got %v", err)
 			}
 		})
+	}
+}
+
+func TestManagerFilteredShell(t *testing.T) {
+	for _, missing := range []string{"DEV_AGENT", "TMUX", "TMUX_PANE"} {
+		t.Run(missing, func(t *testing.T) {
+			t.Setenv("DEV_CODEX_MANAGER", "manager")
+			t.Setenv("DEV_AGENT", "codex")
+			t.Setenv("TMUX", "/tmp/fictional,1,0")
+			t.Setenv("TMUX_PANE", "%1")
+			t.Setenv(missing, "")
+			for _, route := range []string{"agent prompt", "agent message", "agent reply", "agent send-keys", "agent start", "agent close", "boss", "memory set", "todo answer", "todo start", "call"} {
+				root := newRootCmd()
+				cmd, _, err := root.Find(strings.Fields(route))
+				if err != nil || cmd.CommandPath() != "dev "+route {
+					t.Fatalf("%s: %v", route, err)
+				}
+				if err := root.PersistentPreRunE(cmd, nil); err == nil || !strings.Contains(err.Error(), missing) {
+					t.Errorf("%s reached dispatch without %s: %v", route, missing, err)
+				}
+			}
+		})
+	}
+}
+
+func TestManagerShellIdentity(t *testing.T) {
+	keys := []string{"DEV_AGENT", "DEV_CODEX_MANAGER", "TMUX", "TMUX_PANE"}
+	for _, key := range keys {
+		t.Run(key, func(t *testing.T) {
+			kept := []string{"PATH"}
+			for _, k := range keys {
+				if k != key {
+					kept = append(kept, k)
+				}
+			}
+			if err := (managerShellPolicy{IncludeOnly: kept}).check("fixture"); err == nil || !strings.Contains(err.Error(), key) {
+				t.Errorf("missing %s: %v", key, err)
+			}
+		})
+	}
+	for _, p := range []managerShellPolicy{
+		{Inherit: "core"}, {Inherit: "none"}, {Exclude: []string{"TMUX*"}}, {Set: map[string]string{"TMUX_PANE": "%2"}}, {Set: map[string]string{"TMUX": "/tmp/fictional,1,0"}}, {IncludeOnly: []string{"PATH"}},
+	} {
+		if p.check("fixture") == nil {
+			t.Errorf("accepted %+v", p)
+		}
 	}
 }

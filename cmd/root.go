@@ -32,6 +32,20 @@ func newRootCmd() *cobra.Command {
 		ValidArgsFunction: completeArgs,
 		Version:           selfreload.Version(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if os.Getenv(agent.CodexManagerEnv) == herd.Manager {
+				if os.Getenv(agent.MarkerEnv) != agent.Codex {
+					return errors.New("Codex manager requires DEV_AGENT=codex")
+				}
+				for _, key := range []string{"TMUX", "TMUX_PANE"} {
+					if os.Getenv(key) == "" {
+						return fmt.Errorf("Codex manager requires %s", key)
+					}
+				}
+				// A removed hook cannot report its own absence.
+				if err := checkCurrentManagerProfile(); err != nil {
+					return fmt.Errorf("Codex manager profile: %w", err)
+				}
+			}
 			if agent.InBot() && !inBotCommand(cmd) {
 				if openBotNoopHook(cmd) {
 					cmd.RunE = func(*cobra.Command, []string) error { return nil }

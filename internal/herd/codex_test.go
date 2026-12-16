@@ -178,3 +178,14 @@ func TestCodexManagerRoleAtCreation(t *testing.T) {
 		t.Fatalf("new-session reached: %v, error: %v", sawNewSession, err)
 	}
 }
+
+func TestManagerWorkerClosure(t *testing.T) {
+	for _, s := range []string{"dev agent close <worker>", "closing a clean worker", "cleaning up workers"} {
+		if strings.Contains(CodexManagerPrompt, s) || !strings.Contains(managerPrompt, s) {
+			t.Errorf("worker closure rule %q must be exclusive to Claude and agy", s)
+		}
+	}
+	if !strings.Contains(CodexManagerPrompt, "Only the project boss closes workers") {
+		t.Error("missing worker owner")
+	}
+}
