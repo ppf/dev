@@ -17,6 +17,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -431,7 +432,7 @@ func prepareManager(cmd *cobra.Command, c *tmux.Client, kind string) (string, *s
 		return "", nil, err
 	}
 	if kind == agent.Codex {
-		verifiedHome, err := checkManagerShellPolicy(c, dir)
+		verifiedHome, err := managerhome.Path()
 		if err != nil {
 			return dir, nil, err
 		}

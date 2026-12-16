@@ -1,9 +1,44 @@
 package cmd
 
 import (
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/managerhome"
+	"github.com/ppf/dev/internal/tmux"
 )
+
+func TestManagerProfileInputs(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", dir)
+	home, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{".profile", " /tmp/profile", "   "} {
+		if err := checkManagerShellPolicyAt(bad, dir); err == nil || !strings.Contains(err.Error(), "absolute") {
+			t.Errorf("home %q: %v", bad, err)
+		}
+	}
+	unreachable := errors.New("unreachable")
+	for _, shell := range []string{"offline", "", "sh"} {
+		c := tmux.NewFake(func([]string) (string, error) {
+			if shell == "offline" {
+				return "", unreachable
+			}
+			return shell + "\nHOME=" + dir + "\n", nil
+		})
+		err := checkManagerHooks(c, dir, home)
+		if shell == "offline" && !errors.Is(err, unreachable) || shell != "offline" && (err == nil || !strings.Contains(err.Error(), "launch shell")) {
+			t.Errorf("shell %q: %v", shell, err)
+		}
+	}
+}
 
 const fixtureStartHook = `{"eventName":"sessionStart","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex idle","matcher":"^(startup|resume|clear|compact)$","additionalContextLimit":16000}`
 const fixtureTurnHooks = `,{"eventName":"stop","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex idle"},{"eventName":"userPromptSubmit","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex working"}`
@@ -31,7 +66,7 @@ func TestManagerHookCoverage(t *testing.T) {
 		{"no compact", strings.Replace(start, "|compact", "", 1) + rest, false},
 		{"duplicate", start + "," + start + rest, false},
 		{"overlap", start + "," + strings.Replace(start, "^(startup|resume|clear|compact)$", "compact", 1) + rest, false},
-		{"split", strings.Replace(start, "|compact", "", 1) + "," + strings.Replace(start, "^(startup|resume|clear|compact)$", "compact", 1) + rest, true},
+		{"split", strings.Replace(start, "|compact", "", 1) + "," + strings.Replace(start, "^(startup|resume|clear|compact)$", "compact", 1) + rest, false},
 		{"async", strings.Replace(start, "false", "true", 1) + rest, false},
 		{"stale", strings.Replace(start, "trusted", "modified", 1) + rest, false},
 		{"disabled", strings.Replace(start, "true", "false", 1) + rest, false},
@@ -47,7 +82,8 @@ func TestManagerHookCoverage(t *testing.T) {
 		{"wrong prompt", start + strings.Replace(rest, "working", "idle", 1), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := checkManagerHookList([]byte(`{"data":[{"cwd":"`+dir+`","hooks":[`+tc.hooks+`]}]}`), dir); (err == nil) != tc.ok {
+			hooks := strings.ReplaceAll(tc.hooks, `{"eventName"`, `{"source":"user","sourcePath":"/manager/hooks.json","eventName"`)
+			if err := checkManagerHookList([]byte(`{"data":[{"cwd":"`+dir+`","hooks":[`+hooks+`]}]}`), dir, "/manager"); (err == nil) != tc.ok {
 				t.Fatalf("got %v", err)
 			}
 		})

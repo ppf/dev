@@ -30,6 +30,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selector"
@@ -503,6 +504,13 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 			}
 			var r sidebar.Ended
 			if json.Unmarshal(data, &r) == nil && r.Session == sidebar.Manager && r.Transcript != "" {
+				if r.Agent == agent.Codex {
+					r.Transcript, err = managerhome.History(r.CodexHome, r.Transcript)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "dev serve: cannot read Codex manager archive %s: %v\n", p, err)
+						continue
+					}
+				}
 				recs = append(recs, r)
 			}
 		}
@@ -570,6 +578,7 @@ type managerPaneState struct {
 	Transcript string `tmux:"@agent_transcript"`
 	Thread     string `tmux:"@dev_codex_thread"`
 	Rollout    string `tmux:"@dev_codex_transcript"`
+	CodexHome  string `tmux:"@dev_codex_home"`
 	Role       string `tmux:"@dev_boss_pane"`
 }
 
@@ -583,7 +592,11 @@ func readManagerPane(c *tmux.Client, a control.Agent) (managerPaneState, error) 
 		if p.Role != "coordinator" {
 			return managerPaneState{}, errors.New("missing Codex manager coordinator")
 		}
-		p.Session, p.Transcript = p.Thread, p.Rollout
+		p.Transcript, err = managerhome.LiveHistory(p.CodexHome, p.Rollout)
+		if err != nil {
+			return managerPaneState{}, err
+		}
+		p.Session = p.Thread
 		if p.Session == "" {
 			p.Transcript = ""
 		}

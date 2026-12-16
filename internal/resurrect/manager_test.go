@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -24,18 +25,28 @@ func TestRefuseCodexManager(t *testing.T) {
 }
 
 func TestManagerThreadHome(t *testing.T) {
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	const id = "019b237a-1111-7777-8222-333333333333"
 	const row = `{"type":"session_meta","payload":{"id":"` + id + `","cwd":"/manager"}}`
 	name := "rollout-example-" + id + ".jsonl"
-	root := filepath.Join(home, ".codex", "sessions")
+	t.Setenv("XDG_STATE_HOME", home)
+	profile, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(profile, "sessions")
 	b := bossEntry{CodexThread: id, CodexFile: filepath.Join(root, name), CodexPath: "/manager"}
 	writeFile(t, b.CodexFile, row+"\n")
-	if err := verifyManagerThread(b, ""); err == nil {
-		t.Error("accepted implicit home")
+	for _, bad := range []string{"", home} {
+		if err := verifyManagerThread(b, bad); err == nil {
+			t.Fatal("accepted", bad)
+		}
 	}
-	if err := verifyManagerThread(b, filepath.Join(home, ".codex")); err != nil {
+	if err := verifyManagerThread(b, profile); err != nil {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(home, "elsewhere", name)
@@ -49,7 +60,7 @@ func TestManagerThreadHome(t *testing.T) {
 	}
 	for _, file := range []string{outside, filepath.Join(root, "link", name), directory} {
 		b.CodexFile = file
-		if err := verifyManagerThread(b, filepath.Join(home, ".codex")); err == nil {
+		if err := verifyManagerThread(b, profile); err == nil {
 			t.Errorf("accepted %s", file)
 		}
 	}
