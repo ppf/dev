@@ -1,6 +1,7 @@
 package todo
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -101,10 +102,23 @@ func (s Store) readChecks() (map[string]fact, error) {
 	case err != nil:
 		return nil, err
 	}
-	if err := json.Unmarshal(data, &facts); err != nil {
-		if s.strictChecks {
-			return nil, fmt.Errorf("todo checks %s: %w", path, err)
+	if s.strictChecks {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+			return nil, fmt.Errorf("todo checks %s: %w", path, cmp.Or(err, errors.New("expected JSON object, got null")))
 		}
+		for k, v := range raw {
+			var f fact
+			if trimmed := bytes.TrimSpace(v); len(trimmed) == 0 || trimmed[0] != '{' {
+				return nil, fmt.Errorf("todo checks %s: entry %q must be a JSON object", path, k)
+			} else if err := json.Unmarshal(trimmed, &f); err != nil {
+				return nil, fmt.Errorf("todo checks %s: entry %q: %w", path, k, err)
+			}
+			facts[k] = f
+		}
+		return facts, nil
+	}
+	if err := json.Unmarshal(data, &facts); err != nil {
 		if s.diskOnly {
 			return map[string]fact{}, nil
 		}
