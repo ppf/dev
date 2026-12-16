@@ -849,7 +849,7 @@ func TestListAndReadLastSessionGuards(t *testing.T) {
 	if err := os.WriteFile(pOther, []byte("OTHER"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Symlink file and hardlinked file must be skipped on list and refused on read.
+	// Symlink file and hard-linked file must be skipped on list and refused on read.
 	outside := filepath.Join(t.TempDir(), "secret.md")
 	if err := os.WriteFile(outside, []byte("SECRET"), 0o600); err != nil {
 		t.Fatal(err)
