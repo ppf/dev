@@ -527,6 +527,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		var working bool
 		c := tmux.NewFake(func(args []string) (string, error) {
 			switch args[0] {
 			case "display-message":
@@ -548,6 +549,9 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 					return sock + "\n", nil
 				}
 			case "capture-pane":
+				if working {
+					return "────────────────────────────────────────\n>\n────────────────────────────────────────\nesc to cancel\n", nil
+				}
 				return "────────────────────────────────────────\n>\n────────────────────────────────────────\n? for shortcuts\n", nil
 			case "list-panes":
 				set := map[string]string{
@@ -574,6 +578,15 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		var delivered []string
 		prompt := func(_ *tmux.Client, _ control.Clock, _, text string) (bool, error) {
 			delivered = append(delivered, text)
+			if !strings.HasPrefix(strings.TrimSpace(text), "/") {
+				working = true
+				f, ferr := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+				if ferr != nil {
+					return false, ferr
+				}
+				_, _ = f.WriteString(agyTestUserRow(t, len(delivered)-1, time.Now(), text, nil))
+				_ = f.Close()
+			}
 			return false, nil
 		}
 		dev := &openbot.Device{ID: "dev-phone-1", Label: "iPhone"}
@@ -582,6 +595,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-e2e-1", "Dokończ to proszę", nil, dev); err != nil {
 			t.Fatalf("pageManagerSendWith: %v", err)
 		}
+		working = false
 		if len(delivered) != 1 {
 			t.Fatalf("delivered = %v", delivered)
 		}
@@ -681,6 +695,7 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				if err := os.WriteFile(transcript, nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
+				var working bool
 				c := tmux.NewFake(func(args []string) (string, error) {
 					switch args[0] {
 					case "display-message":
@@ -702,6 +717,9 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 							return sock + "\n", nil
 						}
 					case "capture-pane":
+						if working {
+							return "────────────────────────────────────────\n>\n────────────────────────────────────────\nesc to cancel\n", nil
+						}
 						return "────────────────────────────────────────\n>\n────────────────────────────────────────\n? for shortcuts\n", nil
 					case "list-panes":
 						set := map[string]string{
@@ -730,6 +748,13 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				var delivered []string
 				prompt := func(_ *tmux.Client, _ control.Clock, _ string, text string) (bool, error) {
 					delivered = append(delivered, text)
+					working = true
+					f, ferr := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+					if ferr != nil {
+						return false, ferr
+					}
+					_, _ = f.WriteString(agyTestUserRow(t, 100+len(delivered), time.Now(), text, nil))
+					_ = f.Close()
 					return false, nil
 				}
 				dev := &openbot.Device{ID: "dev-phone-1", Label: "iPhone"}
@@ -739,6 +764,7 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-img-go", userText, []serve.ManagerImage{img}, dev); err != nil {
 					t.Fatalf("pageManagerSendWith(text+image): %v", err)
 				}
+				working = false
 				if len(delivered) != 1 {
 					t.Fatalf("delivered = %v", delivered)
 				}
@@ -789,6 +815,7 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-img-cmd", batchText, []serve.ManagerImage{img}, dev); err != nil {
 					t.Fatalf("pageManagerSendWith(batch text+image): %v", err)
 				}
+				working = false
 				rowCmd := agyTestUserRow(t, 4, time.Now().Add(2*time.Second), delivered[1], nil)
 				if err := os.WriteFile(transcript, []byte(row+rowReplay+rowCmd), 0o600); err != nil {
 					t.Fatal(err)

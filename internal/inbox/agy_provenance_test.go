@@ -808,3 +808,180 @@ func TestLatestAgyGoTextWithImage(t *testing.T) {
 		})
 	}
 }
+
+func TestAgyImageMarkerAndProvenance(t *testing.T) {
+	meta := "\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>"
+	tok1, err := NewAgyImageToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tok2, err := NewAgyImageToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok1 == tok2 {
+		t.Fatalf("NewAgyImageToken produced duplicate tokens: %q", tok1)
+	}
+	marker1 := "<!-- dev-images:" + tok1 + " -->"
+	marked := AppendAgyImageMarker("/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2.png", tok1)
+
+	// Image-only marker MUST NEVER parse as a dev-page correlation nonce.
+	if _, nonce := StripAgyPageMarker(marked); nonce != "" {
+		t.Fatalf("StripAgyPageMarker(AppendAgyImageMarker) returned nonce %q, want empty", nonce)
+	}
+	if got, gotTok := StripAgyImageMarker(marked, false); gotTok != tok1 || got != "/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-2.png" {
+		t.Fatalf("StripAgyImageMarker(marked, false) = (%q, %q), want token %q", got, gotTok, tok1)
+	}
+	// Standalone per-send marker strips ONLY when real media is present (hasMedia=true).
+	for _, standalone := range []string{marker1 + "\n", "  " + marker1 + "  \n"} {
+		if got, gotTok := StripAgyImageMarker(standalone, true); gotTok != tok1 || got != "" {
+			t.Fatalf("StripAgyImageMarker(%q, true) = (%q, %q), want (\"\", %q)", standalone, got, gotTok, tok1)
+		}
+		if got, gotTok := StripAgyImageMarker(standalone, false); gotTok != "" || got != standalone {
+			t.Fatalf("StripAgyImageMarker(%q, false) = (%q, %q), want unchanged empty token", standalone, got, gotTok)
+		}
+	}
+	// Ordinary terminal text, slash commands, mixed text+path, old constant marker, or malformed tokens stay whole.
+	for _, unchanged := range []string{
+		"plain text",
+		"<!-- dev-images -->",
+		"text " + marker1,
+		marker1 + "\nmore",
+		"Hello from terminal\n" + marker1,
+		"/clear\n" + marker1,
+		"Check this\n/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n" + marker1,
+		"/tmp/not-web/photo.png\n" + marker1,
+		"/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n<!-- dev-images:not-hex -->",
+		"/tmp/screenshots/web-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-1.png\n<!-- dev-images -->",
+	} {
+		if got, gotTok := StripAgyImageMarker(unchanged, false); gotTok != "" || got != unchanged {
+			t.Fatalf("StripAgyImageMarker(%q, false) = (%q, %q), want unchanged", unchanged, got, gotTok)
+		}
+		if got, gotTok := StripAgyImageMarker(unchanged, true); gotTok != "" || got != unchanged {
+			t.Fatalf("StripAgyImageMarker(%q, true) = (%q, %q), want unchanged", unchanged, got, gotTok)
+		}
+	}
+
+	// Literal terminal text ending with a per-send marker (no media, no nonce) keeps exact RawText and hash in LatestAgyGo.
+	termLiteral := "Remember this marker\n" + marker1
+	pTerm := writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-16T09:59:00Z", termLiteral, meta, nil))
+	gTerm, err := LatestAgyGo(pTerm, "conv-term-lit", "Remember this marker")
+	if err != nil {
+		t.Fatalf("LatestAgyGo(term literal): %v", err)
+	}
+	if gTerm.RawText != termLiteral {
+		t.Fatalf("terminal literal RawText = %q, want %q", gTerm.RawText, termLiteral)
+	}
+
+	// MatchAgyTranscript verifies exact nonce, per-send image token + paths/media count; ignores SYSTEM_MESSAGE and mismatches.
+	t.Run("MatchAgyTranscript", func(t *testing.T) {
+		n1, _ := NewPageNonce()
+		n2, _ := NewPageNonce()
+		p1 := "/Users/alice/.local/state/dev/screenshots/web-11111111111111111111111111111111-1.png"
+		p2 := "/Users/alice/.local/state/dev/screenshots/web-11111111111111111111111111111111-2.png"
+		sysLine := `{"step_index":0,"source":"SYSTEM_SDK","type":"SYSTEM_MESSAGE","created_at":"2026-12-16T10:00:00Z","content":"rules"}` + "\n"
+		trPath := writeAgyFixture(t, sysLine)
+		if m, saw, err := MatchAgyTranscript(trPath, 0, AgyDeliveryExpect{PageNonce: n1}); err != nil || m || !saw {
+			t.Fatalf("SYSTEM_MESSAGE only = (%v, %v, %v), want (false, true, nil)", m, saw, err)
+		}
+		// Wrong nonce must not match; right nonce matches.
+		trNonce := writeAgyFixture(t, sysLine+agyUserLine(t, 1, "USER_EXPLICIT", "2026-12-16T10:00:01Z", AppendAgyPageMarker("hi", n2), meta, nil))
+		if m, _, err := MatchAgyTranscript(trNonce, 0, AgyDeliveryExpect{PageNonce: n1}); err != nil || m {
+			t.Fatalf("wrong nonce = (%v, %v), want false", m, err)
+		}
+		if m, _, err := MatchAgyTranscript(trNonce, 0, AgyDeliveryExpect{PageNonce: n2}); err != nil || !m {
+			t.Fatalf("right nonce = (%v, %v), want true", m, err)
+		}
+		// Ordered image paths + per-send token: exact order & token matches, reversed order or wrong token does not.
+		trPaths := writeAgyFixture(t, agyUserLine(t, 2, "USER_EXPLICIT", "2026-12-16T10:00:02Z", AppendAgyImageMarker(p1+"\n"+p2, tok1), meta, nil))
+		if m, _, err := MatchAgyTranscript(trPaths, 0, AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p2, p1}}); err != nil || m {
+			t.Fatalf("reversed paths = (%v, %v), want false", m, err)
+		}
+		if m, _, err := MatchAgyTranscript(trPaths, 0, AgyDeliveryExpect{ImageToken: tok2, ImagePaths: []string{p1, p2}}); err != nil || m {
+			t.Fatalf("wrong image token on kept paths = (%v, %v), want false", m, err)
+		}
+		if m, _, err := MatchAgyTranscript(trPaths, 0, AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1, p2}}); err != nil || !m {
+			t.Fatalf("ordered paths + token = (%v, %v), want true", m, err)
+		}
+		// Media-converted form: ONLY the exact per-send ImageToken + media count matches; another send's token,
+		// wrong count, constant marker, or missing token MUST NOT match.
+		twoMedia := []map[string]string{{"mime_type": "image/png", "uri": "/tmp/.user_uploaded/0.png"}, {"mime_type": "image/png", "uri": "/tmp/.user_uploaded/1.png"}}
+		trMedia := writeAgyFixture(t, agyUserLine(t, 3, "USER_EXPLICIT", "2026-12-16T10:00:03Z", marker1, meta, twoMedia))
+		if m, _, err := MatchAgyTranscript(trMedia, 0, AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1}}); err != nil || m {
+			t.Fatalf("wrong media count = (%v, %v), want false", m, err)
+		}
+		if m, _, err := MatchAgyTranscript(trMedia, 0, AgyDeliveryExpect{ImageToken: tok2, ImagePaths: []string{p1, p2}}); err != nil || m {
+			t.Fatalf("different send ImageToken on converted row = (%v, %v), want false", m, err)
+		}
+		if m, _, err := MatchAgyTranscript(trMedia, 0, AgyDeliveryExpect{ImagePaths: []string{p1, p2}}); err != nil || m {
+			t.Fatalf("converted row without ImageToken = (%v, %v), want false", m, err)
+		}
+		if m, _, err := MatchAgyTranscript(trMedia, 0, AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1, p2}}); err != nil || !m {
+			t.Fatalf("matching token+media count = (%v, %v), want true", m, err)
+		}
+		trConstMarker := writeAgyFixture(t, agyUserLine(t, 4, "USER_EXPLICIT", "2026-12-16T10:00:04Z", "<!-- dev-images -->", meta, twoMedia))
+		if m, _, err := MatchAgyTranscript(trConstMarker, 0, AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1, p2}}); err != nil || m {
+			t.Fatalf("old constant marker with media = (%v, %v), want false", m, err)
+		}
+		trNoMarker := writeAgyFixture(t, agyUserLine(t, 4, "USER_EXPLICIT", "2026-12-16T10:00:04Z", "", meta, twoMedia))
+		if m, _, err := MatchAgyTranscript(trNoMarker, 0, AgyDeliveryExpect{ImageToken: tok1, ImagePaths: []string{p1, p2}}); err != nil || m {
+			t.Fatalf("missing marker with media = (%v, %v), want false", m, err)
+		}
+		// Slash-prefixed text with attached images matches kept-path and media-converted forms, not bare slash text.
+		slashExpect := AgyDeliveryExpect{SlashText: "/review", ImagePaths: []string{p1, p2}}
+		trSlashKept := writeAgyFixture(t, agyUserLine(t, 5, "USER_EXPLICIT", "2026-12-16T10:00:05Z", "/review\n\n"+p1+"\n"+p2, meta, nil))
+		if m, _, err := MatchAgyTranscript(trSlashKept, 0, slashExpect); err != nil || !m {
+			t.Fatalf("slash+images kept paths = (%v, %v), want true", m, err)
+		}
+		trSlashMedia := writeAgyFixture(t, agyUserLine(t, 6, "USER_EXPLICIT", "2026-12-16T10:00:06Z", "/review", meta, twoMedia))
+		if m, _, err := MatchAgyTranscript(trSlashMedia, 0, slashExpect); err != nil || !m {
+			t.Fatalf("slash+images media form = (%v, %v), want true", m, err)
+		}
+		trSlashBare := writeAgyFixture(t, agyUserLine(t, 7, "USER_EXPLICIT", "2026-12-16T10:00:07Z", "/review", meta, nil))
+		if m, _, err := MatchAgyTranscript(trSlashBare, 0, slashExpect); err != nil || m {
+			t.Fatalf("bare slash without images = (%v, %v), want false", m, err)
+		}
+	})
+
+	// Both kept-path and media-stripped image-only turns with per-send dev-images marker stay refused for --go and --chat.
+	for _, tc := range []struct {
+		name  string
+		body  string
+		media any
+	}{
+		{
+			name: "kept paths with per-send dev-images marker",
+			body: marked,
+		},
+		{
+			name:  "media-stripped standalone per-send dev-images marker",
+			body:  marker1,
+			media: []map[string]string{{"mime_type": "image/png", "uri": "/tmp/.user_uploaded/uploaded_media_0_abc.png"}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-16T10:00:00Z", tc.body, meta, tc.media))
+			if _, err := LatestAgyGo(p, "conv-img-only", "dev-images"); err == nil || !strings.Contains(err.Error(), "image without typed text") {
+				t.Fatalf("LatestAgyGo(%s) = %v, want image-without-typed-text refusal", tc.name, err)
+			}
+			if _, err := LatestAgyChatAnswer(p, "conv-img-only", "dev-images"); err == nil || !strings.Contains(err.Error(), "messages with images cannot close a card") {
+				t.Fatalf("LatestAgyChatAnswer(%s) = %v, want image refusal", tc.name, err)
+			}
+		})
+	}
+
+	// A genuine text+nonce message whose text literally ends with a dev-images marker keeps its exact text.
+	nonce, err := NewPageNonce()
+	if err != nil {
+		t.Fatal(err)
+	}
+	literalBody := "Check this tag\n" + marker1
+	p := writeAgyFixture(t, agyUserLine(t, 0, "USER_EXPLICIT", "2026-12-16T10:01:00Z", AppendAgyPageMarker(literalBody, nonce), meta, nil))
+	g, err := LatestAgyGo(p, "conv-lit", "Check this tag")
+	if err != nil {
+		t.Fatalf("LatestAgyGo(literal): %v", err)
+	}
+	if g.RawText != literalBody || g.PageNonce != nonce {
+		t.Fatalf("literal RawText=%q PageNonce=%q, want (%q, %q)", g.RawText, g.PageNonce, literalBody, nonce)
+	}
+}
