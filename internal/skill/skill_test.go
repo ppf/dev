@@ -475,7 +475,7 @@ func TestWorkerRules(t *testing.T) {
 		for _, want := range []string{
 			"A small feature with a clear spec is `scoped-code`, so it goes to `sonnet` on Claude; `opus` is for the unclear or large ones.",
 			"Work `sonnet` fell short on before goes as `feature`:",
-			"agy `gemini-4-neon-medium`; agy `gemini-4-hydrogen-high`",
+			"agy `gemini-4-neon-medium`; agy `gemini-4-hydrogen-medium`",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s/SKILL.md: missing %q", name, want)

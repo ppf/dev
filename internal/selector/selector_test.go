@@ -1019,8 +1019,8 @@ func TestNamedAgentsOtherOption(t *testing.T) {
 	}
 }
 
-// Feature defaults to gemini-4-neon-medium in the same slot; gemini-4-neon-high stays a reasoned override and hard review pick.
-func TestFeatureNeonMediumDefaultAndHighOverride(t *testing.T) {
+// Feature defaults agy Gemini options to medium; neon-high and hydrogen-high stay reasoned overrides and hard review picks.
+func TestFeatureGeminiMediumDefaultAndHighOverride(t *testing.T) {
 	idx := slices.IndexFunc(Table, func(r Row) bool { return r.Kind == Feature })
 	if idx < 0 {
 		t.Fatal("missing feature row")
@@ -1030,15 +1030,27 @@ func TestFeatureNeonMediumDefaultAndHighOverride(t *testing.T) {
 		{"agy", "claude-opus-5-5-medium", ""},
 		{"codex", "gpt-6.3-astra", "medium"},
 		{"agy", "gemini-4-neon-medium", ""},
-		{"agy", "gemini-4-hydrogen-high", ""},
+		{"agy", "gemini-4-hydrogen-medium", ""},
 		{"opencode", "gemini-4-hydrogen", ""},
 	}
 	if !slices.Equal(Table[idx].Options, wantOpts) {
 		t.Fatalf("feature row = %v, want %v", Table[idx].Options, wantOpts)
 	}
 
+	// A project allowing only gemini-4-hydrogen picks medium for a feature start.
+	gotHyd, err := Resolve(Request{
+		Kind: Feature, Agents: []string{"codex", "agy"}, Agent: "agy",
+		Models: map[string][]string{"agy": {"gemini-4-hydrogen"}},
+	})
+	if err != nil || gotHyd.Start != agyHydMed {
+		t.Fatalf("feature hydrogen-only = %+v, %v; want %v", gotHyd, err, agyHydMed)
+	}
+
 	if _, err := Resolve(Request{Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-4-neon-high"}); err == nil || !strings.Contains(err.Error(), "outside the feature row") {
 		t.Errorf("feature neon-high without override = %v, want outside-row error", err)
+	}
+	if _, err := Resolve(Request{Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-4-hydrogen-high"}); err == nil || !strings.Contains(err.Error(), "outside the feature row") {
+		t.Errorf("feature hydrogen-high without override = %v, want outside-row error", err)
 	}
 	neonHigh := Option{"agy", "gemini-4-neon-high", ""}
 	got, err := Resolve(Request{
@@ -1048,20 +1060,35 @@ func TestFeatureNeonMediumDefaultAndHighOverride(t *testing.T) {
 	if err != nil || got.Start != neonHigh || got.Override != "hard bug" {
 		t.Fatalf("feature neon-high with override = %+v, %v; want %v with override", got, err, neonHigh)
 	}
+	hydHigh := Option{"agy", "gemini-4-hydrogen-high", ""}
+	got, err = Resolve(Request{
+		Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-4-hydrogen-high", Override: "hard bug",
+		Models: map[string][]string{"agy": {"gemini-4-hydrogen"}},
+	})
+	if err != nil || got.Start != hydHigh || got.Override != "hard bug" {
+		t.Fatalf("feature hydrogen-high with override = %+v, %v; want %v with override", got, err, hydHigh)
+	}
 	if _, err := Resolve(Request{
 		Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-4-neon-high", Override: "hard bug",
 		Models: map[string][]string{"agy": {"gemini-4-hydrogen"}},
 	}); err == nil || !strings.Contains(err.Error(), "not on the allowed models list") {
 		t.Errorf("feature neon-high off allowed models = %v, want allowed-models error", err)
 	}
-	if warns, err := ValidateModels(map[string][]string{"agy": {"gemini-4-neon-high"}}, nil); err != nil || len(warns) != 0 {
-		t.Errorf("ValidateModels(gemini-4-neon-high) = %v, %v; want no warnings or error", warns, err)
+	if warns, err := ValidateModels(map[string][]string{"agy": {"gemini-4-neon-high", "gemini-4-hydrogen-high"}}, nil); err != nil || len(warns) != 0 {
+		t.Errorf("ValidateModels(gemini high models) = %v, %v; want no warnings or error", warns, err)
 	}
 	now := time.Date(2026, 12, 16, 16, 0, 0, 0, time.UTC)
 	codexOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"codex": {RemainingPct: 0, Known: true}}}
 	rev, err := ResolveReviewer(ReviewRequest{Author: "claude", Change: Hard, Agents: []string{"codex", "agy"}, Quota: codexOut, Now: now})
 	if err != nil || rev.Start != neonHigh {
 		t.Errorf("hard review fallback = %+v, %v; want %v", rev.Start, err, neonHigh)
+	}
+	revHyd, err := ResolveReviewer(ReviewRequest{
+		Author: "claude", Change: Hard, Agents: []string{"codex", "agy"}, Quota: codexOut, Now: now,
+		Models: map[string][]string{"agy": {"gemini-4-hydrogen"}},
+	})
+	if err != nil || revHyd.Start != hydHigh {
+		t.Errorf("hard review hydrogen fallback = %+v, %v; want %v", revHyd.Start, err, hydHigh)
 	}
 }
 

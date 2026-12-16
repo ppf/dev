@@ -370,6 +370,9 @@ func TestAgyWorkerCompaction(t *testing.T) {
 		if got := strings.Contains(out, "Standing rules"); err != nil || got != tt.want || started != tt.started {
 			t.Errorf("step %d: rules %v, recorded %q, %v; want %v, %q", i, got, started, err, tt.want, tt.started)
 		}
+		if tt.want && (!strings.Contains(out, "invoke_subagent") || !strings.Contains(out, "200k tokens")) {
+			t.Errorf("step %d: reinjected agy rules missing invoke_subagent or 200k tokens:\n%s", i, out)
+		}
 	}
 }
 

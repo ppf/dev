@@ -64,7 +64,7 @@ Every worker's agent, model and effort come from dev's table, the same for every
 | Kind | Work, by what it produces | Pick | Other options, in order |
 | --- | --- | --- | --- |
 | `people-text` | Text for people: an analysis, review findings, a comparison, a report, a mail, a draft, a note for a client or a disputed one | Claude `opus` · `medium` | agy `claude-opus-5-5-medium` |
-| `feature` | Features, debugging, multi-PR work, anything you're unsure about, flaky or integration tests | Claude `opus` · `medium` | agy `claude-opus-5-5-medium`; Codex `gpt-6.3-astra` · `medium`; agy `gemini-4-neon-medium`; agy `gemini-4-hydrogen-high`; opencode `gemini-4-hydrogen` |
+| `feature` | Features, debugging, multi-PR work, anything you're unsure about, flaky or integration tests | Claude `opus` · `medium` | agy `claude-opus-5-5-medium`; Codex `gpt-6.3-astra` · `medium`; agy `gemini-4-neon-medium`; agy `gemini-4-hydrogen-medium`; opencode `gemini-4-hydrogen` |
 | `hardest` | Migrations, architecture, long unattended runs | Claude `opus` · `high` | agy `claude-opus-5-5-high`; Claude `fable` · `medium`; Codex `gpt-6.3-astra` · `high` |
 | `scoped-code` | A fix or tests against a clear spec, docs for existing code, release chores | agy `gemini-4-neon-medium` where the project allows agy; else Codex / Claude | Codex `gpt-6.3-astra` · `medium`; Claude `sonnet` · `medium`; agy `gemini-4-hydrogen-medium`; agy `claude-opus-5-5-medium`; opencode `gemini-4-hydrogen` |
 | `notes` | A call note for the team, a record of what a mail or record says | agy `gemini-4-neon-medium` where the project allows agy; else Claude / Codex | Claude `sonnet` · `medium`; Codex `gpt-6.3-astra` · `medium`; agy `gemini-4-hydrogen-medium`; opencode `gemini-4-neon` |
