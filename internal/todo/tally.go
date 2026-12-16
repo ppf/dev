@@ -29,6 +29,7 @@ const (
 	TallyBotDone         = "bot-done"         // an item with non-nil Origin was ticked done
 	TallyBotClosed       = "bot-closed"       // a bot ticked an item (dev bot todo done); Origin is the bot, Reason why
 	TallyBotRemoved      = "bot-removed"      // Set or Clear dropped an open bot item
+	TallyBotStarted      = "bot-started"      // a bot started an existing item (dev bot todo start); Origin is the starting bot
 )
 
 // Event is one line of the tally log: when (unix seconds), whose list, the item's number and text hash, what happened
@@ -70,7 +71,7 @@ func TextHash(text string) string {
 }
 
 func (f *file) noteBoss(boss string, it Item, kind, of string, now time.Time) {
-	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone && kind != TallyBotClosed && kind != TallyBotRemoved {
+	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone && kind != TallyBotClosed && kind != TallyBotRemoved && kind != TallyBotStarted {
 		return
 	}
 	e := Event{At: now.Unix(), Boss: boss, ID: it.ID, UID: it.UID, Hash: TextHash(it.Text), Kind: kind, Of: of, Channel: it.ViaChannel, Origin: it.Origin.clone()}
@@ -80,7 +81,17 @@ func (f *file) noteBoss(boss string, it Item, kind, of string, now time.Time) {
 	if kind == TallyBotClosed {
 		e.Origin, e.Reason = it.ClosedBy.clone(), it.Result
 	}
+	if kind == TallyBotStarted && it.Started != nil && it.Started.Via == ViaBot {
+		e.Origin = &Origin{Kind: "bot", Name: it.Started.By}
+	}
 	f.events = append(f.events, e)
+}
+
+// RecordBotStarted appends a single TallyBotStarted event to tally.jsonl after a bot start commits.
+func (s Store) RecordBotStarted(it Item, now time.Time) error {
+	var f file
+	f.note(s, it, TallyBotStarted, "", now)
+	return appendEvents(f.events)
 }
 
 // appendEvents appends events to the tally log, one line each, in one write.

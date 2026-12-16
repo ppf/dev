@@ -1069,15 +1069,18 @@ func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 }
 
 const (
-	maxBossDeliveries     = 2000
-	channelDeliveryPrefix = "channel "
-	triageDeliveryPrefix  = "triage:"
+	maxBossDeliveries      = 2000
+	channelDeliveryPrefix  = "channel "
+	triageDeliveryPrefix   = "triage:"
+	botStartDeliveryPrefix = "bot-start:"
 )
 
-// kept reports a channel or triage delivery record: bounded by daily limits or batches, and needed for settlement and
-// retry across boss restarts.
+// kept reports a channel, triage, or bot-start delivery record: bounded by daily limits or batches, and needed for
+// settlement and retry across boss restarts.
 func (r deliveryRecord) kept() bool {
-	return strings.HasPrefix(r.ID, channelDeliveryPrefix) || strings.HasPrefix(r.ID, triageDeliveryPrefix)
+	return strings.HasPrefix(r.ID, channelDeliveryPrefix) ||
+		strings.HasPrefix(r.ID, triageDeliveryPrefix) ||
+		strings.HasPrefix(r.ID, botStartDeliveryPrefix)
 }
 
 // trimDeliveries keeps channel and triage delivery records (kept) and bounds the others to max.

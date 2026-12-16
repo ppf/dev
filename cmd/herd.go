@@ -367,7 +367,21 @@ func askStarts(c *tmux.Client, session string, warn io.Writer) error {
 		sh, err := placed(c, s, session, it.ID, false, time.Now(), warn)
 		queued := false
 		if err == nil {
-			queued, err = to.Send(c, control.RealClock, inbox.Started(session, sh, false))
+			note := inbox.Started(session, sh, false)
+			if sh.Started != nil && sh.Started.Via == todo.ViaBot && sh.Started.RequestID != "" {
+				note.DeliveryID = "bot-start:" + sh.Started.RequestID
+				if sock, serr := inbox.Socket(c); serr == nil {
+					var f inbox.Fate
+					f, _, err = inbox.DeliverOnce(sock, session, to.Box.Session(), note.DeliveryID, func() (inbox.Fate, error) {
+						return to.Place(c, control.RealClock, note)
+					})
+					queued = f.Queued
+				} else {
+					err = serr
+				}
+			} else {
+				queued, err = to.Send(c, control.RealClock, note)
+			}
 		}
 		switch {
 		case !queued:

@@ -77,6 +77,9 @@ type Project struct {
 	Bot              *bool     `toml:"bot,omitempty"`
 	BotTodo          bool      `toml:"bot_todo,omitempty"`
 	BotTodoAgents    *[]string `toml:"bot_todo_agents,omitempty"`
+	// BotTodoStart opts project "dev" into `dev bot todo show|start` for BotTodoStartAgents (off by default; never inherits bot_all or bot_todo).
+	BotTodoStart       bool     `toml:"bot_todo_start,omitempty"`
+	BotTodoStartAgents []string `toml:"bot_todo_start_agents,omitempty"`
 	// BotTodoDone false opts the project out of dev bot todo done (bot_todo_done_agents); unset or true: in.
 	BotTodoDone *bool `toml:"bot_todo_done,omitempty"`
 	botAll      bool
@@ -159,6 +162,44 @@ func (p Project) BotTodoAllowed(agentName string) bool {
 // BotTodoDoneOff reports the project opted out of dev bot todo done (bot_todo_done = false).
 func (p Project) BotTodoDoneOff() bool { return p.BotTodoDone != nil && !*p.BotTodoDone }
 
+// BotTodoStartAllowed reports whether agentName may read and start cards via `dev bot todo show|start`.
+// Fails closed when BotTodoStart is false or BotTodoStartAgents is empty.
+func (p Project) BotTodoStartAllowed(agentName string) bool {
+	if !p.BotTodoStart || len(p.BotTodoStartAgents) == 0 {
+		return false
+	}
+	name := strings.TrimSpace(agentName)
+	if name == "" {
+		return false
+	}
+	for _, allowed := range p.BotTodoStartAgents {
+		if strings.TrimSpace(allowed) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// BotTodoStartEnabled reports projects.toml's top-level bot_todo_start_enabled kill switch (default false).
+func BotTodoStartEnabled(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("config: %w", err)
+	}
+	var f file
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
+		return false, fmt.Errorf("config: %s: %w", path, err)
+	}
+	if err := misplacedTop(path, md.Undecoded()); err != nil {
+		return false, err
+	}
+	return f.BotTodoStartEnabled, nil
+}
+
 // BotTodoDoneAgents is projects.toml's top-level bot_todo_done_agents at path: the bot agents dev bot todo done and
 // dev bot triage take; none (off) when unset or with no file.
 func BotTodoDoneAgents(path string) ([]string, error) {
@@ -215,7 +256,7 @@ func misplacedTop(path string, undecoded []toml.Key) error {
 	for _, k := range undecoded {
 		if len(k) > 1 {
 			switch last := k[len(k)-1]; last {
-			case "bot_todo_done_agents", "bot_todo_read_agents", "manager_auto_start", "manager_auto_start_agents":
+			case "bot_todo_done_agents", "bot_todo_read_agents", "bot_todo_start_enabled", "manager_auto_start", "manager_auto_start_agents":
 				return fmt.Errorf("config: %s: %s is misplaced: %s goes at the top, before any table", path, strings.Join(k, "."), last)
 			}
 		}
@@ -256,6 +297,7 @@ type file struct {
 	BotAll                 bool            `toml:"bot_all,omitempty"`
 	BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
 	BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
+	BotTodoStartEnabled    bool            `toml:"bot_todo_start_enabled,omitempty"`
 	ManagerAutoCompact     *int            `toml:"manager_autocompact"`
 	ManagerAutoStart       *bool           `toml:"manager_auto_start"`
 	ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
@@ -471,6 +513,7 @@ func Load(path string, reserved []string) ([]Project, error) {
 		BotAll                 bool            `toml:"bot_all,omitempty"`
 		BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
 		BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
+		BotTodoStartEnabled    bool            `toml:"bot_todo_start_enabled,omitempty"`
 		ManagerAutoCompact     *int            `toml:"manager_autocompact"`
 		ManagerAutoStart       *bool           `toml:"manager_auto_start"`
 		ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
@@ -535,6 +578,17 @@ func Load(path string, reserved []string) ([]Project, error) {
 				if strings.ContainsFunc(a, unicode.IsControl) {
 					return nil, fmt.Errorf("config: %s: project %q: bot_todo_agents entry %q contains a control character", path, p.Name, a)
 				}
+			}
+		}
+		if err := validateBotAgents(path, fmt.Sprintf("project %q bot_todo_start_agents", p.Name), p.BotTodoStartAgents); err != nil {
+			return nil, err
+		}
+		if p.BotTodoStart {
+			if p.Name != "dev" {
+				return nil, fmt.Errorf("config: %s: project %q: bot_todo_start is only allowed on project \"dev\"", path, p.Name)
+			}
+			if len(p.BotTodoStartAgents) == 0 {
+				return nil, fmt.Errorf("config: %s: project %q: bot_todo_start = true requires non-empty bot_todo_start_agents", path, p.Name)
 			}
 		}
 		p.botAll = f.BotAll && valid

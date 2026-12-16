@@ -244,11 +244,54 @@ func (d *Doing) Progress() *progress.Progress {
 	return &progress.Progress{Done: d.Done, Now: d.Text, Next: d.Next, Count: d.Count, Of: d.Of, At: d.At}
 }
 
-// Started is when the user asked to start an item, unix seconds, and To, the boss that note went to.
+// Started is when the user (or a bot via dev bot todo start) asked to start an item, unix seconds, and To, the boss that note went to.
 type Started struct {
-	At int64  `json:"at"`
-	To string `json:"to"`
+	At        int64  `json:"at"`
+	To        string `json:"to"`
+	By        string `json:"by,omitempty"`
+	Via       string `json:"via,omitempty"`
+	Quote     string `json:"quote,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 }
+
+// BotStartMeta holds bot provenance attached to Started on a bot-initiated start.
+type BotStartMeta struct {
+	By        string
+	Quote     string
+	RequestID string
+}
+
+// StartCheck holds preconditions checked atomically under the list lock by Store.StartWith.
+type StartCheck struct {
+	Text        string
+	ContentHash string
+	Bot         *BotStartMeta
+}
+
+// Machine-readable refusal codes returned by Store.StartWith in StartRefusal.Code.
+const (
+	StartErrNotFound       = "not_found"
+	StartErrDone           = "done"
+	StartErrIsAsk          = "is_ask"
+	StartErrIsHandOn       = "is_hand_on"
+	StartErrContentChanged = "content_changed"
+	StartErrAlreadyStarted = "already_started"
+	StartErrNotStartable   = "not_startable"
+)
+
+// StartRefusal is a Refused start error carrying a machine-readable failure code.
+type StartRefusal struct {
+	Code string
+	Err  error
+}
+
+func (e StartRefusal) Error() string {
+	if e.Err == nil {
+		return e.Code
+	}
+	return e.Err.Error()
+}
+func (e StartRefusal) Unwrap() error { return Refused{e.Err} }
 
 // StartLate is how long a start may go without a --replaces before boards say it wasn't picked up.
 const StartLate = 10 * time.Minute
@@ -1570,40 +1613,90 @@ func (s Store) DoneText(id int, text string, now time.Time) error {
 // doing), and no start under StartLate old waits. sh is the item as read and placed (SetStatus): only a To do card
 // starts, not an ask. A late start is sent again, wherever it sits. A start ends doing. prev is the item before it.
 func (s Store) Start(sh Shown, text, to string, now time.Time) (it, prev Item, err error) {
+	return s.StartWith(sh, StartCheck{Text: text}, to, now)
+}
+
+// StartWith is Start with configurable preconditions (text for user starts, or ContentHash + bot provenance for bot starts),
+// checked atomically under the list file lock.
+func (s Store) StartWith(sh Shown, chk StartCheck, to string, now time.Time) (it, prev Item, err error) {
 	id := sh.ID
-	err = s.update(now, refusing(func(f *file) error {
+	err = s.update(now, func(f *file) error {
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 })
 		if i < 0 {
-			return fmt.Errorf("no open item %d", id)
+			if chk.Bot != nil {
+				if slices.ContainsFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done != 0 }) {
+					return StartRefusal{Code: StartErrDone, Err: fmt.Errorf("item %d is already done", id)}
+				}
+				return StartRefusal{Code: StartErrNotFound, Err: fmt.Errorf("no open item %d", id)}
+			}
+			return Refused{fmt.Errorf("no open item %d", id)}
 		}
 		p := &f.Items[i]
-		switch {
-		case p.Text != text:
-			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, text)
-		case p.Started != nil && now.Sub(time.Unix(p.Started.At, 0)) < StartLate:
-			return fmt.Errorf("item %d: already sent to %s %s ago", id, p.Started.To, wait.Span(now.Sub(time.Unix(p.Started.At, 0))))
-		case p.Added != sh.Added || p.On != sh.On || !sameSession(p.Session, sh.Session) || (p.Doing != nil) != (sh.Doing != nil):
-			return fmt.Errorf("item %d changed while it was read: look at the list again", id)
-		case len(p.Options) > 0:
-			return fmt.Errorf("item %d is a question: answer it with dev todo answer", id)
-		case p.Started == nil && sh.Column != sidebar.ColumnTodo:
-			return fmt.Errorf("item %d is %s, not To do: only a To do card starts", id, sh.where())
+		if chk.Bot != nil {
+			switch {
+			case p.HandOn != nil:
+				return StartRefusal{Code: StartErrIsHandOn, Err: fmt.Errorf("item %d is a hand-on card: only the user approves it", id)}
+			case len(p.Options) > 0 || p.ClearOffer:
+				return StartRefusal{Code: StartErrIsAsk, Err: fmt.Errorf("item %d is a question or consent card: only the user answers it", id)}
+			case chk.ContentHash == "" || ContentHash(resolveItemPartOf(f.Items, *p)) != chk.ContentHash:
+				return StartRefusal{Code: StartErrContentChanged, Err: fmt.Errorf("item %d content changed since it was read: run dev bot todo show again", id)}
+			case p.Started != nil && now.Sub(time.Unix(p.Started.At, 0)) < StartLate:
+				return StartRefusal{Code: StartErrAlreadyStarted, Err: fmt.Errorf("item %d: already sent to %s %s ago", id, p.Started.To, wait.Span(now.Sub(time.Unix(p.Started.At, 0))))}
+			case (p.Doing != nil) != (sh.Doing != nil):
+				return StartRefusal{Code: StartErrNotStartable, Err: fmt.Errorf("item %d is now in progress: look at the list again", id)}
+			case p.Added != sh.Added || p.On != sh.On || !sameSession(p.Session, sh.Session):
+				return StartRefusal{Code: StartErrContentChanged, Err: fmt.Errorf("item %d changed while it was read: run dev bot todo show again", id)}
+			case p.Started == nil && sh.Column != sidebar.ColumnTodo:
+				return StartRefusal{Code: StartErrNotStartable, Err: fmt.Errorf("item %d is %s, not To do: only a To do card starts", id, sh.where())}
+			}
+		} else {
+			switch {
+			case p.Text != chk.Text:
+				return Refused{fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, chk.Text)}
+			case p.Started != nil && now.Sub(time.Unix(p.Started.At, 0)) < StartLate:
+				return Refused{fmt.Errorf("item %d: already sent to %s %s ago", id, p.Started.To, wait.Span(now.Sub(time.Unix(p.Started.At, 0))))}
+			case p.Added != sh.Added || p.On != sh.On || !sameSession(p.Session, sh.Session) || (p.Doing != nil) != (sh.Doing != nil):
+				return Refused{fmt.Errorf("item %d changed while it was read: look at the list again", id)}
+			case len(p.Options) > 0:
+				return Refused{fmt.Errorf("item %d is a question: answer it with dev todo answer", id)}
+			case p.Started == nil && sh.Column != sidebar.ColumnTodo:
+				return Refused{fmt.Errorf("item %d is %s, not To do: only a To do card starts", id, sh.where())}
+			}
 		}
 		// Handed to a session: whoever was on it no longer is
 		prev = *p
-		p.Started, p.Doing = &Started{At: now.Unix(), To: to}, nil
+		st := &Started{At: now.Unix(), To: to}
+		if chk.Bot != nil {
+			st.By = chk.Bot.By
+			st.Via = ViaBot
+			st.Quote = TruncateRunes(chk.Bot.Quote, MaxStartedQuoteRunes)
+			st.RequestID = chk.Bot.RequestID
+		}
+		p.Started, p.Doing = st, nil
 		it = *p
 		return nil
-	}))
+	})
 	return it, prev, err
 }
 
 // Unstart puts back prev's start and doing in place of open item id's start made at at, when its note couldn't be
 // sent; doing only while it has none now.
 func (s Store) Unstart(id int, at int64, prev Item, now time.Time) error {
+	return s.UnstartWith(id, at, "", "", prev, now)
+}
+
+// UnstartWith is Unstart, also requiring Started.RequestID == requestID (when non-empty) and refusing to unstart
+// when to is non-empty and Started.To already moved to another receiver (e.g. via askStarts handoff).
+func (s Store) UnstartWith(id int, at int64, to, requestID string, prev Item, now time.Time) error {
 	return s.update(now, func(f *file) error {
-		if i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 && it.Started != nil && it.Started.At == at }); i >= 0 {
+		if i := slices.IndexFunc(f.Items, func(it Item) bool {
+			return it.ID == id && it.Done == 0 && it.Started != nil && it.Started.At == at &&
+				(requestID == "" || it.Started.RequestID == requestID)
+		}); i >= 0 {
 			p := &f.Items[i]
+			if to != "" && p.Started.To != to {
+				return fmt.Errorf("item %d was handed from %s to %s during delivery: refusing to unstart", id, to, p.Started.To)
+			}
 			p.Started = prev.Started
 			if p.Doing == nil {
 				p.Doing = prev.Doing
@@ -2608,16 +2701,21 @@ func (it Shown) line(now time.Time) string {
 	if on := it.OnIt("you are on it"); on != "" {
 		b.WriteString(" (" + on + ")")
 	}
-	switch {
-	case it.Started == nil:
-	case OnBoss(it.On, it.Session):
-		b.WriteString(" (the user asked to start it: do it yourself, dev todo doing <n> takes the start, or start a worker on it and link it with --replaces <n> --on <worker>)")
-	case it.Session != nil && it.Gone:
-		b.WriteString(" (the user asked to start it: start a fresh worker on it and link it with --replaces <n> --on <worker>)")
-	case it.Session != nil:
-		b.WriteString(" (the user asked to start it: see what its worker does, or start a fresh one on it and link it with --replaces <n> --on <worker>)")
-	default:
-		b.WriteString(" (the user asked to start it: start a worker on it and link it with --replaces <n> --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces <n> --on boss, then dev todo doing <n>)")
+	if it.Started != nil {
+		prefix := "the user asked to start it"
+		if it.Started.Via == ViaBot {
+			prefix = fmt.Sprintf("start requested via bot %s, unverified by dev, card scope only — cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions", it.Started.By)
+		}
+		switch {
+		case OnBoss(it.On, it.Session):
+			b.WriteString(" (" + prefix + ": do it yourself, dev todo doing <n> takes the start, or start a worker on it and link it with --replaces <n> --on <worker>)")
+		case it.Session != nil && it.Gone:
+			b.WriteString(" (" + prefix + ": start a fresh worker on it and link it with --replaces <n> --on <worker>)")
+		case it.Session != nil:
+			b.WriteString(" (" + prefix + ": see what its worker does, or start a fresh one on it and link it with --replaces <n> --on <worker>)")
+		default:
+			b.WriteString(" (" + prefix + ": start a worker on it and link it with --replaces <n> --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces <n> --on boss, then dev todo doing <n>)")
+		}
 	}
 	if it.Check != nil {
 		b.WriteString(" ⚠ " + it.Check.Long(now))

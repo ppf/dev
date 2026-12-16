@@ -892,28 +892,57 @@ func AnswerPage(id int, text, answer string) Note {
 func Started(boss string, it todo.Shown, closed bool) Note {
 	id, text := it.ID, it.Text
 	n := Note{Kind: Start, Key: fmt.Sprintf("start %s %d", boss, id)}
-	const marked = `#%d "%s": while it still reads so and is marked started on your list, `
-	switch {
-	case closed:
+	if it.Started != nil && it.Started.Via == todo.ViaBot {
+		return startedByBot(boss, it, closed, n)
+	}
+	if closed {
 		n.Text = fmt.Sprintf(`%s #%d "%s": %s is closed: reopen it (dev boss %s --background), its start list asks it to start #%d`,
 			boss, id, text, boss, strings.TrimPrefix(boss, "boss-"), id)
-	case todo.OnBoss(it.On, it.Session):
-		n.Text = fmt.Sprintf(marked+`it is your own parked item: do it yourself (dev todo doing %d takes the start), or start a worker on it and link it with dev todo add --replaces %d --on <worker>`,
-			id, text, id, id)
-	case it.Session != nil && it.Status == todo.StatusGone:
-		n.Text = fmt.Sprintf(marked+`its worker %s is gone: start a fresh one on it and link it with dev todo add --replaces %d --on <worker>`,
-			id, text, it.Session.Name, id)
-	case it.Session != nil:
-		n.Text = fmt.Sprintf(marked+`it is on %s: see what it does, or start a fresh worker on it and link it with dev todo add --replaces %d --on <worker>`,
-			id, text, it.Session.Name, id)
-	default:
-		n.Text = fmt.Sprintf(marked+`start a worker on it and link it with dev todo add --replaces %d --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces %d --on boss, then dev todo doing %d; `+
-			`if it is the user's own to do, say so on the list (dev todo add --replaces %d --on me "<text, why>", with --details '<what, why, done when>' when it has none)`, id, text, id, id, id, id)
+		return n
 	}
-	if it.Details != "" && !closed {
-		n.Text += fmt.Sprintf("; it has details: read them in dev todo --json (item %d's details), and put them in a worker's brief", id)
-	}
+	n.Text = fmt.Sprintf(`#%d "%s": while it still reads so and is marked started on your list, `, id, text) + startedAction(it)
 	return n
+}
+
+func startedByBot(boss string, it todo.Shown, closed bool, n Note) Note {
+	const botScope = "cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions"
+	id := it.ID
+	text := noteEscapes.Replace(it.Text)
+	by := it.Started.By
+	quote := noteEscapes.Replace(todo.TruncateRunes(it.Started.Quote, todo.MaxStartedQuoteRunes))
+	meta := fmt.Sprintf(`unverified by dev; user quote: "%s"`, quote)
+	if it.Origin != nil && strings.TrimSpace(it.Origin.Name) != "" {
+		meta = fmt.Sprintf(`unverified by dev; card added by %s; user quote: "%s"`, todo.AddedByLabel(it.Origin), quote)
+	}
+	if closed {
+		n.Text = fmt.Sprintf(`%s #%d "%s" via bot %s (%s): %s is closed: reopen it (dev boss %s --background), its start list asks it to start #%d for this card's scope only — %s`,
+			boss, id, text, by, meta, boss, strings.TrimPrefix(boss, "boss-"), id, botScope)
+		return n
+	}
+	prefix := fmt.Sprintf(`#%d "%s" via bot %s (%s): start for this card's scope only — %s; while it still reads so and is marked started on your list, `,
+		id, text, by, meta, botScope)
+	n.Text = prefix + startedAction(it)
+	return n
+}
+
+func startedAction(it todo.Shown) string {
+	id := it.ID
+	var action string
+	switch {
+	case todo.OnBoss(it.On, it.Session):
+		action = fmt.Sprintf(`it is your own parked item: do it yourself (dev todo doing %d takes the start), or start a worker on it and link it with dev todo add --replaces %d --on <worker>`, id, id)
+	case it.Session != nil && it.Status == todo.StatusGone:
+		action = fmt.Sprintf(`its worker %s is gone: start a fresh one on it and link it with dev todo add --replaces %d --on <worker>`, it.Session.Name, id)
+	case it.Session != nil:
+		action = fmt.Sprintf(`it is on %s: see what it does, or start a fresh worker on it and link it with dev todo add --replaces %d --on <worker>`, it.Session.Name, id)
+	default:
+		action = fmt.Sprintf(`start a worker on it and link it with dev todo add --replaces %d --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces %d --on boss, then dev todo doing %d; `+
+			`if it is the user's own to do, say so on the list (dev todo add --replaces %d --on me "<text, why>", with --details '<what, why, done when>' when it has none)`, id, id, id, id)
+	}
+	if it.Details != "" {
+		action += fmt.Sprintf("; it has details: read them in dev todo --json (item %d's details), and put them in a worker's brief", id)
+	}
+	return action
 }
 
 // UserTicked is the note telling a boss the user ticked its item id, text, where ("the web page", "the board", "the
