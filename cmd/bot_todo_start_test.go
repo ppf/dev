@@ -95,10 +95,10 @@ func newBotStartHarness(t *testing.T, cfg string) *botStartHarness {
 	}
 
 	origNow := botTodoStartNow
-	botTodoStartNow = func() time.Time {
+	botTodoStartNow = func() (time.Time, error) {
 		h.mu.Lock()
 		defer h.mu.Unlock()
-		return h.now
+		return h.now, nil
 	}
 	origNotify := botStartNotify
 	botStartNotify = func(c *tmux.Client, ev notify.BotStartNotice) (bool, error) {
@@ -882,13 +882,15 @@ func TestBotTodoStartIdempotentRetryAndCrashRecovery(t *testing.T) {
 			placedCrash = it
 		}
 	}
+	crashGen := todo.NewCardGen()
 	if _, _, err := s.StartWith(placedCrash, todo.StartCheck{
 		ContentHash: shCrash.ContentHash,
 		Bot:         &todo.BotStartMeta{By: "Szef", Quote: "crash test", RequestID: reqCrash},
+		AssignGen:   crashGen,
 	}, "boss-dev", h.now); err != nil {
 		t.Fatal(err)
 	}
-	bs, err := todo.OpenBotStarts(h.socket)
+	bs, err := todo.OpenBotStarts()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -896,9 +898,12 @@ func TestBotTodoStartIdempotentRetryAndCrashRecovery(t *testing.T) {
 		return st.Put(todo.BotStartRecord{
 			RequestID:   reqCrash,
 			Fingerprint: todo.BotStartFingerprint("Szef", "dev", crashID, shCrash.ContentHash, "crash test"),
+			Socket:      h.socket,
 			Project:     "dev",
 			Boss:        "boss-dev",
 			ID:          crashID,
+			CardGen:     crashGen,
+			CardAdded:   placedCrash.Added,
 			Title:       "Crash card",
 			ContentHash: shCrash.ContentHash,
 			By:          "Szef",
@@ -908,7 +913,8 @@ func TestBotTodoStartIdempotentRetryAndCrashRecovery(t *testing.T) {
 			DeliveryID:  "bot-start:" + reqCrash,
 			Delivery:    todo.BotStartDeliveryPendingCommit,
 			Committed:   false,
-		}, h.now)
+			NoticeState: todo.BotStartNoticePending,
+		})
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1030,16 +1036,37 @@ func TestBotTodoStartRacesPageStart(t *testing.T) {
 }
 
 func TestBotTodoStartAdditionalSafetyAndRecovery(t *testing.T) {
-	t.Run("reused aged-out request_id refused via bot-starts.jsonl", func(t *testing.T) {
+	t.Run("reused aged-out request_id refused via unified bot-starts store", func(t *testing.T) {
 		h := newBotStartHarness(t, botStartEnabledConfig)
 		oldAt := h.now.Add(-40 * 24 * time.Hour).Unix()
-		if err := todo.AppendBotStart(todo.BotStartHistoryEntry{
-			At:        oldAt,
-			RequestID: "aged-req-1",
-			Project:   "dev",
-			Boss:      "boss-dev",
-			ID:        1,
-			Label:     todo.BotStartLabel("Szef"),
+		oldHash := strings.Repeat("b", 64)
+		oldRec := todo.BotStartRecord{
+			RequestID:   "aged-req-1",
+			Fingerprint: todo.BotStartFingerprint("Szef", "dev", 1, oldHash, "old quote"),
+			Socket:      h.socket,
+			Project:     "dev",
+			Boss:        "boss-dev",
+			ID:          1,
+			Title:       "Old card",
+			ContentHash: oldHash,
+			By:          "Szef",
+			Quote:       "old quote",
+			StartedAt:   oldAt,
+			Receiver:    "boss-dev",
+			DeliveryID:  "bot-start:aged-req-1",
+			Delivery:    todo.BotStartDeliveryQueued,
+			Committed:   true,
+			NoticeState: todo.BotStartNoticeSent,
+		}
+		bs, err := todo.OpenBotStarts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bs.WithLock(func(st *todo.BotStartState) error {
+			if err := st.AppendHistory(newBotStartHistoryEntry(oldRec)); err != nil {
+				return err
+			}
+			return st.Put(oldRec)
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1172,12 +1199,16 @@ bot_todo_start_agents = ["Szef"]
 
 	t.Run("failed record whose card was ticked done never fabricates ghost start note", func(t *testing.T) {
 		h := newBotStartHarness(t, botStartEnabledConfig)
-		id := h.addCard(todo.Item{Text: "Done before recovery", On: todo.Boss, Details: "d"})
+		added, err := h.store().AddBot(todo.Item{Text: "Done before recovery", Details: "d", Origin: &todo.Origin{Kind: "bot", Name: "Planista"}}, h.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, uid := added.ID, added.UID
 		sh := h.showCard(id)
 		if err := h.store().Done([]int{id}, h.now); err != nil {
 			t.Fatal(err)
 		}
-		bs, err := todo.OpenBotStarts(h.socket)
+		bs, err := todo.OpenBotStarts()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1186,9 +1217,11 @@ bot_todo_start_agents = ["Szef"]
 			return st.Put(todo.BotStartRecord{
 				RequestID:   reqID,
 				Fingerprint: todo.BotStartFingerprint("Szef", "dev", id, sh.ContentHash, "go"),
+				Socket:      h.socket,
 				Project:     "dev",
 				Boss:        "boss-dev",
 				ID:          id,
+				UID:         uid,
 				Title:       "Done before recovery",
 				ContentHash: sh.ContentHash,
 				By:          "Szef",
@@ -1198,7 +1231,8 @@ bot_todo_start_agents = ["Szef"]
 				DeliveryID:  "bot-start:" + reqID,
 				Delivery:    todo.BotStartDeliveryFailed,
 				Committed:   true,
-			}, h.now)
+				NoticeState: todo.BotStartNoticePending,
+			})
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1227,7 +1261,7 @@ bot_todo_start_agents = ["Szef"]
 		if err != nil {
 			t.Fatal(err)
 		}
-		bs, err := todo.OpenBotStarts(h.socket)
+		bs, err := todo.OpenBotStarts()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1235,6 +1269,7 @@ bot_todo_start_agents = ["Szef"]
 			return st.Put(todo.BotStartRecord{
 				RequestID:   reqID,
 				Fingerprint: todo.BotStartFingerprint("Szef", "dev", id, sh.ContentHash, "go taken"),
+				Socket:      h.socket,
 				Project:     "dev",
 				Boss:        "boss-dev",
 				ID:          id,
@@ -1247,7 +1282,8 @@ bot_todo_start_agents = ["Szef"]
 				DeliveryID:  deliveryID,
 				Delivery:    todo.BotStartDeliveryPendingCommit,
 				Committed:   false,
-			}, h.now)
+				NoticeState: todo.BotStartNoticePending,
+			})
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -1335,7 +1371,7 @@ func TestAskStartsPreservesBotStartMetaOnBossReopen(t *testing.T) {
 	}
 	got := bt.String()
 	for _, want := range []string{
-		`via bot Szef (unverified by dev; card added by bot:Planista; user quote: "Otwórz bossa i zacznij #1")`,
+		`via bot "Szef" (unverified by dev; card added by "bot:Planista"; user quote: "Otwórz bossa i zacznij #1")`,
 		"start for this card's scope only — cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions",
 	} {
 		if !strings.Contains(got, want) {

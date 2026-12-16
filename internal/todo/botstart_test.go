@@ -1,7 +1,10 @@
 package todo
 
 import (
+	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -9,6 +12,51 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/sidebar"
 )
+
+func makeValidRecord(reqID, sock string, id int, at int64, delivery string) BotStartRecord {
+	hash := strings.Repeat("a", 64)
+	quote := "Zacznij kartę"
+	return BotStartRecord{
+		RequestID:   reqID,
+		Fingerprint: BotStartFingerprint("Szef", "dev", id, hash, quote),
+		Socket:      sock,
+		Project:     "dev",
+		Boss:        "boss-dev",
+		ID:          id,
+		Title:       "Task",
+		ContentHash: hash,
+		By:          "Szef",
+		Quote:       quote,
+		StartedAt:   at,
+		Receiver:    "boss-dev",
+		DeliveryID:  "bot-start:" + reqID,
+		Delivery:    delivery,
+		Committed:   delivery == BotStartDeliveryQueued || delivery == BotStartDeliveryPending || delivery == BotStartDeliveryFailed,
+		NoticeState: BotStartNoticePending,
+	}
+}
+
+func makeValidHistory(rec BotStartRecord) BotStartHistoryEntry {
+	return BotStartHistoryEntry{
+		At:            rec.StartedAt,
+		RequestID:     rec.RequestID,
+		Project:       rec.Project,
+		Boss:          rec.Boss,
+		ID:            rec.ID,
+		UID:           rec.UID,
+		Title:         rec.Title,
+		ContentHash:   rec.ContentHash,
+		AddedBy:       AddedByLabel(rec.Origin),
+		StartedBy:     &Origin{Kind: "bot", Name: rec.By},
+		Via:           ViaBot,
+		VerifiedByDev: false,
+		Label:         BotStartLabel(rec.By),
+		Quote:         rec.Quote,
+		Receiver:      rec.Receiver,
+		BossClosed:    rec.BossClosed,
+		Delivery:      rec.Delivery,
+	}
+}
 
 func TestBotStartHistoryAndDailyCount(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -26,41 +74,38 @@ func TestBotStartHistoryAndDailyCount(t *testing.T) {
 		t.Fatalf("AddedByLabel(nil) = %q", got)
 	}
 
+	// Genuinely new installation: neither state nor history exists -> 0 used, nil entries, no error.
 	loc := time.FixedZone("CET", 3600)
 	day1 := time.Date(2026, 12, 16, 10, 0, 0, 0, loc)
 	day1Late := time.Date(2026, 12, 16, 23, 59, 0, 0, loc)
 	day2 := time.Date(2026, 12, 17, 0, 0, 1, 0, loc)
 
-	for i := 1; i <= 5; i++ {
-		e := BotStartHistoryEntry{
-			At:            day1.Add(time.Duration(i) * time.Minute).Unix(),
-			RequestID:     "req-" + string(rune('0'+i)),
-			Project:       "dev",
-			Boss:          "boss-dev",
-			ID:            i,
-			Title:         "Task",
-			ContentHash:   strings.Repeat("a", 64),
-			AddedBy:       "bot:Planista",
-			StartedBy:     &Origin{Kind: "bot", Name: "Szef"},
-			Via:           ViaBot,
-			VerifiedByDev: false,
-			Label:         BotStartLabel("Szef"),
-			Quote:         "Zacznij kartę",
-			Receiver:      "boss-dev",
-			Delivery:      BotStartDeliveryQueued,
-		}
-		if err := AppendBotStart(e); err != nil {
-			t.Fatalf("AppendBotStart #%d: %v", i, err)
-		}
+	if entries, err := ReadBotStarts(); err != nil || len(entries) != 0 {
+		t.Fatalf("fresh install ReadBotStarts = (%d, %v), want (0, nil)", len(entries), err)
 	}
-	// Duplicate RequestID must not double-append or double-count.
-	if err := AppendBotStart(BotStartHistoryEntry{
-		At:        day1.Unix(),
-		RequestID: "req-1",
-		Project:   "dev",
-		Label:     BotStartLabel("Szef"),
+	if n, err := CountBotStartsDay(day1); err != nil || n != 0 {
+		t.Fatalf("fresh install CountBotStartsDay = (%d, %v), want (0, nil)", n, err)
+	}
+
+	st, err := OpenBotStarts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.WithLock(func(s *BotStartState) error {
+		for i := 1; i <= 5; i++ {
+			rec := makeValidRecord("req-"+string(rune('0'+i)), "/tmp/sock-a", i, day1.Add(time.Duration(i)*time.Minute).Unix(), BotStartDeliveryQueued)
+			if err := s.AppendHistory(makeValidHistory(rec)); err != nil {
+				return err
+			}
+			if err := s.Put(rec); err != nil {
+				return err
+			}
+		}
+		// Identical AppendHistory for same RequestID is idempotent.
+		rec1, _ := s.Get("req-1")
+		return s.AppendHistory(makeValidHistory(rec1))
 	}); err != nil {
-		t.Fatalf("AppendBotStart duplicate: %v", err)
+		t.Fatal(err)
 	}
 
 	entries, err := ReadBotStarts()
@@ -73,7 +118,6 @@ func TestBotStartHistoryAndDailyCount(t *testing.T) {
 	if entries[0].Label != "start przez Szefa, niepotwierdzony przez dev" || entries[0].VerifiedByDev {
 		t.Errorf("unexpected entry[0]: %+v", entries[0])
 	}
-
 	if n, err := CountBotStartsDay(day1Late); err != nil || n != 5 {
 		t.Fatalf("CountBotStartsDay(day1Late) = %d, %v, want 5", n, err)
 	}
@@ -82,63 +126,295 @@ func TestBotStartHistoryAndDailyCount(t *testing.T) {
 	}
 }
 
-func TestBotStartStoreIdempotencyAndRetention(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	st, err := OpenBotStarts("/tmp/test-sock")
+func TestBotStartStoreIntegrityAndReconciliation(t *testing.T) {
+	loc := time.FixedZone("CET", 3600)
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, loc)
+
+	seedFive := func(t *testing.T) BotStartStore {
+		t.Helper()
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		st, err := OpenBotStarts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.WithLock(func(s *BotStartState) error {
+			for i := 1; i <= 5; i++ {
+				rec := makeValidRecord("req-"+string(rune('0'+i)), "/tmp/sock-1", i, now.Unix()+int64(i), BotStartDeliveryQueued)
+				if err := s.AppendHistory(makeValidHistory(rec)); err != nil {
+					return err
+				}
+				if err := s.Put(rec); err != nil {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	// Finding 6: replacing a history line with {}, null, or a duplicate row must refuse.
+	for _, tc := range []struct {
+		name string
+		edit func(t *testing.T, st BotStartStore)
+	}{
+		{
+			name: "history line replaced with {}",
+			edit: func(t *testing.T, st BotStartStore) {
+				raw, _ := os.ReadFile(st.HistoryPath())
+				lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+				lines[0] = "{}"
+				_ = os.WriteFile(st.HistoryPath(), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+			},
+		},
+		{
+			name: "history line replaced with null",
+			edit: func(t *testing.T, st BotStartStore) {
+				raw, _ := os.ReadFile(st.HistoryPath())
+				lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+				lines[0] = "null"
+				_ = os.WriteFile(st.HistoryPath(), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+			},
+		},
+		{
+			name: "history line replaced with duplicate row",
+			edit: func(t *testing.T, st BotStartStore) {
+				raw, _ := os.ReadFile(st.HistoryPath())
+				lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+				lines[0] = lines[1]
+				_ = os.WriteFile(st.HistoryPath(), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+			},
+		},
+		{
+			name: "history emptied",
+			edit: func(t *testing.T, st BotStartStore) {
+				_ = os.WriteFile(st.HistoryPath(), nil, 0o600)
+			},
+		},
+		{
+			name: "history moved aside while finalized records exist",
+			edit: func(t *testing.T, st BotStartStore) {
+				_ = os.Remove(st.HistoryPath())
+			},
+		},
+		{
+			name: "history shortened by removing a row",
+			edit: func(t *testing.T, st BotStartStore) {
+				raw, _ := os.ReadFile(st.HistoryPath())
+				lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+				_ = os.WriteFile(st.HistoryPath(), []byte(strings.Join(lines[:4], "\n")+"\n"), 0o600)
+			},
+		},
+		{
+			name: "state file missing while history exists",
+			edit: func(t *testing.T, st BotStartStore) {
+				_ = os.Remove(st.StatePath())
+			},
+		},
+		{
+			name: "state file emptied",
+			edit: func(t *testing.T, st BotStartStore) {
+				_ = os.WriteFile(st.StatePath(), nil, 0o600)
+			},
+		},
+		{
+			name: "state file replaced with {}",
+			edit: func(t *testing.T, st BotStartStore) {
+				_ = os.WriteFile(st.StatePath(), []byte("{}"), 0o600)
+			},
+		},
+		{
+			name: "state record card ID tampered to 777",
+			edit: func(t *testing.T, st BotStartStore) {
+				raw, _ := os.ReadFile(st.StatePath())
+				var f botStartFile
+				if err := json.Unmarshal(raw, &f); err != nil {
+					t.Fatal(err)
+				}
+				rec := f.Records["req-1"]
+				rec.ID = 777
+				f.Records["req-1"] = rec
+				out, _ := json.Marshal(f)
+				_ = os.WriteFile(st.StatePath(), out, 0o600)
+			},
+		},
+		{
+			name: "pending record ID tampered",
+			edit: func(t *testing.T, st BotStartStore) {
+				raw, _ := os.ReadFile(st.StatePath())
+				var f botStartFile
+				if err := json.Unmarshal(raw, &f); err != nil {
+					t.Fatal(err)
+				}
+				p := makeValidRecord("req-pending", "/tmp/sock-1", 9, now.Unix(), BotStartDeliveryPendingCommit)
+				p.ID = 999
+				f.Records["req-pending"] = p
+				out, _ := json.Marshal(f)
+				_ = os.WriteFile(st.StatePath(), out, 0o600)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := seedFive(t)
+			tc.edit(t, st)
+			if _, err := ReadBotStarts(); err == nil {
+				t.Fatalf("ReadBotStarts succeeded on %s, want error", tc.name)
+			}
+			if _, err := CountBotStartsDay(now); err == nil {
+				t.Fatalf("CountBotStartsDay succeeded on %s, want error", tc.name)
+			}
+			if err := st.WithLock(func(*BotStartState) error { return nil }); err == nil {
+				t.Fatalf("WithLock succeeded on %s, want error", tc.name)
+			}
+		})
+	}
+
+	// Legitimate Crash Cut B (history appended, state still pending_commit) must be allowed to reconcile.
+	t.Run("crash cut B reconciles cleanly", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		st, err := OpenBotStarts()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.WithLock(func(s *BotStartState) error {
+			rec := makeValidRecord("req-cut-b", "/tmp/sock-1", 1, now.Unix(), BotStartDeliveryPendingCommit)
+			if err := s.Put(rec); err != nil {
+				return err
+			}
+			hist := makeValidHistory(rec)
+			hist.Delivery = BotStartDeliveryQueued
+			return s.AppendHistory(hist)
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := CountBotStartsDay(now); err != nil || n != 1 {
+			t.Fatalf("Crash Cut B CountBotStartsDay = (%d, %v), want (1, nil)", n, err)
+		}
+	})
+}
+
+func TestHostLocationDirectAndFailClosed(t *testing.T) {
+	// Finding 7 first half: ZONEINFO pointing host's zone name at Pacific/Kiritimati tzdata (+14) must not shift HostLocation.
+	rawHost, err := os.ReadFile("/etc/localtime")
+	if err != nil {
+		t.Skip("/etc/localtime unreadable on this host")
+	}
+	wantLoc, err := time.LoadLocationFromTZData("Local", rawHost)
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
-	fp1 := BotStartFingerprint("Szef", "dev", 1, strings.Repeat("a", 64), "start #1")
-	fp2 := BotStartFingerprint("Szef", "dev", 1, strings.Repeat("a", 64), "start #2")
-	if fp1 == fp2 {
-		t.Fatal("different quote produced same fingerprint")
+	if resolved, rerr := filepath.EvalSymlinks("/etc/localtime"); rerr == nil {
+		if _, zone, ok := strings.Cut(resolved, "zoneinfo/"); ok && zone != "" {
+			if kiritimatiBytes, kerr := os.ReadFile("/usr/share/zoneinfo/Pacific/Kiritimati"); kerr == nil {
+				fakeZoneDir := t.TempDir()
+				spoofPath := filepath.Join(fakeZoneDir, filepath.FromSlash(zone))
+				if err := os.MkdirAll(filepath.Dir(spoofPath), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(spoofPath, kiritimatiBytes, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("ZONEINFO", fakeZoneDir)
+				t.Setenv("TZ", "Pacific/Kiritimati")
+				// Sanity check: time.LoadLocation(zone) IS fooled by ZONEINFO (what pre-fix HostLocation did).
+				spoofedLoc, serr := time.LoadLocation(zone)
+				if serr != nil {
+					t.Fatalf("sanity time.LoadLocation(%q) under fake ZONEINFO: %v", zone, serr)
+				}
+				probe := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+				_, spoofOff := probe.In(spoofedLoc).Zone()
+				_, wantOff := probe.In(wantLoc).Zone()
+				if spoofOff == wantOff && zone != "Pacific/Kiritimati" {
+					t.Fatalf("expected fake ZONEINFO to shift %q offset (both %d)", zone, spoofOff)
+				}
+				loc, err := HostLocation()
+				if err != nil {
+					t.Fatalf("HostLocation with spoofed ZONEINFO: %v", err)
+				}
+				_, gotOff := probe.In(loc).Zone()
+				if gotOff != wantOff {
+					t.Fatalf("Finding 7: HostLocation offset = %d, want /etc/localtime offset %d (spoofed=%d)", gotOff, wantOff, spoofOff)
+				}
+			}
+		}
 	}
 
-	if err := st.WithLock(func(s *BotStartState) error {
-		old := BotStartRecord{
-			RequestID: "old-done",
-			StartedAt: now.Add(-31 * 24 * time.Hour).Unix(),
-			Delivery:  BotStartDeliveryQueued,
-			Committed: true,
-		}
-		if err := s.Put(old, now.Add(-31*24*time.Hour)); err != nil {
-			return err
-		}
-		oldUnresolved := BotStartRecord{
-			RequestID: "old-failed",
-			StartedAt: now.Add(-31 * 24 * time.Hour).Unix(),
-			Delivery:  BotStartDeliveryFailed,
-			Committed: true,
-		}
-		if err := s.Put(oldUnresolved, now); err != nil {
-			return err
-		}
-		fresh := BotStartRecord{
-			RequestID:   "fresh-1",
-			Fingerprint: fp1,
-			StartedAt:   now.Unix(),
-			Delivery:    BotStartDeliveryQueued,
-			Committed:   true,
-		}
-		return s.Put(fresh, now)
-	}); err != nil {
+	// Missing or corrupt /etc/localtime must fail closed (never silently fall back to time.Local).
+	orig := hostLocaltimePath
+	t.Cleanup(func() { hostLocaltimePath = orig })
+
+	hostLocaltimePath = filepath.Join(t.TempDir(), "missing-localtime")
+	if _, err := HostLocation(); err == nil {
+		t.Fatal("missing localtime must fail closed")
+	}
+	corrupt := filepath.Join(t.TempDir(), "corrupt-localtime")
+	_ = os.WriteFile(corrupt, []byte("not-tzif-data"), 0o600)
+	hostLocaltimePath = corrupt
+	if _, err := HostLocation(); err == nil {
+		t.Fatal("corrupt localtime must fail closed")
+	}
+}
+
+func TestStrictBossOwnershipAndChecks(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	now := time.Unix(1_800_000_000, 0)
+
+	// Finding 3: list owned by boss-DEV refused when opened as boss-dev with WithStrictBoss.
+	sDEV, err := BotStore("DEV", "/tmp/sock-case")
+	if err != nil {
 		t.Fatal(err)
 	}
-
-	if err := st.WithLock(func(s *BotStartState) error {
-		if _, ok := s.Get("old-done"); ok {
-			t.Error("old completed record was not pruned")
-		}
-		if _, ok := s.Get("old-failed"); !ok {
-			t.Error("unresolved failed record must never be pruned")
-		}
-		if rec, ok := s.Get("fresh-1"); !ok || rec.Fingerprint != fp1 {
-			t.Errorf("fresh record = %+v, %v", rec, ok)
-		}
-		return nil
-	}); err != nil {
+	if _, err := sDEV.Add(Item{Text: "Foreign card", Details: "d"}, now); err != nil {
 		t.Fatal(err)
+	}
+	sDev, err := BotStore("dev", "/tmp/sock-case")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sDevStrict := sDev.WithStrictBoss().WithStrictChecks()
+	if _, err := os.Stat(sDevStrict.path); err == nil {
+		// On case-insensitive volumes (macOS APFS), sDev.path aliases sDEV.path and MUST be refused.
+		if _, rerr := sDevStrict.Read(now); rerr == nil {
+			t.Fatal("Finding 3: strict boss-dev read succeeded against boss-DEV list file")
+		}
+	}
+
+	// Explicit foreign f.Boss inside a matching-case file must also be refused on every OS.
+	sOther, err := BotStore("dev", "/tmp/sock-foreign-boss")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(sOther.path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	foreignJSON := `{"boss":"boss-DEV","next":2,"items":[{"id":1,"text":"Foreign","added":1800000000}]}`
+	if err := os.WriteFile(sOther.path, []byte(foreignJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sOther.WithStrictBoss().Read(now); err == nil || !strings.Contains(err.Error(), `belongs to "boss-DEV"`) {
+		t.Fatalf("foreign f.Boss read = %v, want belongs to boss-DEV error", err)
+	}
+
+	// Corrupt checks cache must fail closed under WithStrictChecks without deleting the file.
+	sChk, err := BotStore("dev", "/tmp/sock-strict-checks")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sChk.Add(Item{Text: "Card", Details: "d"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(sChk.checksPath()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sChk.checksPath(), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sChk.WithStrictChecks().Read(now); err == nil {
+		t.Fatal("WithStrictChecks must fail closed on corrupt checks cache")
+	}
+	if _, err := os.Stat(sChk.checksPath()); err != nil {
+		t.Fatalf("WithStrictChecks must not delete corrupt checks cache: %v", err)
 	}
 }
 
@@ -245,6 +521,51 @@ func TestStartWithBotGuardsAndShownLine(t *testing.T) {
 		})
 	}
 
+	// Finding 4: open ask with For:1 blocks StartWith even when hash matches, and StartLate + live worker is refused.
+	t.Run("Finding 4: WaitsOn ask and StartLate live worker refused", func(t *testing.T) {
+		s, sh := seed(t, Item{Text: "Parked card", On: Boss})
+		if _, err := s.Add(Item{Text: "Start #1?", Options: []string{"Start", "Decline"}, For: 1}, now); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := s.StartWith(sh, StartCheck{
+			ContentHash: sh.ContentHash(),
+			Bot:         &BotStartMeta{By: "Szef", Quote: "start #1", RequestID: "r-ask"},
+			EvalOwner:   func(time.Time) (Owner, error) { return live, nil },
+		}, "boss-dev", now)
+		var sr StartRefusal
+		if !errors.As(err, &sr) || sr.Code != StartErrNotStartable {
+			t.Fatalf("WaitsOn ask got %v, want StartRefusal(not_startable)", err)
+		}
+
+		// StartLate + live worker must be refused by BotStartEligibility and StartWith.
+		s2, sh2 := seed(t, Item{
+			Text:    "Late active worker",
+			On:      "w-live",
+			Session: link("w-live"),
+			Started: &Started{At: now.Add(-11 * time.Minute).Unix(), To: "boss-dev"},
+		})
+		if code, eerr := BotStartEligibility(sh2, live, now); eerr == nil || code != StartErrNotStartable {
+			t.Fatalf("BotStartEligibility(late+live) = (%q, %v), want not_startable", code, eerr)
+		}
+		_, _, err = s2.StartWith(sh2, StartCheck{
+			ContentHash: sh2.ContentHash(),
+			Bot:         &BotStartMeta{By: "Szef", Quote: "start #1", RequestID: "r-late-live"},
+			EvalOwner:   func(time.Time) (Owner, error) { return live, nil },
+		}, "boss-dev", now)
+		if !errors.As(err, &sr) || sr.Code != StartErrNotStartable {
+			t.Fatalf("StartLate+live got %v, want StartRefusal(not_startable)", err)
+		}
+
+		// Closed boss's own stale Doing stays eligible (matching page To do behavior).
+		closedOwner := Owner{Name: "boss-dev", Closed: true}
+		_, shClosed := seed(t, Item{Text: "Closed boss stale doing", On: Boss, Doing: &Doing{Text: "old", At: now.Unix()}})
+		shClosed.Status, shClosed.StatusOn = closedOwner.Status(shClosed)
+		shClosed.Placement = closedOwner.place(shClosed)
+		if code, eerr := BotStartEligibility(shClosed, closedOwner, now); eerr != nil {
+			t.Fatalf("closed boss stale Doing refused: (%q, %v)", code, eerr)
+		}
+	})
+
 	// Content changes via SetContext / SetSchedule must be caught under the list lock.
 	t.Run("SetContext and SetSchedule invalidate content hash", func(t *testing.T) {
 		s, sh := seed(t, Item{Text: "Card", On: Boss, Details: "d"})
@@ -275,24 +596,36 @@ func TestStartWithBotGuardsAndShownLine(t *testing.T) {
 		}
 	})
 
-	t.Run("Review column card refused as not_startable", func(t *testing.T) {
-		s, sh := seed(t, Item{Text: "PR in review", On: Boss, Link: "https://github.com/ppf/dev/pull/999"})
-		sh.Column = sidebar.ColumnReview
-		_, _, err := s.StartWith(sh, StartCheck{
+	t.Run("Finding 4 bullet 2: MERGED PR check written between placed and StartWith refuses", func(t *testing.T) {
+		link := "https://github.com/ppf/dev/pull/999"
+		s, sh := seed(t, Item{Text: "PR moved mid-flight", On: Boss, Link: link})
+		if sh.Column != sidebar.ColumnTodo {
+			t.Fatalf("expected sh initially in To do, got %q", sh.Column)
+		}
+		// Write MERGED PR check AFTER placed() returned sh in ColumnTodo, BEFORE StartWith acquires the lock!
+		if err := os.MkdirAll(filepath.Dir(s.checksPath()), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		facts := map[string]fact{
+			Item{ID: sh.ID, Added: sh.Added}.key(): {
+				Link:    link,
+				Checked: now.Unix(),
+				First:   prSeen{State: "OPEN", At: now.Unix() - 60},
+				Last:    prSeen{State: "MERGED", At: now.Unix()},
+			},
+		}
+		raw, _ := json.Marshal(facts)
+		if err := os.WriteFile(s.checksPath(), raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := s.WithStrictChecks().StartWith(sh, StartCheck{
 			ContentHash: sh.ContentHash(),
-			Bot:         &BotStartMeta{By: "Szef", Quote: "start #1", RequestID: "r-rev"},
+			Bot:         &BotStartMeta{By: "Szef", Quote: "start #1", RequestID: "r-rev-race"},
+			EvalOwner:   func(time.Time) (Owner, error) { return live, nil },
 		}, "boss-dev", now)
 		var sr StartRefusal
 		if !errors.As(err, &sr) || sr.Code != StartErrNotStartable {
-			t.Fatalf("Review column got %v, want StartRefusal(not_startable)", err)
-		}
-	})
-
-	t.Run("HostLocation ignores TZ override", func(t *testing.T) {
-		t.Setenv("TZ", "UTC")
-		loc := HostLocation()
-		if loc == nil {
-			t.Fatal("HostLocation returned nil")
+			t.Fatalf("MERGED race between placed and StartWith got %v, want StartRefusal(not_startable)", err)
 		}
 	})
 
@@ -304,16 +637,16 @@ func TestStartWithBotGuardsAndShownLine(t *testing.T) {
 			{At: day.Unix(), RequestID: "r2"},
 		}
 		extra := map[string]int64{
-			"r2": day.Unix(), // deduped with entries
-			"r3": day.Unix(), // unresolved pending_commit counts
+			"r2": day.Unix(),
+			"r3": day.Unix(),
 		}
 		if got := CountBotStartsDayFrom(entries, extra, day); got != 3 {
 			t.Fatalf("CountBotStartsDayFrom = %d, want 3", got)
 		}
 	})
 
-	// Successful bot start + quote truncation + Shown.line wording + TallyBotStarted.
-	t.Run("bot start success, Shown.line, and tally", func(t *testing.T) {
+	// Successful bot start + quote truncation + Shown.line wording + deduplicated TallyBotStarted (Parked 1).
+	t.Run("bot start success, Shown.line, and deduped tally", func(t *testing.T) {
 		s, sh := seed(t, Item{Text: "Cache sessions", On: Boss, Quiet: true, Origin: &Origin{Kind: "bot", Name: "Planista"}})
 		longQuote := strings.Repeat("ż", 250)
 		it, _, err := s.StartWith(sh, StartCheck{
@@ -329,7 +662,6 @@ func TestStartWithBotGuardsAndShownLine(t *testing.T) {
 		if len([]rune(it.Started.Quote)) != MaxStartedQuoteRunes {
 			t.Errorf("Started.Quote runes = %d, want %d", len([]rune(it.Started.Quote)), MaxStartedQuoteRunes)
 		}
-		// Shown.line must carry bot-start scope warning, not "the user asked to start it".
 		l := read(t, s, now)
 		l.SetStatus(live)
 		line := l.Items[0].line(now)
@@ -339,7 +671,10 @@ func TestStartWithBotGuardsAndShownLine(t *testing.T) {
 		if strings.Contains(line, "the user asked to start it") {
 			t.Errorf("Shown.line must not say user asked: %s", line)
 		}
-		// RecordBotStarted writes TallyBotStarted (even for Quiet) without affecting Tally() ask counts.
+		// Calling RecordBotStarted twice for the same RequestID must write only one tally row (Parked 1).
+		if err := s.RecordBotStarted(it, now); err != nil {
+			t.Fatal(err)
+		}
 		if err := s.RecordBotStarted(it, now); err != nil {
 			t.Fatal(err)
 		}
@@ -347,7 +682,7 @@ func TestStartWithBotGuardsAndShownLine(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(evs) != 1 || evs[0].Kind != TallyBotStarted || evs[0].Origin == nil || evs[0].Origin.Name != "Szef" {
+		if len(evs) != 1 || evs[0].Kind != TallyBotStarted || evs[0].Origin == nil || evs[0].Origin.Name != "Szef" || evs[0].RequestID != "req-ok" {
 			t.Fatalf("unexpected tally events: %+v", evs)
 		}
 		_, total := Tally(evs, nil, 0)

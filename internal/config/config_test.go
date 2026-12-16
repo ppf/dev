@@ -1016,4 +1016,69 @@ bot_todo_start_agents = ["Szef"]
 			t.Errorf("misplaced Load(%q): %v", body, err)
 		}
 	}
+
+	// Finding 2: only Szef passes regardless of bot_todo_start_agents; atomic LoadBotTodoStartPolicy loads both together.
+	pExtraAgents := write(t, "projects.toml", `
+bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+bot_todo_start_agents = ["Szef", "Planista"]
+`)
+	pol, err := LoadBotTodoStartPolicy(pExtraAgents)
+	if err != nil || !pol.Enabled || len(pol.Projects) != 1 {
+		t.Fatalf("LoadBotTodoStartPolicy: %+v, %v", pol, err)
+	}
+	if !pol.Projects[0].BotTodoStartAllowed("Szef") {
+		t.Error("expected Szef allowed when listed")
+	}
+	if pol.Projects[0].BotTodoStartAllowed("Planista") {
+		t.Error("Finding 2: Planista must be refused even when listed in bot_todo_start_agents")
+	}
+	pNoSzef := write(t, "projects.toml", `
+bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+bot_todo_start_agents = ["Planista"]
+`)
+	polNoSzef, err := LoadBotTodoStartPolicy(pNoSzef)
+	if err != nil || len(polNoSzef.Projects) != 1 {
+		t.Fatalf("LoadBotTodoStartPolicy(no Szef): %+v, %v", polNoSzef, err)
+	}
+	if polNoSzef.Projects[0].BotTodoStartAllowed("Szef") || polNoSzef.Projects[0].BotTodoStartAllowed("Planista") {
+		t.Error("neither Szef nor Planista should pass when Szef is absent from bot_todo_start_agents")
+	}
+
+	// Finding 3: case-colliding project names refused when either uses bot_todo or bot_todo_start (even with OpenBot off).
+	for _, cfgBody := range []string{
+		`bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+bot_todo_start_agents = ["Szef"]
+[[project]]
+name = "DEV"
+path = "/tmp/DEV"
+`,
+		`[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo = true
+[[project]]
+name = "DEV"
+path = "/tmp/DEV"
+`,
+	} {
+		pc := write(t, "projects.toml", cfgBody)
+		if _, err := Load(pc, nil); err == nil || !strings.Contains(err.Error(), `differ only by case`) {
+			t.Errorf("case collision accepted in Load:\n%s\nerr=%v", cfgBody, err)
+		}
+		if _, err := LoadBotTodoStartPolicy(pc); err == nil || !strings.Contains(err.Error(), `differ only by case`) {
+			t.Errorf("case collision accepted in LoadBotTodoStartPolicy:\n%s\nerr=%v", cfgBody, err)
+		}
+	}
 }

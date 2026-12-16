@@ -12,8 +12,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -70,23 +72,28 @@ func (e notStarted) Unwrap() error { return e.error }
 
 // startOpts configures startItemWith for dev todo start, pageStartWith, and dev bot todo start.
 type startOpts struct {
-	Boss           string
-	ID             int
-	Question       string
-	ContentHash    string
-	Bot            *todo.BotStartMeta
-	DeliveryID     string
-	Socket         string
-	Now            time.Time
-	Warn           io.Writer
-	BeforeStart    func(sh todo.Shown, receiver string, bossClosed, mgrClosed bool) error
-	OnStartRefused func()
+	Boss             string
+	ID               int
+	Question         string
+	ContentHash      string
+	Bot              *todo.BotStartMeta
+	DeliveryID       string
+	Socket           string
+	Now              time.Time
+	NowFunc          func() (time.Time, error)
+	ExpectedDay      string
+	Revalidate       func(now time.Time) error
+	Warn             io.Writer
+	BeforeStart      func(sh todo.Shown, receiver string, bossClosed, mgrClosed bool, assignGen string) error
+	OnStartRefused   func()
+	OnReceiverChange func(receiver string, bossClosed bool) error
 }
 
 // startResult is the committed outcome of startItemWith.
 type startResult struct {
 	Store      todo.Store
 	Item       todo.Item
+	Prev       todo.Item
 	Shown      todo.Shown
 	Receiver   string
 	BossClosed bool
@@ -118,12 +125,29 @@ func startItem(c *tmux.Client, name string, id int, text string, warn io.Writer)
 	return res.Receiver, err
 }
 
+// botManagerClearErr checks whether a closed boss's handoff to the manager is blocked by an active manager clear.
+// Unlike the page's clearRuns, unreadable/corrupt status fails closed with blocked=true and a non-notStarted error.
+func botManagerClearErr(boss string) (blocked bool, err error) {
+	if boss == sidebar.Manager || strings.HasPrefix(boss, "local_") {
+		return false, nil
+	}
+	s, rerr := bossclear.ReadStatus(sidebar.Manager)
+	if rerr != nil {
+		return true, fmt.Errorf("cannot read manager clear status: %w", rerr)
+	}
+	if s == nil || s.State != bossclear.Running || s.Step == bossclear.StepProof {
+		return false, nil
+	}
+	return true, notStarted{errors.New("Not done: the manager is being cleared. Try again once its new conversation started.")}
+}
+
 func startItemWith(c *tmux.Client, opts startOpts) (startResult, error) {
+	isBot := opts.Bot != nil
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
 	}
-	s, to, closed, mgrClosed, err := startReceiverWith(c, opts.Boss, opts.Socket, now)
+	s, to, closed, mgrClosed, err := startReceiverWith(c, opts.Boss, opts.Socket, now, isBot)
 	if err != nil {
 		return startResult{}, err
 	}
@@ -138,15 +162,49 @@ func startItemWith(c *tmux.Client, opts startOpts) (startResult, error) {
 	if mgrClosed {
 		receiver = inbox.Manager
 	}
+	assignGen := ""
+	if isBot && sh.UID == "" && sh.Gen == "" {
+		assignGen = todo.NewCardGen()
+	}
 	if opts.BeforeStart != nil {
-		if err := opts.BeforeStart(sh, receiver, closed, mgrClosed); err != nil {
+		if err := opts.BeforeStart(sh, receiver, closed, mgrClosed, assignGen); err != nil {
 			return startResult{}, err
+		}
+	}
+	var evalOwner func(time.Time) (todo.Owner, error)
+	if isBot {
+		evalOwner = func(_ time.Time) (todo.Owner, error) {
+			live, lerr := liveSessions(c, opts.Warn)
+			if lerr != nil && (!closed || !tmux.IsNoServer(lerr)) {
+				return todo.Owner{}, todo.StartRefusal{
+					Code: todo.StartErrNotStartable,
+					Err:  fmt.Errorf("item %d: sessions not read: %w", opts.ID, lerr),
+				}
+			}
+			bossLive := slices.ContainsFunc(live, func(sess sidebar.Session) bool { return sess.Name == opts.Boss })
+			if closed && bossLive {
+				return todo.Owner{}, notStarted{fmt.Errorf("%s opened while preparing start; try again", opts.Boss)}
+			}
+			if !closed && !bossLive {
+				return todo.Owner{}, notStarted{fmt.Errorf("%s closed while preparing start; try again", opts.Boss)}
+			}
+			if closed {
+				if blocked, cerr := botManagerClearErr(opts.Boss); blocked {
+					return todo.Owner{}, cerr
+				}
+			}
+			return todo.OwnerOf(live, opts.Boss, closed, todo.WorkerCounts(live)), nil
 		}
 	}
 	it, prev, err := s.StartWith(sh, todo.StartCheck{
 		Text:        opts.Question,
 		ContentHash: opts.ContentHash,
 		Bot:         opts.Bot,
+		AssignGen:   assignGen,
+		Now:         opts.NowFunc,
+		ExpectedDay: opts.ExpectedDay,
+		Revalidate:  opts.Revalidate,
+		EvalOwner:   evalOwner,
 	}, receiver, now)
 	if err != nil {
 		if opts.OnStartRefused != nil {
@@ -154,12 +212,10 @@ func startItemWith(c *tmux.Client, opts startOpts) (startResult, error) {
 		}
 		return startResult{}, err
 	}
+	commitNow := time.Unix(it.Started.At, 0).In(now.Location())
 	sh.Text = it.Text
+	sh.Gen = it.Gen
 	sh.Started = it.Started
-	note := inbox.Started(opts.Boss, sh, closed && opts.Boss != inbox.Manager)
-	if opts.DeliveryID != "" {
-		note.DeliveryID = opts.DeliveryID
-	}
 	resolveSocket := func() (string, error) {
 		if opts.Socket != "" {
 			return opts.Socket, nil
@@ -174,35 +230,58 @@ func startItemWith(c *tmux.Client, opts startOpts) (startResult, error) {
 		if opts.Bot != nil {
 			reqID = opts.Bot.RequestID
 		}
-		uerr := s.UnstartWith(opts.ID, it.Started.At, receiver, reqID, prev, now)
+		uerr := s.UnstartWith(opts.ID, it.Started.At, receiver, reqID, prev, commitNow)
 		return startDeliveryError{
 			Err:       errors.Join(fmt.Errorf("#%d not sent to %s: %w", opts.ID, receiver, sendErr), uerr),
 			Unstarted: uerr == nil,
 		}
 	}
+	if opts.DeliveryID != "" {
+		socket, serr := resolveSocket()
+		if serr != nil {
+			return startResult{}, rollback(serr)
+		}
+		verifyCard := func() (bool, error) {
+			if !isBot {
+				return true, nil
+			}
+			return s.VerifyBotStartCard(it.ID, it.UID, it.Gen, opts.ContentHash, it.Added, opts.Bot.RequestID, commitNow)
+		}
+		dres, derr := deliverBotStartWithRetry(c, s, opts.Boss, socket, opts.DeliveryID, it.ID, it.Started.At, sh, to, receiver, closed, mgrClosed, commitNow, verifyCard, opts.OnReceiverChange)
+		if derr != nil && !dres.queued {
+			receiver = dres.receiver
+			return startResult{}, rollback(derr)
+		}
+		if derr != nil && opts.Warn != nil {
+			fmt.Fprintf(opts.Warn, "⚠ dev todo: #%d queued in %s's inbox, delivered when it next rests: %v\n", opts.ID, dres.receiver, derr)
+		}
+		it.Started.To = dres.receiver
+		sh.Started.To = dres.receiver
+		return startResult{
+			Store:      s,
+			Item:       it,
+			Prev:       prev,
+			Shown:      sh,
+			Receiver:   dres.receiver,
+			BossClosed: dres.bossClosed,
+			MgrClosed:  dres.mgrClosed,
+			Delivery:   dres.delivery,
+		}, nil
+	}
+
+	note := inbox.Started(opts.Boss, sh, closed && opts.Boss != inbox.Manager)
 	if mgrClosed {
 		socket, serr := resolveSocket()
 		if serr != nil {
 			return startResult{}, rollback(serr)
 		}
-		var aerr error
-		if opts.DeliveryID != "" {
-			var f inbox.Fate
-			f, _, aerr = inbox.DeliverOnce(socket, inbox.Manager, "", opts.DeliveryID, func() (inbox.Fate, error) {
-				err := inbox.AddPendingNote(socket, inbox.Manager, note)
-				return inbox.Fate{Queued: err == nil}, err
-			})
-			if !f.Queued {
-				return startResult{}, rollback(errors.Join(errors.New("not queued for the manager"), aerr))
-			}
-		} else {
-			if aerr = inbox.AddPendingNote(socket, inbox.Manager, note); aerr != nil {
-				return startResult{}, rollback(aerr)
-			}
+		if aerr := inbox.AddPendingNote(socket, inbox.Manager, note); aerr != nil {
+			return startResult{}, rollback(aerr)
 		}
 		return startResult{
 			Store:      s,
 			Item:       it,
+			Prev:       prev,
 			Shown:      sh,
 			Receiver:   inbox.Manager,
 			BossClosed: closed,
@@ -210,20 +289,7 @@ func startItemWith(c *tmux.Client, opts startOpts) (startResult, error) {
 			Delivery:   todo.BotStartDeliveryPending,
 		}, nil
 	}
-	var queued bool
-	if opts.DeliveryID != "" {
-		socket, serr := resolveSocket()
-		if serr != nil {
-			return startResult{}, rollback(serr)
-		}
-		var f inbox.Fate
-		f, _, err = inbox.DeliverOnce(socket, to.Name, to.Box.Session(), opts.DeliveryID, func() (inbox.Fate, error) {
-			return to.Place(c, control.RealClock, note)
-		})
-		queued = f.Queued
-	} else {
-		queued, err = to.Send(c, control.RealClock, note)
-	}
+	queued, err := to.Send(c, control.RealClock, note)
 	switch {
 	case !queued:
 		return startResult{}, rollback(err)
@@ -233,12 +299,94 @@ func startItemWith(c *tmux.Client, opts startOpts) (startResult, error) {
 	return startResult{
 		Store:      s,
 		Item:       it,
+		Prev:       prev,
 		Shown:      sh,
 		Receiver:   to.Name,
 		BossClosed: closed,
 		MgrClosed:  false,
 		Delivery:   todo.BotStartDeliveryQueued,
 	}, nil
+}
+
+type botDeliveryResult struct {
+	queued     bool
+	receiver   string
+	bossClosed bool
+	mgrClosed  bool
+	delivery   string
+}
+
+// deliverBotStartWithRetry delivers a bot start note via DeliverOnce and retries receiver lookup on ErrBossGone.
+func deliverBotStartWithRetry(
+	c *tmux.Client, s todo.Store, boss, socket, deliveryID string,
+	id int, startedAt int64, sh todo.Shown,
+	to inbox.Boss, receiver string, closed, mgrClosed bool,
+	now time.Time,
+	verifyCard func() (bool, error),
+	onReceiverChange func(receiver string, bossClosed bool) error,
+) (botDeliveryResult, error) {
+	const maxBossGoneRetries = 3
+	for attempt := 0; attempt < maxBossGoneRetries; attempt++ {
+		note := inbox.Started(boss, sh, closed && boss != inbox.Manager)
+		note.DeliveryID = deliveryID
+		var fate inbox.Fate
+		var derr error
+		var delivery string
+		if mgrClosed {
+			fate, _, derr = inbox.DeliverOnce(socket, inbox.Manager, "", deliveryID, func() (inbox.Fate, error) {
+				err := inbox.AddPendingNoteIf(socket, inbox.Manager, note, verifyCard)
+				return inbox.Fate{Queued: err == nil}, err
+			})
+			delivery = todo.BotStartDeliveryPending
+		} else {
+			fate, _, derr = inbox.DeliverOnce(socket, to.Name, to.Box.Session(), deliveryID, func() (inbox.Fate, error) {
+				return to.PlaceIf(c, control.RealClock, note, verifyCard)
+			})
+			delivery = todo.BotStartDeliveryQueued
+			if fate.Waits == inbox.KeptForNext {
+				delivery = todo.BotStartDeliveryPending
+			}
+		}
+		if !fate.Queued && errors.Is(derr, inbox.ErrBossGone) && attempt+1 < maxBossGoneRetries {
+			_, nextTo, nextClosed, nextMgrClosed, rerr := startReceiverWith(c, boss, socket, now, true)
+			if rerr != nil {
+				return botDeliveryResult{receiver: receiver, bossClosed: closed, mgrClosed: mgrClosed}, rerr
+			}
+			nextReceiver := nextTo.Name
+			if nextMgrClosed {
+				nextReceiver = inbox.Manager
+			}
+			if nextReceiver != receiver {
+				moved, herr := s.Handed(id, startedAt, receiver, nextReceiver, now)
+				if herr != nil {
+					return botDeliveryResult{receiver: receiver, bossClosed: closed, mgrClosed: mgrClosed}, herr
+				}
+				if !moved {
+					return botDeliveryResult{receiver: receiver, bossClosed: closed, mgrClosed: mgrClosed},
+						fmt.Errorf("item %d start changed concurrently while switching receiver", id)
+				}
+				if sh.Started != nil {
+					sh.Started.To = nextReceiver
+				}
+				receiver = nextReceiver
+			}
+			to, closed, mgrClosed = nextTo, nextClosed, nextMgrClosed
+			if onReceiverChange != nil {
+				if perr := onReceiverChange(receiver, closed); perr != nil {
+					return botDeliveryResult{receiver: receiver, bossClosed: closed, mgrClosed: mgrClosed}, perr
+				}
+			}
+			continue
+		}
+		return botDeliveryResult{
+			queued:     fate.Queued,
+			receiver:   receiver,
+			bossClosed: closed,
+			mgrClosed:  mgrClosed,
+			delivery:   delivery,
+		}, derr
+	}
+	return botDeliveryResult{receiver: receiver, bossClosed: closed, mgrClosed: mgrClosed}, inbox.ErrBossGone
 }
 
 // placed is open item id of s, boss name's list, placed as the boards place it. When the sessions can't be read, an
@@ -272,13 +420,16 @@ func isMissingBossSessionErr(err error) bool {
 		strings.HasPrefix(err.Error(), "no session ")
 }
 
-func startReceiverWith(c *tmux.Client, name, socket string, now time.Time) (s todo.Store, to inbox.Boss, closed, mgrClosed bool, err error) {
+func startReceiverWith(c *tmux.Client, name, socket string, now time.Time, allowOfflineBot bool) (s todo.Store, to inbox.Boss, closed, mgrClosed bool, err error) {
 	pane, err := control.BossPane(c, name)
 	if err == nil {
 		if to, err = inbox.Recipient(c, name); err != nil {
 			return s, to, false, false, notStarted{err}
 		}
 		s, err = todo.ForPane(c, pane)
+		if err == nil && allowOfflineBot {
+			s = s.WithStrictBoss().WithStrictChecks()
+		}
 		return s, to, false, false, err
 	}
 	if !isMissingBossSessionErr(err) {
@@ -289,9 +440,9 @@ func startReceiverWith(c *tmux.Client, name, socket string, now time.Time) (s to
 	}
 	var ok bool
 	var cerr error
-	if tmux.IsNoServer(err) {
-		// No tmux server is running: open a writable BotStore (ClosedStore/DiskStore return diskOnly=true stores
-		// that refuse mutations) when a saved list file with open items exists.
+	if allowOfflineBot {
+		// Bot closed-boss path (both running tmux server and no server): always open strict BotStore before
+		// reading so corrupt/symlinked/case-aliased list or check files fail closed without being deleted.
 		if project, isBoss := strings.CutPrefix(name, "boss-"); isBoss {
 			sock := socket
 			if sock == "" {
@@ -301,11 +452,17 @@ func startReceiverWith(c *tmux.Client, name, socket string, now time.Time) (s to
 				var bs todo.Store
 				bs, cerr = todo.BotStore(project, sock)
 				if cerr == nil {
+					bs = bs.WithStrictBoss().WithStrictChecks()
 					var l todo.List
 					if l, cerr = bs.Read(now); cerr == nil && slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return !it.Done }) {
 						s, ok = bs, true
 					}
 				}
+			}
+		} else {
+			s, ok, cerr = todo.ClosedStore(c, name, now, false)
+			if ok && cerr == nil {
+				s = s.WithStrictBoss().WithStrictChecks()
 			}
 		}
 	} else {
@@ -322,9 +479,15 @@ func startReceiverWith(c *tmux.Client, name, socket string, now time.Time) (s to
 		}
 		return s, to, true, false, notStarted{errors.New("the manager is closed: dev boss reopens it")}
 	}
+	if allowOfflineBot {
+		if blocked, clearErr := botManagerClearErr(name); blocked {
+			return s, to, true, false, clearErr
+		}
+	}
 	to, err = inbox.Recipient(c, inbox.Manager)
 	if err != nil {
-		if (errors.Is(err, inbox.ErrNoRecipient) || tmux.IsNoServer(err)) && managerAutoStartEnabled() {
+		noMgr := errors.Is(err, inbox.ErrNoRecipient) || (allowOfflineBot && tmux.IsNoServer(err))
+		if noMgr && managerAutoStartEnabled() {
 			return s, inbox.Boss{Name: inbox.Manager}, true, true, nil
 		}
 		return s, to, true, false, notStarted{fmt.Errorf("%s is closed and no manager takes it (%w): dev boss %s reopens it", name, err, strings.TrimPrefix(name, "boss-"))}

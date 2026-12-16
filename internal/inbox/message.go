@@ -539,6 +539,13 @@ func (f Fate) Despite(boss string) string {
 	return "given to " + boss
 }
 
+// ErrBossGone is returned by PlaceIf for a delivery-tracked Start note when a non-manager boss session
+// ended or was replaced before the note could be written, so the caller can re-resolve the current receiver.
+var ErrBossGone = errors.New("boss session ended before delivery")
+
+// KeptForNext is Fate.Waits when a note was placed in the receiver's pending queue for its next session.
+const KeptForNext = keptForNext
+
 // Place queues n in b's inbox and delivers it. An answer, a message, a channel, a triage or a work-done note is kept
 // for b's next session too, until this one got it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
@@ -580,7 +587,7 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 		}
 	}
 	now := clk.Now()
-	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage || n.Kind == WorkDone
+	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage || n.Kind == WorkDone || (n.Kind == Start && n.DeliveryID != "")
 	if keep {
 		n.Key = pendingKey(n.Key)
 	}
@@ -597,6 +604,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 		var gone, kept bool
 		err := b.underActivity(func() (err error) {
 			if gone = b.gone(c); gone {
+				if n.Kind == Start && n.DeliveryID != "" && b.Name != Manager {
+					return ErrBossGone
+				}
 				// b refers to a stale/closed session instance: queue only into pending without touching
 				// b.Box or regressing any existing pending notes' session ownership.
 				n.Socket, n.Boss = b.socket, b.Name
@@ -605,6 +615,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 			kept, unread, err = b.keepChecked(now, check, func(all []Note) []Note { return append(all, n) }, after, n.DeliveryID == "")
 			return err
 		})
+		if errors.Is(err, ErrBossGone) {
+			return Fate{}, ErrBossGone
+		}
 		if gone {
 			if err != nil {
 				return Fate{}, err
@@ -904,22 +917,25 @@ func Started(boss string, it todo.Shown, closed bool) Note {
 	return n
 }
 
+var botStartNoteEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\u2028", `\n`, "\u2029", `\n`, "\t", `\t`)
+
 func startedByBot(boss string, it todo.Shown, closed bool, n Note) Note {
 	const botScope = "cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions"
 	id := it.ID
-	text := noteEscapes.Replace(it.Text)
-	by := it.Started.By
-	quote := noteEscapes.Replace(todo.TruncateRunes(it.Started.Quote, todo.MaxStartedQuoteRunes))
+	text := botStartNoteEscapes.Replace(it.Text)
+	by := botStartNoteEscapes.Replace(it.Started.By)
+	quote := botStartNoteEscapes.Replace(todo.TruncateRunes(it.Started.Quote, todo.MaxStartedQuoteRunes))
 	meta := fmt.Sprintf(`unverified by dev; user quote: "%s"`, quote)
 	if it.Origin != nil && strings.TrimSpace(it.Origin.Name) != "" {
-		meta = fmt.Sprintf(`unverified by dev; card added by %s; user quote: "%s"`, todo.AddedByLabel(it.Origin), quote)
+		addedBy := botStartNoteEscapes.Replace(todo.AddedByLabel(it.Origin))
+		meta = fmt.Sprintf(`unverified by dev; card added by "%s"; user quote: "%s"`, addedBy, quote)
 	}
 	if closed {
-		n.Text = fmt.Sprintf(`%s #%d "%s" via bot %s (%s): %s is closed: reopen it (dev boss %s --background), its start list asks it to start #%d for this card's scope only — %s`,
+		n.Text = fmt.Sprintf(`%s #%d "%s" via bot "%s" (%s): %s is closed: reopen it (dev boss %s --background), its start list asks it to start #%d for this card's scope only — %s`,
 			boss, id, text, by, meta, boss, strings.TrimPrefix(boss, "boss-"), id, botScope)
 		return n
 	}
-	prefix := fmt.Sprintf(`#%d "%s" via bot %s (%s): start for this card's scope only — %s; while it still reads so and is marked started on your list, `,
+	prefix := fmt.Sprintf(`#%d "%s" via bot "%s" (%s): start for this card's scope only — %s; while it still reads so and is marked started on your list, `,
 		id, text, by, meta, botScope)
 	n.Text = prefix + startedAction(it)
 	return n

@@ -9,16 +9,48 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/tmux"
 )
+
+// newBotStartServer starts an isolated private tmux server using a per-test TMUX_TMPDIR and socket "default"
+// so outside-tmux bot callers reach the test server via TMUX_TMPDIR without setting TMUX or TMUX_PANE.
+func newBotStartServer(t *testing.T, conf, stateDir, cfgDir string) *server {
+	t.Helper()
+	// Short path under /tmp so the Unix socket path stays within macOS's 104-byte sockaddr_un limit.
+	tmuxDir, err := os.MkdirTemp("/tmp", "dev-bs-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmuxDir) })
+	resurrectDir := t.TempDir()
+	t.Setenv("TMUX_TMPDIR", tmuxDir)
+	confPath := filepath.Join(t.TempDir(), "test.conf")
+	fullConf := conf + "\nset -g @resurrect-dir " + resurrectDir + "\n"
+	if err := os.WriteFile(confPath, []byte(fullConf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	baseEnv := []string{
+		"HOME=" + bashHome,
+		"TMUX_TMPDIR=" + tmuxDir,
+		"XDG_STATE_HOME=" + stateDir,
+		"XDG_CONFIG_HOME=" + cfgDir,
+		"CLAUDE_CONFIG_DIR=" + filepath.Join(t.TempDir(), "claude"),
+	}
+	s := &server{
+		t:      t,
+		tmux:   tmux.NewIsolated("default", confPath, baseEnv...),
+		socket: "default",
+	}
+	t.Cleanup(s.kill)
+	return s
+}
 
 func TestBotTodoStartOpenBoss(t *testing.T) {
 	tmp := t.TempDir()
 	stateDir := filepath.Join(tmp, "state")
 	cfgDir := filepath.Join(tmp, "config")
-	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n",
-		"XDG_STATE_HOME="+stateDir,
-		"XDG_CONFIG_HOME="+cfgDir,
-	)
+	s := newBotStartServer(t, "set -g base-index 1\nset -g @dev_notify off\n", stateDir, cfgDir)
 	writeFile(t, filepath.Join(cfgDir, "dev", "projects.toml"), `bot_todo_start_enabled = true
 
 [[project]]
@@ -33,6 +65,25 @@ bot_todo_start_agents = ["Szef"]
 	writeFile(t, script, stubBoss)
 
 	devRun := func(env []string, argv ...string) (string, string, int) {
+		t.Helper()
+		cmd := exec.Command(devBin, argv...)
+		cmd.Env = append(s.tmux.Env(), env...)
+		var stdout, stderr strings.Builder
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		code := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else {
+				t.Fatalf("exec dev %v: %v", argv, err)
+			}
+		}
+		return stdout.String(), stderr.String(), code
+	}
+
+	devRunInTmux := func(env []string, argv ...string) (string, string, int) {
 		t.Helper()
 		cmd := exec.Command(devBin, argv...)
 		cmd.Env = s.scriptEnv(env...)
@@ -107,12 +158,22 @@ bot_todo_start_agents = ["Szef"]
 		t.Fatalf("unexpected show: %+v", shown)
 	}
 
-	// Dev agent in boss pane must be refused even when forging OPENBOT_AGENT_PROCESS=1.
+	// Dev agent in boss pane, inside tmux with missing TMUX_PANE, or with unknown TMUX_PANE must all be refused (Finding 1).
 	forgedEnv := append(append([]string{}, botEnv...), "TMUX_PANE="+bossPane)
-	out, _, code = devRun(forgedEnv, "bot", "todo", "start", "dev", "1",
+	out, _, code = devRunInTmux(forgedEnv, "bot", "todo", "start", "dev", "1",
 		"--by", "Szef", "--hash", shown.ContentHash, "--quote", "forged", "--request-id", "req-forged")
 	if code != 3 || !strings.Contains(out, `"code":"forbidden_caller"`) {
 		t.Fatalf("forged from boss pane: code=%d stdout=%s", code, out)
+	}
+	out, _, code = devRunInTmux(botEnv, "bot", "todo", "start", "dev", "1",
+		"--by", "Szef", "--hash", shown.ContentHash, "--quote", "forged-no-pane", "--request-id", "req-forged-nopane")
+	if code != 3 || !strings.Contains(out, `"code":"forbidden_caller"`) {
+		t.Fatalf("TMUX set without TMUX_PANE: code=%d stdout=%s", code, out)
+	}
+	unknownPaneEnv := append(append([]string{}, botEnv...), "TMUX_PANE=%99999")
+	out, _, code = devRunInTmux(unknownPaneEnv, "bot", "todo", "show", "dev", "1", "--by", "Szef")
+	if code != 3 || !strings.Contains(out, `"code":"forbidden_caller"`) {
+		t.Fatalf("unknown TMUX_PANE=%%99999: code=%d stdout=%s", code, out)
 	}
 
 	// dev todo start stays blocked for bot callers.
@@ -141,7 +202,7 @@ bot_todo_start_agents = ["Szef"]
 		t.Fatalf("unexpected start response: %+v", started)
 	}
 
-	wantNote := `- you were asked to start #1 "Cache session list" via bot Szef (unverified by dev; card added by bot:Planista; user quote: "Zacznij pracę nad kartą dev #1"): start for this card's scope only — cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions;`
+	wantNote := `- you were asked to start #1 "Cache session list" via bot "Szef" (unverified by dev; card added by "bot:Planista"; user quote: "Zacznij pracę nad kartą dev #1"): start for this card's scope only — cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions;`
 	waitFor(t, "boss-dev receives bot start note", func() bool {
 		data, _ := os.ReadFile(bossLog)
 		return strings.Contains(string(data), wantNote)
@@ -171,7 +232,7 @@ bot_todo_start_agents = ["Szef"]
 		t.Fatalf("idempotent retry: code=%d stdout=%s", code, out2)
 	}
 	logData, _ := os.ReadFile(bossLog)
-	if n := strings.Count(string(logData), `via bot Szef`); n != 1 {
+	if n := strings.Count(string(logData), `via bot "Szef"`); n != 1 {
 		t.Errorf("boss-dev received bot start note %d times, want 1:\n%s", n, logData)
 	}
 }
@@ -180,10 +241,7 @@ func TestBotTodoStartClosedBossAndNoReceiver(t *testing.T) {
 	tmp := t.TempDir()
 	stateDir := filepath.Join(tmp, "state")
 	cfgDir := filepath.Join(tmp, "config")
-	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n",
-		"XDG_STATE_HOME="+stateDir,
-		"XDG_CONFIG_HOME="+cfgDir,
-	)
+	s := newBotStartServer(t, "set -g base-index 1\nset -g @dev_notify off\n", stateDir, cfgDir)
 	cfgPath := filepath.Join(cfgDir, "dev", "projects.toml")
 	writeCfg := func(mgrAutoStart string) {
 		writeFile(t, cfgPath, "bot_todo_start_enabled = true\n"+mgrAutoStart+`
@@ -200,6 +258,25 @@ bot_todo_start_agents = ["Szef"]
 	writeFile(t, script, stubBoss)
 
 	devRun := func(env []string, argv ...string) (string, string, int) {
+		t.Helper()
+		cmd := exec.Command(devBin, argv...)
+		cmd.Env = append(s.tmux.Env(), env...)
+		var stdout, stderr strings.Builder
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		code := 0
+		if err != nil {
+			if ee, ok := err.(*exec.ExitError); ok {
+				code = ee.ExitCode()
+			} else {
+				t.Fatalf("exec dev %v: %v", argv, err)
+			}
+		}
+		return stdout.String(), stderr.String(), code
+	}
+
+	devRunInTmux := func(env []string, argv ...string) (string, string, int) {
 		t.Helper()
 		cmd := exec.Command(devBin, argv...)
 		cmd.Env = s.scriptEnv(env...)
@@ -251,7 +328,7 @@ bot_todo_start_agents = ["Szef"]
 	bossPane, _ := openBoss("boss-dev")
 	bossEnv := []string{"TMUX_PANE=" + bossPane, "CLAUDECODE=1"}
 	for _, title := range []string{"Closed boss task 1", "Closed boss task 2"} {
-		if _, stderr, code := devRun(bossEnv, "todo", "add", "--on", "boss", title); code != 0 {
+		if _, stderr, code := devRunInTmux(bossEnv, "todo", "add", "--on", "boss", title); code != 0 {
 			t.Fatalf("todo add %q: code=%d stderr=%s", title, code, stderr)
 		}
 	}
@@ -350,7 +427,7 @@ bot_todo_start_agents = ["Szef"]
 	if code != 0 || !strings.Contains(out, `"receiver":"manager"`) || !strings.Contains(out, `"boss_closed":true`) || !strings.Contains(out, `"delivery":"queued"`) {
 		t.Fatalf("closed boss -> manager: code=%d stdout=%s stderr=%s", code, out, stderr)
 	}
-	wantMgr := `- you were asked to start boss-dev #1 "Closed boss task 1" via bot Szef (unverified by dev; user quote: "Zacznij #1 przy zamkniętym bossie"): boss-dev is closed: reopen it (dev boss dev --background), its start list asks it to start #1 for this card's scope only — cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions`
+	wantMgr := `- you were asked to start boss-dev #1 "Closed boss task 1" via bot "Szef" (unverified by dev; user quote: "Zacznij #1 przy zamkniętym bossie"): boss-dev is closed: reopen it (dev boss dev --background), its start list asks it to start #1 for this card's scope only — cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions`
 	waitFor(t, "manager receives closed-boss bot start note", func() bool {
 		data, _ := os.ReadFile(mgrLog)
 		return strings.Contains(string(data), wantMgr)
@@ -361,10 +438,7 @@ func TestBotTodoStartNoTmuxServerClosedManager(t *testing.T) {
 	tmp := t.TempDir()
 	stateDir := filepath.Join(tmp, "state")
 	cfgDir := filepath.Join(tmp, "config")
-	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n",
-		"XDG_STATE_HOME="+stateDir,
-		"XDG_CONFIG_HOME="+cfgDir,
-	)
+	s := newBotStartServer(t, "set -g base-index 1\nset -g @dev_notify off\n", stateDir, cfgDir)
 	writeFile(t, filepath.Join(cfgDir, "dev", "projects.toml"), `bot_todo_start_enabled = true
 manager_auto_start = true
 
@@ -386,7 +460,7 @@ bot_todo_start_agents = ["Szef"]
 		}
 	}
 	s.T("new-session", "-d", "-s", "seed", "exec sleep 600")
-	baseEnv := s.scriptEnv(
+	baseEnv := append(s.tmux.Env(),
 		"TMUX_PANE=",
 		"CLAUDECODE=",
 		"DEV_AGENT=",
@@ -422,7 +496,7 @@ bot_todo_start_agents = ["Szef"]
 	if out, stderr, code := devRun("bot", "todo", "add", "dev", "Offline start card", "--by", "Planista", "--details", "Stan: Zaparkowane."); code != 0 {
 		t.Fatalf("add card: code=%d out=%s err=%s", code, out, stderr)
 	}
-	_ = exec.Command("tmux", "-L", s.socket, "kill-server").Run()
+	_, _ = s.Try("kill-server")
 
 	// Show and start must both succeed even with no tmux server running at all!
 	showOut, stderr, code := devRun("bot", "todo", "show", "dev", "1", "--by", "Szef")

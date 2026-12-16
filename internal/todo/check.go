@@ -84,21 +84,31 @@ func (s Store) checksPath() string {
 	return filepath.Join(filepath.Dir(s.path), "checks", filepath.Base(s.path))
 }
 
-// readChecks treats invalid JSON as an empty cache. Outside disk-only reads it also drops the bad file.
+// readChecks treats invalid JSON as an empty cache unless s.strictChecks is set (which fails closed without
+// deleting the file). Outside disk-only and strict reads it also drops the bad file.
 func (s Store) readChecks() (map[string]fact, error) {
+	path := s.checksPath()
+	if s.strictBoss {
+		if err := checkExactRegularFile(path); err != nil {
+			return nil, err
+		}
+	}
 	facts := map[string]fact{}
-	data, err := os.ReadFile(s.checksPath())
+	data, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return facts, nil
 	case err != nil:
 		return nil, err
 	}
-	if json.Unmarshal(data, &facts) != nil {
+	if err := json.Unmarshal(data, &facts); err != nil {
+		if s.strictChecks {
+			return nil, fmt.Errorf("todo checks %s: %w", path, err)
+		}
 		if s.diskOnly {
 			return map[string]fact{}, nil
 		}
-		return map[string]fact{}, ignoreMissing(os.Remove(s.checksPath()))
+		return map[string]fact{}, ignoreMissing(os.Remove(path))
 	}
 	return facts, nil
 }

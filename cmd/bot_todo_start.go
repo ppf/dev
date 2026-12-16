@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,8 +39,14 @@ const (
 
 // Test hooks for deterministic clock and notification checks.
 var (
-	botTodoStartNow = func() time.Time { return time.Now().In(todo.HostLocation()) }
-	botStartNotify  = notify.BotStart
+	botTodoStartNow = func() (time.Time, error) {
+		loc, err := todo.HostLocation()
+		if err != nil {
+			return time.Time{}, err
+		}
+		return time.Now().In(loc), nil
+	}
+	botStartNotify = notify.BotStart
 )
 
 func newBotTodoShowCmd() *cobra.Command {
@@ -156,34 +163,40 @@ func validateBotStartQuote(cmd *cobra.Command, raw string) (string, error) {
 	return quote, nil
 }
 
-// botStartGate enforces the global kill switch, project dev restriction + opt-in, and bot allowlist.
-func botStartGate(cmd *cobra.Command, project, by string) (config.Project, error) {
+// checkBotStartPolicy reads projects.toml once and enforces the global kill switch, project dev restriction + opt-in,
+// collision rules, and Szef-only allowlist.
+func checkBotStartPolicy(project, by string) (p config.Project, code string, exit int, err error) {
 	cfgPath, err := config.DefaultPath()
 	if err != nil {
-		return config.Project{}, botFailureCode(cmd, 1, "", err)
+		return config.Project{}, "", 1, err
 	}
-	enabled, err := config.BotTodoStartEnabled(cfgPath)
+	policy, err := config.LoadBotTodoStartPolicy(cfgPath)
 	if err != nil {
-		return config.Project{}, botFailureCode(cmd, 1, "", err)
+		return config.Project{}, "", 1, err
 	}
-	if !enabled {
-		return config.Project{}, botFailureCode(cmd, 3, botErrDisabled, errors.New("bot_todo_start_enabled is off in projects.toml"))
+	if !policy.Enabled {
+		return config.Project{}, botErrDisabled, 3, errors.New("bot_todo_start_enabled is off in projects.toml")
 	}
 	if project != "dev" {
-		return config.Project{}, botFailureCode(cmd, 3, botErrForbiddenProject, fmt.Errorf("bot todo start is only allowed for project \"dev\", not %q", project))
+		return config.Project{}, botErrForbiddenProject, 3, fmt.Errorf("bot todo start is only allowed for project \"dev\", not %q", project)
 	}
-	p, err := todo.BotProject(project)
-	if err != nil {
-		if errors.Is(err, todo.ErrUnknownBotProject) {
-			return config.Project{}, botFailureCode(cmd, 3, botErrForbiddenProject, err)
-		}
-		return config.Project{}, botFailureCode(cmd, 1, "", err)
+	p, ok := config.Find(policy.Projects, project)
+	if !ok {
+		return config.Project{}, botErrForbiddenProject, 3, todo.ErrUnknownBotProject
 	}
 	if !p.BotTodoStart {
-		return config.Project{}, botFailureCode(cmd, 3, botErrForbiddenProject, fmt.Errorf("bot_todo_start is off for project %q", p.Name))
+		return config.Project{}, botErrForbiddenProject, 3, fmt.Errorf("bot_todo_start is off for project %q", p.Name)
 	}
-	if !p.BotTodoStartAllowed(by) {
-		return config.Project{}, botFailureCode(cmd, 3, botErrForbiddenBot, fmt.Errorf("agent %q is not in bot_todo_start_agents for project %q", by, p.Name))
+	if by != config.BotTodoStartOnlyAgent || !p.BotTodoStartAllowed(by) {
+		return config.Project{}, botErrForbiddenBot, 3, fmt.Errorf("agent %q is not allowed to start cards for project %q (only %s when listed in bot_todo_start_agents)", by, p.Name, config.BotTodoStartOnlyAgent)
+	}
+	return p, "", 0, nil
+}
+
+func botStartGate(cmd *cobra.Command, project, by string) (config.Project, error) {
+	p, code, exit, err := checkBotStartPolicy(project, by)
+	if err != nil {
+		return config.Project{}, botFailureCode(cmd, exit, code, err)
 	}
 	return p, nil
 }
@@ -258,12 +271,16 @@ type botTodoStartOutput struct {
 	Committed   bool         `json:"committed"`
 }
 
-func computeWorkPhase(sh todo.Shown, closed bool) string {
+func computeWorkPhase(sh todo.Shown, boss string, closed, unread bool) string {
 	switch {
 	case sh.Done:
 		return "done"
-	case sh.Doing != nil:
+	case !closed && sh.Doing != nil:
 		return "work_began"
+	case closed && todo.Own(sh.On, sh.Session, boss) && sh.Doing != nil:
+		return "work_began"
+	case !closed && sh.Session != nil && unread:
+		return "unknown"
 	case !closed && sh.Session != nil && sh.Status != "" &&
 		sh.Status != todo.StatusGone && sh.Status != todo.StatusBossClosed && sh.Status != todo.StatusCheck:
 		return "work_began"
@@ -290,6 +307,7 @@ func probeBotStartStoreAndReceiver(c *tmux.Client, project, boss, socket string)
 		if err != nil {
 			return s, bossState, boss, closed, false, "", err
 		}
+		s = s.WithStrictBoss().WithStrictChecks()
 		if to, rerr := inbox.Recipient(c, boss); rerr == nil {
 			return s, bossState, to.Name, closed, true, "", nil
 		} else {
@@ -304,6 +322,13 @@ func probeBotStartStoreAndReceiver(c *tmux.Client, project, boss, socket string)
 	s, err = todo.BotStore(project, socket)
 	if err != nil {
 		return s, bossState, inbox.Manager, closed, false, "", err
+	}
+	s = s.WithStrictBoss().WithStrictChecks()
+	if blocked, cerr := botManagerClearErr(boss); blocked {
+		if !errors.As(cerr, new(notStarted)) {
+			return s, bossState, inbox.Manager, closed, false, "", cerr
+		}
+		return s, bossState, inbox.Manager, closed, false, cerr.Error(), nil
 	}
 	to, rerr := inbox.Recipient(c, inbox.Manager)
 	if rerr == nil {
@@ -320,21 +345,34 @@ func runBotTodoShow(cmd *cobra.Command, c *tmux.Client, project string, id int, 
 	if err != nil {
 		return err
 	}
-	now := botTodoStartNow()
 	boss := "boss-" + p.Name
 	socket, err := tmuxSocket(c)
 	if err != nil {
 		return botFailureCode(cmd, 1, "", err)
 	}
+	startStore, err := todo.OpenBotStarts()
+	if err != nil {
+		return botFailureCode(cmd, 1, "", err)
+	}
+	var now time.Time
+	var used int
+	if err := startStore.WithReadLock(func(st *todo.BotStartState) error {
+		var nerr error
+		now, nerr = botTodoStartNow()
+		if nerr != nil {
+			return nerr
+		}
+		used = st.DayCount(now)
+		return nil
+	}); err != nil {
+		return botFailureCode(cmd, 1, "", err)
+	}
+
 	s, bossState, receiver, closed, receiverReady, receiverErr, err := probeBotStartStoreAndReceiver(c, p.Name, boss, socket)
 	if err != nil {
 		return botFailureCode(cmd, 1, "", err)
 	}
 	l, err := s.Read(now)
-	if err != nil {
-		return botFailureCode(cmd, 1, "", err)
-	}
-	used, err := todo.CountBotStartsDay(now)
 	if err != nil {
 		return botFailureCode(cmd, 1, "", err)
 	}
@@ -351,7 +389,9 @@ func runBotTodoShow(cmd *cobra.Command, c *tmux.Client, project string, id int, 
 		l.Items = l.Items[idx : idx+1]
 		live, lerr := liveSessions(c, cmd.ErrOrStderr())
 		o := todo.OwnerOf(live, boss, closed, todo.WorkerCounts(live))
-		o.Unread = o.Unread || lerr != nil
+		if lerr != nil && (!closed || !tmux.IsNoServer(lerr)) {
+			o.Unread = true
+		}
 		l.SetStatus(o)
 		sh := l.Items[0]
 
@@ -359,20 +399,13 @@ func runBotTodoShow(cmd *cobra.Command, c *tmux.Client, project string, id int, 
 		isHandOn := sh.HandOn != nil
 		startable := true
 		whyNot := ""
-		switch {
-		case isHandOn:
-			startable, whyNot = false, "item is a hand-on card"
-		case isAsk:
-			startable, whyNot = false, "item is a question or consent card"
-		case sh.Started != nil && !sh.StartLate:
-			startable, whyNot = false, fmt.Sprintf("already started (sent to %s)", sh.Started.To)
-		case lerr != nil && !closed && sh.Session != nil:
-			startable, whyNot = false, "sessions not read"
-		case sh.Started == nil && sh.Column != sidebar.ColumnTodo:
-			startable, whyNot = false, fmt.Sprintf("item is in %s, not To do", sh.Column)
-		case !receiverReady:
+		if _, eerr := todo.BotStartEligibility(sh, o, now); eerr != nil {
+			startable, whyNot = false, eerr.Error()
+		} else if closed && lerr != nil && !tmux.IsNoServer(lerr) {
+			startable, whyNot = false, fmt.Sprintf("sessions not read: %v", lerr)
+		} else if !receiverReady {
 			startable, whyNot = false, receiverErr
-		case remaining <= 0:
+		} else if remaining <= 0 {
 			startable, whyNot = false, fmt.Sprintf("daily limit reached (%d/%d)", used, todo.BotStartDailyLimit)
 		}
 		out := botTodoShowOutput{
@@ -396,7 +429,7 @@ func runBotTodoShow(cmd *cobra.Command, c *tmux.Client, project string, id int, 
 			Doing:         sh.Doing,
 			Started:       sh.Started,
 			StartLate:     sh.StartLate,
-			WorkPhase:     computeWorkPhase(sh, closed),
+			WorkPhase:     computeWorkPhase(sh, boss, closed, o.Unread),
 			IsAsk:         isAsk,
 			IsHandOn:      isHandOn,
 			Origin:        sh.Origin,
@@ -502,28 +535,45 @@ func runBotTodoShow(cmd *cobra.Command, c *tmux.Client, project string, id int, 
 	return botFailureCode(cmd, 3, botErrNotFound, fmt.Errorf("no item %d on %s", id, boss))
 }
 
-func readWorkPhaseBestEffort(c *tmux.Client, project, boss, socket string, id int, now time.Time) string {
-	s, _, _, closed, _, _, err := probeBotStartStoreAndReceiver(c, project, boss, socket)
+func recordMatchesCard(rec todo.BotStartRecord, uid, gen string) bool {
+	if rec.UID != "" {
+		return uid == rec.UID
+	}
+	if rec.CardGen != "" {
+		return gen == rec.CardGen
+	}
+	return false
+}
+
+// readWorkPhase reports the current work phase of the exact card identified by rec (UID or CardGen).
+// Never draws status from a replacement card sharing the same ID, and returns "unknown" whenever
+// identity cannot be verified or the list/sessions cannot be read.
+func readWorkPhase(c *tmux.Client, rec todo.BotStartRecord, now time.Time) string {
+	s, _, _, closed, _, _, err := probeBotStartStoreAndReceiver(c, rec.Project, rec.Boss, rec.Socket)
 	if err != nil {
-		return "passed_on"
+		return "unknown"
 	}
 	l, err := s.Read(now)
 	if err != nil {
-		return "passed_on"
+		return "unknown"
 	}
-	if idx := slices.IndexFunc(l.Items, func(it todo.Shown) bool { return it.ID == id && !it.Done }); idx >= 0 {
+	if idx := slices.IndexFunc(l.Items, func(it todo.Shown) bool {
+		return !it.Done && recordMatchesCard(rec, it.UID, it.Gen)
+	}); idx >= 0 {
 		l.Items = l.Items[idx : idx+1]
 		live, lerr := liveSessions(c, io.Discard)
-		o := todo.OwnerOf(live, boss, closed, todo.WorkerCounts(live))
-		o.Unread = o.Unread || lerr != nil
+		if lerr != nil && (!closed || !tmux.IsNoServer(lerr)) {
+			return "unknown"
+		}
+		o := todo.OwnerOf(live, rec.Boss, closed, todo.WorkerCounts(live))
 		l.SetStatus(o)
-		return computeWorkPhase(l.Items[0], closed)
+		return computeWorkPhase(l.Items[0], rec.Boss, closed, o.Unread)
 	}
-	if slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.ID == id && it.Done }) ||
-		slices.ContainsFunc(l.Finished, func(fin todo.Finished) bool { return fin.ID == id }) {
+	if slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.Done && recordMatchesCard(rec, it.UID, it.Gen) }) ||
+		slices.ContainsFunc(l.Finished, func(fin todo.Finished) bool { return recordMatchesCard(rec, fin.UID, fin.Gen) }) {
 		return "done"
 	}
-	return "passed_on"
+	return "unknown"
 }
 
 func classifyNotStarted(project, boss, socket string, id int, now time.Time, err error) (string, error) {
@@ -533,6 +583,7 @@ func classifyNotStarted(project, boss, socket string, id int, now time.Time, err
 	// Check whether the item itself is done or absent before classifying as no_receiver so a closed boss
 	// with no manager reports done/not_found accurately instead of a misleading tmux session error.
 	if s, serr := todo.BotStore(project, socket); serr == nil {
+		s = s.WithStrictBoss().WithStrictChecks()
 		if l, lerr := s.Read(now); lerr == nil {
 			if !slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.ID == id && !it.Done }) {
 				if slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.ID == id && it.Done }) ||
@@ -608,18 +659,98 @@ func botStartNoticeFromRecord(rec todo.BotStartRecord) *notify.BotStartNotice {
 	}
 }
 
+// reconcileReplayBossDelivery ensures that if rec.Boss is now running and the original bot-started card is still open
+// and waiting on rec.RequestID without rec.Boss having taken the note (e.g. crash after Handed in askStarts),
+// the note is delivered to rec.Boss via DeliverOnce before replay reports success.
+func reconcileReplayBossDelivery(c *tmux.Client, rec todo.BotStartRecord, now time.Time, warn io.Writer) error {
+	pane, perr := control.BossPane(c, rec.Boss)
+	if perr != nil {
+		if isMissingBossSessionErr(perr) {
+			return nil
+		}
+		return perr
+	}
+	taken, terr := inbox.Taken(rec.Socket, rec.Boss, rec.DeliveryID)
+	if terr != nil {
+		return terr
+	}
+	if taken {
+		return nil
+	}
+	s, err := todo.ForPane(c, pane)
+	if err != nil {
+		return err
+	}
+	s = s.WithStrictBoss().WithStrictChecks()
+	l, err := s.Read(now)
+	if err != nil {
+		return err
+	}
+	idx := slices.IndexFunc(l.Items, func(it todo.Shown) bool {
+		return !it.Done && it.ID == rec.ID && recordMatchesCard(rec, it.UID, it.Gen) &&
+			it.Started != nil && it.Started.Via == todo.ViaBot && it.Started.RequestID == rec.RequestID
+	})
+	if idx < 0 {
+		return nil
+	}
+	card := l.Items[idx]
+	if card.ContentHash() != rec.ContentHash || (rec.CardAdded != 0 && card.Added != rec.CardAdded) {
+		return nil
+	}
+	sh, perr := placed(c, s, rec.Boss, rec.ID, false, now, warn)
+	if perr != nil {
+		return perr
+	}
+	if !botStartCardStillMatches(card, sh) {
+		return nil
+	}
+	to, rerr := inbox.Recipient(c, rec.Boss)
+	if rerr != nil {
+		return fmt.Errorf("reconciling start to running %s: %w", rec.Boss, rerr)
+	}
+	note := inbox.Started(rec.Boss, sh, false)
+	note.DeliveryID = rec.DeliveryID
+	verify := func() (bool, error) {
+		return s.VerifyBotStartCard(rec.ID, rec.UID, rec.CardGen, rec.ContentHash, rec.CardAdded, rec.RequestID, now)
+	}
+	f, _, derr := inbox.DeliverOnce(rec.Socket, rec.Boss, to.Box.Session(), rec.DeliveryID, func() (inbox.Fate, error) {
+		return to.PlaceIf(c, control.RealClock, note, verify)
+	})
+	if errors.Is(derr, inbox.ErrSuperseded) {
+		return nil
+	}
+	if !f.Queued {
+		return fmt.Errorf("delivering start to running %s: %w", rec.Boss, derr)
+	}
+	if sh.Started.To == inbox.Manager {
+		if _, herr := s.Handed(rec.ID, sh.Started.At, inbox.Manager, rec.Boss, now); herr != nil {
+			return herr
+		}
+	}
+	return nil
+}
+
+func collectExtraPendingNotices(st *todo.BotStartState, socket, skipRequestID string) []notify.BotStartNotice {
+	var out []notify.BotStartNotice
+	for _, pRec := range st.PendingNotices(socket) {
+		if pRec.RequestID != skipRequestID {
+			out = append(out, *botStartNoticeFromRecord(pRec))
+		}
+	}
+	return out
+}
+
 func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int, by, contentHash, quote, requestID string) error {
 	p, err := botStartGate(cmd, project, by)
 	if err != nil {
 		return err
 	}
-	now := botTodoStartNow()
 	boss := "boss-" + p.Name
 	socket, err := tmuxSocket(c)
 	if err != nil {
 		return botFailureCode(cmd, 1, "", err)
 	}
-	startStore, err := todo.OpenBotStarts(socket)
+	startStore, err := todo.OpenBotStarts()
 	if err != nil {
 		return botFailureCode(cmd, 1, "", err)
 	}
@@ -628,16 +759,42 @@ func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int,
 
 	var resp botTodoStartOutput
 	var notifyEv *notify.BotStartNotice
+	var extraNotices []notify.BotStartNotice
 	var outErr error
 
 	lockErr := startStore.WithLock(func(st *todo.BotStartState) error {
+		// Re-check policy under the state-wide lock.
+		if _, gateCode, gateExit, gerr := checkBotStartPolicy(project, by); gerr != nil {
+			outErr = botFailureCode(cmd, gateExit, gateCode, gerr)
+			return nil
+		}
+		// Sample clock AFTER acquiring the state-wide lock.
+		now, nerr := botTodoStartNow()
+		if nerr != nil {
+			outErr = botFailureCode(cmd, 1, "", nerr)
+			return nil
+		}
+
 		if rec, exists := st.Get(requestID); exists {
-			if rec.Fingerprint != fp {
+			if rec.Fingerprint != fp || rec.Socket != socket {
 				outErr = botFailureCode(cmd, 3, botErrRequestIDConflict, fmt.Errorf("--request-id %q was already used with different input", requestID))
 				return nil
 			}
+			if rec.Delivery == todo.BotStartDeliverySuperseded {
+				outErr = botFailureCode(cmd, 3, botErrRequestIDConflict, fmt.Errorf("--request-id %q was superseded and cannot be reused", requestID))
+				return nil
+			}
 			if rec.Committed && (rec.Delivery == todo.BotStartDeliveryQueued || rec.Delivery == todo.BotStartDeliveryPending) {
-				resp = botStartOutputFromRecord(rec, readWorkPhaseBestEffort(c, rec.Project, rec.Boss, socket, rec.ID, now), true)
+				if rerr := reconcileReplayBossDelivery(c, rec, now, cmd.ErrOrStderr()); rerr != nil {
+					t := true
+					outErr = botFailureCodeCommitted(cmd, 1, "", &t, rerr)
+					return nil
+				}
+				resp = botStartOutputFromRecord(rec, readWorkPhase(c, rec, now), true)
+				if rec.NoticeState == "" || rec.NoticeState == todo.BotStartNoticePending {
+					notifyEv = botStartNoticeFromRecord(rec)
+				}
+				extraNotices = collectExtraPendingNotices(st, socket, rec.RequestID)
 				return nil
 			}
 			recovered, handled, rerr := recoverBotTodoStart(cmd, c, st, rec, socket, now)
@@ -648,69 +805,109 @@ func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int,
 			if handled {
 				resp = recovered.resp
 				notifyEv = recovered.notifyEv
+				extraNotices = collectExtraPendingNotices(st, socket, rec.RequestID)
 				return nil
 			}
-			if err := st.Delete(requestID, now); err != nil {
+			if err := st.Delete(requestID); err != nil {
 				outErr = botFailureCode(cmd, 1, "", err)
 				return nil
 			}
 		}
 
-		entries, err := todo.ReadBotStarts()
-		if err != nil {
-			outErr = botFailureCode(cmd, 1, "", err)
-			return nil
-		}
-		if slices.ContainsFunc(entries, func(e todo.BotStartHistoryEntry) bool { return e.RequestID == requestID }) {
-			outErr = botFailureCode(cmd, 3, botErrRequestIDConflict, fmt.Errorf("--request-id %q was already used in bot start history", requestID))
-			return nil
-		}
-		used := todo.CountBotStartsDayFrom(entries, st.UnresolvedDayTimestamps(), now)
-		if used >= todo.BotStartDailyLimit {
-			outErr = botFailureCode(cmd, 3, botErrDailyLimit, fmt.Errorf("daily limit of %d bot starts reached (resets after midnight)", todo.BotStartDailyLimit))
-			return nil
-		}
+		extraNotices = collectExtraPendingNotices(st, socket, "")
 
+		var res startResult
 		var pendingRec todo.BotStartRecord
-		res, err := startItemWith(c, startOpts{
-			Boss:        boss,
-			ID:          id,
-			ContentHash: contentHash,
-			Bot: &todo.BotStartMeta{
-				By:        by,
-				Quote:     quote,
-				RequestID: requestID,
-			},
-			DeliveryID: deliveryID,
-			Socket:     socket,
-			Now:        now,
-			Warn:       cmd.ErrOrStderr(),
-			BeforeStart: func(sh todo.Shown, receiver string, bossClosed, mgrClosed bool) error {
-				pendingRec = todo.BotStartRecord{
-					RequestID:   requestID,
-					Fingerprint: fp,
-					Project:     p.Name,
-					Boss:        boss,
-					ID:          sh.ID,
-					UID:         sh.UID,
-					Title:       sh.Text,
-					ContentHash: contentHash,
-					Origin:      sh.Origin,
-					By:          by,
-					Quote:       quote,
-					StartedAt:   now.Unix(),
-					Receiver:    receiver,
-					BossClosed:  bossClosed,
-					DeliveryID:  deliveryID,
-					Delivery:    todo.BotStartDeliveryPendingCommit,
-					Committed:   false,
+		const maxDayRolloverRetries = 2
+		for attempt := 0; attempt < maxDayRolloverRetries; attempt++ {
+			if attempt > 0 {
+				now, nerr = botTodoStartNow()
+				if nerr != nil {
+					outErr = botFailureCode(cmd, 1, "", nerr)
+					return nil
 				}
-				return st.Put(pendingRec, now)
-			},
-			OnStartRefused: func() {
-				_ = st.Delete(requestID, now)
-			},
-		})
+			}
+			used := st.DayCount(now)
+			if used >= todo.BotStartDailyLimit {
+				outErr = botFailureCode(cmd, 3, botErrDailyLimit, fmt.Errorf("daily limit of %d bot starts reached (resets after midnight)", todo.BotStartDailyLimit))
+				return nil
+			}
+			expectedDay := now.Format("2006-01-02")
+			res, err = startItemWith(c, startOpts{
+				Boss:        boss,
+				ID:          id,
+				ContentHash: contentHash,
+				Bot: &todo.BotStartMeta{
+					By:        by,
+					Quote:     quote,
+					RequestID: requestID,
+				},
+				DeliveryID:  deliveryID,
+				Socket:      socket,
+				Now:         now,
+				NowFunc:     botTodoStartNow,
+				ExpectedDay: expectedDay,
+				Revalidate: func(_ time.Time) error {
+					_, gateCode, _, gerr := checkBotStartPolicy(project, by)
+					if gerr != nil {
+						if gateCode != "" {
+							return todo.StartRefusal{Code: gateCode, Err: gerr}
+						}
+						return gerr
+					}
+					return nil
+				},
+				Warn: cmd.ErrOrStderr(),
+				BeforeStart: func(sh todo.Shown, receiver string, bossClosed, mgrClosed bool, assignGen string) error {
+					cardGen := cmp.Or(sh.Gen, assignGen)
+					var prevAt int64
+					var prevReq string
+					if sh.Started != nil {
+						prevAt = sh.Started.At
+						prevReq = sh.Started.RequestID
+					}
+					pendingRec = todo.BotStartRecord{
+						RequestID:            requestID,
+						Fingerprint:          fp,
+						Socket:               socket,
+						Project:              p.Name,
+						Boss:                 boss,
+						ID:                   sh.ID,
+						UID:                  sh.UID,
+						CardGen:              cardGen,
+						CardAdded:            sh.Added,
+						PrevStartedAt:        prevAt,
+						PrevStartedRequestID: prevReq,
+						Title:                sh.Text,
+						ContentHash:          contentHash,
+						Origin:               sh.Origin,
+						By:                   by,
+						Quote:                quote,
+						StartedAt:            now.Unix(),
+						Receiver:             receiver,
+						BossClosed:           bossClosed,
+						DeliveryID:           deliveryID,
+						Delivery:             todo.BotStartDeliveryPendingCommit,
+						Committed:            false,
+						NoticeState:          todo.BotStartNoticePending,
+					}
+					return st.Put(pendingRec)
+				},
+				OnStartRefused: func() {
+					_ = st.Delete(requestID)
+				},
+				OnReceiverChange: func(receiver string, bossClosed bool) error {
+					pendingRec.Receiver = receiver
+					pendingRec.BossClosed = bossClosed
+					pendingRec.Committed = true
+					return st.Put(pendingRec)
+				},
+			})
+			if errors.Is(err, todo.ErrDayRolledOver) && attempt+1 < maxDayRolloverRetries {
+				continue
+			}
+			break
+		}
 		if err != nil {
 			var sr todo.StartRefusal
 			if errors.As(err, &sr) {
@@ -720,7 +917,7 @@ func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int,
 			var de startDeliveryError
 			if errors.As(err, &de) {
 				if de.Unstarted {
-					if derr := st.Delete(requestID, now); derr != nil {
+					if derr := st.Delete(requestID); derr != nil {
 						fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot todo start: cleaning rolled-back request record failed: %v\n", derr)
 					}
 					f := false
@@ -730,13 +927,13 @@ func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int,
 				// Unstart failed: keep failed+committed so retry with the same --request-id resumes DeliverOnce.
 				pendingRec.Delivery = todo.BotStartDeliveryFailed
 				pendingRec.Committed = true
-				if perr := st.Put(pendingRec, now); perr != nil {
+				if perr := st.Put(pendingRec); perr != nil {
 					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot todo start: saving failed request record failed: %v\n", perr)
 				}
 				outErr = botFailureCodeCommitted(cmd, 1, "", nil, de.Err)
 				return nil
 			}
-			_ = st.Delete(requestID, now)
+			_ = st.Delete(requestID)
 			if errors.As(err, new(notStarted)) {
 				code, msgErr := classifyNotStarted(p.Name, boss, socket, id, now, err)
 				outErr = botFailureCode(cmd, 3, code, msgErr)
@@ -746,44 +943,58 @@ func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int,
 			return nil
 		}
 
-		rec := todo.BotStartRecord{
-			RequestID:   requestID,
-			Fingerprint: fp,
-			Project:     p.Name,
-			Boss:        boss,
-			ID:          res.Item.ID,
-			UID:         res.Item.UID,
-			Title:       res.Item.Text,
-			ContentHash: contentHash,
-			Origin:      res.Item.Origin,
-			By:          by,
-			Quote:       quote,
-			StartedAt:   res.Item.Started.At,
-			Receiver:    res.Receiver,
-			BossClosed:  res.BossClosed,
-			DeliveryID:  deliveryID,
-			Delivery:    res.Delivery,
-			Committed:   true,
+		// If this start superseded an older undelivered bot start request on the same card, mark the old request
+		// superseded so it can never be replayed as a fresh start or leak a quota slot.
+		if res.Prev.Started != nil && res.Prev.Started.RequestID != "" && res.Prev.Started.RequestID != requestID {
+			if oldRec, ok := st.Get(res.Prev.Started.RequestID); ok &&
+				(oldRec.Delivery == todo.BotStartDeliveryPendingCommit || oldRec.Delivery == todo.BotStartDeliveryFailed) {
+				if _, inHist := st.HistoryEntry(oldRec.RequestID); !inHist {
+					oldRec.Delivery = todo.BotStartDeliverySuperseded
+					_ = st.Put(oldRec)
+				}
+			}
 		}
-		if herr := todo.AppendBotStart(newBotStartHistoryEntry(rec)); herr != nil {
+
+		commitNow := time.Unix(res.Item.Started.At, 0).In(now.Location())
+		rec := todo.BotStartRecord{
+			RequestID:            requestID,
+			Fingerprint:          fp,
+			Socket:               socket,
+			Project:              p.Name,
+			Boss:                 boss,
+			ID:                   res.Item.ID,
+			UID:                  res.Item.UID,
+			CardGen:              res.Item.Gen,
+			CardAdded:            res.Item.Added,
+			PrevStartedAt:        pendingRec.PrevStartedAt,
+			PrevStartedRequestID: pendingRec.PrevStartedRequestID,
+			Title:                res.Item.Text,
+			ContentHash:          contentHash,
+			Origin:               res.Item.Origin,
+			By:                   by,
+			Quote:                quote,
+			StartedAt:            res.Item.Started.At,
+			Receiver:             res.Receiver,
+			BossClosed:           res.BossClosed,
+			DeliveryID:           deliveryID,
+			Delivery:             res.Delivery,
+			Committed:            true,
+			NoticeState:          todo.BotStartNoticePending,
+		}
+		if herr := st.AppendHistory(newBotStartHistoryEntry(rec)); herr != nil {
 			rec.Delivery = todo.BotStartDeliveryFailed
-			_ = st.Put(rec, now)
+			_ = st.Put(rec)
 			t := true
 			outErr = botFailureCodeCommitted(cmd, 1, "", &t, fmt.Errorf("recording bot start history: %w", herr))
 			return nil
 		}
 		rec.TallyRecorded = true
-		if terr := res.Store.RecordBotStarted(res.Item, now); terr != nil {
+		if terr := res.Store.RecordBotStarted(res.Item, commitNow); terr != nil {
 			rec.TallyRecorded = false
 			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot todo start: tally write failed: %v\n", terr)
 		}
-		dailyUsed, cerr := todo.CountBotStartsDay(now)
-		if cerr != nil {
-			dailyUsed = used + 1
-		}
-		rec.DailyUsed = dailyUsed
-		rec.Notified = true
-		if perr := st.Put(rec, now); perr != nil {
+		rec.DailyUsed = st.DayCount(commitNow)
+		if perr := st.Put(rec); perr != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot todo start: saving request record failed: %v\n", perr)
 		}
 		resp = botStartOutputFromRecord(rec, "passed_on", false)
@@ -797,15 +1008,45 @@ func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int,
 		return outErr
 	}
 	if notifyEv != nil {
-		sent, nerr := botStartNotify(c, *notifyEv)
-		if nerr != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot todo start: notification failed: %v\n", nerr)
-			resp.Notified = false
-		} else {
+		sent, nerr := deliverBotStartNotice(c, startStore, *notifyEv, cmd.ErrOrStderr())
+		if nerr == nil {
 			resp.Notified = sent
 		}
 	}
+	for _, ev := range extraNotices {
+		_, _ = deliverBotStartNotice(c, startStore, ev, cmd.ErrOrStderr())
+	}
 	return json.NewEncoder(cmd.OutOrStdout()).Encode(resp)
+}
+
+// deliverBotStartNotice invokes botStartNotify and persists NoticeState ("sent" or "suppressed") only after
+// submission returns without error. A failure leaves NoticeState="pending" for future retry.
+func deliverBotStartNotice(c *tmux.Client, startStore todo.BotStartStore, ev notify.BotStartNotice, warn io.Writer) (bool, error) {
+	sent, nerr := botStartNotify(c, ev)
+	if nerr != nil {
+		if warn != nil {
+			fmt.Fprintf(warn, "⚠ dev bot todo start: notification failed: %v\n", nerr)
+		}
+		return false, nerr
+	}
+	state := todo.BotStartNoticeSuppressed
+	if sent {
+		state = todo.BotStartNoticeSent
+	}
+	if uerr := startStore.WithLock(func(st *todo.BotStartState) error {
+		rec, ok := st.Get(ev.RequestID)
+		if !ok {
+			return nil
+		}
+		if rec.NoticeState == state {
+			return nil
+		}
+		rec.NoticeState = state
+		return st.Put(rec)
+	}); uerr != nil && warn != nil {
+		fmt.Fprintf(warn, "⚠ dev bot todo start: saving notification state failed: %v\n", uerr)
+	}
+	return sent, nil
 }
 
 type recoveryResult struct {
@@ -813,17 +1054,57 @@ type recoveryResult struct {
 	notifyEv *notify.BotStartNotice
 }
 
-// recoverBotTodoStart resumes an interrupted pending_commit or failed bot start without ever starting twice.
-// Returns handled=false if the card was never marked started on disk and nothing was delivered.
+// recoverBotTodoStart resumes an interrupted pending_commit or failed bot start without ever starting twice
+// or delivering modified/obsolete work. Returns handled=false ONLY when a crash happened after reserving
+// pending_commit and before StartWith mutated the card, and the card is still at its exact pre-intent state.
 func recoverBotTodoStart(cmd *cobra.Command, c *tmux.Client, st *todo.BotStartState, rec todo.BotStartRecord, socket string, now time.Time) (recoveryResult, bool, error) {
-	listStore, err := todo.BotStore(rec.Project, socket)
+	// Crash Cut B: history row was already appended before final state save crashed.
+	if hist, inHist := st.HistoryEntry(rec.RequestID); inHist {
+		rec.StartedAt = hist.At
+		rec.Receiver = hist.Receiver
+		rec.BossClosed = hist.BossClosed
+		rec.Delivery = hist.Delivery
+		rec.Committed = true
+		if rec.NoticeState == "" {
+			rec.NoticeState = todo.BotStartNoticePending
+		}
+		listStore, serr := todo.BotStore(rec.Project, rec.Socket)
+		if serr == nil && !rec.TallyRecorded {
+			listStore = listStore.WithStrictBoss().WithStrictChecks()
+			it := botStartTallyItem(rec)
+			if terr := listStore.RecordBotStarted(it, time.Unix(rec.StartedAt, 0).In(now.Location())); terr == nil {
+				rec.TallyRecorded = true
+			}
+		}
+		rec.DailyUsed = st.DayCount(time.Unix(rec.StartedAt, 0).In(now.Location()))
+		if perr := st.Put(rec); perr != nil {
+			t := true
+			return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", &t, perr)
+		}
+		if rerr := reconcileReplayBossDelivery(c, rec, now, cmd.ErrOrStderr()); rerr != nil {
+			t := true
+			return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", &t, rerr)
+		}
+		var notifyEv *notify.BotStartNotice
+		if rec.NoticeState == "" || rec.NoticeState == todo.BotStartNoticePending {
+			notifyEv = botStartNoticeFromRecord(rec)
+		}
+		return recoveryResult{
+			resp:     botStartOutputFromRecord(rec, readWorkPhase(c, rec, now), true),
+			notifyEv: notifyEv,
+		}, true, nil
+	}
+
+	listStore, err := todo.BotStore(rec.Project, rec.Socket)
 	if err != nil {
 		return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", nil, err)
 	}
+	listStore = listStore.WithStrictBoss().WithStrictChecks()
 	l, lerr := listStore.Read(now)
 	if lerr != nil {
 		return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", nil, lerr)
 	}
+
 	var cardStarted bool
 	var shown todo.Shown
 	if idx := slices.IndexFunc(l.Items, func(it todo.Shown) bool {
@@ -833,50 +1114,45 @@ func recoverBotTodoStart(cmd *cobra.Command, c *tmux.Client, st *todo.BotStartSt
 		shown = l.Items[idx]
 	}
 
-	// Check every possible receiver's delivery ledger (boss-dev, manager, recorded receiver, current Started.To)
-	// so cross-receiver crash retries and askStarts handoffs never deliver a second copy.
-	taken := false
-	takenReceiver := ""
-	if rec.DeliveryID != "" {
-		candidates := []string{rec.Receiver, rec.Boss, inbox.Manager}
-		if cardStarted && shown.Started != nil && shown.Started.To != "" {
-			candidates = append(candidates, shown.Started.To)
-		}
-		checked := map[string]bool{}
-		for _, cand := range candidates {
-			if cand == "" || checked[cand] {
-				continue
-			}
-			checked[cand] = true
-			t, terr := inbox.Taken(socket, cand, rec.DeliveryID)
-			if terr != nil {
-				return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", nil, terr)
-			}
-			if t {
-				taken = true
-				takenReceiver = cand
-				break
-			}
-		}
+	bossTaken, berr := inbox.Taken(rec.Socket, rec.Boss, rec.DeliveryID)
+	if berr != nil {
+		return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", nil, berr)
 	}
+	mgrTaken, merr := inbox.Taken(rec.Socket, inbox.Manager, rec.DeliveryID)
+	if merr != nil {
+		return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", nil, merr)
+	}
+	taken := bossTaken || mgrTaken
 
 	if !taken && !cardStarted {
-		if !rec.Committed {
-			return recoveryResult{}, false, nil
+		// Check whether this is a clean crash-after-intent before StartWith touched the card.
+		if !rec.Committed && !st.HasNewerRecordForCard(rec.Socket, rec.Boss, rec.ID, rec.UID, rec.CardGen, rec.RequestID, rec.StartedAt) {
+			if idx := slices.IndexFunc(l.Items, func(it todo.Shown) bool {
+				return !it.Done && it.ID == rec.ID &&
+					(rec.UID == "" || it.UID == rec.UID) &&
+					(it.Gen == "" || rec.CardGen == "" || it.Gen == rec.CardGen)
+			}); idx >= 0 {
+				cand := l.Items[idx]
+				samePrevStart := (cand.Started == nil && rec.PrevStartedAt == 0 && rec.PrevStartedRequestID == "") ||
+					(cand.Started != nil && cand.Started.At == rec.PrevStartedAt && cand.Started.RequestID == rec.PrevStartedRequestID)
+				if samePrevStart && cand.ContentHash() == rec.ContentHash && (rec.CardAdded == 0 || cand.Added == rec.CardAdded) {
+					return recoveryResult{}, false, nil
+				}
+			}
 		}
-		// Previously marked committed=true (e.g. Unstart failed), nothing was ever delivered, and the card is
-		// no longer open/started with this RequestID (done, replaced, or cleared). Never fabricate a ghost start.
-		if derr := st.Delete(rec.RequestID, now); derr != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot todo start: cleaning obsolete failed record failed: %v\n", derr)
+		// Superseded or changed: permanently retain as superseded so this old request can never start anything again.
+		rec.Delivery = todo.BotStartDeliverySuperseded
+		if perr := st.Put(rec); perr != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot todo start: marking superseded record failed: %v\n", perr)
 		}
-		if slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.ID == rec.ID && it.Done }) ||
-			slices.ContainsFunc(l.Finished, func(fin todo.Finished) bool { return fin.ID == rec.ID }) {
+		if slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.ID == rec.ID && it.Done && recordMatchesCard(rec, it.UID, it.Gen) }) ||
+			slices.ContainsFunc(l.Finished, func(fin todo.Finished) bool { return fin.ID == rec.ID && recordMatchesCard(rec, fin.UID, fin.Gen) }) {
 			return recoveryResult{}, false, botFailureCode(cmd, 3, botErrDone, fmt.Errorf("item %d is already done; undelivered start aborted", rec.ID))
 		}
-		if !slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.ID == rec.ID }) {
+		if !slices.ContainsFunc(l.Items, func(it todo.Shown) bool { return it.ID == rec.ID && !it.Done }) {
 			return recoveryResult{}, false, botFailureCode(cmd, 3, botErrNotFound, fmt.Errorf("no item %d on %s; undelivered start aborted", rec.ID, rec.Boss))
 		}
-		return recoveryResult{}, false, botFailureCode(cmd, 3, botErrNotStartable, fmt.Errorf("item %d is no longer waiting on request %q; undelivered start aborted", rec.ID, rec.RequestID))
+		return recoveryResult{}, false, botFailureCode(cmd, 3, botErrNotStartable, fmt.Errorf("item %d is no longer waiting on request %q; undelivered start superseded", rec.ID, rec.RequestID))
 	}
 
 	delivery := rec.Delivery
@@ -885,31 +1161,40 @@ func recoverBotTodoStart(cmd *cobra.Command, c *tmux.Client, st *todo.BotStartSt
 	startedAt := rec.StartedAt
 	if cardStarted && shown.Started != nil {
 		startedAt = shown.Started.At
+		if shown.Gen != "" && rec.CardGen == "" {
+			rec.CardGen = shown.Gen
+		}
 	}
 
 	if taken {
-		if takenReceiver != "" {
-			receiver = takenReceiver
-			bossClosed = takenReceiver == inbox.Manager && rec.Boss != inbox.Manager
-		}
-		if delivery != todo.BotStartDeliveryQueued && delivery != todo.BotStartDeliveryPending {
-			if receiver == inbox.Manager {
-				if inPending, _ := inbox.HasPendingDelivery(socket, inbox.Manager, rec.DeliveryID); inPending {
-					delivery = todo.BotStartDeliveryPending
-				} else {
-					delivery = todo.BotStartDeliveryQueued
-				}
+		if bossTaken {
+			receiver = rec.Boss
+			bossClosed = false
+			delivery = todo.BotStartDeliveryQueued
+		} else {
+			receiver = inbox.Manager
+			bossClosed = rec.Boss != inbox.Manager
+			if inPending, _ := inbox.HasPendingDelivery(rec.Socket, inbox.Manager, rec.DeliveryID); inPending {
+				delivery = todo.BotStartDeliveryPending
 			} else {
 				delivery = todo.BotStartDeliveryQueued
 			}
 		}
 	} else {
 		// Card is open and marked started with rec.RequestID; note not yet delivered.
-		s, to, closed, mgrClosed, rerr := startReceiverWith(c, rec.Boss, socket, now)
+		// Verify card identity, content hash, Added, and bot provenance before constructing any note!
+		if !recordMatchesCard(rec, shown.UID, shown.Gen) ||
+			shown.Started.Via != todo.ViaBot || shown.Started.By != rec.By ||
+			shown.ContentHash() != rec.ContentHash || (rec.CardAdded != 0 && shown.Added != rec.CardAdded) {
+			rec.Delivery = todo.BotStartDeliverySuperseded
+			_ = st.Put(rec)
+			return recoveryResult{}, false, botFailureCode(cmd, 3, botErrContentChanged, fmt.Errorf("item %d content or identity changed before delivery; recovery refused", rec.ID))
+		}
+		s, to, closed, mgrClosed, rerr := startReceiverWith(c, rec.Boss, rec.Socket, now, true)
 		if rerr != nil {
 			rec.Committed = true
 			rec.Delivery = todo.BotStartDeliveryFailed
-			_ = st.Put(rec, now)
+			_ = st.Put(rec)
 			return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", nil, rerr)
 		}
 		newReceiver := to.Name
@@ -926,92 +1211,111 @@ func recoverBotTodoStart(cmd *cobra.Command, c *tmux.Client, st *todo.BotStartSt
 			}
 			shown.Started.To = newReceiver
 		}
-		if shPlaced, perr := placed(c, s, rec.Boss, rec.ID, closed, now, cmd.ErrOrStderr()); perr == nil &&
-			shPlaced.Started != nil && shPlaced.Started.RequestID == rec.RequestID {
-			shown = shPlaced
+		shPlaced, perr := placed(c, s, rec.Boss, rec.ID, closed, now, cmd.ErrOrStderr())
+		if perr != nil {
+			return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", nil, perr)
 		}
+		if !recordMatchesCard(rec, shPlaced.UID, shPlaced.Gen) ||
+			shPlaced.Started == nil || shPlaced.Started.Via != todo.ViaBot ||
+			shPlaced.Started.RequestID != rec.RequestID ||
+			shPlaced.ContentHash() != rec.ContentHash || (rec.CardAdded != 0 && shPlaced.Added != rec.CardAdded) {
+			rec.Delivery = todo.BotStartDeliverySuperseded
+			_ = st.Put(rec)
+			return recoveryResult{}, false, botFailureCode(cmd, 3, botErrContentChanged, fmt.Errorf("item %d changed during recovery; delivery refused", rec.ID))
+		}
+		shown = shPlaced
 		// Persist the target receiver BEFORE DeliverOnce so a crash after delivery still records who received it.
-		if rec.Receiver != newReceiver || rec.BossClosed != closed {
+		if rec.Receiver != newReceiver || rec.BossClosed != closed || !rec.Committed {
 			rec.Receiver = newReceiver
 			rec.BossClosed = closed
 			rec.Committed = true
-			if perr := st.Put(rec, now); perr != nil {
+			if perr := st.Put(rec); perr != nil {
 				return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", nil, perr)
 			}
 		}
-		note := inbox.Started(rec.Boss, shown, closed && rec.Boss != inbox.Manager)
-		note.DeliveryID = rec.DeliveryID
-		var fate inbox.Fate
-		var derr error
-		if mgrClosed {
-			fate, _, derr = inbox.DeliverOnce(socket, inbox.Manager, "", rec.DeliveryID, func() (inbox.Fate, error) {
-				err := inbox.AddPendingNote(socket, inbox.Manager, note)
-				return inbox.Fate{Queued: err == nil}, err
-			})
-			delivery = todo.BotStartDeliveryPending
-		} else {
-			fate, _, derr = inbox.DeliverOnce(socket, to.Name, to.Box.Session(), rec.DeliveryID, func() (inbox.Fate, error) {
-				return to.Place(c, control.RealClock, note)
-			})
-			delivery = todo.BotStartDeliveryQueued
+		verify := func() (bool, error) {
+			return s.VerifyBotStartCard(rec.ID, rec.UID, rec.CardGen, rec.ContentHash, rec.CardAdded, rec.RequestID, now)
 		}
-		if !fate.Queued {
+		dres, derr := deliverBotStartWithRetry(c, s, rec.Boss, rec.Socket, rec.DeliveryID, rec.ID, shown.Started.At, shown, to, newReceiver, closed, mgrClosed, now, verify, func(nextRec string, nextClosed bool) error {
+			rec.Receiver = nextRec
+			rec.BossClosed = nextClosed
+			return st.Put(rec)
+		})
+		if errors.Is(derr, inbox.ErrSuperseded) {
+			rec.Delivery = todo.BotStartDeliverySuperseded
+			_ = st.Put(rec)
+			return recoveryResult{}, false, botFailureCode(cmd, 3, botErrContentChanged, fmt.Errorf("item %d changed before recovery delivery", rec.ID))
+		}
+		if !dres.queued {
 			rec.Committed = true
 			rec.Delivery = todo.BotStartDeliveryFailed
-			_ = st.Put(rec, now)
+			_ = st.Put(rec)
 			return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", nil, errors.Join(errors.New("delivery retry failed"), derr))
 		}
-		receiver = newReceiver
-		bossClosed = closed
+		receiver = dres.receiver
+		bossClosed = dres.bossClosed
+		delivery = dres.delivery
 	}
 
+	commitNow := time.Unix(startedAt, 0).In(now.Location())
 	rec.Receiver = receiver
 	rec.BossClosed = bossClosed
 	rec.Delivery = delivery
 	rec.Committed = true
 	rec.StartedAt = startedAt
-	if herr := todo.AppendBotStart(newBotStartHistoryEntry(rec)); herr != nil {
+	if rec.NoticeState == "" {
+		rec.NoticeState = todo.BotStartNoticePending
+	}
+	if herr := st.AppendHistory(newBotStartHistoryEntry(rec)); herr != nil {
 		rec.Delivery = todo.BotStartDeliveryFailed
-		_ = st.Put(rec, now)
+		_ = st.Put(rec)
 		t := true
 		return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", &t, fmt.Errorf("recording bot start history: %w", herr))
 	}
 	if !rec.TallyRecorded {
-		it := todo.Item{
-			ID:     rec.ID,
-			UID:    rec.UID,
-			Text:   rec.Title,
-			Origin: rec.Origin,
-			Started: &todo.Started{
-				At:        startedAt,
-				To:        receiver,
-				By:        rec.By,
-				Via:       todo.ViaBot,
-				Quote:     todo.TruncateRunes(rec.Quote, todo.MaxStartedQuoteRunes),
-				RequestID: rec.RequestID,
-			},
-		}
-		if terr := listStore.RecordBotStarted(it, now); terr != nil {
+		if terr := listStore.RecordBotStarted(botStartTallyItem(rec), commitNow); terr != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot todo start: tally write failed: %v\n", terr)
 		} else {
 			rec.TallyRecorded = true
 		}
 	}
-	if dailyUsed, cerr := todo.CountBotStartsDay(now); cerr == nil {
-		rec.DailyUsed = dailyUsed
-	}
-	needNotify := !rec.Notified
-	rec.Notified = true
-	if perr := st.Put(rec, now); perr != nil {
+	rec.DailyUsed = st.DayCount(commitNow)
+	if perr := st.Put(rec); perr != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot todo start: saving recovered request record failed: %v\n", perr)
+	}
+	if mgrTaken && !bossTaken {
+		if rerr := reconcileReplayBossDelivery(c, rec, now, cmd.ErrOrStderr()); rerr != nil {
+			t := true
+			return recoveryResult{}, false, botFailureCodeCommitted(cmd, 1, "", &t, rerr)
+		}
 	}
 
 	var notifyEv *notify.BotStartNotice
-	if needNotify {
+	if rec.NoticeState == "" || rec.NoticeState == todo.BotStartNoticePending {
 		notifyEv = botStartNoticeFromRecord(rec)
 	}
 	return recoveryResult{
-		resp:     botStartOutputFromRecord(rec, readWorkPhaseBestEffort(c, rec.Project, rec.Boss, socket, rec.ID, now), true),
+		resp:     botStartOutputFromRecord(rec, readWorkPhase(c, rec, now), true),
 		notifyEv: notifyEv,
 	}, true, nil
+}
+
+func botStartTallyItem(rec todo.BotStartRecord) todo.Item {
+	return todo.Item{
+		ID:     rec.ID,
+		UID:    rec.UID,
+		Gen:    rec.CardGen,
+		Text:   rec.Title,
+		Origin: rec.Origin,
+		Started: &todo.Started{
+			At:          rec.StartedAt,
+			To:          rec.Receiver,
+			By:          rec.By,
+			Via:         todo.ViaBot,
+			Quote:       todo.TruncateRunes(rec.Quote, todo.MaxStartedQuoteRunes),
+			RequestID:   rec.RequestID,
+			ContentHash: rec.ContentHash,
+			CardAdded:   rec.CardAdded,
+		},
+	}
 }
