@@ -905,9 +905,9 @@ func cleanAgyUserInput(raw string, hasMedia bool) string {
 
 func attachedMediaNote(count int) string {
 	if count == 1 {
-		return "obraz zapisany z tą turą"
+		return "zdjęcie dołączone do wiadomości poniżej"
 	}
-	return "obrazy zapisane z tą turą"
+	return "zdjęcia dołączone do wiadomości poniżej"
 }
 
 // parseAgyRows reads manager stream messages from agy transcript_full.jsonl lines starting at fromOff.

@@ -972,13 +972,13 @@ func TestReadManagerFeedAgyImageOnlyAndMedia(t *testing.T) {
 	if m := feed.Messages[1]; m.Role != "user" || m.Text != "[image] [image]" || m.Note != "" || len(m.Images) != 0 {
 		t.Errorf("step 1 (media-only) = %+v", m)
 	}
-	if m := feed.Messages[2]; m.ID != "a1:step:2:media" || m.Role != "user" || m.Text != "[image] [image] [image] [image]" || m.Note != "obrazy zapisane z tą turą" || len(m.Images) != 0 {
+	if m := feed.Messages[2]; m.ID != "a1:step:2:media" || m.Role != "user" || m.Text != "[image] [image] [image] [image]" || m.Note != "zdjęcia dołączone do wiadomości poniżej" || len(m.Images) != 0 {
 		t.Errorf("step 2 (:media separate from caption) = %+v", m)
 	}
 	if m := feed.Messages[3]; m.ID != "a1:step:2" || m.Role != "user" || m.Text != "Caption text" || m.Note != "" || len(m.Images) != 1 || m.Images[0].ID != id1 {
 		t.Errorf("step 2 (caption + 1 thumb only) = %+v", m)
 	}
-	if m := feed.Messages[4]; m.ID != "a1:step:3:media" || m.Role != "user" || m.Kind != "chat" || m.Text != "[image] [image] [image]" || m.Note != "obrazy zapisane z tą turą" {
+	if m := feed.Messages[4]; m.ID != "a1:step:3:media" || m.Role != "user" || m.Kind != "chat" || m.Text != "[image] [image] [image]" || m.Note != "zdjęcia dołączone do wiadomości poniżej" {
 		t.Errorf("step 3 (:media) = %+v", m)
 	}
 	if m := feed.Messages[5]; m.ID != "a1:step:3" || m.Role != "system" || m.Kind != "inbox_pill" {
@@ -1032,7 +1032,7 @@ func TestReadManagerFeedAgyImageOnlyAndMedia(t *testing.T) {
 	if litFeed.Messages[2].Text != "<!-- dev-images -->" {
 		t.Errorf("standalone literal marker dropped/altered: %q", litFeed.Messages[2].Text)
 	}
-	if litFeed.Messages[3].ID != "lit:step:3:media" || litFeed.Messages[3].Note != "obraz zapisany z tą turą" || litFeed.Messages[4].Text != "Followup text" {
+	if litFeed.Messages[3].ID != "lit:step:3:media" || litFeed.Messages[3].Note != "zdjęcie dołączone do wiadomości poniżej" || litFeed.Messages[4].Text != "Followup text" {
 		t.Errorf("single opaque media with later text = %+v / %+v", litFeed.Messages[3], litFeed.Messages[4])
 	}
 

@@ -2957,11 +2957,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     findAll(rowBad, n => n.tag === 'img').length === 0 && textOf(rowBad).includes('Safe text'));
 
   // User message with note (e.g. historical opaque media recorded with a later turn) renders note in msg-foot.
-  run(`mergeFeedMessages([{ id: 'img-note', role: 'user', text: '[image] [image]', note: 'obrazy zapisane z tą turą', timestamp: 1700001004 }], false); renderFeed(false);`);
+  run(`mergeFeedMessages([{ id: 'img-note', role: 'user', text: '[image] [image]', note: 'zdjęcia dołączone do wiadomości poniżej', timestamp: 1700001004 }], false); renderFeed(false);`);
   const rowNote = els['feed'].children[4];
   const noteFoot = findAll(rowNote, n => n.className === 'msg-foot')[0];
   check('user message note renders in msg-foot beside timestamp',
-    !!noteFoot && textOf(noteFoot).includes('obrazy zapisane z tą turą'));
+    !!noteFoot && textOf(noteFoot).includes('zdjęcia dołączone do wiadomości poniżej'));
 
   // Lightbox: open on thumbnail click (loads full-size without ?thumb=1), navigate ←/→ & Arrow keys, counter, close via × / backdrop / Esc
   const lb = ctx.document.getElementById('lightbox');
