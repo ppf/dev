@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"crypto/rand"
+	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,13 @@ const (
 	agyPageMarkerSuffix = " -->"
 	agyPageNonceBytes   = 16
 	agyPageNonceHexLen  = agyPageNonceBytes * 2
+
+	// agyImageMarkerPrefix/Suffix wrap a per-send random token that keeps picture-only /manager sends
+	// out of agy's path-only media tray without ever carrying a dev-page nonce or approval text.
+	agyImageMarkerPrefix = "<!-- dev-images:"
+	agyImageMarkerSuffix = " -->"
+	agyImageTokenBytes   = 16
+	agyImageTokenHexLen  = agyImageTokenBytes * 2
 )
 
 // NewPageNonce generates a fresh 128-bit cryptographic correlation nonce (32 lowercase hex chars)
@@ -62,8 +70,229 @@ func StripAgyPageMarker(s string) (string, string) {
 	return trimmed[:start], nonce
 }
 
+// NewAgyImageToken generates a fresh 128-bit random token (32 lowercase hex chars) embedded in
+// picture-only /manager deliveries to agy so only that exact send confirms delivery. It is separate
+// from PageNonce and never authorizes SourcePage, user words, or approvals.
+func NewAgyImageToken() (string, error) {
+	var b [agyImageTokenBytes]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+// AppendAgyImageMarker appends a per-send non-authorizing image submission marker for /manager deliveries to agy.
+func AppendAgyImageMarker(text, token string) string {
+	token = strings.TrimSpace(token)
+	if !isValidHexToken(token, agyImageTokenHexLen) {
+		return text
+	}
+	return strings.TrimRight(text, "\r\n") + "\n" + agyImageMarkerPrefix + token + agyImageMarkerSuffix
+}
+
+func parseAgyImageMarkerLine(line string) (string, bool) {
+	line = strings.TrimSpace(line)
+	wantLen := len(agyImageMarkerPrefix) + agyImageTokenHexLen + len(agyImageMarkerSuffix)
+	if len(line) != wantLen || !strings.HasPrefix(line, agyImageMarkerPrefix) || !strings.HasSuffix(line, agyImageMarkerSuffix) {
+		return "", false
+	}
+	tok := line[len(agyImageMarkerPrefix) : len(line)-len(agyImageMarkerSuffix)]
+	if !isValidHexToken(tok, agyImageTokenHexLen) {
+		return "", false
+	}
+	return tok, true
+}
+
+// StripAgyImageMarker removes an optional trailing per-send agy image submission marker ONLY when the
+// message matches a dev-built image-only send: either a standalone marker accompanied by real media
+// (hasMedia=true), or a trailing marker line after 1..4 generated web screenshot paths. Ordinary user
+// text or slash commands ending with the marker stay untouched. Returns (cleanBody, token) where token
+// is empty when nothing was stripped. Call only when StripAgyPageMarker found no nonce.
+func StripAgyImageMarker(s string, hasMedia bool) (string, string) {
+	trimmed := strings.TrimRight(s, "\r\n")
+	if tok, ok := parseAgyImageMarkerLine(trimmed); ok {
+		if hasMedia {
+			return "", tok
+		}
+		return s, ""
+	}
+	if idx := strings.LastIndexByte(trimmed, '\n'); idx >= 0 {
+		if tok, ok := parseAgyImageMarkerLine(trimmed[idx+1:]); ok {
+			body := trimmed[:idx]
+			if isGeneratedWebPicturePathList(body) {
+				return body, tok
+			}
+		}
+	}
+	return s, ""
+}
+
+// isGeneratedWebPicturePathList reports whether body consists solely of 1..4 newline-separated
+// local web screenshot paths of the exact form dev generates via WebPicturePaths.
+func isGeneratedWebPicturePathList(body string) bool {
+	trimmed := strings.Trim(body, "\r\n")
+	if trimmed == "" {
+		return false
+	}
+	lines := strings.Split(trimmed, "\n")
+	if len(lines) > 4 {
+		return false
+	}
+	for _, line := range lines {
+		line = strings.TrimRight(line, "\r")
+		if line == "" || strings.Contains(line, "\t") {
+			return false
+		}
+		if _, ok := webScreenshotIDFromPath(line); !ok {
+			return false
+		}
+		if strings.Count(line, "screenshots/web-") != 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// AgyDeliveryExpect identifies the exact /manager message being confirmed in an agy transcript.
+type AgyDeliveryExpect struct {
+	PageNonce  string   // non-empty for non-slash text and text+image sends
+	ImageToken string   // non-empty for picture-only sends (per-send non-authorizing random token)
+	ImagePaths []string // non-empty for picture-only or slash+image sends (ordered exact paths)
+	SlashText  string   // non-empty for slash commands
+}
+
+// HasUniqueToken reports whether expect carries a per-send random correlation secret (PageNonce or
+// ImageToken) that cannot appear in rows written before this send.
+func (e AgyDeliveryExpect) HasUniqueToken() bool {
+	return e.PageNonce != "" || e.ImageToken != ""
+}
+
+// MatchAgyTranscript scans complete JSONL rows in path starting at fromOff and reports whether a new
+// USER_EXPLICIT USER_INPUT row matches expect, plus whether any other complete row was appended after fromOff.
+func MatchAgyTranscript(path string, fromOff int64, expect AgyDeliveryExpect) (matched, sawOtherRow bool, err error) {
+	if path == "" || fromOff < 0 {
+		return false, false, nil
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false, false, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return false, false, err
+	}
+	if info.Size() <= fromOff {
+		return false, false, nil
+	}
+	if _, err := f.Seek(fromOff, io.SeekStart); err != nil {
+		return false, false, err
+	}
+	r := bufio.NewReader(f)
+	wantPaths := CanonicalUserText(strings.Join(expect.ImagePaths, "\n"))
+	wantSlash := CanonicalUserText(expect.SlashText)
+	wantSlashWithPaths := ""
+	if expect.SlashText != "" && len(expect.ImagePaths) > 0 {
+		wantSlashWithPaths = CanonicalUserText(expect.SlashText + "\n\n" + strings.Join(expect.ImagePaths, "\n"))
+	}
+	for {
+		line, rerr := r.ReadBytes('\n')
+		if errors.Is(rerr, io.EOF) {
+			break // ignore incomplete trailing line
+		}
+		if rerr != nil {
+			return false, sawOtherRow, rerr
+		}
+		if len(bytes.TrimSpace(line)) == 0 {
+			continue
+		}
+		var row agyRow
+		if json.Unmarshal(line, &row) != nil {
+			continue
+		}
+		if row.Type != "USER_INPUT" || row.Source != "USER_EXPLICIT" {
+			if row.Type != "" {
+				sawOtherRow = true
+			}
+			continue
+		}
+		raw, ok := unwrapAgyUserRequest(row.Content)
+		if !ok {
+			sawOtherRow = true
+			continue
+		}
+		body, nonce := StripAgyPageMarker(raw)
+		switch {
+		case expect.PageNonce != "":
+			if nonce != "" && subtle.ConstantTimeCompare([]byte(nonce), []byte(expect.PageNonce)) == 1 {
+				return true, sawOtherRow, nil
+			}
+		case expect.SlashText != "" && len(expect.ImagePaths) > 0:
+			if nonce != "" {
+				break
+			}
+			if CanonicalUserText(body) == wantSlashWithPaths {
+				return true, sawOtherRow, nil
+			}
+			if CanonicalUserText(body) == wantSlash && countAgyMedia(row.Media) == len(expect.ImagePaths) {
+				return true, sawOtherRow, nil
+			}
+		case len(expect.ImagePaths) > 0:
+			if nonce != "" {
+				break
+			}
+			mediaN := countAgyMedia(row.Media)
+			stripped, imgTok := StripAgyImageMarker(body, mediaN > 0)
+			if expect.ImageToken != "" {
+				if imgTok == "" || subtle.ConstantTimeCompare([]byte(imgTok), []byte(expect.ImageToken)) != 1 {
+					break
+				}
+				if CanonicalUserText(stripped) == wantPaths {
+					return true, sawOtherRow, nil
+				}
+				if strings.TrimSpace(stripped) == "" && mediaN == len(expect.ImagePaths) {
+					return true, sawOtherRow, nil
+				}
+				break
+			}
+			if CanonicalUserText(stripped) == wantPaths {
+				return true, sawOtherRow, nil
+			}
+		case expect.SlashText != "":
+			if nonce == "" && CanonicalUserText(body) == wantSlash {
+				return true, sawOtherRow, nil
+			}
+		}
+		sawOtherRow = true
+	}
+	return false, sawOtherRow, nil
+}
+
+func countAgyMedia(raw json.RawMessage) int {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("{}")) {
+		return 0
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(trimmed, &items) == nil {
+		n := 0
+		for _, item := range items {
+			t := bytes.TrimSpace(item)
+			if len(t) > 0 && !bytes.Equal(t, []byte("null")) {
+				n++
+			}
+		}
+		return n
+	}
+	return 1
+}
+
 func isValidPageNonce(s string) bool {
-	if len(s) != agyPageNonceHexLen {
+	return isValidHexToken(s, agyPageNonceHexLen)
+}
+
+func isValidHexToken(s string, wantLen int) bool {
+	if len(s) != wantLen {
 		return false
 	}
 	for i := 0; i < len(s); i++ {
@@ -298,11 +527,15 @@ func readAgyTurnWithTail(path, convID, flag, tail string) (agyTurnEntry, []Human
 			}
 		case "USER_INPUT":
 			rawText, rawOK := unwrapAgyUserRequest(row.Content)
+			hasMedia := hasAgyMedia(row.Media)
 			var pageNonce string
 			if rawOK {
 				rawText, pageNonce = StripAgyPageMarker(rawText)
+				if pageNonce == "" {
+					rawText, _ = StripAgyImageMarker(rawText, hasMedia)
+				}
 			}
-			hasImg := hasAgyMedia(row.Media) ||
+			hasImg := hasMedia ||
 				(rawOK && (strings.Contains(rawText, "[image]") || imageMarker.MatchString(rawText) || ContainsImagePath(rawText)))
 			at := row.at()
 			var uuid string

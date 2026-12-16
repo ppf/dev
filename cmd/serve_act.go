@@ -412,7 +412,7 @@ func pageManagerAdmitLocked(
 				return serve.ManagerSendResult{}, err
 			}
 		}
-		out, derr := deliverManagerMessage(c, clk, promptFn, socket, a, st, clientMsgID, text, targetPaths, imageHashes, pageDev, pics)
+		out, derr := deliverManagerMessage(d.context(), c, clk, promptFn, socket, a, st, clientMsgID, text, targetPaths, imageHashes, pageDev, pics)
 		if derr != nil {
 			if errors.Is(derr, inbox.ErrUserSendConflict) {
 				return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: derr}

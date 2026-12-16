@@ -2792,7 +2792,7 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
       continue;
     }
     if (m.role === 'user') {
-      const meta = [formatTime(m.timestamp), m.via ? `via ${m.via}` : ''].filter(Boolean).join(' · ');
+      const meta = [formatTime(m.timestamp), m.via ? `via ${m.via}` : '', m.note || ''].filter(Boolean).join(' · ');
       const imgGrid = renderChatImageGrid(m.images, m.text);
       const pill = imgGrid
         ? el('div', { class: 'msg-user-pill has-images' },
@@ -4113,7 +4113,7 @@ async function sendMessage(ev) {
       res = await api('POST', '/v1/manager/send', {
         client_msg_id: ui.pendingMsgID,
         text,
-      });
+      }, REPLY_TIMEOUT_MS);
     }
     if (res.status === 401 || res.status === 403) {
       ui.paired = false;
