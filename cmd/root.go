@@ -57,6 +57,9 @@ func newRootCmd() *cobra.Command {
 	})
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := refuseCodexManager(tmux.New(), "dev"); err != nil {
+			return err
+		}
 		if len(args) == 0 {
 			return runPicker(cmd, agent.Start{})
 		}

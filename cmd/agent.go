@@ -362,7 +362,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 						}
 						g.h.Delivery = "message"
 						g.h.MessageID = noteKey
-						derr := g.done(true, time.Now())
+						now := time.Now()
+						derr := g.done(true, now)
+						g.reconcileStoppedAfterSend(c, cmd.ErrOrStderr(), now)
 						fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; handoff #%s waits in its inbox (cancellable with /stop %s)\n", a.Session, g.h.ID, g.h.ID)
 						printBlock(cmd.OutOrStdout(), block)
 						if perr == nil {
@@ -370,6 +372,11 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 							g.printNotice(cmd.OutOrStdout())
 						}
 						return errors.Join(perr, derr)
+					}
+					if stopped, serr := g.stoppedBeforeDelivery(); serr != nil {
+						return errors.Join(serr, g.done(false, time.Now()))
+					} else if stopped {
+						return fmt.Errorf("handoff #%s was stopped before delivery: %w", g.h.ID, inbox.ErrHandoffStopped)
 					}
 					if serr == nil {
 						curP := 0
@@ -383,15 +390,37 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 						inbox.MarkBossActiveHandoff(c, a.Pane, g.h.ID, curP+1)
 					}
 				}
-				queued, err := control.Prompt(c, control.RealClock, a.Pane, text)
-				sent := !control.NotSent(err)
+				var queued, sent bool
+				switch {
+				case g != nil && g.approvalID != "":
+					err = g.store.WithApprovalLock(g.approvalID, a.Session, g.approvalBrief, time.Now(), func() (bool, error) {
+						var perr error
+						queued, perr = control.Prompt(c, control.RealClock, a.Pane, text)
+						sent = !control.NotSent(perr)
+						return sent, perr
+					})
+				case g != nil && g.h.IsNoCardWork() && g.h.ID != "":
+					err = g.store.WithNoCardLock(g.h.ID, func() (bool, error) {
+						var perr error
+						queued, perr = control.Prompt(c, control.RealClock, a.Pane, text)
+						sent = !control.NotSent(perr)
+						return sent, perr
+					})
+				default:
+					queued, err = control.Prompt(c, control.RealClock, a.Pane, text)
+					sent = !control.NotSent(err)
+				}
 				if g != nil && g.h.IsNoCardWork() && (!sent || queued) {
 					inbox.ClearBossActiveHandoff(c, a.Pane)
 					if queued {
 						g.h.Delivery = "prompt_queued"
 					}
 				}
-				derr := g.done(sent, time.Now())
+				now := time.Now()
+				derr := g.done(sent, now)
+				if sent {
+					g.reconcileStoppedAfterSend(c, cmd.ErrOrStderr(), now)
+				}
 				if queued {
 					fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; it reads the prompt at its turn's next step\n", a.Session)
 				}
@@ -402,9 +431,14 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session)+typedOnly)
 					g.printNotice(cmd.OutOrStdout())
 				}
-				return errors.Join(g.reached(err), derr)
+				return errors.Join(g.directSendError(err, sent), derr)
 			}
 			if g != nil && g.h.IsNoCardWork() && g.h.ID != "" {
+				if stopped, serr := g.stoppedBeforeDelivery(); serr != nil {
+					return errors.Join(serr, g.done(false, time.Now()))
+				} else if stopped {
+					return fmt.Errorf("handoff #%s was stopped before delivery: %w", g.h.ID, inbox.ErrHandoffStopped)
+				}
 				if st, serr := control.ReadChecked(c, a.Pane); serr == nil {
 					curP := 0
 					if pStr := strings.TrimSpace(st.Prompts); pStr != "" {
@@ -419,9 +453,28 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			}
 			// Recorded once typed: the wait may run long or be cut off
 			var gerr error
-			st, err := control.PromptWaitSent(c, control.RealClock, a.Pane, text, stall, timeout, func() {
+			var wrapSend func(func() error) error
+			switch {
+			case g != nil && g.approvalID != "":
+				wrapSend = func(doSend func() error) error {
+					return g.store.WithApprovalLock(g.approvalID, a.Session, g.approvalBrief, time.Now(), func() (bool, error) {
+						perr := doSend()
+						return !control.NotSent(perr), perr
+					})
+				}
+			case g != nil && g.h.IsNoCardWork() && g.h.ID != "":
+				wrapSend = func(doSend func() error) error {
+					return g.store.WithNoCardLock(g.h.ID, func() (bool, error) {
+						perr := doSend()
+						return !control.NotSent(perr), perr
+					})
+				}
+			}
+			st, err := control.PromptWaitWithLock(c, control.RealClock, a.Pane, text, stall, timeout, wrapSend, func() {
 				printBlock(cmd.OutOrStdout(), block)
-				gerr = g.done(true, time.Now())
+				now := time.Now()
+				gerr = g.done(true, now)
+				g.reconcileStoppedAfterSend(c, cmd.ErrOrStderr(), now)
 			})
 			if control.NotSent(err) {
 				if g != nil && g.h.IsNoCardWork() {
@@ -511,6 +564,9 @@ allow once, 2 to reject, answered through its server (no "always": OpenCode woul
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c := tmux.New()
+			if err := refuseCodexManager(c, "dev agent send-keys"); err != nil {
+				return err
+			}
 			a, err := typeInto(c, args[0])
 			if err != nil {
 				return err
@@ -633,6 +689,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 		Args:              cobra.RangeArgs(0, 2),
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev agent start"); err != nil {
+				return err
+			}
 			if from != "" && len(args) > 0 {
 				return fmt.Errorf("--from takes no <project> or [worktree]: the new session takes %s's", from)
 			}
@@ -1379,6 +1438,11 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 				return errors.New("--if-free is for a boss, --local for a worker")
 			}
 			c := tmux.New()
+			if boss != "" {
+				if err := refuseCodexManager(c, "dev agent close --boss"); err != nil {
+					return err
+				}
+			}
 			pane, err := callerPane(c, boss)
 			if err != nil {
 				return err
@@ -1404,6 +1468,9 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 			}
 			if ifFree != "" {
 				return fmt.Errorf("--if-free is for a boss's close offer: %s is a worker", a.Session)
+			}
+			if err := refuseCodexManager(c, "dev agent close "+a.Session); err != nil {
+				return err
 			}
 			done, closeErr := control.Close(c, pane, a, local, force, func() error { return inbox.CheckFinished(c, a, stopped, time.Now()) })
 			if done.Killed {

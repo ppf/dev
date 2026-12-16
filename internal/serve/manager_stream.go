@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -424,11 +425,8 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 	var out []ManagerMessage
 	seenUUID := map[string]bool{}
 	var lastCursor string
-	var lastSess string
-
-	for idx := startIdx; idx < len(sessions); idx++ {
+	for idx := startIdx; idx < len(sessions) && len(out) <= limit; idx++ {
 		sess := sessions[idx]
-		lastSess = sess.SessionID
 		if idx > startIdx {
 			out = append(out, ManagerMessage{
 				ID:        "divider:" + sess.SessionID,
@@ -438,6 +436,9 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 				Kind:      "divider",
 				Text:      "— New conversation (" + sess.SessionID + ") —",
 			})
+			if len(out) > limit {
+				break
+			}
 		}
 		if sess.TranscriptPath == "" {
 			lastCursor = makeCursor(sess.SessionID, 0)
@@ -447,11 +448,17 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 		var nextOff int64
 		var err error
 		parse := parseClaudeRows
-		if isAgySession(sess) {
+		if strings.EqualFold(sess.Agent, "codex") {
+			parse = parseCodexRows
+		} else if isAgySession(sess) {
 			parse = parseAgyRows
 		}
-		if idx == startIdx && cOff >= 0 {
-			msgs, nextOff, err = readSessionDelta(sess.SessionID, sess.TranscriptPath, cOff, seenUUID, scrub, scrubUser, parse)
+		if cOff >= 0 {
+			off := cOff
+			if idx > startIdx {
+				off = 0
+			}
+			msgs, nextOff, err = readSessionDelta(sess.SessionID, sess.TranscriptPath, off, limit-len(out), seenUUID, scrub, scrubUser, parse)
 		} else {
 			msgs, nextOff, err = readSessionTail(sess.SessionID, sess.TranscriptPath, limit, seenUUID, scrub, scrubUser, parse)
 		}
@@ -493,7 +500,7 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 		Messages:   out,
 		NextCursor: lastCursor,
 		HasMore:    hasMore,
-		SessionID:  lastSess,
+		SessionID:  sessions[len(sessions)-1].SessionID,
 	}, nil
 }
 
@@ -632,7 +639,7 @@ func readSessionTail(sessionID, path string, limit int, seen map[string]bool, sc
 	return out, nextOff, nil
 }
 
-func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
+func readSessionDelta(sessionID, path string, fromOff int64, limit int, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -646,13 +653,20 @@ func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]boo
 	if _, err := f.Seek(fromOff, io.SeekStart); err != nil {
 		return nil, 0, err
 	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return nil, 0, err
+	reader := bufio.NewReader(io.LimitReader(f, info.Size()-fromOff))
+	var out []ManagerMessage
+	for len(out) <= limit {
+		line, err := reader.ReadBytes('\n')
+		if err == io.EOF {
+			break
+		} // Leave a partial line for the next poll.
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, parse(sessionID, line, fromOff, seen, scrub, scrubUser)...)
+		fromOff += int64(len(line))
 	}
-	// Only advance offset through the last complete newline-terminated JSON line.
-	complete := data[:bytes.LastIndexByte(data, '\n')+1]
-	return parse(sessionID, complete, fromOff, seen, scrub, scrubUser), fromOff + int64(len(complete)), nil
+	return out, fromOff, nil
 }
 
 var (
@@ -706,6 +720,49 @@ func formatUserFeedMessage(text string, imageCount int, scrubUser func(string) s
 		}
 	}
 	return s, images
+}
+
+// Read chat from event_msg to avoid duplicate turns and private context in response_item.
+func parseCodexRows(sessionID string, complete []byte, fromOff int64, _ map[string]bool, _, scrubUser func(string) string) []ManagerMessage {
+	var out []ManagerMessage
+	for line := range bytes.Lines(complete) {
+		fromOff += int64(len(line))
+		var row struct {
+			Type      string
+			Timestamp time.Time
+			Payload   struct {
+				Type        string
+				Message     string
+				Images      []json.RawMessage
+				LocalImages []json.RawMessage `json:"local_images"`
+			}
+		}
+		if !bytes.Contains(line, []byte(`"event_msg"`)) || json.Unmarshal(line, &row) != nil || row.Type != "event_msg" {
+			continue
+		}
+		msg := ManagerMessage{ID: fmt.Sprintf("%s:codex:%d", sessionID, fromOff), SessionID: sessionID, Kind: "chat", endOffset: fromOff}
+		if !row.Timestamp.IsZero() {
+			msg.Timestamp = row.Timestamp.Unix()
+		}
+		body := strings.TrimSpace(row.Payload.Message)
+		switch row.Payload.Type {
+		case "user_message":
+			if isInboxBurst(body) {
+				continue
+			}
+			msg.Role = "user"
+			msg.Text, msg.Images = formatUserFeedMessage(body, len(row.Payload.Images)+len(row.Payload.LocalImages), scrubUser)
+		case "agent_message":
+			msg.Role = "manager"
+			msg.Text = scrubUser(body)
+		default:
+			continue
+		}
+		if msg.Text != "" || len(msg.Images) > 0 {
+			out = append(out, msg)
+		}
+	}
+	return out
 }
 
 func cleanAgyUserInput(raw string) string {

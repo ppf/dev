@@ -424,6 +424,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		Start:                 pageStart(stderr),
 		Doing:                 pageDoing(stderr),
 		Reopen:                pageReopen(stderr),
+		ReopenNote:            pageReopenNote(stderr),
 		Overrule:              pageOverrule(stderr),
 		Schedule:              pageSchedule(stderr),
 		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
@@ -522,52 +523,66 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 		}
 	}
 	if a, err := control.Resolve(c, sidebar.Manager); err == nil {
-		raw, rerr := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}\x1f#{@dev_boss_agent}\x1f#{pane_current_command}")
-		if rerr == nil {
-			parts := strings.Split(strings.TrimSuffix(raw, "\n"), "\x1f")
-			var sid, tr, bossAgent, paneCmd string
-			if len(parts) > 0 {
-				sid = strings.TrimSpace(parts[0])
+		if p, err := readManagerPane(c, a); err == nil && (p.Session != "" || p.Transcript != "") {
+			if p.Session == "" {
+				p.Session = strings.TrimSuffix(filepath.Base(p.Transcript), ".jsonl")
 			}
-			if len(parts) > 1 {
-				tr = strings.TrimSpace(parts[1])
-			}
-			if len(parts) > 2 {
-				bossAgent = strings.TrimSpace(parts[2])
-			}
-			if len(parts) > 3 {
-				paneCmd = strings.TrimSpace(parts[3])
-			}
-			if sid != "" || tr != "" {
-				if sid == "" && tr != "" {
-					sid = strings.TrimSuffix(filepath.Base(tr), ".jsonl")
-				}
-				liveAgent := bossAgent
-				if liveAgent == "" {
-					switch {
-					case agent.AgyCommand(paneCmd) || a.Label == "Agy":
-						liveAgent = agent.Agy
-					case agent.CodexCommand(paneCmd) || a.Label == "Codex":
-						liveAgent = agent.Codex
-					default:
-						liveAgent = agent.Claude
-					}
-				}
-				idx := slices.IndexFunc(sessions, func(s serve.ManagerSession) bool { return s.SessionID == sid })
-				live := serve.ManagerSession{
-					SessionID:      sid,
-					Agent:          liveAgent,
-					TranscriptPath: tr,
-				}
-				if idx >= 0 {
-					sessions[idx] = live
-				} else {
-					sessions = append(sessions, live)
-				}
+			live := serve.ManagerSession{SessionID: p.Session, Agent: p.Agent, TranscriptPath: p.Transcript}
+			if idx := slices.IndexFunc(sessions, func(s serve.ManagerSession) bool { return s.SessionID == p.Session }); idx >= 0 && p.Agent != agent.Codex {
+				sessions[idx] = live
+			} else {
+				sessions = append(sessions, live)
 			}
 		}
 	}
-	return sessions
+	// A resumed thread may have several archive records. Keep its newest position and path.
+	seen := map[string]int{}
+	for i := len(sessions) - 1; i >= 0; i-- {
+		s := sessions[i]
+		if s.Agent != agent.Codex {
+			continue
+		}
+		if latest, ok := seen[s.SessionID]; ok {
+			if sessions[latest].TranscriptPath == "" {
+				sessions[latest].TranscriptPath = s.TranscriptPath
+			}
+			sessions[i].SessionID = ""
+		} else {
+			seen[s.SessionID] = i
+		}
+	}
+	return slices.DeleteFunc(sessions, func(s serve.ManagerSession) bool { return s.SessionID == "" })
+}
+
+type managerPaneState struct {
+	Agent      string `tmux:"@dev_boss_agent"`
+	Model      string `tmux:"@dev_model"`
+	State      string `tmux:"@agent_state"`
+	ResetAt    string `tmux:"@dev_resume_at"`
+	Session    string `tmux:"@agent_session"`
+	Context    string `tmux:"@agent_context"`
+	Transcript string `tmux:"@agent_transcript"`
+	Thread     string `tmux:"@dev_codex_thread"`
+	Rollout    string `tmux:"@dev_codex_transcript"`
+	Role       string `tmux:"@dev_boss_pane"`
+}
+
+func readManagerPane(c *tmux.Client, a control.Agent) (managerPaneState, error) {
+	p, err := tmux.Display[managerPaneState](c, a.Pane)
+	if err != nil {
+		return managerPaneState{}, err
+	}
+	p.Agent = cmp.Or(p.Agent, strings.ToLower(a.Label), agent.Claude)
+	if p.Agent == agent.Codex {
+		if p.Role != "coordinator" {
+			return managerPaneState{}, errors.New("missing Codex manager coordinator")
+		}
+		p.Session, p.Transcript = p.Thread, p.Rollout
+		if p.Session == "" {
+			p.Transcript = ""
+		}
+	}
+	return p, nil
 }
 
 func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dialogsFn func() ([]serve.LiveDialog, error)) func() (serve.ManagerState, error) {
@@ -586,39 +601,15 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 		st := serve.ManagerState{State: "offline"}
 		if a, err := control.Resolve(c, sidebar.Manager); err == nil {
 			st.Running = true
-			raw, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@dev_boss_agent}\x1f#{@dev_model}\x1f#{@agent_state}\x1f#{@dev_resume_at}\x1f#{@agent_session}\x1f#{"+agent.OptContext+"}\x1f#{@agent_transcript}")
-			parts := strings.Split(strings.TrimSuffix(raw, "\n"), "\x1f")
-			if len(parts) > 0 {
-				st.Agent = strings.TrimSpace(parts[0])
+			p, err := readManagerPane(c, a)
+			if err != nil {
+				return serve.ManagerState{}, err
 			}
-			if st.Agent == "" {
-				st.Agent = strings.ToLower(cmp.Or(a.Label, agent.Claude))
+			st.Agent, st.State, st.ResetAt, st.SessionID = p.Agent, cmp.Or(p.State, "idle"), p.ResetAt, p.Session
+			if n, err := strconv.Atoi(p.Context); err == nil {
+				st.Context = &n
 			}
-			launchModel := ""
-			if len(parts) > 1 {
-				launchModel = strings.TrimSpace(parts[1])
-			}
-			if len(parts) > 2 && strings.TrimSpace(parts[2]) != "" {
-				st.State = strings.TrimSpace(parts[2])
-			} else {
-				st.State = "idle"
-			}
-			if len(parts) > 3 {
-				st.ResetAt = strings.TrimSpace(parts[3])
-			}
-			if len(parts) > 4 {
-				st.SessionID = strings.TrimSpace(parts[4])
-			}
-			if len(parts) > 5 {
-				if n, err := strconv.Atoi(strings.TrimSpace(parts[5])); err == nil {
-					st.Context = &n
-				}
-			}
-			transcript := ""
-			if len(parts) > 6 {
-				transcript = strings.TrimSpace(parts[6])
-			}
-			st.Model = activeModel(c, a.Pane, st.Agent, transcript, launchModel)
+			st.Model = activeModel(c, a.Pane, p.Agent, p.Transcript, p.Model)
 		}
 		var lists []bossItems // nil: not read
 		if raw, err := listsFn(); err == nil {

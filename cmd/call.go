@@ -34,6 +34,9 @@ func newCallCmd() *cobra.Command {
 		Short: "Start a private call worker under the active project boss",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev call"); err != nil {
+				return err
+			}
 			if !callAgent(kind) || strings.TrimSpace(topic) == "" {
 				return errors.New("call requires --agent claude, codex or agy and an explicit --topic")
 			}
@@ -63,6 +66,9 @@ type callOwner struct {
 }
 
 func activeCallOwner(c *tmux.Client, project string) (callOwner, error) {
+	if err := refuseCodexManager(c, "dev call"); err != nil {
+		return callOwner{}, err
+	}
 	boss := herd.SessionName(project)
 	a, err := control.Resolve(c, boss)
 	if err != nil || !a.Boss || a.Project != project || a.State == "" {

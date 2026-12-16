@@ -101,6 +101,9 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if kind == agent.Codex && isManager {
 				return fmt.Errorf("the manager runs on Claude or agy: --agent %s needs a project", kind)
 			}
+			if err := refuseCodexManager(c, "dev boss"); err != nil {
+				return err
+			}
 			if isManager && kind == agent.Agy && start.Model != "" {
 				if err := checkAgyModel(start.Model, timeout); err != nil {
 					return err
@@ -162,12 +165,8 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				running, noBoss := control.Resolve(c, herd.SessionName(p.Name))
 				if noBoss != nil || running.State == "" {
 					// Before the boss starts: one without them would run with no inbox or start list
-					unhooked, err := codexUnhooked(c, cmd.ErrOrStderr(), dir, "UserPromptSubmit", "Stop", "SessionStart")
-					if err != nil {
+					if err := checkCodexHooks(cmd, c, dir); err != nil {
 						return err
-					}
-					if unhooked != "" {
-						return errors.New(unhooked + ": a Codex boss gets no inbox or start list without them")
 					}
 				}
 			case agent.Agy:
@@ -412,34 +411,69 @@ func checkManagerStart(kind string) error {
 	return nil
 }
 
-// openManager is bare dev boss: the manager attached, or without a terminal started detached when missing and
-// printed, never switching a client.
-func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration) error {
-	dir, err := config.ManagerDir()
+func checkCodexHooks(cmd *cobra.Command, c *tmux.Client, dir string) error {
+	unhooked, err := codexUnhooked(c, cmd.ErrOrStderr(), dir, "UserPromptSubmit", "Stop", "SessionStart")
 	if err != nil {
 		return err
 	}
+	if unhooked != "" {
+		return errors.New(unhooked + ": a Codex boss gets no inbox or start list without them")
+	}
+	return nil
+}
+
+func prepareManager(cmd *cobra.Command, c *tmux.Client, kind string) (string, *string, error) {
+	dir, err := config.ManagerDir()
+	if err != nil {
+		return "", nil, err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", nil, err
+	}
+	if kind == agent.Codex {
+		verifiedHome, err := checkManagerShellPolicy(c, dir)
+		if err != nil {
+			return dir, nil, err
+		}
+		if err := checkManagerHooks(c, dir, verifiedHome); err != nil {
+			return dir, nil, err
+		}
+		return dir, &verifiedHome, nil
+	}
+	return dir, nil, checkManagerStart(kind)
+}
+
+func awaitManager(c *tmux.Client, began time.Time, timeout time.Duration) error {
+	a, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout)
+	if err != nil {
 		return err
 	}
-	if err := checkManagerStart(kind); err != nil {
+	left := max(timeout-time.Since(began), 0)
+	if a.Label == "Codex" {
+		return codexBossReady(c, herd.Manager, left)
+	}
+	return agyBossReady(c, herd.Manager, left)
+}
+
+// openManager is bare dev boss: the manager attached, or without a terminal started detached when missing and
+// printed, never switching a client.
+func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration) error {
+	dir, codexHome, err := prepareManager(cmd, c, kind)
+	if err != nil {
 		return err
 	}
 	if hasTerminal() {
 		if err := open.RestoreOnce(c, os.Getenv("HOME"), cmd.OutOrStdout()); err != nil {
 			return err
 		}
-		return herd.OpenManager(c, dir, kind, start)
+		return herd.OpenManagerWithCodexHome(c, dir, kind, codexHome, start)
 	}
 	began := time.Now()
-	if _, _, err := herd.OpenManagerBackground(c, dir, kind, start); err != nil {
+	if _, _, err := herd.OpenManagerBackgroundWithCodexHome(c, dir, kind, codexHome, start); err != nil {
 		return err
 	}
 	// An existing one too: "running" only once its agent is
-	if _, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout); err != nil {
-		return err
-	}
-	if err := agyBossReady(c, herd.Manager, max(timeout-time.Since(began), 0)); err != nil {
+	if err := awaitManager(c, began, timeout); err != nil {
 		return err
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), "manager running: dev goto "+herd.Manager)
@@ -450,18 +484,12 @@ func openManager(cmd *cobra.Command, c *tmux.Client, kind string, start agent.St
 // auto-started with control.OptAutoStartedManager only when newly created with autoStarted=true),
 // waits for its coordinator to register, and prints its session name.
 func openManagerBackground(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, timeout time.Duration, autoStarted bool) error {
-	dir, err := config.ManagerDir()
+	dir, codexHome, err := prepareManager(cmd, c, kind)
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := checkManagerStart(kind); err != nil {
-		return err
-	}
 	began := time.Now()
-	created, ident, err := herd.OpenManagerBackground(c, dir, kind, start)
+	created, ident, err := herd.OpenManagerBackgroundWithCodexHome(c, dir, kind, codexHome, start)
 	if err != nil {
 		return err
 	}
@@ -478,10 +506,7 @@ func openManagerBackground(cmd *cobra.Command, c *tmux.Client, kind string, star
 		}
 		marked = true
 	}
-	if _, err := control.AwaitAgent(c, control.RealClock, herd.Manager, timeout); err != nil {
-		return cleanup(err)
-	}
-	if err := agyBossReady(c, herd.Manager, max(timeout-time.Since(began), 0)); err != nil {
+	if err := awaitManager(c, began, timeout); err != nil {
 		return cleanup(err)
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), herd.Manager)

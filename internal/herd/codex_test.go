@@ -149,3 +149,32 @@ func TestCodexArgv(t *testing.T) {
 		t.Errorf("outside a repository: %q, want %q", got, want)
 	}
 }
+
+func TestCodexManagerRoleAtCreation(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	failed := errors.New("stop after session creation")
+	sawNewSession := false
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "has-session":
+			return "", errors.New("missing")
+		case "start-server":
+			return "/bin/sh\n", nil
+		case "new-session":
+			sawNewSession = true
+			line := strings.Join(args, " ")
+			for _, part := range []string{"developer_instructions=", OptAgent + " codex", OptPane + " " + RoleCoordinator, OptHerd + " 1"} {
+				if !strings.Contains(line, part) {
+					t.Errorf("first tmux command lacks %q", part)
+				}
+			}
+			return "%1\t$1\t100\n", nil
+		default:
+			return "", failed
+		}
+	})
+	if _, _, err := OpenManagerBackground(c, t.TempDir(), agent.Codex, agent.Start{}); !sawNewSession || !errors.Is(err, failed) {
+		t.Fatalf("new-session reached: %v, error: %v", sawNewSession, err)
+	}
+}

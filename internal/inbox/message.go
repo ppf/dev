@@ -66,17 +66,18 @@ const channelHint = `(a "channel" note is new messages in a channel of your proj
 
 // Msg is one message between bosses; At is unix seconds.
 type Msg struct {
-	ID        string `json:"id"`
-	Thread    string `json:"thread"`
-	ReplyTo   string `json:"reply_to,omitempty"`
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Text      string `json:"text"`
-	At        int64  `json:"at"`
-	FYI       bool   `json:"fyi,omitempty"`
-	Done      bool   `json:"done,omitempty"`
-	UserQuote string `json:"user_quote,omitempty"`
-	HandoffID string `json:"handoff_id,omitempty"`
+	ID         string `json:"id"`
+	Thread     string `json:"thread"`
+	ReplyTo    string `json:"reply_to,omitempty"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	Text       string `json:"text"`
+	At         int64  `json:"at"`
+	FYI        bool   `json:"fyi,omitempty"`
+	Done       bool   `json:"done,omitempty"`
+	UserQuote  string `json:"user_quote,omitempty"`
+	HandoffID  string `json:"handoff_id,omitempty"`
+	ApprovalID string `json:"approval_id,omitempty"`
 }
 
 func (m Msg) DisplayText() string {
@@ -492,7 +493,7 @@ func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (Fate, error) 
 func (msg Msg) note() Note {
 	asks := strings.Contains(inURL.ReplaceAllString(msg.Text, ""), "?")
 	quiet := msg.FYI || msg.ReplyTo != "" && !msg.Done && !asks && interim.MatchString(msg.Text)
-	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: quiet, HandoffID: msg.HandoffID}
+	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: quiet, HandoffID: msg.HandoffID, ApprovalID: msg.ApprovalID}
 }
 
 // interim matches an interim answer (a reply keeping its thread open, asking nothing) as the skill words it: "unknown, checking by HH:MM".
@@ -542,6 +543,41 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 // PlaceIf is Place, verifying check (when non-nil) under the pending file lock before writing n to pending or b's inbox.
 // When check returns false without error, nothing is queued and ErrSuperseded is returned.
 func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (bool, error)) (Fate, error) {
+	if (n.HandoffID != "" || n.ApprovalID != "") && b.socket != "" {
+		prev := check
+		handoffID, approvalID := n.HandoffID, n.ApprovalID
+		check = func() (bool, error) {
+			if prev != nil {
+				ok, err := prev()
+				if !ok || err != nil {
+					return ok, err
+				}
+			}
+			store, err := OpenHandoffs(b.socket)
+			if err != nil {
+				return false, err
+			}
+			if handoffID != "" {
+				stopped, err := store.IsStopped(handoffID)
+				if err != nil {
+					return false, err
+				}
+				if stopped {
+					return false, ErrHandoffStopped
+				}
+			}
+			if approvalID != "" {
+				exists, err := store.ApprovalExists(approvalID)
+				if err != nil {
+					return false, err
+				}
+				if !exists {
+					return false, ErrApprovalRevoked
+				}
+			}
+			return true, nil
+		}
+	}
 	now := clk.Now()
 	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage || n.Kind == WorkDone
 	if keep {
@@ -576,7 +612,7 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 			return Fate{Queued: true, Waits: keptForNext}, nil
 		}
 		if err != nil {
-			if errors.Is(err, ErrSuperseded) {
+			if errors.Is(err, ErrSuperseded) || errors.Is(err, ErrHandoffStopped) || errors.Is(err, ErrApprovalRevoked) {
 				return Fate{}, err
 			}
 			// An answer's sender tells the boss itself; a message sent again would come twice. One with a delivery ID

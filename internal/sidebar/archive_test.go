@@ -167,3 +167,28 @@ func TestBossStart(t *testing.T) {
 		}
 	}
 }
+
+func TestArchiveCodexManager(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, ended := range []bool{false, true} {
+		p := map[string]string{"session_name": Manager, "@dev_boss_agent": "codex", "@dev_boss_pane": "coordinator"}
+		if ended {
+			p["@agent_ended_session"], p["@agent_ended_transcript"] = "thread", "rollout"
+		} else {
+			p["@dev_codex_thread"], p["@dev_codex_transcript"] = "thread", "rollout"
+		}
+		w := &actWorld{panes: []map[string]string{{"session_name": Manager, "@dev_boss_agent": "codex", "@agent_session": "other", "@agent_transcript": "wrong"}, p}}
+		dir, _, err := archive(w.client(), Manager, Ended{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, recordFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var e Ended
+		if err := json.Unmarshal(data, &e); err != nil || e.Conversation != "thread" || e.Transcript != "rollout" || e.Agent != "codex" {
+			t.Errorf("ended %v: %+v, %v", ended, e, err)
+		}
+	}
+}

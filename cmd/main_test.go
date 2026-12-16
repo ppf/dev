@@ -18,8 +18,10 @@ var (
 	cmdTestRoot         string
 	cmdTestTrapBin      string
 	cmdTestTmuxDir      string
+	cmdTestGoModCache   string
+	cmdTestGoCache      string
 	cmdTestClearedMarks = []string{
-		"CLAUDECODE", "DEV_AGENT", "OPENBOT_AGENT_PROCESS", "DEV_BOT_PROCESS",
+		"CLAUDECODE", "DEV_AGENT", "DEV_CODEX_MANAGER", "OPENBOT_AGENT_PROCESS", "DEV_BOT_PROCESS",
 		"TMUX", "TMUX_PANE",
 		"CLAUDE_CODE_HOST_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_ENTRYPOINT",
 		"CLAUDE_PID", "CODEX_THREAD_ID", "GROK_HOOK_EVENT",
@@ -29,6 +31,23 @@ var (
 
 func shSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
+}
+
+func resolveVerifiedGoCache(key string) string {
+	out, err := exec.Command("go", "env", key).Output()
+	if err != nil {
+		return ""
+	}
+	p := strings.TrimSpace(string(out))
+	if p == "" || !filepath.IsAbs(p) {
+		return ""
+	}
+	p = filepath.Clean(p)
+	fi, err := os.Stat(p)
+	if err != nil || !fi.IsDir() {
+		return ""
+	}
+	return p
 }
 
 // TestMain keeps the user's HOME, XDG dirs, provider homes, live tmux socket dir, agent/tmux session marks, and real
@@ -56,6 +75,8 @@ func TestMain(m *testing.M) {
 			panic(err)
 		}
 	}
+	cmdTestGoModCache = resolveVerifiedGoCache("GOMODCACHE")
+	cmdTestGoCache = resolveVerifiedGoCache("GOCACHE")
 	for k, v := range map[string]string{
 		"HOME":              home,
 		"TMUX_TMPDIR":       tmuxDir,

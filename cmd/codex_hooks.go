@@ -187,7 +187,7 @@ func codexWorkerRules(c *tmux.Client, warn io.Writer, dir, projectName string) (
 			break
 		}
 	}
-	text := skill.WorkerRules(false) + "\n\n" + inbox.CodexMemoryRule(projectName)
+	text := skill.WorkerRules(false) + "\n\n" + inbox.CodexWorkerMemoryRule(projectName)
 	if own := cfg.Instructions; own != nil && strings.TrimSpace(*own) != "" {
 		text = *own + "\n\n" + text
 	}

@@ -89,7 +89,7 @@ func owedApprovals(c *tmux.Client, b Box, now time.Time) (string, error) {
 	typed, terr := b.UserPrompt()
 	var lines strings.Builder
 	for _, a := range all {
-		if a.ConsumedAt == 0 && now.Unix() < a.ExpiresAt {
+		if a.ConsumedAt == 0 && a.RevokedAt == 0 && now.Unix() < a.ExpiresAt {
 			fmt.Fprintf(&lines, "\n- The user approved handing %q on to %s (card #%d), not sent on that approval yet: unless that work already went or they withdrew it, send its brief file unchanged with --kind work --approval %s; its path lost, write exactly this text to a file: %q.", FirstLine(a.Brief), a.TargetBoss, a.AskID, a.ID, a.Brief)
 			if typed != nil && !typed.Pick && typed.At >= a.IssuedAt {
 				fmt.Fprintf(&lines, " The user typed since: %q.", typed.Text)

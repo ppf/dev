@@ -9,6 +9,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -99,6 +100,19 @@ func memorySave(agentKind, scope string) string {
 }
 
 func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
+	return memoryContextForPaneRole(c, pane, agentKind, false)
+}
+
+func isWorkerPane(c *tmux.Client, pane string) bool {
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{@dev_started_by}\t#{@dev_herd}")
+	if err != nil {
+		return false
+	}
+	by, boss, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
+	return by != "" && boss == ""
+}
+
+func memoryContextForPaneRole(c *tmux.Client, pane, agentKind string, codexWorker bool) string {
 	if agentKind == "" {
 		// Fail closed: unknown agent kind must never bypass share_memory checks.
 		return ""
@@ -130,6 +144,11 @@ func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 	if agentKind != agent.Claude && !shareMemory || agentKind == agent.Codex && scope == codexNever {
 		return ""
 	}
+	if agentKind != agent.Claude {
+		if err := memory.CheckScopeContained(memRoot, scope); err != nil {
+			return ""
+		}
+	}
 
 	linkedClaude := false
 	if agentKind == agent.Claude && projectDir != "" {
@@ -138,15 +157,46 @@ func memoryContextForPane(c *tmux.Client, pane, agentKind string) string {
 		}
 	}
 
-	text, err := memory.RenderContext(memRoot, scope, memory.ContextOptions{
-		IncludeGlobal: true,
+	opts := memory.ContextOptions{
+		IncludeGlobal: !codexWorker,
 		LinkedClaude:  linkedClaude,
 		Save:          memorySave(agentKind, scope),
-	})
+	}
+	if codexWorker {
+		opts.Read = "inspect with the list, show and search tools of the " + agent.CodexMemoryServer + " MCP server"
+		opts.ReadMore = "use the list or search tool of the " + agent.CodexMemoryServer + " MCP server"
+	}
+	text, err := memory.RenderContext(memRoot, scope, opts)
 	if err != nil {
 		return ""
 	}
 	return text
+}
+
+// Codex receives the manager's local rules and both complete indexes only at startup.
+func codexManagerContext() (string, error) {
+	rules, readErr := readManagerClaudeMD(true)
+	root, err := config.MemoryDir()
+	if err != nil {
+		return rules, errors.Join(readErr, err)
+	}
+	parts := []string{rules}
+	for _, scope := range []string{Manager, memory.GlobalScope} {
+		if cerr := memory.CheckScopeContained(root, scope); cerr != nil {
+			readErr = errors.Join(readErr, cerr)
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(root, scope, memory.IndexFile))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			readErr = errors.Join(readErr, err)
+			continue
+		}
+		parts = append(parts, "[dev] Read-only memory index ("+scope+"):\n"+string(data))
+	}
+	return strings.Join(parts, "\n\n"), readErr
 }
 
 // workerRules is the standing rules for pane's agent when dev started it (agent.MarkerEnv) as a coordinator's worker
@@ -174,7 +224,8 @@ func workerStart(c *tmux.Client, pane, agentKind string) (string, error) {
 	if agentKind != agent.Codex {
 		rules, err = workerRules(c, pane, agentKind)
 	}
-	return strings.TrimSpace(rules + "\n\n" + memoryContextForPane(c, pane, agentKind)), err
+	codexWorker := agentKind == agent.Codex && os.Getenv(agent.MarkerEnv) == agent.Codex && isWorkerPane(c, pane)
+	return strings.TrimSpace(rules + "\n\n" + memoryContextForPaneRole(c, pane, agentKind, codexWorker)), err
 }
 
 // WorkerContext returns a SessionStart additionalContext JSON payload of workerStart for a non-boss pane running

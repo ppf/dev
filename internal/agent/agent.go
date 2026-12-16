@@ -496,10 +496,10 @@ func Nested(c *tmux.Client, pane, pid string) (bool, error) {
 	return descends(string(out), pid, registered)
 }
 
-// codexBelow reports this process, a hook, run by the codex in front in pane (ownCodex), not by a codex exec its shell
+// CodexBelow reports this process, a hook, run by the codex in front in pane (ownCodex), not by a codex exec its shell
 // runs nor the shared app-server daemon, which runs other panes' hooks. A codex nested in another agent (a Claude's
 // codex review) is that agent's, not its pane's. A pane gone is false.
-func codexBelow(c *tmux.Client, pane string) (bool, error) {
+func CodexBelow(c *tmux.Client, pane string) (bool, error) {
 	out, err := c.Run("display-message", "-p", "-t", pane, "#{pane_pid}\t#{pane_current_command}")
 	pid, command, _ := strings.Cut(strings.TrimRight(out, "\n"), "\t")
 	// A pane gone: the shared app-server daemon keeps the TMUX_PANE of the pane that started it
@@ -836,6 +836,9 @@ const ProofEnv = "DEV_PROOF"
 // user may run refuses under it (InAgent), also for agents that set no $CLAUDECODE.
 const MarkerEnv = "DEV_AGENT"
 
+// CodexManagerEnv marks a Codex manager launch so role guards fail closed even without TMUX_PANE or MarkerEnv.
+const CodexManagerEnv = "DEV_CODEX_MANAGER"
+
 // OpenBotMarkerEnv is OpenBot's own bot marker; BotMarkerEnv is the neutral one.
 const OpenBotMarkerEnv = "OPENBOT_AGENT_PROCESS"
 
@@ -848,7 +851,9 @@ const BotMarkerEnv = "DEV_BOT_PROCESS"
 func InBot() bool { return os.Getenv(BotMarkerEnv) != "" || InOpenBot() }
 
 // InDevAgent reports running under Claude Code or an agent dev started.
-func InDevAgent() bool { return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != "" }
+func InDevAgent() bool {
+	return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != "" || os.Getenv(CodexManagerEnv) != ""
+}
 
 // BotCaller reports a caller that bot-only commands accept: OpenBot's marker anywhere, or BotMarkerEnv outside a dev
 // agent's session.
@@ -995,11 +1000,34 @@ const CodexMemoryServer = "dev_memory"
 // CodexNoSaveProject is the project whose Codex sessions save no memory anywhere.
 const CodexNoSaveProject = "vitay"
 
+// CodexMemoryWorkerEnv marks a dev_memory MCP server launched for a Codex worker (enabling read-only
+// list/show/search of its own allowed shared project). Never set for bosses, manager, or Vitay.
+const CodexMemoryWorkerEnv = "DEV_CODEX_MEMORY_WORKER"
+
 // CodexMemory are codex's args for an MCP server of session's own, dev memory mcp, that saves to shared memory without a
 // prompt: it runs outside Codex's sandbox, which keeps the folder closed. Codex gives a server few of its variables, so
 // the directories dev uses are passed. Short: a worker's command is typed, and a shell still starting loses a line of
 // over 1000 bytes on macOS. None for CodexNoSaveProject.
 func CodexMemory(project, session string) ([]string, error) {
+	return codexMemory(project, session, false)
+}
+
+// CodexWorkerMemory is CodexMemory for a Codex worker, adding CodexMemoryWorkerEnv so dev_memory exposes
+// read-only list/show/search for the worker's own allowed shared project. Returns nil for CodexNoSaveProject,
+// manager, _global, boss sessions, or mismatched/empty project and session names.
+func CodexWorkerMemory(project, session string) ([]string, error) {
+	if project == "" || session == "" ||
+		project == CodexNoSaveProject || session == CodexNoSaveProject || strings.HasPrefix(session, CodexNoSaveProject+"-") ||
+		project == "manager" || session == "manager" ||
+		project == "_global" ||
+		strings.HasPrefix(session, "boss-") ||
+		(session != project && !strings.HasPrefix(session, project+"-")) {
+		return nil, nil
+	}
+	return codexMemory(project, session, true)
+}
+
+func codexMemory(project, session string, worker bool) ([]string, error) {
 	if project == CodexNoSaveProject {
 		return nil, nil
 	}
@@ -1025,6 +1053,9 @@ func CodexMemory(project, session string) ([]string, error) {
 			}
 			env = append(env, name+"="+value)
 		}
+	}
+	if worker {
+		env = append(env, CodexMemoryWorkerEnv+`="1"`)
 	}
 	if env != nil {
 		server += ",env={" + strings.Join(env, ",") + "}"
@@ -1249,7 +1280,7 @@ type codexPane struct {
 }
 
 // CodexPane finds the pane of the Codex session a hook reports on. envPane, the hook's TMUX_PANE, when its own codex runs
-// the hook (codexBelow) in its directory: a codex running embedded (any -c, as a Codex boss's) runs its hooks itself. Else the
+// the hook (CodexBelow) in its directory: a codex running embedded (any -c, as a Codex boss's) runs its hooks itself. Else the
 // only pane running codex whose directory is the hook's cwd, a boss's panes left out (its coordinator is embedded): Codex
 // runs hooks in its shared app-server daemon, whose TMUX_PANE is the pane that started it, so the hook's environment
 // can't say. ok=false: no tmux server or session, no such pane (e.g. Codex's background memory agent) or several in
@@ -1273,7 +1304,7 @@ func CodexPane(c *tmux.Client, input []byte, envPane string) (pane string, ok bo
 		return "", false, fmt.Errorf("agent: hook cwd: %w", err)
 	}
 	if envPane != "" {
-		below, err := codexBelow(c, envPane)
+		below, err := CodexBelow(c, envPane)
 		if err != nil {
 			return "", false, err
 		}
