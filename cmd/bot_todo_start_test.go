@@ -397,7 +397,6 @@ func TestBotTodoStartRefusedDevAgentAndTodoStartBlocked(t *testing.T) {
 		{"DEV_AGENT=claude with OPENBOT", map[string]string{agent.OpenBotMarkerEnv: "1", agent.MarkerEnv: agent.Claude}},
 		{"DEV_AGENT=codex with OPENBOT", map[string]string{agent.OpenBotMarkerEnv: "1", agent.MarkerEnv: agent.Codex}},
 		{"DEV_AGENT=agy with OPENBOT", map[string]string{agent.OpenBotMarkerEnv: "1", agent.MarkerEnv: agent.Agy}},
-		{"DEV_CODEX_MANAGER with OPENBOT", map[string]string{agent.OpenBotMarkerEnv: "1", agent.CodexManagerEnv: "1"}},
 		{"DEV_BOSS_VERSION with OPENBOT", map[string]string{agent.OpenBotMarkerEnv: "1", agent.VersionEnv: "v0.142.0"}},
 		{"CLAUDECODE with DEV_BOT_PROCESS", map[string]string{agent.BotMarkerEnv: "1", "CLAUDECODE": "1"}},
 		{"dev tmux pane with forged OPENBOT", map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX_PANE": "%1"}},
@@ -415,6 +414,19 @@ func TestBotTodoStartRefusedDevAgentAndTodoStartBlocked(t *testing.T) {
 			decodeBotErrCode(t, out, err, 3, botErrForbiddenCaller)
 		})
 	}
+
+	// DEV_CODEX_MANAGER is refused at root PersistentPreRunE (before botWriteCallerErr) even with OPENBOT_AGENT_PROCESS.
+	t.Run("DEV_CODEX_MANAGER with OPENBOT", func(t *testing.T) {
+		clearBotCallerEnv(t)
+		t.Setenv(agent.OpenBotMarkerEnv, "1")
+		t.Setenv(agent.CodexManagerEnv, "1")
+		if _, _, err := execute(t, "", "bot", "todo", "show", "dev", strconv.Itoa(id), "--by", "Szef"); err == nil {
+			t.Fatal("expected refusal under DEV_CODEX_MANAGER for show")
+		}
+		if _, _, err := execute(t, "", "bot", "todo", "start", "dev", strconv.Itoa(id), "--by", "Szef", "--hash", sh.ContentHash, "--quote", "go", "--request-id", "req-cm"); err == nil {
+			t.Fatal("expected refusal under DEV_CODEX_MANAGER for start")
+		}
+	})
 
 	// OpenBot with CLAUDECODE=1 (Claude bot in OpenBot, outside dev) IS allowed!
 	t.Run("OpenBot Claude bot allowed", func(t *testing.T) {
