@@ -631,9 +631,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 				errors.Is(err, ErrApprovalAlreadySent) || errors.Is(err, ErrApprovalTargetMismatch) {
 				return Fate{}, err
 			}
-			// An answer's sender tells the boss itself; a message sent again would come twice. One with a delivery ID
-			// isn't kept when the inbox can't be read: its sender tries again
-			return Fate{Queued: kept && n.DeliveryID == "" && (n.Kind == Message || n.Kind == Channel), Waits: keptForNext}, errors.Join(unread, err)
+			// An answer's sender tells the boss itself; a message sent again would come twice. A tracked Start whose
+			// pending write succeeded is accepted as pending so its request identity is preserved across inbox write failures.
+			return Fate{Queued: kept && ((n.DeliveryID == "" && (n.Kind == Message || n.Kind == Channel)) || (n.Kind == Start && n.DeliveryID != "")), Waits: keptForNext}, errors.Join(unread, err)
 		}
 	} else if gone, err := b.admit(c, func() error {
 		return b.Box.update(func(s *state) error {
