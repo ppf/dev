@@ -61,7 +61,7 @@ func newManagerCmd() *cobra.Command {
 		RunE: func(*cobra.Command, []string) error {
 			return checkCurrentManagerProfile(true)
 		},
-	})
+	}, newManagerMCPCmd())
 	return cmd
 }
 

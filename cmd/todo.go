@@ -883,7 +883,7 @@ mark's why, --why or rule name, and the boss's note says so: "you answered #<n> 
 			if err != nil {
 				return fmt.Errorf("item number %q: %w", args[1], err)
 			}
-			c := tmux.New()
+			c := todoTmux()
 			if recommended {
 				if _, err := strconv.Atoi(args[2]); err == nil {
 					return errors.New("--recommended: name the recommended option by its label, not its number (options may move)")
@@ -1312,7 +1312,11 @@ var viewPR = sidebar.ViewPR
 
 // baseline looks up the PR of an item just added or replaced, so what its PR does from now on is what its check
 // compares; a failure is only reported, as the item is on the list and the previews look it up again.
+// Skipped in the Codex manager so adding a PR link never runs host gh with GitHub credentials.
 func baseline(s todo.Store, stderr io.Writer) {
+	if os.Getenv(agent.CodexManagerEnv) != "" {
+		return
+	}
 	if err := s.Lookup(time.Now(), todo.LookupTTL, 0, viewPR); err != nil {
 		fmt.Fprintln(stderr, "⚠ dev todo: its PR not looked up: "+err.Error())
 	}

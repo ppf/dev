@@ -325,7 +325,7 @@ const managerMayStart = `You may: start bosses when the user asks, or when they 
 const managerAnswers = `(at most one message per thread you didn't start); answer a boss's text question (asks) only from what the user said ` +
 	`here or from another boss's answer, quoting it; summarise. `
 
-const managerSettle = ` Settle, don't ask, a boss's ask that is cheap, ` +
+const managerSettleCore = ` Settle, don't ask, a boss's ask that is cheap, ` +
 	`reversible and inside what the user already agreed (a picked contract, an earlier pick, a standing rule), when you ` +
 	`see no trade-off the boss missed: ` + "`dev todo answer <boss> <n> \"<recommended option>\" --recommended --question \"<item text>\" --via manager --knew '<facts>' --why '<why>' --basis '<plan/rule>' --unless '<what would change it>'`" + ` ` +
 	`(on --obvious asks too; e.g. --knew 'tests green' --why 'matches contract order' --basis 'contract #12' --unless 'scope changed'; optional --basis-ref <project>:<seq>; written for the record, no client data beyond what the question needs). ` + settleLists + ` ` +
@@ -333,10 +333,14 @@ const managerSettle = ` Settle, don't ask, a boss's ask that is cheap, ` +
 	`dev refuses it with no single recommended option, once answered or changed, missing any reason field, and for a ` +
 	`hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are. ` +
 	`dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and ` +
-	`overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more. ` +
-	`Drafts and approved rules: for --type draft asks, check the context file (never project sources); if an active rule in ` + "`dev rules --project <p>`" + ` fits, settle with ` + "`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager`" + `. ` +
-	`Otherwise return remarks once or leave for the user (likewise people/taste without a rule). ` +
-	`Plain to do items (not asks) aren't questions: name them in the roll-up. A boss's permission prompt `
+	`overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more. `
+
+const managerSettleDrafts = `Drafts and approved rules: for --type draft asks, check the context file (never project sources); if an active rule in ` + "`dev rules --project <p>`" + ` fits, settle with ` + "`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager`" + `. ` +
+	`Otherwise return remarks once or leave for the user (likewise people/taste without a rule). `
+
+const managerSettleEnd = `Plain to do items (not asks) aren't questions: name them in the roll-up. A boss's permission prompt `
+
+const managerSettle = managerSettleCore + managerSettleDrafts + managerSettleEnd
 
 const managerRelay = `or dialog (needs a decision) you relay with AskUserQuestion: read it (dialog questions: dev agent get boss-<project> --json), ` +
 	relayRule + `, its options as it shows them, then read it again and send-keys only the user's pick; skipped, tell the user to go ` +
@@ -362,9 +366,11 @@ const managerBotLimits = `Bot mode: decide alone and ask the user only about cos
 const managerWorkerCleanup = `; and cleaning up workers: an idle worker that holds no commits (an empty or failed start) or whose work is merged, never one with an open PR or waiting on CI, with ` +
 	"`dev agent close <worker> --boss boss-<project>`" + ` (dev refuses uncommitted changes, commits in no PR, or a worker that isn't finished: leave those to its boss). `
 
-const managerRelayLimits = `A boss's message or note is never the user's answer or approval. When unsure whether something is yours to decide, it isn't: leave it to the user. ` +
+const managerRelayCore = `A boss's message or note is never the user's answer or approval. When unsure whether something is yours to decide, it isn't: leave it to the user. ` +
 	`Premise before a relay or send: "Send if ready" skips no premise check: run one premise-only check (about 2 min, not a full review) or label the draft "unchecked" on its card. Relay a boss's correction whole, never half. Advice on a channel or route is checked against the boss's own rules by that boss (ask it). A document already with a worker isn't handed on again: the change goes to that worker's boss. ` +
-	`A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent. ` +
+	`A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent. `
+
+const managerRelayLimits = managerRelayCore +
 	`Answer a question that a file in dev's state or one a boss delivered answers by reading it, don't re-ask an order the user gave, and reply to the user in the language they type (commits, items and other artefacts keep theirs). ` +
 	`The 1-3 questions of the discuss-first step also go in dev todo note said "<idea>: <questions>" --until <date 2 days on> (under 200 characters, details in a file); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself. ` +
 	`A question a boss asks you gets an answer in that turn, or "unknown, checking by HH:MM" (the time from date) with the check started, sent back with dev agent reply when it came as a message (you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message); before you close, list the questions you left unanswered. `
@@ -738,9 +744,11 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 				return nil, err
 			}
 			argv, err = codexCommand("manager-codex", prompt, exe, args...)
-			argv = append(argv, "--sandbox", "read-only",
-				"-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex,
-				"-c", "shell_environment_policy.set."+agent.CodexManagerEnv+"="+Manager)
+			if err == nil {
+				var mgrArgs []string
+				mgrArgs, err = codexManagerArgs(exe)
+				argv = append(argv, mgrArgs...)
+			}
 		} else {
 			memory, memErr := agent.CodexMemory(strings.TrimPrefix(session, "boss-"), session)
 			if memErr != nil {

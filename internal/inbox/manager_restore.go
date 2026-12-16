@@ -119,11 +119,15 @@ func managerStartText(c *tmux.Client, pane string, v sessionView, e bossEvent, r
 	var history string
 	dialog := dialogContext(prior, b.socket, now)
 	if e.Source == "startup" {
-		rules = ""
 		_, err = c.Run("set-option", "-p", "-t", pane, todo.OptVersion, strconv.FormatInt(now.Unix(), 10)+" "+startVersion())
 		if err != nil {
 			return err
 		}
+	}
+	// Item #1065: Codex keeps -c developer_instructions (CodexManagerPrompt) across startup, compact, resume and clear.
+	switch e.Source {
+	case "startup", "compact", "resume", "clear":
+		rules = ""
 	}
 	if e.Source == "startup" || e.Source == "clear" {
 		history, err = managerHistory(c, now, restoreThreads)

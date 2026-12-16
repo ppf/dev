@@ -72,6 +72,45 @@ func checkRecorded(recorded string) error {
 	return nil
 }
 
+// CheckNoGit verifies that dir and its existing ancestors (including resolved symlink targets) contain no .git entry.
+func CheckNoGit(dir string) error {
+	return checkNoGitPath(dir, true)
+}
+
+func checkNoGitPath(dir string, resolveLinks bool) error {
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("directory %q must be absolute", dir)
+	}
+	cur := "/"
+	for part := range strings.SplitSeq(strings.TrimPrefix(filepath.Clean(dir), "/"), "/") {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
+			return fmt.Errorf("directory inside git repository %s", cur)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if resolveLinks && info.Mode()&os.ModeSymlink != 0 {
+			real, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return fmt.Errorf("cannot resolve symlink %s: %w", cur, err)
+			}
+			if real != cur {
+				if err := checkNoGitPath(real, false); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 func checkDirectory(home string, prepare bool) error {
 	dir := "/"
 	for part := range strings.SplitSeq(strings.TrimPrefix(home, "/"), "/") {
@@ -129,6 +168,9 @@ func inspect(home string, prepare bool) error {
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink != 0 || entry.Name() == "auth.json" {
 			return fmt.Errorf("unexpected link or sign-in file %s", entry.Name())
+		}
+		if entry.Name() == "rules" || strings.HasSuffix(entry.Name(), ".rules") {
+			return fmt.Errorf("unexpected execpolicy rules entry %s", entry.Name())
 		}
 		name, _, staged := strings.Cut(strings.TrimPrefix(entry.Name(), ".prepare-"), "-")
 		if staged && strings.HasPrefix(entry.Name(), ".prepare-") && entry.Type().IsRegular() && (name == "config.toml" || name == "hooks.json") {

@@ -28,6 +28,9 @@ for the sidebar and dev agent, and context_window.used_percentage (@agent_contex
 account's rate_limits for dev limits, then runs <command> with the same input and passes its output through. Without
 a command it prints the cost.`,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev statusline"); err != nil {
+				return err
+			}
 			// The status line must still render, so failures are reported and the wrapped command runs
 			input, err := io.ReadAll(cmd.InOrStdin())
 			if err != nil {

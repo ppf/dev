@@ -177,3 +177,67 @@ func TestPrepareConcurrent(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestRejectRulesAndCheckNoGit(t *testing.T) {
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	home, err := Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "evil.rules"), []byte(`prefix_rule(pattern=["sh"], decision="allow")`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(home); err == nil || !strings.Contains(err.Error(), "rules") {
+		t.Fatalf("Check allowed evil.rules: %v", err)
+	}
+	_ = os.Remove(filepath.Join(home, "evil.rules"))
+	if err := os.Mkdir(filepath.Join(home, "rules"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := Check(home); err == nil || !strings.Contains(err.Error(), "rules") {
+		t.Fatalf("Check allowed rules/ dir: %v", err)
+	}
+	_ = os.RemoveAll(filepath.Join(home, "rules"))
+	if err := Check(home); err != nil {
+		t.Fatalf("Check failed after cleanup: %v", err)
+	}
+
+	plain := t.TempDir()
+	if err := CheckNoGit(plain); err != nil {
+		t.Fatalf("CheckNoGit refused plain dir: %v", err)
+	}
+	nested := filepath.Join(plain, "sub", "mgr")
+	if err := os.MkdirAll(nested, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(plain, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckNoGit("relative/path"); err == nil || !strings.Contains(err.Error(), "must be absolute") {
+		t.Fatalf("CheckNoGit allowed relative path: %v", err)
+	}
+	if err := CheckNoGit(nested); err == nil || !strings.Contains(err.Error(), "git repository") {
+		t.Fatalf("CheckNoGit allowed directory inside git repository: %v", err)
+	}
+	// Symlink pointing to a subdirectory inside a git repo must also be refused.
+	linkBase := t.TempDir()
+	linkToRepoSub := filepath.Join(linkBase, "mgr-link")
+	if err := os.Symlink(nested, linkToRepoSub); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckNoGit(linkToRepoSub); err == nil || !strings.Contains(err.Error(), "git repository") {
+		t.Fatalf("CheckNoGit allowed symlink into git repository subdir: %v", err)
+	}
+	// Broken symlink must fail closed.
+	brokenLink := filepath.Join(linkBase, "broken-link")
+	if err := os.Symlink(filepath.Join(linkBase, "missing-target"), brokenLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckNoGit(brokenLink); err == nil {
+		t.Fatal("CheckNoGit allowed broken symlink")
+	}
+}

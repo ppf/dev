@@ -241,6 +241,11 @@ func runTrustedHostCommand(candidates []string, args ...string) ([]byte, error) 
 }
 
 func psProcesses() ([]byte, error) {
+	return PSProcesses()
+}
+
+// PSProcesses lists all host processes ("pid ppid comm") via a trusted system ps binary.
+func PSProcesses() ([]byte, error) {
 	return runTrustedHostCommand(trustedPSPaths, "-A", "-o", "pid=", "-o", "ppid=", "-o", "comm=")
 }
 
@@ -249,6 +254,19 @@ func runTrustedTmux(args ...string) (string, error) {
 		return "", tmux.ErrNoSocket
 	}
 	out, err := runTrustedHostCommand(trustedTmuxPaths, append([]string{"-u"}, args...)...)
+	return string(out), err
+}
+
+// RunTrustedTmuxSocket runs a trusted host tmux binary against an explicit absolute socket path.
+func RunTrustedTmuxSocket(socket string, args ...string) (string, error) {
+	if testing.Testing() {
+		return "", tmux.ErrNoSocket
+	}
+	if !filepath.IsAbs(socket) || strings.ContainsAny(socket, "\r\n") {
+		return "", fmt.Errorf("invalid tmux socket path %q", socket)
+	}
+	full := append([]string{"-u", "-S", socket}, args...)
+	out, err := runTrustedHostCommand(trustedTmuxPaths, full...)
 	return string(out), err
 }
 
@@ -291,6 +309,12 @@ func verifyLiveCodexWorkerHost(runTmux func(args ...string) (string, error), psF
 		}
 	}
 	return fmt.Errorf("caller process %s does not descend from live Codex worker %s/%s", pid, project, session)
+}
+
+// OwnCodexAncestor reports whether the nearest codex ancestor of pid in ps's "pid ppid comm" lines is
+// panePID or descends from panePID with no other codex in between.
+func OwnCodexAncestor(ps, pid, panePID string) (bool, error) {
+	return ownCodexAncestor(ps, pid, panePID)
 }
 
 // ownCodexAncestor reports whether the nearest codex ancestor of pid in ps's "pid ppid comm" lines is

@@ -826,3 +826,111 @@ func TestClosedBossesStartUnread(t *testing.T) {
 		t.Errorf("closed = %q, %v; want boss-dev and the error", closed, err)
 	}
 }
+
+func TestListAndReadLastSessionGuards(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir, err := LastSessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock := "/private/tmp/tmux-1/s1"
+	pOK, err := LastSessionPath(sock, "boss-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pOK, []byte("# boss-app: last session\nOK-DATA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Another server's file must not show up for sock.
+	pOther, _ := LastSessionPath("/private/tmp/tmux-1/s2", "boss-other")
+	if err := os.WriteFile(pOther, []byte("OTHER"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink file and hardlinked file must be skipped on list and refused on read.
+	outside := filepath.Join(t.TempDir(), "secret.md")
+	if err := os.WriteFile(outside, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pSym, _ := LastSessionPath(sock, "boss-sym")
+	if err := os.Symlink(outside, pSym); err != nil {
+		t.Fatal(err)
+	}
+	pHard, _ := LastSessionPath(sock, "boss-hard")
+	if err := os.Link(outside, pHard); err != nil {
+		t.Fatal(err)
+	}
+
+	// Intra-directory symlink pointing to another server's file must also be refused.
+	pIntraSym, _ := LastSessionPath(sock, "boss-intrasym")
+	if err := os.Symlink(filepath.Base(pOther), pIntraSym); err != nil {
+		t.Fatal(err)
+	}
+	// File exceeding 256 KiB cap must be refused on read.
+	pBig, _ := LastSessionPath(sock, "boss-big")
+	if err := os.WriteFile(pBig, make([]byte, maxLastSessionBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Subdirectory named like a last-session file (non-regular) must be refused on read.
+	pSubDir, _ := LastSessionPath(sock, "boss-dir")
+	if err := os.Mkdir(pSubDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ListLastSessions(sock)
+	if err != nil || !slices.Equal(got, []string{"boss-app", "boss-big"}) {
+		t.Fatalf("ListLastSessions = %v, %v; want [boss-app boss-big]", got, err)
+	}
+	text, err := ReadLastSession(sock, "boss-app")
+	if err != nil || !strings.Contains(text, "OK-DATA") {
+		t.Fatalf("ReadLastSession(boss-app) = %q, %v", text, err)
+	}
+	badCases := []struct {
+		boss string
+		want string
+	}{
+		{"", "invalid boss name"},
+		{"manager", "invalid boss name"},
+		{"app", "invalid boss name"},
+		{"boss-", "invalid boss name"},
+		{"../CLAUDE", "invalid boss name"},
+		{"boss-..", "invalid boss name"},
+		{"boss-a/b", "invalid boss name"},
+		{"boss-a\\b", "invalid boss name"},
+		{"boss-a\nb", "invalid boss name"},
+		{"boss-a@x", "invalid boss name"},
+		{"boss-a b", "invalid boss name"},
+		{"boss-sym", "symlink"},
+		{"boss-intrasym", "symlink"},
+		{"boss-hard", "hard-linked"},
+		{"boss-big", "exceeds"},
+		{"boss-dir", "not a regular file"},
+	}
+	for _, tc := range badCases {
+		if gotText, err := ReadLastSession(sock, tc.boss); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("ReadLastSession(%q) = (%q, %v), want error containing %q", tc.boss, gotText, err, tc.want)
+		}
+	}
+
+	// Symlinked bosses/ directory must be refused by both ListLastSessions and ReadLastSession.
+	symCfg := t.TempDir()
+	realBosses := filepath.Join(t.TempDir(), "real-bosses")
+	if err := os.MkdirAll(realBosses, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(symCfg, "dev", "manager"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realBosses, filepath.Join(symCfg, "dev", "manager", "bosses")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", symCfg)
+	if _, err := ListLastSessions(sock); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("ListLastSessions with symlinked bosses dir = %v, want symlink error", err)
+	}
+	if _, err := ReadLastSession(sock, "boss-app"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("ReadLastSession with symlinked bosses dir = %v, want symlink error", err)
+	}
+}

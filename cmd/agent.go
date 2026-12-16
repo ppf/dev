@@ -94,7 +94,7 @@ func newAgentListCmd() *cobra.Command {
 			if boss != "" && !mine {
 				return errors.New("--boss needs --mine")
 			}
-			c := tmux.New()
+			c := agentTmux()
 			agents, err := listRunningAgents(c)
 			if !mine && tmux.IsNoServer(err) {
 				fmt.Fprintln(cmd.ErrOrStderr(), "dev agent list: no tmux server running: no agents")
@@ -131,7 +131,7 @@ func newAgentGetCmd() *cobra.Command {
 		Short: "Show one agent",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c := tmux.New()
+			c := agentTmux()
 			a, err := control.Resolve(c, args[0])
 			if err != nil {
 				return err
@@ -190,7 +190,7 @@ func newAgentReadCmd() *cobra.Command {
 		Short: "Print the last lines of the agent's pane (its screen, plus scrollback when it has any)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c := tmux.New()
+			c := agentTmux()
 			a, err := control.Resolve(c, args[0])
 			if err != nil {
 				return err
@@ -1453,7 +1453,7 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 			if ifFree != "" && local {
 				return errors.New("--if-free is for a boss, --local for a worker")
 			}
-			c := tmux.New()
+			c := agentTmux()
 			if boss != "" {
 				if err := refuseCodexManager(c, "dev agent close --boss"); err != nil {
 					return err

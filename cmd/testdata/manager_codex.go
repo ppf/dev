@@ -64,7 +64,7 @@ func main() {
 		if string(auth) == "file" {
 			store = "file"
 		}
-		fmt.Printf(`{"id":3,"result":{"config":{"cli_auth_credentials_store":%q,"shell_environment_policy":%s}}}`+"\n", store, policy)
+		fmt.Printf(`{"id":3,"result":{"config":{"cli_auth_credentials_store":%q,"shell_environment_policy":%s},"layers":[{"name":{"type":"user","file":%q},"config":{"cli_auth_credentials_store":%q,"shell_environment_policy":%s}}]}}`+"\n", store, policy, home+"/config.toml", store, policy)
 		request("account/read", 4)
 		switch string(auth) {
 		case "locked", "unavailable":
