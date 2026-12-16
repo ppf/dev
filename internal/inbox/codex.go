@@ -92,7 +92,7 @@ func CodexHook(c *tmux.Client, pane, state string, input []byte) (coordinator bo
 // abandon marks a Codex batch whose notes go back to the inbox as seen: a copy queued before may still arrive, and
 // its notes go again under another id or pasted.
 func (s *state) abandon(f *flight) {
-	if f.ID != "" {
+	if f.Text != "" && f.ID != "" {
 		s.seen(f.ID)
 	}
 }
@@ -154,14 +154,96 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 			return true, errors.Join(errors.New("inbox: manager queue owner changed"), err, b.Box.unsendIf(same))
 		}
 	}
-	if err := codexQueue(bin, home, thread, q.Text); err != nil {
-		// Only this attempt: another delivery may have put the next batch in flight meanwhile
-		return false, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, err), b.Box.unsendIf(same))
+	limit := 1
+	for i := 0; i < limit; i++ {
+		// Read approval IDs before acquiring approvals.json.lock (lock order: inbox -> approvals).
+		var aids []string
+		if b.socket != "" {
+			s, serr := b.Box.locked()
+			if serr != nil {
+				return false, errors.Join(serr, b.Box.unsendIf(same))
+			}
+			if s.InFlight == nil || s.InFlight.ID != q.ID {
+				return true, nil
+			}
+			if i == 0 {
+				limit = len(s.InFlight.Notes) + 1
+			}
+			aids = BatchApprovalIDs(s.InFlight.batch())
+		}
+		if len(aids) == 0 {
+			if err := codexQueue(bin, home, thread, q.Text); err != nil {
+				// Only this attempt: another delivery may have put the next batch in flight meanwhile
+				return false, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, err), b.Box.unsendIf(same))
+			}
+			return true, nil
+		}
+		store, oerr := OpenHandoffs(b.socket)
+		if oerr != nil {
+			return false, errors.Join(oerr, b.Box.unsendIf(same))
+		}
+		var attempted bool
+		var transportErr error
+		blocked, qerr := store.WithBatchApprovalLock(b.Name, aids, clk.Now(), func() (bool, error) {
+			attempted = true
+			// codexQueue failure has unknown outcome for approval-gated notes: mark sent=true so SentAt is stamped.
+			transportErr = codexQueue(bin, home, thread, q.Text)
+			return true, transportErr
+		})
+		if len(blocked) > 0 {
+			var derr error
+			q, derr = b.dropCodexBlockedApprovals(q, blocked)
+			if derr != nil {
+				return false, errors.Join(derr, b.Box.unsendIf(same))
+			}
+			if q.Text == "" {
+				return true, nil
+			}
+			continue
+		}
+		if qerr != nil {
+			if !attempted {
+				return false, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, qerr), b.Box.unsendIf(same))
+			}
+			if transportErr == nil {
+				return true, fmt.Errorf("inbox: queue to %s: %w", b.Name, qerr)
+			}
+			droppedKeys, keptNonApproval, uerr := b.Box.unsendWithoutApprovals(same)
+			return !keptNonApproval, errors.Join(fmt.Errorf("inbox: queue to %s: %w", b.Name, qerr), uerr, b.dropPendingKeys(droppedKeys))
+		}
+		return true, nil
 	}
-	if s, serr := b.Box.locked(); serr == nil && s.InFlight != nil && s.InFlight.ID == q.ID {
-		markApprovalsSent(b.socket, BatchApprovalIDs(s.InFlight.batch()), clk.Now())
+	return false, errors.Join(errors.New("inbox: approval filter loop exhausted"), b.Box.unsendIf(same))
+}
+
+func (b Boss) dropCodexBlockedApprovals(q attempt, blocked map[string]bool) (attempt, error) {
+	if len(blocked) == 0 {
+		return q, nil
 	}
-	return true, nil
+	var droppedKeys []string
+	err := b.Box.update(func(st *state) error {
+		f := st.InFlight
+		if f == nil || f.ID != q.ID {
+			return nil
+		}
+		kept, _, keys, anyDropped := splitWithdrawnNotes(f.Notes, nil, blocked)
+		if !anyDropped {
+			return nil
+		}
+		droppedKeys = keys
+		f.Notes = kept
+		if slices.ContainsFunc(f.Notes, func(n Note) bool { return !n.quiet() }) {
+			f.Text = codexText(f.batch(), f.ID)
+			q.Text = f.Text
+			return nil
+		}
+		st.abandon(f)
+		st.restore(f.batch())
+		st.InFlight = nil
+		q.Text = ""
+		return nil
+	})
+	return q, errors.Join(err, b.dropPendingKeys(droppedKeys))
 }
 
 // filterStoppedCodex removes notes whose HandoffID has been marked FalseStart or whose ApprovalID has been revoked
@@ -302,15 +384,20 @@ func (b Box) takeForCodex(now time.Time, hold bool, thread string) (q attempt, p
 // ExpireCodex is Expire for a batch queued to Codex: one unseen flightTimeout into the coordinator's rest that its
 // rollout shows (shown, given its codexMark) counts as got; else it is queued again (sendCodex), up to maxSends, then
 // put back for the paste, which lost reports. dev's own check: a batch Codex got isn't queued again for a lost
-// acknowledgement.
+// acknowledgement. Notes carrying an ApprovalID are never retried or pasted after an unknown delivery outcome.
 func (b Box) ExpireCodex(now, rest time.Time, shown func(mark string) (bool, error)) (lost bool, err error) {
+	lost, _, err = b.expireCodexWithDropped(now, rest, shown)
+	return lost, err
+}
+
+func (b Box) expireCodexWithDropped(now, rest time.Time, shown func(mark string) (bool, error)) (lost bool, droppedKeys []string, err error) {
 	s, err := b.locked()
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	f := s.InFlight
 	if f == nil || f.Text == "" || f.Resend || rest.IsZero() || now.Unix()-max(rest.Unix(), f.At) < int64(flightTimeout.Seconds()) {
-		return false, nil
+		return false, nil, nil
 	}
 	// A rollout it can't read counts as not shown, so the batch still goes again or to the paste
 	var got bool
@@ -327,16 +414,26 @@ func (b Box) ExpireCodex(now, rest time.Time, shown func(mark string) (bool, err
 			s.seen(g.ID)
 			s.InFlight = nil
 		case g.Sends < maxSends:
+			for _, n := range g.Notes {
+				if strings.TrimSpace(n.ApprovalID) != "" && n.Key != "" {
+					droppedKeys = append(droppedKeys, n.Key)
+				}
+			}
 			g.Resend = true
-			s.withdrawFlight(func(n Note) bool { return n.Gone })
+			s.withdrawFlight(func(n Note) bool { return n.Gone || strings.TrimSpace(n.ApprovalID) != "" })
 		default:
 			s.abandon(g)
-			s.restore(g.batch())
-			s.InFlight, s.PasteNext, lost = nil, true, true
+			src := g.batch()
+			src.Notes, droppedKeys = stripApprovalNotes(src.Notes)
+			if len(src.Notes) > 0 || src.Dropped > 0 {
+				s.restore(src)
+				s.PasteNext = true
+			}
+			s.InFlight, lost = nil, true
 		}
 		return nil
 	})
-	return lost, errors.Join(serr, err)
+	return lost, droppedKeys, errors.Join(serr, err)
 }
 
 // inRollout is ExpireCodex's shown for the Codex coordinator in pane: whether a user message in its rollout file starts

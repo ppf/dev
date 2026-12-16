@@ -16,6 +16,11 @@ import (
 // sendTimeout bounds a send over Claude's messaging socket, which runs in a worker's hook or the previews' Watch.
 const sendTimeout = 2 * time.Second
 
+// socketNotSent wraps errors from Send that occurred before any bytes were written to Claude's socket.
+type socketNotSent struct{ error }
+
+func (e socketNotSent) Unwrap() error { return e.error }
+
 // Send posts text as one message to the Claude session listening on sock (Claude Code's cross-session messaging:
 // newline-delimited JSON over a unix socket). It sends no auth line, which a local sender on macOS and Linux
 // doesn't need, and Claude sends no reply.
@@ -29,16 +34,16 @@ func Send(sock, text string) error {
 		"uuid":    fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:]),
 	})
 	if err != nil {
-		return err
+		return socketNotSent{err}
 	}
 	conn, err := net.DialTimeout("unix", sock, sendTimeout)
 	if err != nil {
-		return err
+		return socketNotSent{err}
 	}
 	// Once written, the message is Claude's: a failed close mustn't make it go out again
 	defer func() { _ = conn.Close() }()
 	if err := conn.SetDeadline(time.Now().Add(sendTimeout)); err != nil {
-		return err
+		return socketNotSent{err}
 	}
 	_, err = conn.Write(append(data, '\n'))
 	return err
@@ -90,28 +95,61 @@ func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool)
 		// A batch in flight, or nothing due
 		return true, nil
 	}
+	same := func(f *flight) bool { return f.ID == bt.id }
 	bt, droppedIDs, droppedAny, ferr := b.filterStoppedBatch(bt)
 	if ferr != nil {
-		return false, errors.Join(ferr, b.Box.Unsend())
+		return false, errors.Join(ferr, b.Box.unsendIf(same))
 	}
 	if droppedAny {
 		confirmStoppedHandoffs(b.socket, droppedIDs)
-		if len(bt.Notes) == 0 {
-			return true, b.Box.clearInFlight()
+		if empty, ferr := b.finishEmptyOrQuiet(bt, true); empty || ferr != nil {
+			return true, ferr
 		}
 	}
-	hids := BatchHandoffIDs(bt)
-	if len(hids) > 0 {
-		if curP, pok := readPanePrompts(c, a.Pane); pok {
-			MarkBossActiveHandoffs(c, a.Pane, hids, curP+1)
-		}
-	}
-	if err := Send(sock, bt.Message()); err != nil {
+	for range len(bt.Notes) + 1 {
+		hids := BatchHandoffIDs(bt)
 		if len(hids) > 0 {
-			ClearBossActiveHandoff(c, a.Pane)
+			if curP, pok := readPanePrompts(c, a.Pane); pok {
+				MarkBossActiveHandoffs(c, a.Pane, hids, curP+1)
+			}
 		}
-		return false, errors.Join(fmt.Errorf("inbox: send to %s: %w", sock, err), b.Box.Unsend())
+		aids := BatchApprovalIDs(bt)
+		var attempted bool
+		var transportErr error
+		blocked, sendErr := b.withBatchApprovals(bt, clk.Now(), func() (bool, error) {
+			transportErr = Send(sock, bt.Message())
+			attempted = !errors.As(transportErr, new(socketNotSent))
+			return attempted, transportErr
+		})
+		if len(blocked) > 0 {
+			if len(hids) > 0 {
+				ClearBossActiveHandoff(c, a.Pane)
+			}
+			var derr error
+			bt, derr = b.dropBlockedApprovals(bt, blocked)
+			if derr != nil {
+				return false, errors.Join(derr, b.Box.unsendIf(same))
+			}
+			if empty, ferr := b.finishEmptyOrQuiet(bt, true); empty || ferr != nil {
+				return true, ferr
+			}
+			continue
+		}
+		if sendErr != nil {
+			if len(aids) > 0 && attempted && transportErr == nil {
+				return true, fmt.Errorf("inbox: send to %s: %w", sock, sendErr)
+			}
+			if len(hids) > 0 {
+				ClearBossActiveHandoff(c, a.Pane)
+			}
+			if len(aids) > 0 && attempted {
+				// Unknown outcome after writing to the socket: SentAt is stamped; never retry approval notes.
+				droppedKeys, keptNonApproval, uerr := b.Box.unsendWithoutApprovals(same)
+				return !keptNonApproval, errors.Join(fmt.Errorf("inbox: send to %s: %w", sock, sendErr), uerr, b.dropPendingKeys(droppedKeys))
+			}
+			return false, errors.Join(fmt.Errorf("inbox: send to %s: %w", sock, sendErr), b.Box.unsendIf(same))
+		}
+		return true, nil
 	}
-	markApprovalsSent(b.socket, BatchApprovalIDs(bt), clk.Now())
-	return true, nil
+	return false, errors.Join(errors.New("inbox: approval filter loop exhausted"), b.Box.unsendIf(same))
 }

@@ -48,7 +48,12 @@ type Approval struct {
 }
 
 // ErrApprovalRevoked is returned when a hand-on approval is revoked before the order is queued or pasted.
-var ErrApprovalRevoked = errors.New("approval revoked before delivery")
+var (
+	ErrApprovalRevoked        = errors.New("approval revoked before delivery")
+	ErrApprovalExpired        = errors.New("approval expired before delivery")
+	ErrApprovalAlreadySent    = errors.New("approval already sent")
+	ErrApprovalTargetMismatch = errors.New("approval target boss mismatch")
+)
 
 // RevokeStatus reports what RevokeApprovalWithStatus found when revoking an approval.
 type RevokeStatus struct {
@@ -183,7 +188,7 @@ func (s Handoffs) ReleaseApproval(id string) error {
 		return err
 	}
 	i := slices.IndexFunc(all, func(a Approval) bool { return a.ID == id })
-	if i < 0 || all[i].ConsumedAt == 0 || all[i].RevokedAt > 0 {
+	if i < 0 || all[i].ConsumedAt == 0 || all[i].RevokedAt > 0 || all[i].SentAt > 0 {
 		return nil
 	}
 	all[i].ConsumedAt = 0
@@ -275,6 +280,100 @@ func (s Handoffs) WithApprovalLock(id, targetBoss, brief string, now time.Time, 
 		}
 	}
 	return sendErr
+}
+
+// ApprovalReadyToQueue verifies under the approvals lock that id is claimed, unrevoked, unsent,
+// unexpired, and bound to targetBoss before queuing a note into pending.json or a boss inbox.
+func (s Handoffs) ApprovalReadyToQueue(id, targetBoss string, now time.Time) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ErrApprovalRevoked
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(all, func(a Approval) bool { return a.ID == id })
+	if i < 0 || all[i].RevokedAt > 0 || all[i].ConsumedAt == 0 {
+		return fmt.Errorf("--approval %s: %w", id, ErrApprovalRevoked)
+	}
+	a := all[i]
+	switch {
+	case a.SentAt > 0:
+		return fmt.Errorf("--approval %s: %w", id, ErrApprovalAlreadySent)
+	case now.Unix() >= a.ExpiresAt:
+		return fmt.Errorf("--approval %s: %w", id, ErrApprovalExpired)
+	case targetBoss != "" && !strings.EqualFold(a.TargetBoss, targetBoss):
+		return fmt.Errorf("--approval %s: %w (approved for %s, not %s)", id, ErrApprovalTargetMismatch, a.TargetBoss, targetBoss)
+	}
+	return nil
+}
+
+// WithBatchApprovalLock holds the approvals file lock across the final consent check and an irreversible batch send.
+// Any id that is missing, unclaimed, revoked, already sent, or bound to another boss is returned in blocked without
+// calling fn. When fn returns sent=true (including unknown transport outcomes), SentAt is stamped before releasing the
+// lock so concurrent revocations see AlreadySent and no second delivery can occur.
+// Callers must never acquire pending or inbox locks inside fn (lock order: deliveries -> legacy -> pending -> inbox -> approvals).
+func (s Handoffs) WithBatchApprovalLock(targetBoss string, ids []string, now time.Time, fn func() (sent bool, err error)) (blocked map[string]bool, err error) {
+	want := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		if id := strings.TrimSpace(raw); id != "" {
+			want[id] = true
+		}
+	}
+	if len(want) == 0 {
+		_, err := fn()
+		return nil, err
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return nil, err
+	}
+	validIdx := make(map[string]int, len(want))
+	for i, a := range all {
+		if !want[a.ID] {
+			continue
+		}
+		if a.ConsumedAt > 0 && a.RevokedAt == 0 && a.SentAt == 0 && (targetBoss == "" || strings.EqualFold(a.TargetBoss, targetBoss)) {
+			validIdx[a.ID] = i
+		}
+	}
+	for id := range want {
+		if _, ok := validIdx[id]; !ok {
+			if blocked == nil {
+				blocked = make(map[string]bool)
+			}
+			blocked[id] = true
+		}
+	}
+	if len(blocked) > 0 {
+		return blocked, nil
+	}
+	sent, sendErr := fn()
+	if sent {
+		ts := now.Unix()
+		for _, idx := range validIdx {
+			if all[idx].SentAt == 0 {
+				all[idx].SentAt = ts
+			}
+		}
+		if werr := writeJSON(p, all); werr != nil {
+			return nil, errors.Join(sendErr, werr)
+		}
+	}
+	return nil, sendErr
 }
 
 // ApprovalExists reports whether approval id is still present (not revoked) in approvals.json.

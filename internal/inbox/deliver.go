@@ -289,17 +289,21 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 		return false, nil, err
 	}
 	var expired bool
+	var droppedExpiredKeys []string
 	var lost string
 	switch {
 	case pasted:
-		expired, err = b.Box.Expire(clk.Now(), rest)
+		expired, droppedExpiredKeys, err = b.Box.expireWithDropped(clk.Now(), rest)
 		lost = fmt.Sprintf("the pasted batch went unshown %s into a rest", flightTimeout)
 	case a.Label == "Codex":
-		expired, err = b.Box.ExpireCodex(clk.Now(), rest, inRollout(c, a.Pane))
+		expired, droppedExpiredKeys, err = b.Box.expireCodexWithDropped(clk.Now(), rest, inRollout(c, a.Pane))
 		lost = fmt.Sprintf("the batch queued to Codex %d times went unshown %s into its rests each time", maxSends, flightTimeout)
 	default:
-		expired, err = b.Box.Expire(clk.Now(), rest)
+		expired, droppedExpiredKeys, err = b.Box.expireWithDropped(clk.Now(), rest)
 		lost = fmt.Sprintf("the batch sent over Claude's messaging socket went unshown %s into a rest", flightTimeout)
+	}
+	if len(droppedExpiredKeys) > 0 {
+		err = errors.Join(err, b.dropPendingKeys(droppedExpiredKeys))
 	}
 	if err != nil {
 		return false, nil, err
@@ -344,36 +348,68 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	}
 	if droppedAny {
 		confirmStoppedHandoffs(b.socket, droppedIDs)
-		if len(bt.Notes) == 0 {
-			if bt.id != "" {
-				err = b.Box.got(bt.id)
-			}
-			return false, lookup, errors.Join(sendErr, err)
+		if empty, ferr := b.finishEmptyOrQuiet(bt, true); empty || ferr != nil {
+			return false, lookup, errors.Join(sendErr, ferr)
 		}
 	}
-	// The user may have started typing while the inbox was locked
-	ok, err := ready()
-	hids := BatchHandoffIDs(bt)
-	if ok && err == nil {
+	for range len(bt.Notes) + 1 {
+		// The user may have started typing while the inbox was locked
+		ok, err := ready()
+		if !ok || err != nil {
+			return false, lookup, errors.Join(sendErr, err, b.Box.Restore(bt))
+		}
+		hids := BatchHandoffIDs(bt)
 		if len(hids) > 0 {
 			if curP, pok := readPanePrompts(c, a.Pane); pok {
 				MarkBossActiveHandoffs(c, a.Pane, hids, curP+1)
 			}
 		}
-		_, err = control.Prompt(c, clk, a.Pane, bt.String())
-	}
-	if !ok || err != nil {
-		if len(hids) > 0 {
-			ClearBossActiveHandoff(c, a.Pane)
+		aids := BatchApprovalIDs(bt)
+		var attempted bool
+		var transportErr error
+		blocked, perr := b.withBatchApprovals(bt, clk.Now(), func() (bool, error) {
+			_, transportErr = control.Prompt(c, clk, a.Pane, bt.String())
+			attempted = !control.NotSent(transportErr)
+			return attempted, transportErr
+		})
+		if len(blocked) > 0 {
+			if len(hids) > 0 {
+				ClearBossActiveHandoff(c, a.Pane)
+			}
+			var derr error
+			bt, derr = b.dropBlockedApprovals(bt, blocked)
+			if derr != nil {
+				return false, lookup, errors.Join(sendErr, derr, b.Box.Restore(bt))
+			}
+			if empty, ferr := b.finishEmptyOrQuiet(bt, true); empty || ferr != nil {
+				return false, lookup, errors.Join(sendErr, ferr)
+			}
+			continue
 		}
-		err = errors.Join(err, b.Box.Restore(bt))
-	} else {
-		markApprovalsSent(b.socket, BatchApprovalIDs(bt), clk.Now())
+		if perr != nil {
+			if len(aids) > 0 && attempted && transportErr == nil {
+				var gerr error
+				if bt.id != "" {
+					gerr = b.Box.got(bt.id)
+				}
+				return false, lookup, errors.Join(sendErr, perr, gerr)
+			}
+			if len(hids) > 0 {
+				ClearBossActiveHandoff(c, a.Pane)
+			}
+			if len(aids) > 0 && attempted {
+				// Unknown paste outcome: SentAt is stamped; never retry approval-gated notes.
+				droppedKeys, _, rerr := b.Box.restoreBatchWithoutApprovals(bt)
+				return false, lookup, errors.Join(sendErr, perr, rerr, b.dropPendingKeys(droppedKeys))
+			}
+			return false, lookup, errors.Join(sendErr, perr, b.Box.Restore(bt))
+		}
 		if bt.id != "" {
-			err = b.Box.got(bt.id)
+			perr = b.Box.got(bt.id)
 		}
+		return false, lookup, errors.Join(sendErr, perr)
 	}
-	return false, lookup, errors.Join(sendErr, err)
+	return false, lookup, errors.Join(sendErr, errors.New("inbox: approval filter loop exhausted"), b.Box.Restore(bt))
 }
 
 // Here is the boss session pane is in, ok=false outside a boss or with its inbox off.

@@ -567,12 +567,8 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 				}
 			}
 			if approvalID != "" {
-				exists, err := store.ApprovalExists(approvalID)
-				if err != nil {
+				if err := store.ApprovalReadyToQueue(approvalID, b.Name, clk.Now()); err != nil {
 					return false, err
-				}
-				if !exists {
-					return false, ErrApprovalRevoked
 				}
 			}
 			return true, nil
@@ -612,7 +608,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 			return Fate{Queued: true, Waits: keptForNext}, nil
 		}
 		if err != nil {
-			if errors.Is(err, ErrSuperseded) || errors.Is(err, ErrHandoffStopped) || errors.Is(err, ErrApprovalRevoked) {
+			if errors.Is(err, ErrSuperseded) || errors.Is(err, ErrHandoffStopped) ||
+				errors.Is(err, ErrApprovalRevoked) || errors.Is(err, ErrApprovalExpired) ||
+				errors.Is(err, ErrApprovalAlreadySent) || errors.Is(err, ErrApprovalTargetMismatch) {
 				return Fate{}, err
 			}
 			// An answer's sender tells the boss itself; a message sent again would come twice. One with a delivery ID

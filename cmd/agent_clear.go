@@ -109,6 +109,9 @@ const envClearLockFd = "DEV_CLEAR_LOCK_FD"
 
 // clearTarget is the boss arg names, once the caller may clear it.
 func clearTarget(c *tmux.Client, arg string) (control.Agent, error) {
+	if err := refuseCodexManager(c, "dev agent clear"); err != nil {
+		return control.Agent{}, err
+	}
 	a, err := typeInto(c, arg)
 	if err != nil {
 		return a, err

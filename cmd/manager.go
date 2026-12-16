@@ -59,6 +59,9 @@ Disabled when projects.toml sets manager_auto_start = false (or DEV_MANAGER_AUTO
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c := tmux.New()
+			if err := refuseCodexManager(c, "dev manager wake"); err != nil {
+				return err
+			}
 			w, err := newManagerWaker(c, cmd.ErrOrStderr(), timeout, false)
 			if err != nil {
 				return err

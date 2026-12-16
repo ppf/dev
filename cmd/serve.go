@@ -337,6 +337,9 @@ func newServeUnpairCmd() *cobra.Command {
 		Short: "Drop a paired device's session, or every one",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev serve unpair"); err != nil {
+				return err
+			}
 			dir, err := authDir()
 			if err != nil {
 				return err

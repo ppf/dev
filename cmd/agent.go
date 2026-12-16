@@ -66,6 +66,8 @@ func exitCode(err error) int {
 	return 1
 }
 
+var agentTmux = tmux.New
+
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "agent",
@@ -315,7 +317,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 					text = command
 				}
 			}
-			c := tmux.New()
+			c := agentTmux()
 			a, err := typeInto(c, args[0])
 			if err != nil {
 				return err
@@ -394,6 +396,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				switch {
 				case g != nil && g.approvalID != "":
 					err = g.store.WithApprovalLock(g.approvalID, a.Session, g.approvalBrief, time.Now(), func() (bool, error) {
+						if verr := verifyApprovalTarget(c, a.Pane, a.Session); verr != nil {
+							return false, verr
+						}
 						var perr error
 						queued, perr = control.Prompt(c, control.RealClock, a.Pane, text)
 						sent = !control.NotSent(perr)
@@ -453,20 +458,26 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			}
 			// Recorded once typed: the wait may run long or be cut off
 			var gerr error
+			var waitAttempted bool
 			var wrapSend func(func() error) error
 			switch {
 			case g != nil && g.approvalID != "":
 				wrapSend = func(doSend func() error) error {
 					return g.store.WithApprovalLock(g.approvalID, a.Session, g.approvalBrief, time.Now(), func() (bool, error) {
+						if verr := verifyApprovalTarget(c, a.Pane, a.Session); verr != nil {
+							return false, verr
+						}
 						perr := doSend()
-						return !control.NotSent(perr), perr
+						waitAttempted = !control.NotSent(perr)
+						return waitAttempted, perr
 					})
 				}
 			case g != nil && g.h.IsNoCardWork() && g.h.ID != "":
 				wrapSend = func(doSend func() error) error {
 					return g.store.WithNoCardLock(g.h.ID, func() (bool, error) {
 						perr := doSend()
-						return !control.NotSent(perr), perr
+						waitAttempted = !control.NotSent(perr)
+						return waitAttempted, perr
 					})
 				}
 			}
@@ -476,7 +487,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				gerr = g.done(true, now)
 				g.reconcileStoppedAfterSend(c, cmd.ErrOrStderr(), now)
 			})
-			if control.NotSent(err) {
+			if control.NotSent(err) || (err != nil && wrapSend != nil && !waitAttempted) {
 				if g != nil && g.h.IsNoCardWork() {
 					inbox.ClearBossActiveHandoff(c, a.Pane)
 				}

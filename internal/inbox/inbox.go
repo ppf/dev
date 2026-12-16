@@ -119,6 +119,8 @@ type Note struct {
 	Handed bool `json:"handed,omitempty"`
 	// Of is the boss of the worker whose decision it is, in the Manager's copy of a Handed note.
 	Of string `json:"of,omitempty"`
+	// DirectOnly marks a decision note for a Codex manager: point the user to dev goto or /manager, never answer or send-keys.
+	DirectOnly bool `json:"direct_only,omitempty"`
 	// At is when it was queued (unix seconds; 0, as for a note queued before notes had one: due at once).
 	At int64 `json:"at,omitempty"`
 	// Quiet marks a note that wakes no coordinator (quiet): it goes with the next batch or prompt.
@@ -171,6 +173,12 @@ func (n Note) String() string {
 		return n.Worker + " " + n.Summary() + "; " + leaveIt
 	case n.Handed:
 		return n.Worker + " " + n.Summary() + "; " + leaveToManager
+	case n.DirectOnly && n.Of != "":
+		return fmt.Sprintf("%s (%s's worker) %s; direct the user to dev goto %s or the already-authorised /manager page (never answer or send-keys yourself; its boss leaves it to you)",
+			n.Worker, n.Of, n.Summary(), n.Worker)
+	case n.DirectOnly:
+		return fmt.Sprintf("%s %s; direct the user to dev goto %s or the already-authorised /manager page (never answer or send-keys yourself)",
+			n.Worker, n.Summary(), n.Worker)
 	case n.Of != "":
 		return fmt.Sprintf("%s (%s's worker) %s; ask the user, then send-keys only their pick to %s yourself (its boss leaves it to you)",
 			n.Worker, n.Of, n.Summary(), n.Worker)
@@ -1108,13 +1116,6 @@ func (b Box) dropBatchNotes(batchID string, drop func(Note) bool) error {
 	})
 }
 
-func (b Box) clearInFlight() error {
-	return b.update(func(s *state) error {
-		s.InFlight = nil
-		return nil
-	})
-}
-
 // BatchApprovalIDs returns all unique non-empty ApprovalIDs carried by bt's notes.
 func BatchApprovalIDs(bt Batch) []string {
 	var out []string
@@ -1194,13 +1195,46 @@ func confirmStoppedHandoffs(socket string, ids []string) {
 	}
 }
 
-func markApprovalsSent(socket string, ids []string, now time.Time) {
-	if socket == "" || len(ids) == 0 {
-		return
+func (b Boss) dropBlockedApprovals(bt Batch, blocked map[string]bool) (Batch, error) {
+	if len(blocked) == 0 {
+		return bt, nil
 	}
-	if store, err := OpenHandoffs(socket); err == nil {
-		_ = store.MarkApprovalsSent(ids, now)
+	kept, _, droppedKeys, droppedAny := splitWithdrawnNotes(bt.Notes, nil, blocked)
+	if !droppedAny {
+		return bt, nil
 	}
+	bt.Notes = kept
+	dropMatch := func(n Note) bool {
+		aid := strings.TrimSpace(n.ApprovalID)
+		return aid != "" && blocked[aid]
+	}
+	return bt, errors.Join(b.dropPendingKeys(droppedKeys), b.Box.dropBatchNotes(bt.id, dropMatch))
+}
+
+func (b Boss) withBatchApprovals(bt Batch, now time.Time, fn func() (sent bool, err error)) (map[string]bool, error) {
+	aids := BatchApprovalIDs(bt)
+	if len(aids) == 0 || b.socket == "" {
+		_, err := fn()
+		return nil, err
+	}
+	store, err := OpenHandoffs(b.socket)
+	if err != nil {
+		return nil, err
+	}
+	return store.WithBatchApprovalLock(b.Name, aids, now, fn)
+}
+
+func (b Boss) finishEmptyOrQuiet(bt Batch, requireAwake bool) (empty bool, err error) {
+	if len(bt.Notes) == 0 {
+		if bt.id != "" {
+			return true, b.Box.got(bt.id)
+		}
+		return true, nil
+	}
+	if requireAwake && !slices.ContainsFunc(bt.Notes, func(n Note) bool { return !n.quiet() }) {
+		return true, b.Box.Restore(bt)
+	}
+	return false, nil
 }
 
 // health is worker's entry, added when missing.
@@ -1514,7 +1548,8 @@ func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err er
 			return nil
 		}
 		bt = s.take()
-		s.InFlight = &flight{Notes: bt.Notes, Dropped: bt.Dropped, DroppedIn: bt.DroppedIn, At: now.Unix()}
+		bt.id = batchID("s")
+		s.InFlight = bt.flight(now)
 		return nil
 	})
 	return bt, paste, err
@@ -1819,18 +1854,87 @@ func (b Box) locked() (state, error) {
 	return b.read()
 }
 
+func stripApprovalNotes(notes []Note) (keep []Note, droppedKeys []string) {
+	for _, n := range notes {
+		if strings.TrimSpace(n.ApprovalID) != "" {
+			if n.Key != "" {
+				droppedKeys = append(droppedKeys, n.Key)
+			}
+			continue
+		}
+		keep = append(keep, n)
+	}
+	return keep, droppedKeys
+}
+
+// restoreBatchWithoutApprovals drops approval-gated notes from bt (and its InFlight slot) after an
+// unknown-outcome delivery failure so they are never retried, restoring any remaining non-approval notes.
+func (b Box) restoreBatchWithoutApprovals(bt Batch) (droppedKeys []string, keptNonApproval bool, err error) {
+	err = b.update(func(s *state) error {
+		src := bt
+		if bt.id != "" {
+			if f := s.release(bt.id); f != nil {
+				src = f.batch()
+				src.lost = bt.lost
+			} else {
+				return nil
+			}
+		}
+		src.Notes, droppedKeys = stripApprovalNotes(src.Notes)
+		if len(src.Notes) > 0 || src.Dropped > 0 {
+			s.restore(src)
+			s.LastPaste = 0
+			keptNonApproval = true
+		}
+		return nil
+	})
+	return droppedKeys, keptNonApproval, err
+}
+
+// unsendWithoutApprovals drops approval-gated notes from InFlight (matching match when non-nil) after an
+// unknown-outcome delivery failure, restoring only non-approval notes.
+func (b Box) unsendWithoutApprovals(match func(*flight) bool) (droppedKeys []string, keptNonApproval bool, err error) {
+	err = b.update(func(s *state) error {
+		f := s.InFlight
+		if f == nil || (match != nil && !match(f)) {
+			return nil
+		}
+		s.abandon(f)
+		src := f.batch()
+		src.Notes, droppedKeys = stripApprovalNotes(src.Notes)
+		if len(src.Notes) > 0 || src.Dropped > 0 {
+			s.restore(src)
+			keptNonApproval = true
+		}
+		s.InFlight = nil
+		return nil
+	})
+	return droppedKeys, keptNonApproval, err
+}
+
 // Expire puts the batch in flight back, for the paste, once it went unshown flightTimeout into the coordinator's
 // rest, which began at rest (zero while it doesn't rest); expired reports it.
+// Notes carrying an ApprovalID are never restored or retried after an unknown delivery outcome.
 func (b Box) Expire(now, rest time.Time) (expired bool, err error) {
+	expired, _, err = b.expireWithDropped(now, rest)
+	return expired, err
+}
+
+func (b Box) expireWithDropped(now, rest time.Time) (expired bool, droppedKeys []string, err error) {
 	err = b.update(func(s *state) error {
 		if s.InFlight == nil || rest.IsZero() || now.Unix()-max(rest.Unix(), s.InFlight.At) < int64(flightTimeout.Seconds()) {
 			return nil
 		}
-		s.restore(s.InFlight.batch())
-		s.InFlight, s.PasteNext, expired = nil, true, true
+		src := s.InFlight.batch()
+		src.Notes, droppedKeys = stripApprovalNotes(src.Notes)
+		if len(src.Notes) > 0 || src.Dropped > 0 {
+			s.restore(src)
+			s.PasteNext = true
+		}
+		s.InFlight, expired = nil, true
 		return nil
 	})
-	return expired, err
+	return expired, droppedKeys, err
 }
 
 // workers is each worker's health, read under the lock.

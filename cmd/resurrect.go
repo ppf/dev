@@ -38,7 +38,12 @@ func newResurrectCmd() *cobra.Command {
 		hook("pre-restore", "pre-restore-all: record the live sessions", cobra.NoArgs,
 			func(c *tmux.Client, _ []string) error { return resurrect.PreRestore(c) }),
 		hook("restore", "post-restore-all: rebuild @project and sidebars", cobra.NoArgs,
-			func(c *tmux.Client, _ []string) error { return resurrect.Restore(c) }),
+			func(c *tmux.Client, _ []string) error {
+				if err := refuseCodexManagerEnv("dev resurrect restore"); err != nil {
+					return err
+				}
+				return resurrect.Restore(c)
+			}),
 		hook("snapshot", "after dev closes a session: save a snapshot without it", cobra.NoArgs,
 			func(c *tmux.Client, _ []string) error { return resurrect.Snapshot(c) }),
 	)

@@ -87,15 +87,15 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		return nil, errors.New("--why goes with --go or --command")
 	}
 	var self inbox.Boss
-	var coordErr error
 	manager := false
+	verifiedNonManagerBoss := false
 	pane := os.Getenv("TMUX_PANE")
 	if pane != "" {
 		b, ok, err := inbox.Coordinator(c, pane)
-		coordErr = err
 		switch {
 		case err == nil:
 			self, manager = b, ok && b.Name == inbox.Manager
+			verifiedNonManagerBoss = ok && b.Name != inbox.Manager
 		// A pane this tmux server can't find (TMUX_PANE from another server) is no manager's
 		case strings.Contains(err.Error(), "can't find pane"):
 		// Only the manager's pane is gated: a lookup failing elsewhere doesn't stop a boss's own sends
@@ -103,8 +103,15 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 			return nil, fmt.Errorf("checking for the manager's pane: %w", err)
 		}
 	}
-	if !manager && (os.Getenv(agent.CodexManagerEnv) != "" || (os.Getenv(agent.MarkerEnv) == agent.Codex && (pane == "" || coordErr != nil))) {
-		return nil, errors.New("refused in the Codex manager: cannot verify manager coordinator pane")
+	if !manager {
+		if os.Getenv(agent.CodexManagerEnv) != "" {
+			return nil, errors.New("refused in the Codex manager: cannot verify manager coordinator pane")
+		}
+		if !verifiedNonManagerBoss {
+			if isMgr, cerr := callerIsCodexManager(c, "hand-on gate"); cerr != nil || isMgr {
+				return nil, errors.New("refused in the Codex manager: cannot verify manager coordinator pane")
+			}
+		}
 	}
 	switch {
 	case !manager && kind == "":
@@ -816,6 +823,11 @@ selective skipping and resets the auto-fallback window. --json prints [{id?, kin
 page_msg_id?, why?, sum?, session?, pending?, false_start?, stopped_at?, stopped_by?}].`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if requireCards || allowNoCards {
+				if err := refuseCodexManager(tmux.New(), "dev agent handoffs"); err != nil {
+					return err
+				}
+			}
 			socket, err := inbox.Socket(tmux.New())
 			if err != nil {
 				return err
@@ -870,6 +882,9 @@ Without an id, stops the most recent active (unstopped) no-card handoff.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := tmux.New()
+			if err := refuseCodexManager(c, "dev agent stop"); err != nil {
+				return err
+			}
 			socket, err := inbox.Socket(c)
 			if err != nil {
 				return err
