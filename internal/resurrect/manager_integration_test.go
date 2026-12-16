@@ -22,6 +22,7 @@ import (
 )
 
 func TestCodexManagerRestart(t *testing.T) {
+	t.Setenv("DEV_PROOF", "1")
 	home := t.TempDir()
 	cfg := filepath.Join(home, "config")
 	dir := filepath.Join(cfg, "dev", "manager")
@@ -57,6 +58,11 @@ exec /bin/bash --noprofile --norc "$@"
 	bin, err := exec.LookPath("tmux")
 	check(err)
 	check(os.Symlink(bin, filepath.Join(home, "tmux")))
+	writeFile(t, filepath.Join(home, "dev"), `#!/bin/sh
+[ "$*" = "manager check-profile" ] || exit 1
+printf '%s\n' "$PWD" "$CODEX_HOME" > "$HOME/profile-check"
+`)
+	check(os.Chmod(filepath.Join(home, "dev"), 0700))
 	writeFile(t, filepath.Join(home, "codex"), `#!/bin/sh
 tmux display-message -p -t "$TMUX_PANE" '#{@dev_herd}/#{@dev_boss_agent}/#{@dev_boss_pane}' > "$HOME/owner"
 printf '%s\n' "$PWD" "$CODEX_HOME" "$@" > "$HOME/argv.tmp"
@@ -66,7 +72,7 @@ exec /bin/sleep 120
 	check(os.Chmod(filepath.Join(home, "codex"), 0700))
 	t.Setenv("PATH", home+":"+os.Getenv("PATH"))
 	conf := filepath.Join(home, "tmux.conf")
-	writeFile(t, conf, "set -g default-shell "+shell+"\nset -g @dev_notify off\n")
+	writeFile(t, conf, "set -g @resurrect-dir "+home+"/resurrect\nset -g default-shell "+shell+"\nset -g @dev_notify off\n")
 	c := tmux.NewIsolated(fmt.Sprintf("restore-%d-%d", os.Getpid(), time.Now().UnixNano()), conf, "CODEX_HOME="+provider)
 	t.Cleanup(func() { _, _ = c.Run("kill-server") })
 	run := func(args ...string) string {
@@ -148,6 +154,9 @@ exec /bin/sleep 120
 		time.Sleep(10 * time.Millisecond)
 	}
 	args := readFile(t, path)
+	if got := readFile(t, filepath.Join(home, "profile-check")); got != dir+"\n"+provider+"\n" {
+		t.Fatalf("profile checked in wrong directory or home: %q", got)
+	}
 	if owner := readFile(t, filepath.Join(home, "owner")); owner != "1/codex/coordinator\n" {
 		t.Fatalf("owner at launch %q", owner)
 	}
