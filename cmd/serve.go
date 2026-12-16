@@ -498,8 +498,12 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 			}
 			var r sidebar.Ended
 			if json.Unmarshal(data, &r) == nil && r.Session == sidebar.Manager && r.Transcript != "" {
-				if r.Agent == agent.Codex && managerhome.CheckRollout(r.CodexHome, r.Transcript) != nil {
-					continue
+				if r.Agent == agent.Codex {
+					r.Transcript, err = managerhome.History(r.CodexHome, r.Transcript)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "dev serve: cannot read Codex manager archive %s: %v\n", p, err)
+						continue
+					}
 				}
 				recs = append(recs, r)
 			}
@@ -582,10 +586,11 @@ func readManagerPane(c *tmux.Client, a control.Agent) (managerPaneState, error) 
 		if p.Role != "coordinator" {
 			return managerPaneState{}, errors.New("missing Codex manager coordinator")
 		}
-		if err := managerhome.CheckHistory(p.CodexHome, p.Rollout); err != nil {
+		p.Transcript, err = managerhome.LiveHistory(p.CodexHome, p.Rollout)
+		if err != nil {
 			return managerPaneState{}, err
 		}
-		p.Session, p.Transcript = p.Thread, p.Rollout
+		p.Session = p.Thread
 		if p.Session == "" {
 			p.Transcript = ""
 		}

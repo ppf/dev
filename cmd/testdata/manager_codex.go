@@ -12,6 +12,10 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "app-server" {
 		decoder := json.NewDecoder(os.Stdin)
+		refuse, err := os.ReadFile(os.Getenv("HOME") + "/refuse")
+		if err != nil && !os.IsNotExist(err) {
+			panic(err)
+		}
 		request := func(method string, id int) {
 			var msg struct {
 				Method string
@@ -22,6 +26,10 @@ func main() {
 			}
 			if err := decoder.Decode(&msg); err != nil || msg.Method != method || msg.ID != id || method == "initialize" && !msg.Params.Capabilities.ExperimentalAPI {
 				panic("unexpected preflight request")
+			}
+			if method == string(refuse) {
+				fmt.Printf(`{"id":%d,"error":{"message":"unsupported"}}`+"\n", id)
+				os.Exit(0)
 			}
 		}
 		request("initialize", 1)

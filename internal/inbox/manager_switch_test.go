@@ -40,7 +40,10 @@ func (r *switchRig) run(args ...string) string {
 
 func newSwitchRig(t *testing.T) *switchRig {
 	t.Setenv("DEV_PROOF", "1")
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, key := range []string{"XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "CODEX_HOME"} {
 		t.Setenv(key, filepath.Join(home, key))
 	}

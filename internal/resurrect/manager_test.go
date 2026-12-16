@@ -25,7 +25,10 @@ func TestRefuseCodexManager(t *testing.T) {
 }
 
 func TestManagerThreadHome(t *testing.T) {
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("HOME", home)
 	const id = "019b237a-1111-7777-8222-333333333333"
 	const row = `{"type":"session_meta","payload":{"id":"` + id + `","cwd":"/manager"}}`

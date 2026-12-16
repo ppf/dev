@@ -146,7 +146,11 @@ func TestInRollout(t *testing.T) {
 }
 
 func TestManagerRollout(t *testing.T) {
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
 	home, err := managerhome.Prepare()
 	if err != nil {
 		t.Fatal(err)
@@ -163,6 +167,12 @@ func TestManagerRollout(t *testing.T) {
 		got, err := (Boss{Name: Manager}).inRollout(c, "%1")(codexMark("b1"))
 		if got != (recorded == home) || (err == nil) != got {
 			t.Errorf("%q: %v %v", recorded, got, err)
+		}
+	}
+	for _, missing := range []string{"", path + ".gone"} {
+		c := tmux.NewFake(func([]string) (string, error) { return missing + "\t" + home + "\n", nil })
+		if seen, err := (Boss{Name: Manager}).inRollout(c, "%1")(codexMark("b1")); seen || err != nil {
+			t.Errorf("absent %q: %v %v", missing, seen, err)
 		}
 	}
 }

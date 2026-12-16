@@ -93,7 +93,7 @@ func CodexHook(c *tmux.Client, pane, state string, input []byte) (coordinator bo
 		if recorded != home {
 			return true, errors.New("manager hook CODEX_HOME differs from launch")
 		}
-		if err := managerhome.CheckHistory(recorded, s.Transcript); err != nil {
+		if _, err := managerhome.LiveHistory(recorded, s.Transcript); err != nil {
 			return true, err
 		}
 	} else {
@@ -365,13 +365,14 @@ func (b Boss) inRollout(c *tmux.Client, pane string) func(mark string) (bool, er
 	return func(mark string) (bool, error) {
 		out, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptCodexTranscript+"}\t#{"+OptCodexHome+"}")
 		path, home, _ := strings.Cut(strings.TrimSuffix(out, "\n"), "\t")
-		if err == nil && b.Name == Manager {
-			if err := managerhome.CheckRollout(home, path); err != nil {
-				return false, err
-			}
-		}
 		if err != nil || path == "" {
 			return false, err
+		}
+		if b.Name == Manager {
+			path, err = managerhome.LiveHistory(home, path)
+			if err != nil || path == "" {
+				return false, err
+			}
 		}
 		data, err := os.ReadFile(path)
 		if errors.Is(err, fs.ErrNotExist) {

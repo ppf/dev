@@ -1,9 +1,44 @@
 package cmd
 
 import (
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/managerhome"
+	"github.com/ppf/dev/internal/tmux"
 )
+
+func TestManagerProfileInputs(t *testing.T) {
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", dir)
+	home, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{".profile", " /tmp/profile", "   "} {
+		if err := checkManagerShellPolicyAt(bad, dir); err == nil || !strings.Contains(err.Error(), "absolute") {
+			t.Errorf("home %q: %v", bad, err)
+		}
+	}
+	unreachable := errors.New("unreachable")
+	for _, shell := range []string{"offline", "", "sh"} {
+		c := tmux.NewFake(func([]string) (string, error) {
+			if shell == "offline" {
+				return "", unreachable
+			}
+			return shell + "\nHOME=" + dir + "\n", nil
+		})
+		err := checkManagerHooks(c, dir, home)
+		if shell == "offline" && !errors.Is(err, unreachable) || shell != "offline" && (err == nil || !strings.Contains(err.Error(), "launch shell")) {
+			t.Errorf("shell %q: %v", shell, err)
+		}
+	}
+}
 
 const fixtureStartHook = `{"eventName":"sessionStart","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex idle","matcher":"^(startup|resume|clear|compact)$","additionalContextLimit":16000}`
 const fixtureTurnHooks = `,{"eventName":"stop","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex idle"},{"eventName":"userPromptSubmit","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex working"}`

@@ -153,11 +153,11 @@ func managerInventory(ctx context.Context, cancel context.CancelFunc, cmd *exec.
 				continue
 			}
 			if len(reply.Error) > 0 || len(reply.Result) == 0 {
-				return nil, errors.New("Codex refused hook inventory")
+				return nil, errors.New("Codex refused the request")
 			}
 			return reply.Result, nil
 		}
-		return nil, errors.Join(errors.New("no Codex hook inventory"), ctx.Err(), scan.Err())
+		return nil, errors.Join(errors.New("no Codex response"), ctx.Err(), scan.Err())
 	}
 	init, err := call(1, `{"id":1,"method":"initialize","params":{"clientInfo":{"name":"dev","version":"1"},"capabilities":{"experimentalApi":true}}}`)
 	var server struct{ CodexHome string }
@@ -167,7 +167,7 @@ func managerInventory(ctx context.Context, cancel context.CancelFunc, cmd *exec.
 	result, err := call(2, `{"method":"initialized"}
 {"id":2,"method":"hooks/list","params":{}}`)
 	if err != nil {
-		return err
+		return fmt.Errorf("hooks/list failed: %w; check codex --version and install a compatible Codex CLI", err)
 	}
 	if err := checkManagerHookList(result, dir, home); err != nil {
 		return fmt.Errorf("%w; inspect /hooks in the manager profile, including system and project hooks, and review only the three dev commands", err)
@@ -178,7 +178,7 @@ func managerInventory(ctx context.Context, cancel context.CancelFunc, cmd *exec.
 	}
 	raw, err := call(3, `{"id":3,"method":"config/read","params":{"includeLayers":false,"cwd":`+string(cwd)+`}}`)
 	if err != nil {
-		return err
+		return fmt.Errorf("config/read failed: %w; check codex --version and install a compatible Codex CLI", err)
 	}
 	var r struct {
 		Config struct {
@@ -198,7 +198,7 @@ func managerInventory(ctx context.Context, cancel context.CancelFunc, cmd *exec.
 	raw, err = call(4, `{"id":4,"method":"account/read","params":{"refreshToken":false}}`)
 	var auth struct{ Account struct{ Type string } }
 	if err != nil || json.Unmarshal(raw, &auth) != nil || auth.Account.Type != "chatgpt" {
-		return fmt.Errorf("cannot verify Codex manager sign-in; enable or unlock the OS keyring and run %s", tmux.ShellJoin("env", "CODEX_HOME="+home, "codex", "login"))
+		return fmt.Errorf("cannot verify Codex manager sign-in; enable or unlock the OS keyring and run %s", tmux.ShellJoin("env", "CODEX_HOME="+home, "codex", "login", "-c", `cli_auth_credentials_store="keyring"`))
 	}
 	return nil
 }

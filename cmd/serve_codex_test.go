@@ -22,7 +22,10 @@ import (
 
 func codexPageRig(t *testing.T) (*tmux.Client, string, string) {
 	t.Helper()
-	home := t.TempDir()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, key := range []string{"HOME", "CODEX_HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"} {
 		t.Setenv(key, filepath.Join(home, key))
 	}
@@ -84,6 +87,12 @@ func TestCodexManagerPage(t *testing.T) {
 	if err != nil || st.Model != "fixture-model" || st.SessionID != "current" || st.Agent != "codex" {
 		t.Errorf("state %+v, %v", st, err)
 	}
+	if _, err := c.Run("set", "-p", "-t", pane, inbox.OptCodexTranscript, path+".gone"); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := readManagerPane(c, control.Agent{Pane: pane}); err != nil || p.Session != "current" || p.Transcript != "" || p.Rollout != path+".gone" {
+		t.Errorf("missing rollout: %+v %v", p, err)
+	}
 	if _, err := c.Run("set", "-pu", "-t", pane, inbox.OptCodexTranscript); err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +110,10 @@ func TestCodexManagerPage(t *testing.T) {
 	got, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_ended_session}|#{@agent_ended_transcript}|#{@dev_codex_thread}")
 	if err != nil || strings.TrimSpace(got) != "current|"+path+"|" {
 		t.Errorf("after exit %q, %v", got, err)
+	}
+	writeTestFile(t, filepath.Join(profile, "hooks.json"), "changed")
+	if got := managerSessions(c); len(got) != 2 || got[0].TranscriptPath != archive {
+		t.Errorf("archive after profile drift: %+v", got)
 	}
 }
 

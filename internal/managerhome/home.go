@@ -47,6 +47,21 @@ func Prepare() (string, error) {
 }
 
 func Check(recorded string) error {
+	if err := checkRecorded(recorded); err != nil {
+		return err
+	}
+	if err := inspect(recorded, false); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			if _, statErr := os.Lstat(recorded); errors.Is(statErr, fs.ErrNotExist) {
+				return fmt.Errorf("missing Codex manager profile at %s; run dev manager prepare-profile", recorded)
+			}
+		}
+		return fmt.Errorf("Codex manager at %s: %w; correct the permissions or restore the original profile files", recorded, err)
+	}
+	return nil
+}
+
+func checkRecorded(recorded string) error {
 	home, err := Path()
 	if err != nil {
 		return err
@@ -54,13 +69,10 @@ func Check(recorded string) error {
 	if recorded != home {
 		return fmt.Errorf("missing or different manager CODEX_HOME, expected %s; restore the recorded state directory", home)
 	}
-	if err := inspect(home, false); err != nil {
-		return fmt.Errorf("Codex manager at %s: %w; inspect the files and run dev manager prepare-profile", home, err)
-	}
 	return nil
 }
 
-func inspect(home string, prepare bool) error {
+func checkDirectory(home string, prepare bool) error {
 	dir := "/"
 	for part := range strings.SplitSeq(strings.TrimPrefix(home, "/"), "/") {
 		dir = filepath.Join(dir, part)
@@ -92,6 +104,23 @@ func inspect(home string, prepare bool) error {
 	if !info.IsDir() || info.Mode().Perm() != 0700 || int(info.Sys().(*syscall.Stat_t).Uid) != os.Geteuid() {
 		return errors.New("expected a private directory owned by you with mode 0700")
 	}
+	return nil
+}
+
+func inspect(home string, prepare bool) error {
+	if err := checkDirectory(home, prepare); err != nil {
+		return err
+	}
+	if prepare {
+		dir, err := os.Open(home)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = dir.Close() }()
+		if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+			return err
+		}
+	}
 	entries, err := os.ReadDir(home)
 	if err != nil {
 		return err
@@ -100,6 +129,15 @@ func inspect(home string, prepare bool) error {
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink != 0 || entry.Name() == "auth.json" {
 			return fmt.Errorf("unexpected link or sign-in file %s", entry.Name())
+		}
+		name, _, staged := strings.Cut(strings.TrimPrefix(entry.Name(), ".prepare-"), "-")
+		if staged && strings.HasPrefix(entry.Name(), ".prepare-") && entry.Type().IsRegular() && (name == "config.toml" || name == "hooks.json") {
+			if prepare {
+				if err := recoverLink(home, name, entry); err != nil {
+					return err
+				}
+			}
+			continue
 		}
 		if entry.Name() != "config.toml" && entry.Name() != "hooks.json" {
 			hasData = true
@@ -139,40 +177,98 @@ func inspect(home string, prepare bool) error {
 		}
 	}
 	for path, data := range missing {
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return err
-		}
-		_, err = f.WriteString(data)
-		if err := errors.Join(err, f.Close()); err != nil {
+		if err := publish(path, data); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// A pane can have a thread before its first rollout exists.
-func CheckHistory(home, path string) error {
-	if path == "" {
-		return Check(home)
+// A crash after Link can leave the staging name attached to the published file.
+func recoverLink(home, name string, entry fs.DirEntry) error {
+	info, err := entry.Info()
+	if err != nil {
+		return err
 	}
-	return CheckRollout(home, path)
+	dst, err := os.Lstat(filepath.Join(home, name))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if os.SameFile(info, dst) {
+		return os.Remove(filepath.Join(home, entry.Name()))
+	}
+	return nil
+}
+
+func publish(path, data string) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".prepare-"+filepath.Base(path)+"-")
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, os.Remove(f.Name())) }()
+	_, err = f.WriteString(data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return err
+	}
+	return os.Link(f.Name(), path)
+}
+
+// History keeps archived sessions readable independently of the current login and hooks.
+func History(home, path string) (string, error) {
+	if err := checkRecorded(home); err != nil {
+		return "", err
+	}
+	if err := checkDirectory(home, false); err != nil {
+		return "", err
+	}
+	return optionalRollout(home, path)
+}
+
+func LiveHistory(home, path string) (string, error) {
+	if err := Check(home); err != nil {
+		return "", err
+	}
+	return optionalRollout(home, path)
+}
+
+func optionalRollout(home, path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	if err := checkRollout(home, path); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	return path, nil
 }
 
 func CheckRollout(home, path string) error {
 	if err := Check(home); err != nil {
 		return err
 	}
+	return checkRollout(home, path)
+}
+
+func checkRollout(home, path string) error {
 	rel, err := filepath.Rel(filepath.Join(home, "sessions"), path)
-	if err != nil || !filepath.IsLocal(rel) {
+	if err != nil || !filepath.IsLocal(rel) || path != filepath.Clean(path) {
 		return errors.New("manager rollout outside recorded CODEX_HOME")
 	}
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	if real != path {
-		return errors.New("linked manager rollout")
+	dir := home
+	for part := range strings.SplitSeq(filepath.Join("sessions", filepath.Dir(rel)), "/") {
+		dir = filepath.Join(dir, part)
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			return errors.New("linked or invalid manager rollout directory")
+		}
 	}
 	info, err := os.Lstat(path)
 	if err != nil {

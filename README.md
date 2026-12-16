@@ -106,16 +106,23 @@ Codex 0.177.4 runs the `compact` start hook before the next model request, inclu
 
 Public start remains disabled. After acceptance, do these steps yourself in a terminal outside tmux. Stop on any error. Keep `CODEX_HOME` local to each command so workers and project bosses keep their own profiles.
 
-1. Prepare once and sign in to ChatGPT using the OS keyring. Check that the printed path is `$XDG_STATE_HOME/dev/codex-manager` (default `~/.local/state/dev/codex-manager`). Preparation creates a private directory (0700) with only `config.toml` and `hooks.json`. It refuses differing files. Codex may update its config after setup.
+1. Prepare once. Check that the printed path is `$XDG_STATE_HOME/dev/codex-manager` (default `~/.local/state/dev/codex-manager`). Preparation creates a private directory (0700) with only `config.toml` and `hooks.json`. It refuses differing files. Codex may update its config after setup.
 
    ```sh
-   cd "${XDG_CONFIG_HOME:-$HOME/.config}/dev/manager"
+   cd "${XDG_CONFIG_HOME:-$HOME/.config}/dev/manager" &&
    profile=$(dev manager prepare-profile) && printf '%s\n' "$profile"
-   CODEX_HOME="$profile" codex login
    ```
 
-2. Run `CODEX_HOME="$profile" codex -c 'cli_auth_credentials_store="keyring"'`. Review the directory prompt and open `/hooks`. Approve only the three synchronous commands below from this profile. Stop on a mismatch or any extra enabled hook, including system or project hooks. Exit Codex.
-3. Run `CODEX_HOME="$profile" dev manager check-profile` in the same directory. Success exits with status zero. If the keyring is unavailable, unlock it and check again. Repeat sign-in or hook review only when needed. Never copy credentials or trust hashes.
+2. Sign in with ChatGPT using the OS keyring. Continue only if the status confirms ChatGPT and you see `No auth.json`.
+
+   ```sh
+   CODEX_HOME="${profile:?}" codex login -c 'cli_auth_credentials_store="keyring"' &&
+   CODEX_HOME="$profile" codex login status -c 'cli_auth_credentials_store="keyring"' &&
+   test ! -e "$profile/auth.json" && test ! -L "$profile/auth.json" && echo 'No auth.json'
+   ```
+
+3. Run `CODEX_HOME="$profile" codex -c 'cli_auth_credentials_store="keyring"'`. Review the directory prompt and open `/hooks`. Approve only the three synchronous commands below from this profile. Stop on a mismatch or any extra enabled hook, including system or project hooks. Exit Codex.
+4. Run `CODEX_HOME="$profile" dev manager check-profile` in the same directory. Success exits with status zero. If the keyring is unavailable, unlock it and check again. Repeat sign-in or hook review only when needed. Never copy credentials or trust hashes.
 
 Launch, queue, history and resume require the recorded manager home. Restore the original state directory if it is missing or different. The isolated profile accepts enabled hooks only for `SessionStart`, `UserPromptSubmit` and `Stop`. The additional worker hooks in the table above are incompatible with this profile. The manager sets `DEV_AGENT=codex` and `DEV_CODEX_MANAGER=manager` in the child shell policy and leaves inheritance unchanged. Filters must preserve both markers, `TMUX`, `TMUX_PANE`, `CODEX_HOME`, `HOME`, `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `PATH`. The manager rejects overrides of inherited values and `experimental_use_profile = true`. Child commands can run in another directory. Before dispatch, dev verifies the manager pane and its recorded Codex home, then checks the profile in the manager directory. Restore requires a recorded absolute Codex home.
 

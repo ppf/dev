@@ -55,6 +55,7 @@ func TestCodexManagerStartup(t *testing.T) {
 	writeTestFile(t, shell, `#!/bin/sh
 case "$*" in *--previews*) exec /bin/sleep 120 ;; esac
 export PATH="$HOME:/usr/bin:/bin"
+export CODEX_HOME="$HOME/decoy"
 exec /bin/sh -c "$4"
 `)
 	if err := os.Chmod(shell, 0o700); err != nil {
@@ -122,8 +123,18 @@ echo "$STUB_PID 1 codex"
 			path := filepath.Join(home, "account")
 			writeTestFile(t, path, problem)
 			defer writeTestFile(t, path, "")
-			if err := start(); err == nil || !strings.Contains(err.Error(), "keyring") || problem != "file" && !strings.Contains(err.Error(), "login") {
+			if err := start(); err == nil || !strings.Contains(err.Error(), "keyring") || problem != "file" && !strings.Contains(err.Error(), tmux.ShellJoin("codex", "login", "-c", `cli_auth_credentials_store="keyring"`)) {
 				t.Fatalf("sign-in: %v", err)
+			}
+		})
+	}
+	for _, method := range []string{"hooks/list", "config/read"} {
+		t.Run(method, func(t *testing.T) {
+			path := filepath.Join(home, "refuse")
+			writeTestFile(t, path, method)
+			defer writeTestFile(t, path, "")
+			if err := start(); err == nil || !strings.Contains(err.Error(), method) || !strings.Contains(err.Error(), "codex --version") {
+				t.Errorf("refusal: %v", err)
 			}
 		})
 	}
