@@ -535,3 +535,105 @@ func TestCodexInFlightAllowsDistinctUrgentNotes(t *testing.T) {
 		t.Fatalf("InFlight after urgent bypasses = %+v, %v; want b1 intact", st.InFlight, err)
 	}
 }
+
+// Regression test for the real deliver -> send -> sendCodex -> TakeForPaste path:
+// while an unacknowledged Codex batch b1 is in flight, non-urgent notes wait, whereas a newly arrived
+// urgent note causes sendCodex to yield (done=false) so deliver reaches TakeForPaste and pastes it
+// immediately without re-queuing or dropping b1.
+func TestDeliverCodexInFlightUrgentNote(t *testing.T) {
+	r := newSureRig(t, agent.Codex)
+	var queued []string
+	orig := codexQueue
+	t.Cleanup(func() { codexQueue = orig })
+	codexQueue = func(_, _, _, text string) error {
+		queued = append(queued, text)
+		return nil
+	}
+
+	now := r.now
+	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
+	sid, created, _ := strings.Cut(r.boss.Box.Session(), "-")
+	var loadedBuf string
+	var pasted []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if len(args) == 0 {
+			return "", nil
+		}
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			if strings.Contains(joined, "=manager:") {
+				return "", errors.New("can't find session: manager")
+			}
+			return tmux.FormatRow(sid, created, r.boss.Name, "1", "", r.boss.socket), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
+			return tmux.FormatRow("", "0", "", "", "", "", "", "", "", ""), nil
+		case args[0] == "display-message" && strings.Contains(joined, OptCodexThread):
+			return "th-1\t/opt/codex\t\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, OptCodexTranscript):
+			return "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@agent_state"):
+			return tmux.FormatRow("codex", "idle", "codex", "1", "", strconv.FormatInt(now.Unix(), 10), "conv-1", ""), nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow(r.boss.Name, "1", "%2", "/tmp", "t", "codex", "idle", "codex", "", "", "", sid, "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		case args[0] == "capture-pane":
+			return "› \x1b[2mAsk Codex to do anything\x1b[0m\n", nil
+		case args[0] == "load-buffer":
+			data, err := os.ReadFile(args[len(args)-1])
+			if err != nil {
+				return "", err
+			}
+			loadedBuf = string(data)
+			return "", nil
+		case args[0] == "paste-buffer":
+			pasted = append(pasted, loadedBuf)
+			return "", nil
+		case args[0] == "send-keys" || args[0] == "delete-buffer":
+			return "", nil
+		}
+		return "", nil
+	})
+
+	// Initial urgent note goes out via codexQueue as b1 and remains unacknowledged in flight.
+	if _, err := r.boss.Box.Add(Note{Worker: "w1", Kind: Failed, Text: "initial failure", Key: "f1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := deliver(c, clk, r.boss); err != nil {
+		t.Fatalf("first deliver: %v", err)
+	}
+	if len(queued) != 1 || !strings.HasPrefix(queued[0], codexMark("b1")) || len(pasted) != 0 {
+		t.Fatalf("after first deliver: queued=%d pasted=%d, want 1 queued b1 and 0 pasted", len(queued), len(pasted))
+	}
+
+	// Non-urgent note past collectWindow still waits while b1 is unacknowledged (sendCodex returns done=true).
+	if _, err := r.boss.Box.Add(note("w2", "PR merged"), now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(collectWindow + pasteGap)
+	if _, _, err := deliver(c, clk, r.boss); err != nil {
+		t.Fatalf("deliver with non-urgent while b1 in flight: %v", err)
+	}
+	if len(queued) != 1 || len(pasted) != 0 {
+		t.Fatalf("non-urgent while b1 in flight: queued=%d pasted=%d, want still 1 queued and 0 pasted", len(queued), len(pasted))
+	}
+
+	// Newly arrived urgent note bypasses sendCodex's done=true and delivers immediately via TakeForPaste.
+	if _, err := r.boss.Box.Add(Note{Worker: "w3", Kind: Failed, Text: "deploy broke", Key: "f3"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := deliver(c, clk, r.boss); err != nil {
+		t.Fatalf("deliver with urgent while b1 in flight: %v", err)
+	}
+	if len(queued) != 1 {
+		t.Fatalf("queued count = %d, want 1 (b1 must not be re-queued)", len(queued))
+	}
+	if len(pasted) != 1 || !strings.Contains(pasted[0], "w3 failed: deploy broke") || strings.Contains(pasted[0], "initial failure") {
+		t.Fatalf("pasted = %q, want 1 paste containing w3 without b1", pasted)
+	}
+
+	// b1 remains intact in flight and Notes is drained.
+	st, err := r.boss.Box.locked()
+	if err != nil || st.InFlight == nil || st.InFlight.ID != "b1" || len(st.InFlight.Notes) != 1 || st.InFlight.Notes[0].Key != "f1" || len(st.Notes) != 0 {
+		t.Fatalf("state after urgent deliver = InFlight:%+v Notes:%+v err:%v; want b1 intact and empty Notes", st.InFlight, st.Notes, err)
+	}
+}
