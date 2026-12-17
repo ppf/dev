@@ -164,6 +164,30 @@ func BotTodoDoneAgents(path string) ([]string, error) {
 	return botTodoAgents(path, false)
 }
 
+// BotManagerAgents is projects.toml's top-level bot_manager_agents at path: the bots that may send the manager a
+// note and start its session; none (off) when unset or with no file.
+func BotManagerAgents(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("config: %w", err)
+	}
+	var f file
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
+		return nil, fmt.Errorf("config: %s: %w", path, err)
+	}
+	if err := misplacedTop(path, md.Undecoded()); err != nil {
+		return nil, err
+	}
+	if err := validateBotAgents(path, "bot_manager_agents", f.BotManagerAgents); err != nil {
+		return nil, err
+	}
+	return f.BotManagerAgents, nil
+}
+
 // BotTodoCardAgents lists bots allowed to read their own cards across lists.
 func BotTodoCardAgents(path string) ([]string, error) {
 	return botTodoAgents(path, true)
@@ -214,7 +238,7 @@ func misplacedTop(path string, undecoded []toml.Key) error {
 	for _, k := range undecoded {
 		if len(k) > 1 {
 			switch last := k[len(k)-1]; last {
-			case "bot_todo_done_agents", "bot_todo_read_agents", "manager_auto_start", "manager_auto_start_agents":
+			case "bot_todo_done_agents", "bot_todo_read_agents", "bot_manager_agents", "manager_auto_start", "manager_auto_start_agents":
 				return fmt.Errorf("config: %s: %s is misplaced: %s goes at the top, before any table", path, strings.Join(k, "."), last)
 			}
 		}
@@ -255,6 +279,7 @@ type file struct {
 	BotAll                 bool            `toml:"bot_all,omitempty"`
 	BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
 	BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
+	BotManagerAgents       []string        `toml:"bot_manager_agents,omitempty"`
 	ManagerAutoCompact     *int            `toml:"manager_autocompact"`
 	ManagerAutoStart       *bool           `toml:"manager_auto_start"`
 	ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
@@ -470,6 +495,7 @@ func Load(path string, reserved []string) ([]Project, error) {
 		BotAll                 bool            `toml:"bot_all,omitempty"`
 		BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
 		BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
+		BotManagerAgents       []string        `toml:"bot_manager_agents,omitempty"`
 		ManagerAutoCompact     *int            `toml:"manager_autocompact"`
 		ManagerAutoStart       *bool           `toml:"manager_auto_start"`
 		ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
@@ -487,6 +513,9 @@ func Load(path string, reserved []string) ([]Project, error) {
 		return nil, err
 	}
 	if err := validateBotAgents(path, "bot_todo_read_agents", f.BotTodoReadAgents); err != nil {
+		return nil, err
+	}
+	if err := validateBotAgents(path, "bot_manager_agents", f.BotManagerAgents); err != nil {
 		return nil, err
 	}
 	for _, k := range md.Undecoded() {

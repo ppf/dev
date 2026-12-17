@@ -251,6 +251,33 @@ func startAutoManager(ctx context.Context, kind, model string, timeout time.Dura
 	return nil
 }
 
+// startManagerFromBot runs the existing `dev boss` in a clean process. Tests stop before any session starts.
+func startManagerFromBot(args []string) error {
+	if testing.Testing() {
+		return errors.New("manager start allowed; not started from a test")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	childArgs := []string{"boss"}
+	if len(args) == 1 {
+		childArgs = append(childArgs, args[0])
+	}
+	child := exec.Command(exe, childArgs...)
+	child.Env = neutralWakeEnv(os.Environ(), "")
+	child.Stdin, child.Stdout, child.Stderr = os.Stdin, os.Stdout, os.Stderr
+	err = child.Run()
+	if err == nil {
+		os.Exit(0)
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		os.Exit(exitErr.ExitCode())
+	}
+	return err
+}
+
 // neutralWakeEnv strips agent/pane markers (TMUX_PANE, CLAUDECODE, DEV_AGENT, both bot markers) so a
 // wake spawned from inside a boss or a bot runs cleanly as a neutral background caller while
 // keeping the tmux server target (setting TMUX=<socket>,0,-1 when socket is provided).

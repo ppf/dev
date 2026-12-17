@@ -862,6 +862,21 @@ bot_todo_done = false
 	}
 }
 
+func TestBotManagerAgents(t *testing.T) {
+	if got, err := BotManagerAgents(filepath.Join(t.TempDir(), "none.toml")); got != nil || err != nil {
+		t.Fatalf("no file: %v, %v", got, err)
+	}
+	path := write(t, "projects.toml", "bot_manager_agents = [\"manager\"]\n[[project]]\nname = \"a\"\npath = \"/tmp/a\"\n")
+	got, err := BotManagerAgents(path)
+	if err != nil || !reflect.DeepEqual(got, []string{"manager"}) {
+		t.Fatalf("BotManagerAgents = %v, %v", got, err)
+	}
+	misplaced := write(t, "projects.toml", "[[project]]\nname = 'a'\npath = '/tmp/a'\nbot_manager_agents = ['manager']\n")
+	if _, err := BotManagerAgents(misplaced); err == nil || !strings.Contains(err.Error(), "misplaced") {
+		t.Errorf("misplaced: %v", err)
+	}
+}
+
 func TestManagerAutoStart(t *testing.T) {
 	// Missing file -> defaults (enabled=true, claude -> agy)
 	got, err := ManagerAutoStart(filepath.Join(t.TempDir(), "none.toml"))

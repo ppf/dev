@@ -1014,7 +1014,7 @@ func TestSpillFinishedEdges(t *testing.T) {
 // Every kind is urgent, waits the collect window, or is quiet.
 func TestUrgent(t *testing.T) {
 	for kind, want := range map[string]bool{Decision: true, Asks: true, Failed: true, Stuck: true, Answered: true, AskAnswered: true, Start: true,
-		UserOn: true, User: true, Finished: false, Resumed: false, Waits: false, Message: false, WaitsOnYou: false,
+		UserOn: true, User: true, Finished: false, Resumed: false, Waits: false, Message: false, WaitsOnYou: false, BotNote: true,
 		ToDo: false, ClearIt: false, CloseIt: false} {
 		if urgent(kind) != want {
 			t.Errorf("urgent(%q) = %v", kind, !want)

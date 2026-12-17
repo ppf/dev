@@ -40,6 +40,9 @@ func newRootCmd() *cobra.Command {
 				if openBotReadAllowed(cmd) {
 					return nil
 				}
+				if openBotManagerStartAllowed(cmd, args) {
+					return startManagerFromBot(args)
+				}
 				if cmd.Parent() != nil && cmd.Parent().Name() == "agent" &&
 					(cmd.Name() == "message" || cmd.Name() == "reply") && agentBotForm(cmd, args) {
 					return botFailure(cmd, 3, errOpenBotAccess)

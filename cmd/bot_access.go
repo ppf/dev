@@ -5,13 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/todo"
 )
+
+// botByEnv names the allowlisted bot for one dev boss start. It is not a user order.
+const botByEnv = "DEV_BOT_BY"
 
 var errOpenBotAccess = errors.New("bot callers may only use dev bot and these reads: agent list, agent get, agent read, agent messages, limits, todo and todo list with --all or --boss boss-…, todo show --print")
 
@@ -71,6 +77,40 @@ func botTodoScope(cmd *cobra.Command) bool {
 	}
 	boss, err := flags.GetString("boss")
 	return err == nil && strings.HasPrefix(boss, "boss-")
+}
+
+// openBotManagerStartAllowed is bare `dev boss` or `dev boss manager`, with no flags, from a bot named in
+// projects.toml's bot_manager_agents (DEV_BOT_BY). Any other boss start stays refused.
+func openBotManagerStartAllowed(cmd *cobra.Command, args []string) bool {
+	if cmd.Name() != "boss" || cmd.Parent() != cmd.Root() || cmd.Flags().NFlag() != 0 {
+		return false
+	}
+	if len(args) > 1 || (len(args) == 1 && args[0] != herd.Manager) {
+		return false
+	}
+	by := strings.TrimSpace(os.Getenv(botByEnv))
+	if by == "" {
+		return false
+	}
+	ok, err := botManagerAllowed(by)
+	return err == nil && ok
+}
+
+// botManagerAllowed reports whether name is in projects.toml's bot_manager_agents.
+// A missing file is not a match; an unreadable config is an error, not a denial.
+func botManagerAllowed(name string) (bool, error) {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return false, err
+	}
+	agents, err := config.BotManagerAgents(path)
+	if err != nil {
+		return false, err
+	}
+	name = strings.TrimSpace(name)
+	return slices.ContainsFunc(agents, func(agent string) bool {
+		return strings.TrimSpace(agent) == name
+	}), nil
 }
 
 func botTodoPrint(cmd *cobra.Command) bool {
