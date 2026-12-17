@@ -81,7 +81,31 @@ func CardLater(c *tmux.Client, pane string, card Card, d time.Duration, bundleID
 // runLater has the tmux server run argv, its leading words variables, after d.
 func runLater(c *tmux.Client, pane string, d time.Duration, argv ...string) error {
 	// run-shell expands formats, and would open the job's output over the pane
-	_, err := c.Run("run-shell", "-b", "-d", strconv.Itoa(int(d/time.Second)), "-t", pane,
-		"env TMUX=#{q:socket_path},#{pid},0 "+strings.ReplaceAll(tmux.ShellJoin(argv...), "#", "##")+" >/dev/null 2>&1 || :")
+	delay := strconv.Itoa(int(d / time.Second))
+	cmd := "env TMUX=#{q:socket_path},#{pid},0 " + strings.ReplaceAll(tmux.ShellJoin(argv...), "#", "##") + " >/dev/null 2>&1 || :"
+	if pane != "" {
+		_, err := c.Run("run-shell", "-b", "-d", delay, "-t", pane, cmd)
+		if err == nil || !strings.Contains(err.Error(), "can't find pane") {
+			return err
+		}
+	}
+	target, err := livePane(c)
+	if err != nil {
+		return err
+	}
+	_, err = c.Run("run-shell", "-b", "-d", delay, "-t", target, cmd)
 	return err
+}
+
+func livePane(c *tmux.Client) (string, error) {
+	out, err := c.Run("list-panes", "-a", "-F", "#{pane_id}")
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		if p := strings.TrimSpace(line); p != "" {
+			return p, nil
+		}
+	}
+	return "", errors.New("notify: no live tmux pane for timer")
 }

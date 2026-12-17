@@ -107,7 +107,7 @@ func TestStep4_WithBatchApprovalLockExactOnceAndConcurrentRevoke(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				blocked, err := s.WithBatchApprovalLock("boss-synth", []string{a.ID}, now.Add(2*time.Second), func() (bool, error) {
+				blocked, err := s.WithBatchApprovalLock("boss-synth", []string{a.ID}, func() time.Time { return now.Add(2 * time.Second) }, func() (bool, error) {
 					deliveries.Add(1)
 					return true, nil
 				})
@@ -144,7 +144,7 @@ func TestStep4_WithBatchApprovalLockExactOnceAndConcurrentRevoke(t *testing.T) {
 		release := make(chan struct{})
 		sendDone := make(chan error, 1)
 		go func() {
-			_, serr := s.WithBatchApprovalLock("boss-synth", []string{a.ID}, now.Add(2*time.Second), func() (bool, error) {
+			_, serr := s.WithBatchApprovalLock("boss-synth", []string{a.ID}, func() time.Time { return now.Add(2 * time.Second) }, func() (bool, error) {
 				close(inSend)
 				<-release
 				return true, nil
@@ -1007,7 +1007,7 @@ func TestReview536_Finding2_StampedUnconfirmedReportedOnceAndReasonsDistinct(t *
 
 	// 1. Distinct reasons in WithBatchApprovalLock (also covers Finding 7d: target-boss check!).
 	var fnCalls int
-	blocked, err := s.WithBatchApprovalLock(r.boss.Name, []string{aRevoked.ID, aSent.ID, aWrongBoss.ID}, r.now.Add(3*time.Second), func() (bool, error) {
+	blocked, err := s.WithBatchApprovalLock(r.boss.Name, []string{aRevoked.ID, aSent.ID, aWrongBoss.ID}, func() time.Time { return r.now.Add(3 * time.Second) }, func() (bool, error) {
 		fnCalls++
 		return true, nil
 	})

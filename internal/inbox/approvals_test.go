@@ -6,9 +6,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -422,5 +426,239 @@ func TestDeliveriesLedgerKeepsChannelRecordsAcrossTrim(t *testing.T) {
 	}
 	if takenOld, err := Taken(sock, boss, "msg-0"); err != nil || takenOld {
 		t.Fatalf("evicted non-channel msg-0 Taken = (%v, %v); want (false, nil)", takenOld, err)
+	}
+}
+
+func TestWithBatchApprovalLockRejectsExpired(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := OpenHandoffs("/tmp/tmux-expired/default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	expired, err := s.IssueApproval("boss-app", "ship v1", 1, 1, "user", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimApproval(expired.ID, "boss-app", "ship v1", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	sentAndExpired, err := s.IssueApproval("boss-app", "ship v2", 2, 1, "user", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimApproval(sentAndExpired.ID, "boss-app", "ship v2", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if blocked, err := s.WithBatchApprovalLock("boss-app", []string{sentAndExpired.ID}, func() time.Time { return now.Add(2 * time.Second) }, func() (bool, error) {
+		return true, nil
+	}); err != nil || len(blocked) != 0 {
+		t.Fatalf("mark sent: blocked=%+v err=%v", blocked, err)
+	}
+
+	called := 0
+	atExpiry := time.Unix(expired.ExpiresAt, 0)
+	blocked, err := s.WithBatchApprovalLock("boss-app", []string{expired.ID, sentAndExpired.ID}, func() time.Time { return atExpiry }, func() (bool, error) {
+		called++
+		return true, nil
+	})
+	if err != nil {
+		t.Fatalf("WithBatchApprovalLock: %v", err)
+	}
+	if called != 0 {
+		t.Fatalf("fn called %d times, want 0", called)
+	}
+	if blocked[expired.ID] != BlockExpired {
+		t.Errorf("expired reason = %q, want %q", blocked[expired.ID], BlockExpired)
+	}
+	if blocked[sentAndExpired.ID] != BlockAlreadySent {
+		t.Errorf("sentAndExpired reason = %q, want %q", blocked[sentAndExpired.ID], BlockAlreadySent)
+	}
+
+	r := newSureRig(t, agent.Claude)
+	bt := Batch{Notes: []Note{
+		{Kind: Message, Key: pendingKey("exp"), Text: "ship v1", ApprovalID: expired.ID},
+		{Kind: Message, Key: pendingKey("keep"), Text: "regular"},
+	}}
+	kept, unconfirmed, err := r.boss.dropBlockedApprovals(bt, map[string]ApprovalBlockReason{expired.ID: BlockExpired})
+	if err != nil {
+		t.Fatalf("dropBlockedApprovals: %v", err)
+	}
+	if len(unconfirmed) != 0 {
+		t.Errorf("BlockExpired emitted unconfirmed reports: %+v", unconfirmed)
+	}
+	if len(kept.Notes) != 1 || kept.Notes[0].Text != "regular" {
+		t.Errorf("kept notes = %+v, want only regular", kept.Notes)
+	}
+}
+
+func TestWithBatchApprovalLockReadsClockAfterLock(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s, err := OpenHandoffs("/tmp/tmux-lock-clock/default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Unix(1700000000, 0)
+	a, err := s.IssueApproval("boss-app", "ship v1", 1, 1, "user", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ClaimApproval(a.ID, "boss-app", "ship v1", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	lock, err := lockPath(s.approvalsPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if lock != nil {
+			_ = lock.Close()
+		}
+	}()
+
+	var mu sync.Mutex
+	cur := now.Add(2 * time.Second)
+	var lockReleased atomic.Bool
+	var clockReadBeforeRelease atomic.Bool
+	clockFn := func() time.Time {
+		if !lockReleased.Load() {
+			clockReadBeforeRelease.Store(true)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return cur
+	}
+
+	type result struct {
+		blocked map[string]ApprovalBlockReason
+		err     error
+	}
+	started := make(chan struct{})
+	done := make(chan result, 1)
+	var fnCalled atomic.Int32
+	go func() {
+		close(started)
+		blocked, err := s.WithBatchApprovalLock("boss-app", []string{a.ID}, clockFn, func() (bool, error) {
+			fnCalled.Add(1)
+			return true, nil
+		})
+		done <- result{blocked: blocked, err: err}
+	}()
+	<-started
+	// Give the goroutine a moment to block on flock before advancing the clock.
+	time.Sleep(20 * time.Millisecond)
+
+	mu.Lock()
+	cur = time.Unix(a.ExpiresAt, 0)
+	mu.Unlock()
+	lockReleased.Store(true)
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	lock = nil
+
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("WithBatchApprovalLock: %v", res.err)
+	}
+	if clockReadBeforeRelease.Load() {
+		t.Fatal("clock was read before approvals flock was acquired")
+	}
+	if got := fnCalled.Load(); got != 0 {
+		t.Fatalf("fn called %d times after expiry while waiting for lock, want 0", got)
+	}
+	if res.blocked[a.ID] != BlockExpired {
+		t.Fatalf("blocked[%s] = %q, want %q", a.ID, res.blocked[a.ID], BlockExpired)
+	}
+}
+
+func TestPlaceIfApprovalExpiresBetweenAdmissionAndFlush(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		withUnrelated bool
+	}{
+		{name: "with_unrelated_note", withUnrelated: true},
+		{name: "only_expired_note", withUnrelated: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newSureRig(t, agent.Claude)
+			s, err := OpenHandoffs(r.boss.socket)
+			if err != nil {
+				t.Fatal(err)
+			}
+			a, err := s.IssueApproval(r.boss.Name, "ship v1", 1, 1, "user", r.now)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.ClaimApproval(a.ID, r.boss.Name, "ship v1", r.now.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if tc.withUnrelated {
+				r.keep(Note{Kind: Message, Key: "m-other", Text: "unrelated note"})
+			}
+
+			var mu sync.Mutex
+			cur := r.now.Add(2 * time.Second)
+			clk := control.Clock{
+				Now: func() time.Time {
+					mu.Lock()
+					defer mu.Unlock()
+					return cur
+				},
+				Sleep: func(time.Duration) {},
+			}
+
+			var sentPayloads []string
+			origSocketSend := socketSend
+			socketSend = func(_ string, msg string) error {
+				sentPayloads = append(sentPayloads, msg)
+				return nil
+			}
+			t.Cleanup(func() { socketSend = origSocketSend })
+
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] == "display-message" {
+					format := args[len(args)-1]
+					switch {
+					case strings.Contains(format, "@dev_resume_at"):
+						return tmux.FormatRow("", "0", "", "", "", "", "", "", "", "1"), nil
+					case strings.Contains(format, "@agent_socket"):
+						mu.Lock()
+						cur = time.Unix(a.ExpiresAt, 0)
+						mu.Unlock()
+						return tmux.FormatRow("/tmp/fake-agent.sock", "default"), nil
+					case strings.Contains(format, "@agent_state"):
+						return tmux.FormatRow("idle", "1", "Claude", "", "", "", "1700000000", ""), nil
+					}
+				}
+				return r.c.Run(args...)
+			})
+
+			note := Note{Kind: Message, Key: "m-exp", Text: "approved order", ApprovalID: a.ID}
+			f, err := r.boss.PlaceIf(c, clk, note, nil)
+			if !errors.Is(err, ErrApprovalExpired) {
+				t.Fatalf("PlaceIf err = %v, want ErrApprovalExpired", err)
+			}
+			if f.Queued {
+				t.Fatalf("PlaceIf Fate = %+v, want Queued=false", f)
+			}
+			st := r.state()
+			if tc.withUnrelated {
+				if len(sentPayloads) != 1 || !strings.Contains(sentPayloads[0], "unrelated note") || strings.Contains(sentPayloads[0], "approved order") {
+					t.Fatalf("socketSend payloads = %v, want only unrelated note", sentPayloads)
+				}
+				if len(st.Notes) != 0 || st.Held != nil || st.InFlight == nil || len(st.InFlight.Notes) != 1 || st.InFlight.Notes[0].Text != "unrelated note" {
+					t.Fatalf("unexpected inbox state: Notes=%+v Held=%+v InFlight=%+v", st.Notes, st.Held, st.InFlight)
+				}
+			} else {
+				if len(sentPayloads) != 0 {
+					t.Fatalf("socketSend calls = %d (%v), want 0", len(sentPayloads), sentPayloads)
+				}
+				if len(st.Notes) != 0 || st.Held != nil || st.InFlight != nil {
+					t.Fatalf("inbox not empty after dropping only expired note: Notes=%+v Held=%+v InFlight=%+v", st.Notes, st.Held, st.InFlight)
+				}
+			}
+		})
 	}
 }

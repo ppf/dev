@@ -712,17 +712,73 @@ func TestRunHoldsWithTimer(t *testing.T) {
 }
 
 func TestRunTimerFailsNotifies(t *testing.T) {
-	sent := captureSend(t)
-	inner, _ := fakeCluster([]fakePane{makePane("boss-app", "$1", "%2", "claude", "claude", "1", ""), makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")})
-	boom := errors.New("no timer")
-	c := tmux.NewFake(func(args []string) (string, error) {
-		if args[0] == "run-shell" {
-			return "", boom
+	for _, tc := range []struct {
+		name  string
+		event string
+	}{
+		{"notification", `{"hook_event_name":"Notification","message":"hi"}`},
+		{"stop_failure", `{"hook_event_name":"StopFailure","error":"boom"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sent := captureSend(t)
+			inner, byID := fakeCluster([]fakePane{makePane("boss-app", "$1", "%2", "claude", "claude", "1", ""), makePane("app-w", "$2", "%3", "claude", "claude", "", "boss-app")})
+			boom := errors.New("no timer")
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] == "run-shell" {
+					return "", boom
+				}
+				return inner.Run(args...)
+			})
+			if err := Run(c, "%3", []byte(tc.event), ""); !errors.Is(err, boom) || len(*sent) != 1 {
+				t.Errorf("Run = %v, sent %q; want the error and one notification", err, *sent)
+			}
+			if held := byID["%3"][OptHeld]; held != "" {
+				t.Errorf("%s left set to %q after Later failure", OptHeld, held)
+			}
+		})
+	}
+}
+
+func TestRunLaterResolvesLivePane(t *testing.T) {
+	targetOf := func(args []string) string {
+		for i := range len(args) - 1 {
+			if args[i] == "-t" {
+				return args[i+1]
+			}
 		}
-		return inner.Run(args...)
+		return ""
+	}
+	for _, pane := range []string{"%dead", ""} {
+		var target string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "run-shell":
+				tgt := targetOf(args)
+				if tgt == "%dead" {
+					return "", &tmux.Error{Args: args, Stderr: "can't find pane: %dead", Err: errors.New("exit status 1")}
+				}
+				target = tgt
+				return "", nil
+			case "list-panes":
+				return "%9\n%10\n", nil
+			}
+			return "", errors.New("unexpected: " + strings.Join(args, " "))
+		})
+		if err := runLater(c, pane, time.Minute, "echo", "hi"); err != nil {
+			t.Fatalf("runLater(%q): %v", pane, err)
+		}
+		if target != "%9" {
+			t.Errorf("runLater(%q) fallback target = %q, want %%9", pane, target)
+		}
+	}
+	noPanes := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "list-panes" {
+			return "\n", nil
+		}
+		return "", errors.New("unexpected: " + strings.Join(args, " "))
 	})
-	if err := Run(c, "%3", []byte(`{"hook_event_name":"Notification","message":"hi"}`), ""); !errors.Is(err, boom) || len(*sent) != 1 {
-		t.Errorf("Run = %v, sent %q; want the error and one notification", err, *sent)
+	if err := runLater(noPanes, "", time.Minute, "echo", "hi"); err == nil || !strings.Contains(err.Error(), "no live tmux pane") {
+		t.Errorf("no live panes: err = %v", err)
 	}
 }
 

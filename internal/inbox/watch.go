@@ -928,14 +928,16 @@ const (
 )
 
 // NotifyHeld sends h's fallback notification when the user is still needed: its decision is open, or its failure had
-// no prompt since. With its pane in view, a resume ahead or an error it sets the timer again.
+// no prompt since. With its pane in view, a resume ahead or an error it sets the timer again; if re-arming fails for a
+// non-in-view failure, it notifies immediately so the failure isn't lost.
 func NotifyHeld(c *tmux.Client, clk control.Clock, h notify.Held, bundleID string) error {
 	again, err := notifyHeld(c, clk.Now(), h, bundleID)
 	if err != nil && strings.Contains(err.Error(), "can't find pane") {
 		return nil
 	}
+	inView := errors.Is(err, notify.ErrInView)
 	switch {
-	case errors.Is(err, notify.ErrInView):
+	case inView:
 		again, err = heldAgain, nil
 	case err != nil:
 		again = heldAgain
@@ -943,7 +945,11 @@ func NotifyHeld(c *tmux.Client, clk control.Clock, h notify.Held, bundleID strin
 	if again == 0 {
 		return nil
 	}
-	return errors.Join(err, notifyLater(c, h, again, bundleID))
+	lerr := notifyLater(c, h, again, bundleID)
+	if lerr != nil && h.Failed != "" && !inView {
+		return errors.Join(err, lerr, notifyFailed(c, h.Pane, h.Failed, bundleID))
+	}
+	return errors.Join(err, lerr)
 }
 
 // notifyHeld is NotifyHeld without the next timer; again is set while a resume is ahead.

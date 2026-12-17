@@ -212,8 +212,15 @@ func hold(c *tmux.Client, pane string, p paneView, e event, n note, bundleID str
 	} else if _, err := c.Run("set-option", "-p", "-t", pane, OptHeld, p.Since); err != nil {
 		return false, err
 	}
-	err = Later(c, h, AnswerLimit, bundleID)
-	return err == nil, err
+	if err := Later(c, h, AnswerLimit, bundleID); err != nil {
+		if e.Name != "StopFailure" {
+			if _, uerr := c.Run("set-option", "-pu", "-t", pane, OptHeld); uerr != nil && !strings.Contains(uerr.Error(), "can't find pane") {
+				err = errors.Join(err, uerr)
+			}
+		}
+		return false, err
+	}
+	return true, nil
 }
 
 // Later sets a timer that checks on h after d (UnansweredCmd): one of the tmux server's, which outlives the boss

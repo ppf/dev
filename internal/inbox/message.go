@@ -618,9 +618,11 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 				errors.Is(err, ErrApprovalAlreadySent) || errors.Is(err, ErrApprovalTargetMismatch) {
 				return Fate{}, err
 			}
-			// An answer's sender tells the boss itself; a message sent again would come twice. One with a delivery ID
-			// isn't kept when the inbox can't be read: its sender tries again
-			return Fate{Queued: kept && n.DeliveryID == "" && (n.Kind == Message || n.Kind == Channel), Waits: keptForNext}, errors.Join(unread, err)
+			// One with a delivery ID isn't kept when the inbox can't be read: its sender tries again
+			if !kept || n.DeliveryID != "" {
+				return Fate{}, errors.Join(unread, err)
+			}
+			return Fate{Queued: true, Waits: keptForNext}, errors.Join(unread, err)
 		}
 	} else if gone, err := b.admit(c, func() error {
 		return b.Box.update(func(s *state) error {
@@ -647,7 +649,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 	}
 	collecting, err := b.flush(c, clk)
 	s, rerr := b.Box.locked()
-	if rerr != nil || slices.Contains(s.Notes, n) {
+	inHeld := s.Held != nil && slices.Contains(s.Held.Notes, n)
+	inFlight := s.InFlight != nil && slices.Contains(s.InFlight.Notes, n)
+	if rerr != nil || slices.Contains(s.Notes, n) || inHeld || inFlight {
 		switch {
 		case n.quiet():
 			f.Waits = "waits for its next turn"
@@ -656,10 +660,38 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 		default:
 			f.Waits = "in its inbox, not read yet"
 		}
-	} else if err != nil && n.ApprovalID != "" && (s.InFlight == nil || !slices.Contains(s.InFlight.Notes, n)) {
-		// Delivery errored and the approval-gated note was dropped rather than left in Notes or InFlight:
-		// never claim "given to <boss>".
-		f.Uncertain = true
+	} else if f.Dropped == "" && n.ApprovalID != "" {
+		if b.socket != "" {
+			store, oerr := OpenHandoffs(b.socket)
+			if oerr != nil {
+				f.Uncertain = true
+				return f, errors.Join(unread, err, oerr)
+			}
+			sent, blockErr, ioErr := store.approvalDeliveryCheck(n.ApprovalID, b.Name, clk.Now)
+			if ioErr != nil {
+				f.Uncertain = true
+				return f, errors.Join(unread, err, ioErr)
+			}
+			if !sent {
+				if blockErr != nil {
+					return Fate{}, errors.Join(unread, err, blockErr)
+				}
+				var serr error
+				if n.HandoffID != "" {
+					var stopped bool
+					if stopped, serr = store.IsStopped(n.HandoffID); serr == nil && stopped {
+						return Fate{}, errors.Join(unread, err, ErrHandoffStopped)
+					}
+				}
+				f.Uncertain = true
+				return f, errors.Join(unread, err, serr)
+			}
+		}
+		if err != nil {
+			// Delivery errored and the approval-gated note was dropped rather than left in Notes, Held, or InFlight:
+			// never claim "given to <boss>".
+			f.Uncertain = true
+		}
 	}
 	return f, errors.Join(unread, err, rerr)
 }
