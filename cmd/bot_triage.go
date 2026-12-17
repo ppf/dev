@@ -299,7 +299,7 @@ error beside batches says why some may be missing, when app sessions weren't rea
 				if err := cardsErr(b.Cards); err == nil {
 					batches = append(batches, b)
 				} else if u := (projectUnread{}); errors.As(err, &u) {
-					unread = "app sessions not read, so batches with cards of theirs may be missing: " + u.Error()
+					unread = "lists' projects not read, so batches with their cards may be missing: " + u.Error()
 				}
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {

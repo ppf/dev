@@ -284,6 +284,18 @@ func TestOldBotKeysRefuse(t *testing.T) {
 					t.Errorf("%v: %v %q", c.args, err, out)
 				}
 			}
+			// Held back in its own project only: today's reads there, and told why
+			if tc.old == "bot_todo_agents" && !strings.HasPrefix(tc.config, "bot_todo_agents") {
+				r := readCards(t, "Planner")
+				lists := map[string]int{}
+				for _, c := range r.Cards {
+					lists[c.List]++
+				}
+				if r.TallySince != 0 || !reflect.DeepEqual(lists, map[string]int{"boss-dev": 1, "boss-vitay": 1}) ||
+					!strings.Contains(r.Error, `project "dev": bot_todo_history is off while projects.toml has the old key bot_todo_agents`) {
+					t.Errorf("cards = %+v", r)
+				}
+			}
 		})
 	}
 }

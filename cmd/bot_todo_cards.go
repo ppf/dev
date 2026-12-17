@@ -59,7 +59,7 @@ States are open, done, closed_by_bot, removed and unknown. A missing uid or one 
 returns unknown. Explicit uids bypass the default 30-day window. Older cards without a uid match
 by list, number and title hash. tally_since is 0 with no history on; added_at is left out for a finished card without it.
 An old key in projects.toml holds back the history of the projects it covers; one covering all of them refuses the
-command. error says why app sessions' cards are left out, when those weren't read.
+command. error names the projects held back so, and says why app sessions' cards are left out when those weren't read.
 ` + botCallerHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.NoArgs(cmd, args); err != nil {
@@ -79,15 +79,15 @@ command. error says why app sessions' cards are left out, when those weren't rea
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
-			// An old key that holds every project back leaves nothing this command was for
-			var old error
+			// An old key that holds every project back leaves nothing this command was for; one holding some back is told
+			var heldBack []string
 			for _, p := range projects {
-				if old = p.OldBotKeyErr(config.BotTodoHistory); old == nil {
-					break
+				if err := p.OldBotKeyErr(config.BotTodoHistory); err != nil {
+					heldBack = append(heldBack, fmt.Sprintf("project %q: %v", p.Name, err))
 				}
 			}
-			if old != nil {
-				return botFailure(cmd, 3, old)
+			if len(projects) > 0 && len(heldBack) == len(projects) {
+				return botFailure(cmd, 3, projects[0].OldBotKeyErr(config.BotTodoHistory))
 			}
 			switch state {
 			case "", "open", "done", "closed_by_bot", "removed", "unknown":
@@ -124,7 +124,7 @@ command. error says why app sessions' cards are left out, when those weren't rea
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
-			out := cardReport{By: by, TallySince: start, Cards: []todo.BotCard{}, Error: unread}
+			out := cardReport{By: by, TallySince: start, Cards: []todo.BotCard{}, Error: strings.Join(append(heldBack, slices.DeleteFunc([]string{unread}, func(s string) bool { return s == "" })...), "; ")}
 			for _, c := range cards {
 				if list != "" && c.List != list || len(uids) > 0 && !wanted[c.UID] {
 					continue

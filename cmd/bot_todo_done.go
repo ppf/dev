@@ -393,6 +393,9 @@ type botListRow struct {
 	Items   []botListItem `json:"items"`
 }
 
+// listUnread is lists' note on a list of an enabled project not read, without its name.
+const listUnread = "a list of a project with bot_todo_done on was not read"
+
 func runBotTodoLists(cmd *cobra.Command, c *tmux.Client, projects []config.Project) error {
 	socket, err := tmuxEnvSocket()
 	if err != nil {
@@ -451,8 +454,8 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client, projects []config.Proje
 			// A list not read keeps its file's key for a name: an unsafe project name's is hashed
 			if slices.ContainsFunc(projects, func(p config.Project) bool {
 				return p.BotSwitchErr(config.BotTodoDone) == nil && todo.SessionKey(herd.SessionName(p.Name)) == bl.Name && herd.SessionName(p.Name) != bl.Name
-			}) {
-				unread = append(unread, "a list of a project with bot_todo_done on was not read")
+			}) && !slices.Contains(unread, listUnread) {
+				unread = append(unread, listUnread)
 			}
 			continue
 		}
