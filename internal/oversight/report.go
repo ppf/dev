@@ -20,10 +20,11 @@ type RoundInfo struct {
 	Notes    []string // what was cut from the input
 	Changed  []string // what differs since before the round
 	Compared []string // what was compared
+	Unknown  bool     // the state after the round couldn't be read
 }
 
-// Write prints the report in Polish.
-func Write(w io.Writer, info RoundInfo, answers []RoleAnswer, m Merged) error {
+// Write prints the report in Polish. A role's word on what it covered goes through f here: the findings did in Merge.
+func Write(w io.Writer, info RoundInfo, answers []RoleAnswer, m Merged, f Filter) error {
 	var b strings.Builder
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 
@@ -60,7 +61,11 @@ func Write(w io.Writer, info RoundInfo, answers []RoleAnswer, m Merged) error {
 
 	p("## Co sprawdzono\n")
 	for _, a := range answers {
-		p("- **%s:** zgłoszeń %d. %s", names([]string{a.Role}), a.Answer.Count, oneLine(a.Answer.Covered))
+		covered := oneLine(a.Answer.Covered)
+		if f.Blocks(a.Answer.Covered) {
+			covered = "Opis zakresu zatrzymał filtr prywatności."
+		}
+		p("- **%s:** zgłoszeń %d. %s", names([]string{a.Role}), a.Answer.Count, covered)
 	}
 	for _, s := range info.Notes {
 		p("- %s", s)
@@ -75,13 +80,15 @@ func Write(w io.Writer, info RoundInfo, answers []RoleAnswer, m Merged) error {
 		in, out, cost = in+u.InputTokens, out+u.OutputTokens, cost+u.CostUSD
 	}
 	p("- Model: %s, 3 role naraz, %s. Tokeny: wejście %d, wyjście %d; według cennika API %.2f USD (rozlicza limit subskrypcji).", info.Model, info.Took.Round(time.Second), in, out, cost)
-	if len(info.Changed) == 0 {
+	if info.Unknown {
+		p("- ⚠ Nie udało się odczytać stanu po rundzie, więc nie wiadomo, czy coś się zmieniło. Role nie mają narzędzi do zapisu.")
+	} else if len(info.Changed) == 0 {
 		p("- Stan przed i po jest taki sam: %s.", strings.Join(info.Compared, ", "))
 	} else {
 		p("- ⚠ W czasie rundy zmieniło się: %s (role nie mają narzędzi do zapisu; mogła to zrobić inna sesja). Porównano: %s.", strings.Join(info.Changed, ", "), strings.Join(info.Compared, ", "))
 	}
 	_, err := io.WriteString(w, b.String())
-	return err
+	return Fail("write the report", err)
 }
 
 // oneLine keeps a model's text inside its list entry.

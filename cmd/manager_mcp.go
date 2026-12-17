@@ -515,7 +515,7 @@ func mutuallyExclusiveGlobalScope(vals map[string]json.RawMessage) error {
 	return nil
 }
 
-var allowedSkills = []string{"dev-agents", "dev-agents-manager", "panes-and-memory", "desktop-boss", "second-reader", "draft-reply", "worker-rules", "worker-rules-claude"}
+var allowedSkills = []string{"dev-agents", "dev-agents-manager", "list-cleaner", "panes-and-memory", "desktop-boss", "second-reader", "draft-reply", "worker-rules", "worker-rules-claude"}
 
 func managerMCPTools() []managerMCPTool {
 	fJSON := mcpField{name: "json", kind: "b", target: "--json", desc: "JSON output"}
