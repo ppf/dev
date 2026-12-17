@@ -200,29 +200,24 @@ func botListProject(projects []config.Project, list string) (string, error) {
 	if err != nil {
 		return "", errStatesUnread
 	}
-	find, err := botFolders(projects)
-	if err != nil {
-		return "", err
-	}
-	return find(states[list].OriginCwd), nil
+	return botFolders(projects)(states[list].OriginCwd), nil
 }
 
 // botFolders is the project of an app session's folder among projects, for a bot's rights: the deepest one it is in
-// by real path, "" when that isn't certain (a relative or .. path, one not resolved, a project in another letter case
-// or on the same folder). A folder since deleted is placed by its deepest ancestor still there.
-func botFolders(projects []config.Project) (func(dir string) string, error) {
+// by real path, "" when that isn't certain (a relative or .. path, one not resolved, a project in another letter case,
+// on the same folder, or with a relative or unresolved path). A folder since deleted is placed by its deepest ancestor
+// still there.
+func botFolders(projects []config.Project) func(dir string) string {
 	type root struct {
 		name, dir string
 		sure      bool
 	}
 	var roots []root
 	for _, p := range projects {
-		dir, err := p.Dir()
-		if err != nil {
-			return nil, err
-		}
-		real, err := realDir(dir)
-		roots = append(roots, root{p.Name, cmp.Or(real, filepath.Clean(dir)), err == nil})
+		dir, derr := p.Dir()
+		abs, aerr := filepath.Abs(dir) // a relative one is where this process runs: matched, but never sure
+		real, err := realDir(abs)
+		roots = append(roots, root{p.Name, cmp.Or(real, abs), derr == nil && aerr == nil && err == nil && filepath.IsAbs(dir)})
 	}
 	return func(dir string) string {
 		if !filepath.IsAbs(dir) || slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
@@ -250,7 +245,7 @@ func botFolders(projects []config.Project) (func(dir string) string, error) {
 			return ""
 		}
 		return best.name
-	}, nil
+	}
 }
 
 // realDir is dir with its links resolved; the part of it that is gone is kept as written, below its deepest ancestor
@@ -480,10 +475,7 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client, projects []config.Proje
 	if len(ids) > 0 {
 		states, statesErr = botDesktopStates(ids)
 	}
-	find, err := botFolders(projects)
-	if err != nil {
-		return botFailure(cmd, 1, err)
-	}
+	find := botFolders(projects)
 	var unread []string
 	if statesErr != nil {
 		unread = append(unread, "app sessions not read, so their lists are left out")

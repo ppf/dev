@@ -456,19 +456,23 @@ func mkdirs(t *testing.T, root string, dirs ...string) {
 // letter case. A deleted folder plainly inside a project is that project's.
 func TestBotFolderLookupFailsClosed(t *testing.T) {
 	config := "[[project]]\nname = 'dev'\npath = '@/work/dev'\n" + allSwitches +
-		"\n[[project]]\nname = 'vitay'\npath = '@/repos/vitay'\n[[project]]\nname = 'third'\npath = '@/work/dev/Third'\n"
+		"\n[[project]]\nname = 'vitay'\npath = '@/repos/vitay'\n[[project]]\nname = 'third'\npath = '@/work/dev/Third'\n" +
+		"[[project]]\nname = 'rel'\npath = 'rel'\n"
 	sessions := map[string]string{
 		"local_link": "@/work/dev/link/sub",
 		"local_dots": "@/work/dev/link/../gone",
 		"local_rel":  "work/dev/x",
 		"local_case": "@/work/dev/third/x",
 		"local_ok":   "@/work/dev/gone/x",
+		"local_cwd":  "@/work/dev/rel/x",
 	}
 	root := folderEnv(t, config, sessions)
 	mkdirs(t, root, "work/dev/Third", "repos/vitay")
 	if err := os.Symlink(filepath.Join(root, "repos/vitay"), filepath.Join(root, "work/dev/link")); err != nil {
 		t.Fatal(err)
 	}
+	t.Chdir(filepath.Join(root, "work/dev"))
+	mkdirs(t, root, "work/dev/rel")
 	bot := func(stdin string, args ...string) (string, error) {
 		out, _, err := execute(t, stdin, append(append([]string{"bot"}, args...), "--by", "Planner")...)
 		return out, err
@@ -494,6 +498,11 @@ func TestBotFolderLookupFailsClosed(t *testing.T) {
 		if out, err := bot(triageInput(id), "triage", "send", "--request-id", id, "--input", "-"); exitCode(err) != 3 {
 			t.Errorf("triage send %s: %v %q", id, err, out)
 		}
+	}
+	// Two projects on one folder: neither
+	withConfig(t, strings.ReplaceAll(config+"[[project]]\nname = 'twin'\npath = '@/work/dev'\n", "@", root))
+	if out, err := bot("", "todo", "lists"); err != nil || strings.Contains(out, "local_ok") {
+		t.Errorf("lists with a twin project: %v %q", err, out)
 	}
 }
 
@@ -570,12 +579,29 @@ func TestBotRefusalsNameNothingOff(t *testing.T) {
 			t.Errorf("%v, app sessions not read: %q", args, got)
 		}
 	}
+	if got := absent(bot("", "triage", "get", "tb2"), "tb2"); got != want {
+		t.Errorf("triage get of a batch on an app session, records unread: %q, want as absent %q", got, want)
+	}
 	botDesktopStates = old
 
 	// Guidance where the bot has a switch in the project
 	withConfig(t, rightsConfig("bot_todo_done = true", "bot_todo = true"))
 	if got := bot("", "todo", "done", openID(t, stores["boss-vitay"]), "--list", "boss-vitay", "--text", "open card of boss-vitay", "--reason", "stale now"); !strings.Contains(got, `bot_todo_done is off for project \"vitay\"`) {
 		t.Errorf("done on boss-vitay with bot_todo on there: %q", got)
+	}
+
+	// A hidden card hides the batch whatever card comes first
+	withConfig(t, rightsConfig("bot_todo = true", "")+"[[project]]\nname = 'other'\npath = '/tmp/other'\nbot_todo_done = true\n")
+	cards, err := triage.ParseCards([]byte(triageInput("boss-dev", "boss-vitay")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _, err := ts.Send("mixed", "Planner", cards, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := absent(bot("", "triage", "get", b.ID), b.ID); got != want {
+		t.Errorf("triage get of a batch on boss-dev then boss-vitay: %q, want as absent %q", got, want)
 	}
 
 	// An old key holding back a project the bot has no switch in: cards doesn't name it

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -69,10 +70,12 @@ func triageStore(c *tmux.Client) (triage.Store, string, error) {
 }
 
 // triageCardsErr is why a bot may not hand over or read cards, nil when bot_todo_done is on for the project of each
-// card's list: errBotAbsent or errStatesUnread among them, for the caller to tell. It looks each list up once.
+// card's list: errBotAbsent first when any card is so, errStatesUnread among the others, for the caller to tell. It
+// looks each list up once.
 func triageCardsErr(projects []config.Project) func([]triage.Card) error {
 	lists := map[string]error{}
 	return func(cards []triage.Card) error {
+		var first error
 		for _, c := range cards {
 			err, known := lists[c.List]
 			if !known {
@@ -85,11 +88,12 @@ func triageCardsErr(projects []config.Project) func([]triage.Card) error {
 				}
 				lists[c.List] = err
 			}
-			if err != nil {
+			if errors.Is(err, errBotAbsent) {
 				return err
 			}
+			first = cmp.Or(first, err)
 		}
-		return nil
+		return first
 	}
 }
 
@@ -248,10 +252,8 @@ absent.`,
 			b, err := s.Get(args[0])
 			if err == nil {
 				switch err := triageCardsErr(projects)(b.Cards); {
-				case errors.Is(err, errBotAbsent):
+				case errors.Is(err, errBotAbsent) || errors.Is(err, errStatesUnread):
 					return botFailure(cmd, 3, fmt.Errorf("%w %q", triage.ErrNoBatch, args[0]))
-				case errors.Is(err, errStatesUnread):
-					return botFailure(cmd, 1, fmt.Errorf("batch %s: %w, so whether its cards may be read isn't known", b.ID, errStatesUnread))
 				case err != nil:
 					return botFailure(cmd, 3, fmt.Errorf("batch %s: %w", b.ID, err))
 				}
