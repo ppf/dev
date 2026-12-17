@@ -38,6 +38,7 @@ const ui = {
   dialogs: null, // null: not read yet
   dialogsDenied: false,
   dialogsSeq: 0, // the last list of prompts asked for
+  boardRead: 0, // board snapshots up to this one are out of date
   dialogsRead: 0, // lists up to this one are out of date
   confirming: null, // { id, num }: the option asked about once more
   pendingReply: new Set(),
@@ -2864,26 +2865,31 @@ async function fetchBoardAndDialogs() {
   ]);
   if (bRes.status === 401 || dRes.status === 401) {
     ui.paired = false;
+    ui.boardRead = Math.max(ui.boardRead, seq);
     ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
     return;
   }
-  if (seq <= ui.dialogsRead) return;
-  if (bRes.ok || bRes.status === 403 || dRes.ok || dRes.status === 403) ui.dialogsRead = seq;
-  if (bRes.status === 403) {
-    ui.board = null;
-    ui.boardDenied = true;
-  } else if (bRes.ok && bRes.data) {
-    ui.board = bRes.data;
-    ui.boardDenied = false;
+  if (seq > ui.boardRead) {
+    if (bRes.status === 403) {
+      ui.boardRead = seq;
+      ui.board = null;
+      ui.boardDenied = true;
+    } else if (bRes.ok && bRes.data) {
+      ui.boardRead = seq;
+      ui.board = bRes.data;
+      ui.boardDenied = false;
+    }
   }
-  if (dRes.status === 403) {
-    ui.dialogs = [];
-    ui.dialogsDenied = true;
-    return;
-  }
-  if (dRes.ok && Array.isArray(dRes.data)) {
-    ui.dialogs = dRes.data;
-    ui.dialogsDenied = ui.pairOpen = false;
+  if (seq > ui.dialogsRead) {
+    if (dRes.status === 403) {
+      ui.dialogsRead = seq;
+      ui.dialogs = [];
+      ui.dialogsDenied = true;
+    } else if (dRes.ok && Array.isArray(dRes.data)) {
+      ui.dialogsRead = seq;
+      ui.dialogs = dRes.data;
+      ui.dialogsDenied = ui.pairOpen = false;
+    }
   }
 }
 

@@ -59,6 +59,7 @@ const ui = {
   dialogs: null,
   dialogsDenied: false,
   dialogsSeq: 0,
+  boardRead: 0,
   dialogsRead: 0,
   pairOpen: false,
   cardKeys: null,
@@ -115,6 +116,116 @@ const api = async (_method, path) => responses[path];
   };
   await fetchBoardAndDialogs();
   assert(ui.paired === false, 'dialogs 401 should unpair');
+})().catch(e => { console.error(e); process.exit(1); });
+`
+	runJS(t, script)
+}
+
+func TestManagerFetchBoardAndDialogsOverlap(t *testing.T) {
+	raw, err := static.ReadFile("static/manager.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fnFetch := extractFunction(t, string(raw), "async function fetchBoardAndDialogs()")
+
+	script := `
+const ui = {
+  paired: true,
+  board: null,
+  boardDenied: false,
+  dialogs: [],
+  dialogsDenied: false,
+  dialogsSeq: 0,
+  boardRead: 0,
+  dialogsRead: 0,
+  pairOpen: false,
+};
+const defer = () => {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+};
+const queue = [];
+const api = (_method, path) => {
+  const next = queue.shift();
+  if (!next || next.path !== path) throw new Error('unexpected api call: ' + path);
+  return next.promise;
+};
+` + fnFetch + `
+(async () => {
+  const assert = (cond, msg) => { if (!cond) console.error('FAIL:', msg); };
+  const startFetch = () => {
+    const b = defer(), d = defer();
+    queue.push(
+      { path: '/v1/board', promise: b.promise },
+      { path: '/v1/manager/dialogs', promise: d.promise },
+    );
+    return { b, d, done: fetchBoardAndDialogs() };
+  };
+
+  // 1. Earlier (board 403, dialogs 200 with new prompt) finishes after later (board 403, dialogs 500).
+  const r1 = startFetch(), r2 = startFetch();
+  r2.b.resolve({ ok: false, status: 403, data: { error: 'no board' } });
+  r2.d.resolve({ ok: false, status: 500, data: { error: 'boom' } });
+  await r2.done;
+  assert(ui.boardDenied === true && ui.board === null, 'case 1: later board 403 applied');
+  assert(ui.dialogs.length === 0, 'case 1: dialogs 500 keeps previous dialogs');
+
+  r1.b.resolve({ ok: false, status: 403, data: { error: 'no board' } });
+  r1.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'n1' }] });
+  await r1.done;
+  assert(ui.dialogs.length === 1 && ui.dialogs[0].nonce === 'n1', 'case 1: earlier dialogs 200 must not be discarded after later board 403 + dialogs 500');
+  assert(ui.dialogsDenied === false, 'case 1: dialogsDenied stays false');
+
+  // 2. Earlier (board 200 with updated items, dialogs 200 stale) finishes after later (board 500, dialogs 200 newer).
+  ui.board = { lists: [{ boss: 'old', items: [] }] };
+  ui.boardDenied = false;
+  const r3 = startFetch(), r4 = startFetch();
+  r4.b.resolve({ ok: false, status: 500, data: { error: 'boom' } });
+  r4.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'newer' }] });
+  await r4.done;
+  assert(ui.board.lists[0].boss === 'old', 'case 2: board 500 keeps old board');
+  assert(ui.dialogs.length === 1 && ui.dialogs[0].nonce === 'newer', 'case 2: later dialogs 200 applied');
+
+  r3.b.resolve({ ok: true, status: 200, data: { lists: [{ boss: 'updated', items: [{ id: '1' }] }] } });
+  r3.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'stale' }] });
+  await r3.done;
+  assert(ui.board.lists[0].boss === 'updated', 'case 2: earlier board 200 must not be discarded after later board 500 + dialogs 200');
+  assert(ui.dialogs.length === 1 && ui.dialogs[0].nonce === 'newer', 'case 2: earlier stale dialogs must not overwrite newer dialogs');
+
+  // 3. Later 401 drops earlier in-flight board and dialogs responses.
+  const r5 = startFetch(), r6 = startFetch();
+  r6.b.resolve({ ok: false, status: 401, data: {} });
+  r6.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'after-401' }] });
+  await r6.done;
+  r5.b.resolve({ ok: true, status: 200, data: { lists: [{ boss: 'leaked', items: [] }] } });
+  r5.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'leaked' }] });
+  await r5.done;
+  assert(ui.paired === false, 'case 3: 401 unpairs');
+  assert(ui.board.lists[0].boss === 'updated', 'case 3: earlier board dropped after 401');
+  assert(ui.dialogs[0].nonce === 'newer', 'case 3: earlier dialogs dropped after 401');
+
+  // 4. Post-reply invalidation (ui.dialogsRead = ui.dialogsSeq) drops stale dialogs from in-flight fetch.
+  ui.paired = true;
+  const r7 = startFetch();
+  ui.dialogsRead = ui.dialogsSeq;
+  ui.dialogs = [];
+  r7.b.resolve({ ok: true, status: 200, data: { lists: [{ boss: 'post-reply-board', items: [] }] } });
+  r7.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'answered-prompt' }] });
+  await r7.done;
+  assert(ui.dialogs.length === 0, 'case 4: post-reply invalidation keeps answered prompt gone');
+  assert(ui.board.lists[0].boss === 'post-reply-board', 'case 4: board update still applies');
+
+  // 5. Earlier stale board 200 is blocked after later board 403 succeeds.
+  const r8 = startFetch(), r9 = startFetch();
+  r9.b.resolve({ ok: false, status: 403, data: { error: 'no board' } });
+  r9.d.resolve({ ok: false, status: 500, data: { error: 'boom' } });
+  await r9.done;
+  r8.b.resolve({ ok: true, status: 200, data: { lists: [{ boss: 'stale-board', items: [] }] } });
+  r8.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'n2' }] });
+  await r8.done;
+  assert(ui.boardDenied === true && ui.board === null, 'case 5: stale board 200 must not overwrite newer board 403');
+  assert(ui.dialogs.length === 1 && ui.dialogs[0].nonce === 'n2', 'case 5: earlier dialogs 200 still applies when later dialogs failed');
 })().catch(e => { console.error(e); process.exit(1); });
 `
 	runJS(t, script)
