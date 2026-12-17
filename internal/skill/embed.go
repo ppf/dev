@@ -4,13 +4,22 @@ package skill
 import (
 	_ "embed"
 	"fmt"
-	"strings"
 )
 
 // DevAgents is dev-agents/SKILL.md: how a Claude session drives other agent sessions with dev agent.
 //
 //go:embed dev-agents/SKILL.md
 var DevAgents string
+
+// DevAgentsManager is dev-agents-manager.md: the manager session's own rules, loaded on demand via dev agent skill dev-agents-manager.
+//
+//go:embed dev-agents-manager.md
+var DevAgentsManager string
+
+// PanesAndMemory is panes-and-memory.md: Codex/agy pane mechanics and shared memory CLI/rules, loaded on demand via dev agent skill panes-and-memory.
+//
+//go:embed panes-and-memory.md
+var PanesAndMemory string
 
 // DesktopBoss is desktop-boss/SKILL.md: how a Claude desktop-app session drives worker sessions with the app's tools.
 //
@@ -38,44 +47,22 @@ const OpenBotAskRule = `In a project with OpenBot on (its own bot in projects.to
 // DialogRule is what a boss relays as a dialog, and what it puts on its list.
 const DialogRule = `A relay is only a dialog or prompt a pane shows now; any other question is a dev todo ask. Start a permission relay with 'Permission: '. A permission prompt or menu never goes on the list.`
 
-// managerHeading opens DevAgents' manager section: only the manager session reads it, so the installed skill every
-// boss loads leaves it out and dev-agents-manager prints it.
-const managerHeading = "\n## Manager\n"
-
-// managerPointer stands in the installed skill where its manager section was.
-const managerPointer = "\nThe manager session's own rules: `dev agent skill dev-agents-manager` prints them. A boss skips them.\n"
-
-// splitManager is text with its manager section's body replaced by managerPointer (the heading kept), and that
-// section; text whole and "" without one.
-func splitManager(text string) (rest, manager string) {
-	before, after, ok := strings.Cut(text, managerHeading)
-	if !ok {
-		return text, ""
-	}
-	section, tail, more := strings.Cut(after, "\n## ")
-	if more {
-		tail = "\n## " + tail
-	}
-	return before + managerHeading + managerPointer + tail, strings.TrimPrefix(managerHeading, "\n") + strings.TrimSuffix(section, "\n") + "\n"
-}
-
-var devAgentsBoss, devAgentsManager = splitManager(DevAgents)
-
 // byName is each skill file by its directory.
 var byName = map[string]string{"dev-agents": DevAgents, "desktop-boss": DesktopBoss}
 
 var printed = map[string]string{
-	"dev-agents": devAgentsBoss, "dev-agents-manager": devAgentsManager, "desktop-boss": DesktopBoss,
+	"dev-agents": DevAgents, "dev-agents-manager": DevAgentsManager, "panes-and-memory": PanesAndMemory, "desktop-boss": DesktopBoss,
 	"second-reader": SecondReader, "draft-reply": DraftReply,
 	"worker-rules": WorkerRules("") + "\n", "worker-rules-claude": WorkerRules("claude") + "\n", "worker-rules-agy": WorkerRules("agy") + "\n",
 }
 
-// Text returns the skill named name (its directory): dev-agents without its manager section, which dev-agents-manager
-// prints alone; worker-rules, worker-rules-claude and worker-rules-agy are WorkerRules, for a brief to a worker dev gives none.
+// Text returns the skill named name: dev-agents is the coordinator skill (pointing to on-demand sub-skills
+// dev-agents-manager and panes-and-memory); worker-rules, worker-rules-claude and worker-rules-agy are WorkerRules,
+// for a brief to a worker dev gives none.
 func Text(name string) (string, error) {
 	text, ok := printed[name]
 	if !ok {
-		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude or worker-rules-agy", name)
+		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude or worker-rules-agy", name)
 	}
 	return text, nil
 }

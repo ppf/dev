@@ -204,6 +204,7 @@ func TestAskRules(t *testing.T) {
 	}
 	// Workers keep asking as text (their boss reads it); a boss's brief says dev todo ask, so the manager must not hand
 	// a boss the worker line.
+	devAgentsFull := DevAgents + "\n" + DevAgentsManager + "\n" + PanesAndMemory
 	for _, want := range []string{
 		"Every brief to a worker includes:\n\n> Never use AskUserQuestion: end your turn with the question as text.\n",
 		"A brief to a boss (the manager's) says instead",
@@ -258,8 +259,8 @@ func TestAskRules(t *testing.T) {
 		"(a go to send a text to a person waits first: see A saved draft, below)",
 		"After a pick to send a text to a person (not one to drop or revise it), or a work prompt from the manager that tells you to send one, neither you",
 	} {
-		if !strings.Contains(DevAgents, want) {
-			t.Errorf("dev-agents/SKILL.md: missing %q", want)
+		if !strings.Contains(devAgentsFull, want) {
+			t.Errorf("dev-agents skills: missing %q", want)
 		}
 	}
 	if strings.Contains(DevAgents, "Every brief includes:") {
@@ -313,6 +314,7 @@ func TestSettleRule(t *testing.T) {
 			}
 		}
 	}
+	devAgentsWithManager := DevAgents + "\n" + DevAgentsManager
 	for _, want := range []string{
 		"- **Settle, don't ask, a boss's ask that is cheap, reversible and inside what the user already agreed,** on the Settle and Ask lines of [Boss inbox](#boss-inbox), when you see no trade-off the boss missed: `dev todo answer <boss> <n> \"<recommended option>\" --recommended --question \"<item text>\" --via manager --knew '<facts>' --why '<why>' --basis '<plan/rule>' --unless '<what would change it>'` (on `--obvious` asks too; e.g. `--knew 'tests green' --why 'matches contract order' --basis 'contract #12' --unless 'scope changed'`; optional `--basis-ref <project>:<seq>`; written for the record, no client data beyond what the question needs). Record your own decisions on your own list with `dev todo ask … --type … --decided … --knew … --basis … --unless …`.",
 		"Say each in your reply to the user in one line: `<boss> #<n>: took <option> over <other>; overrule on the board`.",
@@ -321,8 +323,8 @@ func TestSettleRule(t *testing.T) {
 		"`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager --knew '<facts>' --why '<why>' --basis '<rule>' --unless '<what would change it>'`",
 		"`dev todo tally` counts per list over 7 days (`--days`) the asks answered by the user, settled by a boss and by you, and overruled (not `dev agent handoffs`, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.",
 	} {
-		if !strings.Contains(DevAgents, want) {
-			t.Errorf("dev-agents/SKILL.md: missing %q", want)
+		if !strings.Contains(devAgentsWithManager, want) {
+			t.Errorf("dev-agents/dev-agents-manager: missing %q", want)
 		}
 	}
 }
@@ -375,8 +377,8 @@ func TestAnalysisRules(t *testing.T) {
 		}
 	}
 	// P9: the manager labels what it relays
-	if want := "A count, an amount of money or a send you relay reads `per boss-<project>` or `per <list> at HH:MM`, the time from `date` run in that turn"; !strings.Contains(DevAgents, want) {
-		t.Errorf("dev-agents/SKILL.md: missing %q", want)
+	if want := "A count, an amount of money or a send you relay reads `per boss-<project>` or `per <list> at HH:MM`, the time from `date` run in that turn"; !strings.Contains(DevAgentsManager, want) {
+		t.Errorf("dev-agents-manager.md: missing %q", want)
 	}
 }
 
@@ -406,9 +408,9 @@ func TestAdvisorRules(t *testing.T) {
 			}
 		}
 	}
-	_, para, ok := strings.Cut(DevAgents, "**Call your advisor sparingly.** (This overrides the boss's Advisor rule above.)")
+	_, para, ok := strings.Cut(DevAgentsManager, "**Call your advisor sparingly.** (This overrides the boss's Advisor rule above.)")
 	if !ok {
-		t.Fatal("dev-agents/SKILL.md: no manager advisor paragraph")
+		t.Fatal("dev-agents-manager.md: no manager advisor paragraph")
 	}
 	para, _, _ = strings.Cut(para, "\n\n")
 	for _, want := range []string{
@@ -433,22 +435,36 @@ func TestAdvisorRules(t *testing.T) {
 	}
 }
 
-func TestSplitManager(t *testing.T) {
-	if rest, manager := splitManager("a\n## B\nb\n"); rest != "a\n## B\nb\n" || manager != "" {
-		t.Errorf("no manager section = %q, %q, want the text whole and none", rest, manager)
-	}
-	rest, manager := splitManager("a\n## Manager\nm\n### Sub\ns\n## C\nc\n")
-	if want := "a\n## Manager\n" + managerPointer + "\n## C\nc\n"; rest != want {
-		t.Errorf("rest = %q, want %q", rest, want)
-	}
-	if want := "## Manager\nm\n### Sub\ns\n"; manager != want {
-		t.Errorf("manager = %q, want %q", manager, want)
-	}
-	if _, manager := splitManager("a\n## Manager\nm\n"); manager != "## Manager\nm\n" {
-		t.Errorf("last section = %q, want it once newline-ended", manager)
+func TestExtractedSubSkillsAndLimits(t *testing.T) {
+	const maxDevAgentsBytes = 95 * 1024
+	if len(DevAgents) >= maxDevAgentsBytes {
+		t.Errorf("dev-agents/SKILL.md is %d bytes, want < %d bytes", len(DevAgents), maxDevAgentsBytes)
 	}
 	if !strings.HasPrefix(printed["dev-agents"], "---\nname: dev-agents\n") || strings.Contains(printed["dev-agents"], "**You manage, the bosses work.**") {
-		t.Error("printed dev-agents: want its frontmatter and no manager section")
+		t.Error("printed dev-agents: want its frontmatter and no inline manager section")
+	}
+	for _, ptr := range []string{"`dev agent skill dev-agents-manager`", "`dev agent skill panes-and-memory`"} {
+		if !strings.Contains(DevAgents, ptr) {
+			t.Errorf("dev-agents/SKILL.md: missing sub-skill pointer %s", ptr)
+		}
+	}
+	mgr, err := Text("dev-agents-manager")
+	if err != nil || !strings.HasPrefix(mgr, "## Manager\n") || !strings.Contains(mgr, "**You manage, the bosses work.**") {
+		t.Errorf("Text(dev-agents-manager) = %.60q, %v", mgr, err)
+	}
+	pm, err := Text("panes-and-memory")
+	if err != nil {
+		t.Fatalf("Text(panes-and-memory): %v", err)
+	}
+	for _, want := range []string{"## Codex panes", "## agy panes", "## Shared memory and rules", "agy's lists take the option's digit alone", "dev memory set"} {
+		if !strings.Contains(pm, want) {
+			t.Errorf("panes-and-memory skill: missing %q", want)
+		}
+	}
+	for name, text := range byName {
+		if want := "When a worker hits `high context` (80%+) on the final 1–2 steps of an open PR (waiting for CI, addressing a trivial check, or merging), let it finish that PR cleanly instead of forcing a handover to a fresh worker."; !strings.Contains(text, want) {
+			t.Errorf("%s/SKILL.md: missing 80%% finish rule %q", name, want)
+		}
 	}
 }
 
