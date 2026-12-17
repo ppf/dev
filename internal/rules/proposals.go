@@ -484,7 +484,7 @@ func ensureRealSubdirAt(rootFD int, name string) (int, error) {
 var errRollbackConflict = errors.New("rollback conflict")
 
 type fileIdentity struct {
-	dev    uint64
+	dev    int64
 	ino    uint64
 	size   int64
 	sha256 string
@@ -567,7 +567,7 @@ func verifyInstalledFileAt(subFD int, subdir, fname string, want fileIdentity) (
 	if (st.Mode & unix.S_IFMT) != unix.S_IFREG {
 		return false, fmt.Errorf("%w: %s/%s is no longer a regular file", errRollbackConflict, subdir, fname)
 	}
-	if uint64(st.Dev) != want.dev || uint64(st.Ino) != want.ino {
+	if int64(st.Dev) != want.dev || st.Ino != want.ino {
 		return false, fmt.Errorf("%w: %s/%s was replaced by another writer before rollback", errRollbackConflict, subdir, fname)
 	}
 	if st.Size != want.size {
@@ -637,8 +637,8 @@ func writeTempAndRenameAt(subFD int, fname string, content []byte, mode fs.FileM
 			werr = serr
 		} else {
 			id = fileIdentity{
-				dev:    uint64(st.Dev),
-				ino:    uint64(st.Ino),
+				dev:    int64(st.Dev),
+				ino:    st.Ino,
 				size:   int64(len(content)),
 				sha256: SHA256Hex(content),
 			}
