@@ -604,4 +604,29 @@ func TestRemoveTopicSymlinkEscape(t *testing.T) {
 			t.Fatalf("scope dir should not have been created: %v", statErr)
 		}
 	})
+
+	t.Run("symlinked .memory.lock", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		topicPath := filepath.Join(scopeDir, "note.md")
+		if err := os.WriteFile(topicPath, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		outsideLock := filepath.Join(t.TempDir(), "outside.lock")
+		if err := os.Symlink(outsideLock, filepath.Join(scopeDir, ".memory.lock")); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveTopic(root, "dev", "note"); err == nil {
+			t.Fatal("RemoveTopic allowed symlinked .memory.lock")
+		}
+		if _, err := os.Stat(topicPath); err != nil {
+			t.Fatalf("topic file was removed: %v", err)
+		}
+		if _, err := os.Lstat(outsideLock); !os.IsNotExist(err) {
+			t.Fatalf("outside lock target should not have been created: %v", err)
+		}
+	})
 }
