@@ -170,7 +170,7 @@ async function api(method, path, body, timeoutMs = TIMEOUT_MS) {
     const txt = await res.text();
     let data = null;
     try { data = JSON.parse(txt); } catch {}
-    return { status: res.status, ok: res.ok, data };
+    return { status: res.status, ok: res.ok, data, unread: res.headers?.get('X-Dev-Unread') === '1' };
   } finally {
     clearTimeout(timer);
   }
@@ -260,7 +260,7 @@ function unreadNote() {
     lists.length && `Nie odczytano wszystkiego z: ${lists.join(', ')}. Coś jeszcze może tam czekać.`,
     ui.boardDenied && 'To urządzenie nie ma dostępu do list bossów.',
     ui.boardFailed && 'Mac nie odczytał list bossów. Widać ostatnie znane.',
-    ui.dialogsFailed && 'Mac nie odczytał pytań z terminala. Widać ostatnie znane.',
+    ui.dialogsFailed && 'Mac nie odczytał wszystkich pytań z terminala. Coś jeszcze może tam czekać.',
   ].filter(Boolean).join(' ');
 }
 
@@ -2960,7 +2960,7 @@ async function fetchBoardAndDialogs() {
     api('GET', '/v1/manager/dialogs'),
   ]);
   if (bRes.status === 401 || dRes.status === 401) {
-    ui.paired = false;
+    ui.paired = ui.boardFailed = ui.dialogsFailed = false;
     ui.boardRead = Math.max(ui.boardRead, seq);
     ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
     return;
@@ -2986,7 +2986,8 @@ async function fetchBoardAndDialogs() {
     } else if (dRes.ok && Array.isArray(dRes.data)) {
       ui.dialogsRead = seq;
       ui.dialogs = dRes.data;
-      ui.dialogsDenied = ui.pairOpen = ui.dialogsFailed = false;
+      ui.dialogsDenied = ui.pairOpen = false;
+      ui.dialogsFailed = !!dRes.unread;
     } else ui.dialogsFailed = true;
   }
 }

@@ -59,8 +59,8 @@ type dialogPane struct {
 	Synced    bool   `tmux:"pane_synchronized"`
 }
 
-// readAll is every open dialog, with an error for the panes it couldn't read; read-only where /manager can't answer it; full commands of closed ones are dropped.
-func (d *dialogs) readAll() ([]serve.LiveDialog, error) {
+// list is every open dialog, with an error too for the panes it couldn't read; read-only where /manager can't answer it; full commands of closed ones are dropped.
+func (d *dialogs) list() ([]serve.LiveDialog, error) {
 	detailDir, _ := agent.QuestionDetailDir()
 	rows, err := tmux.Query[dialogPane](d.c, "list-panes", "-a")
 	if err != nil {
@@ -101,16 +101,6 @@ func (d *dialogs) readAll() ([]serve.LiveDialog, error) {
 		_ = agent.PruneQuestionDetails(detailDir, socket, active)
 	}
 	return out, errors.Join(errs...)
-}
-
-// list is readAll's dialogs alone when it read some: the page still shows those.
-func (d *dialogs) list() ([]serve.LiveDialog, error) {
-	out, err := d.readAll()
-	if err != nil && out != nil {
-		log.Printf("dev serve: a terminal prompt not read: %v", err)
-		return out, nil
-	}
-	return out, err
 }
 
 // startedBy is the name of the session v, a @dev_started_by value, names; "" for none or one gone.

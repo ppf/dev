@@ -208,7 +208,7 @@ const ctx = {
     }
     if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: marked(ctx.lists) });
     if (p === '/v1/manager/dialogs') {
-      const read = res(dialogsStatus, dialogsBody);
+      const read = { ...res(dialogsStatus, dialogsBody), headers: { get: k => k === 'X-Dev-Unread' && ctx.dialogsUnread ? '1' : null } };
       await ctx.dialogsSlow;
       return read;
     }
@@ -1065,6 +1065,10 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     await run('refreshAll(false)');
     check('prompts the Mac failed to read are said too', els['inbox-empty'].hidden === true && els['inbox-bar'].hidden === false && els['inbox-unread'].textContent.includes('pytań z terminala'));
     dialogsStatus = 200;
+    ctx.dialogsUnread = true;
+    await run('refreshAll(false)');
+    check('so is one of them not read', els['inbox-empty'].hidden === true && els['inbox-unread'].textContent.includes('pytań z terminala'));
+    ctx.dialogsUnread = false;
     await run('refreshAll(false)');
     check('all read: nothing waits', els['inbox-empty'].hidden === false && els['inbox-unread'].hidden === true && els['inbox-bar'].hidden === true);
     [ctx.lists, dialogsStatus, dialogsBody] = was;

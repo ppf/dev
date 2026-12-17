@@ -579,6 +579,9 @@ func (cfg Config) managerMessages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, feed)
 }
 
+// unreadHeader marks an answer that lacks something the Mac couldn't read.
+const unreadHeader = "X-Dev-Unread"
+
 func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	if cfg.ManagerDialogs == nil {
 		writeJSON(w, http.StatusOK, []LiveDialog{})
@@ -587,6 +590,10 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	dialogs, err := cfg.ManagerDialogs()
 	if err != nil {
 		log.Printf("dev serve: manager dialogs: %v", err)
+	}
+	if err != nil && len(dialogs) > 0 {
+		w.Header().Set(unreadHeader, "1")
+	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read live dialogs")
 		return
 	}

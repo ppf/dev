@@ -648,7 +648,7 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 			}
 		}
 		dlgs, derr := dialogsFn()
-		if derr == nil {
+		if derr == nil || len(dlgs) > 0 {
 			st.UrgentDialogs = len(dlgs)
 		}
 		if bosses, err := runningBosses(c, lists, time.Now()); err == nil {
