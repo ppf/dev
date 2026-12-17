@@ -823,7 +823,7 @@ func TestTodoNote(t *testing.T) {
 	}
 	for _, args := range [][]string{
 		{"todo", "note", "said", "no end"},
-		{"todo", "note", "risk", strings.Repeat("x", 201)},
+		{"todo", "note", "risk", strings.Repeat("x", 241)},
 		{"todo", "note", "risk", "x", "--item", "9"},
 		{"todo", "note", "drop", "7"},
 		{"todo", "note", "drop", "x"},
@@ -1114,13 +1114,13 @@ func TestTodoCLIShape(t *testing.T) {
 		}
 	}
 	long := strings.Repeat("x", todo.MaxNote+1)
-	if _, _, err := execute(t, "", "todo", "note", "decided", long); err == nil || !strings.Contains(err.Error(), "at most 200") {
+	if _, _, err := execute(t, "", "todo", "note", "decided", long); err == nil || !strings.Contains(err.Error(), "at most 240") {
 		t.Errorf("long note: err = %v, want the limit", err)
 	}
 	if got := run(t, "", "todo", "note"); got != "no notes\n" {
 		t.Errorf("notes after a refused one = %q, want none", got)
 	}
-	if help := run(t, "", "todo", "note", "decided", "--help"); !strings.Contains(help, "at most 200 characters") {
+	if help := run(t, "", "todo", "note", "decided", "--help"); !strings.Contains(help, "at most 240 characters") {
 		t.Errorf("note help lacks the limit: %q", help)
 	}
 }
