@@ -51,6 +51,7 @@
           "added": 1700000000,
           "created": 1700000000,
           "status": "decide",
+          "waiting": true,
           "column": "todo",
           "assignee": {
             "kind": "you"
@@ -67,6 +68,7 @@
           "added": 1700000000,
           "created": 1700000000,
           "status": "yours",
+          "waiting": true,
           "column": "todo",
           "assignee": {
             "kind": "you"
@@ -94,6 +96,7 @@
           "created": 1700000000,
           "status": "decide",
           "for": 6,
+          "waiting": true,
           "column": "todo",
           "assignee": {
             "kind": "you"

@@ -46,8 +46,8 @@ which ticks it and tells the boss. dev todo note keeps the boss's decisions, wha
 dev todo take-over takes over an earlier boss's list for this project, of any kind (tmux, desktop app).
 --all prints every dev boss's list on this tmux server. If the server isn't running, --all and --boss <boss-name>
 read saved lists and show bosses as closed. --disk skips tmux entirely. File reads report source "disk" in JSON.
---all --waiting prints, in Polish, only the open items that wait on the user, closed bosses' too, one line each, or that none does; desktop app
-lists and open dialogs are not in it.`,
+--all --waiting prints, in Polish, only the open items that wait on the user, closed bosses' too, one line each, with
+each open terminal prompt that none of them stands for, or that nothing waits; desktop app lists are not in it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if waiting && (!all || asJSON || forceDisk) {
@@ -129,7 +129,7 @@ lists and open dialogs are not in it.`,
 	list.Flags().BoolVar(&asJSON, "json", false, "print the JSON dev todo --json describes")
 	list.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, as dev todo --all")
 	for _, read := range []*cobra.Command{cmd, list} {
-		read.Flags().BoolVar(&waiting, "waiting", false, "with --all: only the open items that wait on the user, in Polish, one line each")
+		read.Flags().BoolVar(&waiting, "waiting", false, "with --all: only what waits on the user (open items, terminal prompts), in Polish, one line each")
 		read.Flags().BoolVar(&forceDisk, "disk", false, "read saved files without contacting tmux, showing bosses as closed (use --all or --boss boss-… or --boss manager)")
 	}
 	cmd.AddCommand(list, newTodoSetCmd(&boss), newTodoAddCmd(&boss), newTodoAskCmd(&boss), newTodoAnswerCmd(&boss), newTodoStartCmd(&boss), newTodoDoingCmd(&boss), newTodoReopenCmd(&boss), newTodoOverruleCmd(&boss), newTodoAskingCmd(&boss), newTodoShowCmd(&boss), newTodoBoardCmd(&boss), newTodoDoneCmd(&boss), newTodoClearCmd(&boss), newTodoCheckCmd(&boss), newTodoNoteCmd(&boss), newTodoTakeOverCmd(&boss), newTodoTallyCmd(&boss), newTodoDecisionsCmd(&boss), newTodoRateCmd(&boss))

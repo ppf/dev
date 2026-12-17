@@ -82,6 +82,7 @@ type paneRow struct {
 	Model       string `tmux:"@dev_model"`
 	CodexLimit  string `tmux:"@dev_codex_limit"` // optCodexLimit
 	InboxOff    string `tmux:"@dev_boss_inbox"`  // "off" opts a boss out of manager supervision
+	StuckSince  string `tmux:"@dev_stuck_since"` // control.OptStuckSince
 }
 
 // teammates is the set of panes in rows that aren't their session's agent pane (agent.Detect, as dev agent
@@ -125,6 +126,7 @@ type sight struct {
 	waitEnd   int64  // its planned wait ended this round while it worked: its stuck clock starts there
 	managed   bool   // its boss runs under the live Manager, which a decision of its may be handed to
 	activeCmd bool   // an active gh run watch, gh pr checks, or go test child runs under the pane
+	stuckFrom int64  // set by observe: its last progress, when it works and is stuck
 }
 
 // paneProcesses lists every process as "pid ppid stat args" lines; tests replace it.
@@ -244,7 +246,7 @@ func hasWorkflows(dir string) bool {
 // while working, an unanswered decision), a repeat of an unanswered question, high context. live is the
 // sessions of the boss's workers; others' health goes. It returns the notes holding this round, for the
 // panes (OptNote): a stuck note each round it holds, so its minutes stay current, though queued once. A worker
-// that is itself a boss queues only the notes up reports.
+// that is itself a boss queues only the notes up reports. It sets stuckFrom in sights.
 func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []Note {
 	for name := range s.Workers {
 		if !live[name] {
@@ -252,7 +254,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 		}
 	}
 	var holding []Note
-	for _, w := range sights {
+	for i, w := range sights {
 		queue := func(n Note) {
 			n.Key = n.Kind + "\x00" + n.Key
 			holding = append(holding, n)
@@ -283,6 +285,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			}
 			progress := time.Unix(max(unix(w.Active), unix(w.Since), h.ScreenAt, h.WaitEnd), 0)
 			if quiet := now.Sub(progress); quiet >= StuckWorking && !(w.waiting && w.parked) && !w.activeCmd {
+				sights[i].stuckFrom = progress.Unix()
 				text := "no progress for " + Span(quiet)
 				if w.parked {
 					text += ", waiting on its background tasks"
@@ -362,6 +365,19 @@ func (s *state) observePR(now time.Time, worker, since string, outside bool, pr 
 		h.Stuck = n.Key
 	}
 	return n, true
+}
+
+// setStuckSince records w's stuckFrom on its pane for dev serve's page, or clears it, when it changed.
+func setStuckSince(c *tmux.Client, w sight) error {
+	if unix(w.StuckSince) == w.stuckFrom {
+		return nil
+	}
+	if w.stuckFrom == 0 {
+		_, err := c.Run("set-option", "-pu", "-t", w.Pane, control.OptStuckSince)
+		return err
+	}
+	_, err := c.Run("set-option", "-p", "-t", w.Pane, control.OptStuckSince, strconv.FormatInt(w.stuckFrom, 10))
+	return err
 }
 
 // Watch runs from the boss session pane is in (its previews): it tries its own and its workers' turns a model outage
@@ -606,6 +622,11 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	for _, n := range holding {
 		if err := setNote(c, panes[n.Worker], n.Summary()); err != nil && !strings.Contains(err.Error(), "can't find pane") {
+			errs = append(errs, err)
+		}
+	}
+	for _, w := range sights {
+		if err := setStuckSince(c, w); err != nil && !strings.Contains(err.Error(), "can't find pane") {
 			errs = append(errs, err)
 		}
 	}
