@@ -229,7 +229,7 @@ func botFolders(projects []config.Project) func(dir string) string {
 		loose := looseDir(dir)
 		in := func(dir, root string) bool {
 			rest, ok := strings.CutPrefix(dir, root)
-			return ok && (rest == "" || rest[0] == filepath.Separator)
+			return ok && (rest == "" || rest[0] == filepath.Separator || strings.HasSuffix(root, string(filepath.Separator)))
 		}
 		var best root
 		sure := true

@@ -678,6 +678,10 @@ func TestBotFoldersTable(t *testing.T) {
 	if got, other := twin(r("work/dev/x")), twin(r("repos/vitay/x")); got != "" || other != "vitay" {
 		t.Errorf("two projects on one folder: %q in it, %q elsewhere", got, other)
 	}
+	whole := botFolders(append(slices.Clone(base), config.Project{Name: "whole", Path: "/"}))
+	if got, deeper := whole(r("elsewhere/x")), whole(r("work/dev/x")); got != "whole" || deeper != "dev" {
+		t.Errorf("project on /: %q elsewhere, %q in dev", got, deeper)
+	}
 	for _, c := range []struct{ name, path string }{
 		{"relative", "rel"},
 		{"dot", "./rel"},
