@@ -326,16 +326,9 @@ func agyDialogFooter(plain []string) bool {
 	if strings.HasPrefix(plain[len(plain)-1], "esc to cancel") {
 		return true
 	}
-	var hasConfirm, hasEsc bool
-	for i := len(plain) - 1; i >= 0 && i >= len(plain)-4; i-- {
-		low := strings.ToLower(plain[i])
-		if strings.Contains(low, "↑/↓ navigate") {
-			return true
-		}
-		hasConfirm = hasConfirm || strings.Contains(low, "enter confirm")
-		hasEsc = hasEsc || hasAgyEscHint(low)
-	}
-	return hasConfirm && hasEsc
+	low := strings.ToLower(strings.Join(plain[max(0, len(plain)-4):], " "))
+	return strings.Contains(low, "↑/↓ navigate") ||
+		(strings.Contains(low, "enter confirm") && hasAgyEscHint(low))
 }
 
 func hasAgyEscHint(low string) bool {
