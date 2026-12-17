@@ -205,8 +205,8 @@ func botListProject(projects []config.Project, list string) (string, error) {
 
 // botFolders is the project of an app session's folder among projects, for a bot's rights: the deepest one it is in
 // by real path, "" when that isn't certain (a relative or .. path, one not resolved, a project in another letter case,
-// on the same folder, or with a relative or unresolved path). A folder since deleted is placed by its deepest ancestor
-// still there.
+// on the same folder, or with a relative or unresolved path; any folder when a project's path can't be read). A folder
+// since deleted is placed by its deepest ancestor still there.
 func botFolders(projects []config.Project) func(dir string) string {
 	type root struct {
 		name, dir string
@@ -214,10 +214,13 @@ func botFolders(projects []config.Project) func(dir string) string {
 	}
 	var roots []root
 	for _, p := range projects {
-		dir, derr := p.Dir()
+		dir, err := p.Dir()
+		if err != nil {
+			return func(string) string { return "" }
+		}
 		abs, aerr := filepath.Abs(dir) // a relative one is where this process runs: matched, but never sure
 		real, err := realDir(abs)
-		roots = append(roots, root{p.Name, cmp.Or(real, abs), derr == nil && aerr == nil && err == nil && filepath.IsAbs(dir)})
+		roots = append(roots, root{p.Name, cmp.Or(real, abs), aerr == nil && err == nil && filepath.IsAbs(dir)})
 	}
 	return func(dir string) string {
 		if !filepath.IsAbs(dir) || slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {

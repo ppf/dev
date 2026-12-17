@@ -504,6 +504,12 @@ func TestBotFolderLookupFailsClosed(t *testing.T) {
 	if out, err := bot("", "todo", "lists"); err != nil || strings.Contains(out, "local_ok") {
 		t.Errorf("lists with a twin project: %v %q", err, out)
 	}
+	// A project path that can't be read: no folder is certain
+	withConfig(t, strings.ReplaceAll(config+"[[project]]\nname = 'home'\npath = '~/x'\n", "@", root))
+	t.Setenv("HOME", "")
+	if out, err := bot("", "todo", "lists"); err != nil || strings.Contains(out, "local_ok") {
+		t.Errorf("lists with a path not read: %v %q", err, out)
+	}
 }
 
 // Switches and folders come from one read of projects.toml: a change between reads opens nothing neither allows.
