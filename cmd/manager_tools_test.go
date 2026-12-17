@@ -14,7 +14,7 @@ import (
 
 // fixtureToolRequest is Codex's model request offering dev's tools and extra, with more input items.
 func fixtureToolRequest(extra, items string) string {
-	dev := make([]string, 0, 36)
+	var dev []string
 	for _, tool := range managerMCPTools() {
 		dev = append(dev, `{"type":"function","name":"`+tool.Name+`"}`)
 	}

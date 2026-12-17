@@ -60,7 +60,7 @@ func confirmedManagerThread(launch string) (string, error) {
 var errManagerSecond = errors.New("another Codex thread already is this manager")
 
 func managerGate(launch, event string, input []byte) (managerContext, error) {
-	if h := agent.ParseHook(input); event == "SessionStart" && h.Source == "startup" {
+	if event == "SessionStart" && agent.ParseHook(input).Source == "startup" {
 		confirmed, err := confirmedManagerThread(launch)
 		if thread := agent.HookSession(input).ID; err == nil && confirmed != "" && thread != confirmed {
 			return managerContext{thread: thread}, errManagerSecond

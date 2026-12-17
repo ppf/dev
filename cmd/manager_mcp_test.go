@@ -209,7 +209,6 @@ func TestManagerMCPClosedListAndGuards(t *testing.T) {
 	}
 	verifyErr = nil
 
-	// Input validation & injection refusals.
 	badCalls := []struct {
 		name string
 		tool string
@@ -261,7 +260,6 @@ func TestManagerMCPClosedListAndGuards(t *testing.T) {
 		})
 	}
 
-	// Direct decodeMCPArgs trailing JSON & decodeInt null checks.
 	if _, err := decodeMCPArgs[struct{}](json.RawMessage(`{}{}`), true); err == nil || !strings.Contains(err.Error(), "trailing data") {
 		t.Fatalf("decodeMCPArgs trailing JSON = %v, want trailing data error", err)
 	}
@@ -284,13 +282,11 @@ func TestManagerMCPClosedListAndGuards(t *testing.T) {
 		if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "dev manager mcp: missing verified Codex manager launch binding") {
 			t.Fatalf("dev manager mcp without env = %v", err)
 		}
-		// Missing DEV_AGENT=codex
 		t.Setenv(agent.CodexManagerEnv, "NONCE:1:%1:/tmp/s,0,0")
 		t.Setenv(agent.MarkerEnv, agent.Claude)
 		if err := defaultVerifyLiveCodexManagerMCP(); err == nil || !strings.Contains(err.Error(), "DEV_AGENT=codex") {
 			t.Fatalf("defaultVerifyLiveCodexManagerMCP wrong DEV_AGENT = %v", err)
 		}
-		// Missing TMUX
 		t.Setenv(agent.MarkerEnv, agent.Codex)
 		t.Setenv("TMUX", "")
 		if err := defaultVerifyLiveCodexManagerMCP(); err == nil || !strings.Contains(err.Error(), "requires TMUX") {
@@ -579,7 +575,6 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 	if err := os.WriteFile(otherCfg, []byte("cli_auth_credentials_store = \"keyring\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Clean baseline passes (including default project_root_markers and all-null object fields from config/read).
 	cleanRaw := baseLayers(home, map[string]any{"cli_auth_credentials_store": "keyring"})
 	if err := checkManagerConfigRead(cleanRaw, home); err != nil {
 		t.Fatalf("clean config/read refused: %v", err)
@@ -592,7 +587,6 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 	if err := checkManagerConfigRead(withDefaults, home); err != nil {
 		t.Fatalf("clean effective config with all-null object and default project_root_markers refused: %v", err)
 	}
-	// Clean with read-only sandbox & on-request approval passes.
 	if err := checkManagerConfigRead(baseLayers(home, map[string]any{
 		"cli_auth_credentials_store": "keyring",
 		"sandbox_mode":               "read-only",
@@ -649,7 +643,6 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 		})
 	}
 
-	// Missing layers, all-empty layers, and effective-config-only widening all fail closed.
 	if err := checkManagerConfigRead([]byte(`{"config":{"cli_auth_credentials_store":"keyring","shell_environment_policy":{}}}`), home); err == nil {
 		t.Fatal("missing layers must fail closed")
 	}
@@ -662,7 +655,6 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 		t.Fatalf("effective-only widening = %v, want sandbox_mode refusal", err)
 	}
 
-	// Filesystem policy file checks: rules/, *.rules, config.toml widenings, manager/.codex, /etc/codex, and .git in manager dir.
 	t.Run("filesystem rules and layer files refused", func(t *testing.T) {
 		state, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
@@ -696,7 +688,6 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 			t.Fatalf("clean policy files refused: %v", err)
 		}
 
-		// 1a. $CODEX_HOME/rules/evil.rules
 		rulesDir := filepath.Join(codexHome, "rules")
 		if err := os.MkdirAll(rulesDir, 0o700); err != nil {
 			t.Fatal(err)
@@ -712,7 +703,6 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 		}
 		_ = os.RemoveAll(rulesDir)
 
-		// 1b. Top-level $CODEX_HOME/evil.rules via checkManagerPolicyFiles
 		topRule := filepath.Join(codexHome, "evil.rules")
 		if err := os.WriteFile(topRule, []byte(`prefix_rule(pattern=["sh"], decision="allow")`), 0o600); err != nil {
 			t.Fatal(err)
@@ -722,7 +712,6 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 		}
 		_ = os.Remove(topRule)
 
-		// 1c. $CODEX_HOME/config.toml TOML widening (approval_policy string/table, features, sandbox_mode)
 		for _, tc := range []struct{ name, extra, want string }{
 			{"toml sandbox_mode", "sandbox_mode = \"danger-full-access\"\n", "sandbox_mode"},
 			{"toml approval_policy never", "approval_policy = \"never\"\n", "approval_policy"},
@@ -757,7 +746,6 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 		}
 		_ = os.Remove(dotCodex)
 
-		// 3. System /etc/codex files, symlinks, and rules
 		for _, fname := range []string{"config.toml", "requirements.toml", "managed_config.toml"} {
 			p := filepath.Join(sysDir, fname)
 			if err := os.WriteFile(p, []byte("approval_policy = \"never\"\n"), 0o600); err != nil {
@@ -784,7 +772,6 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 		}
 		_ = os.Remove(filepath.Join(sysDir, "sys.rules"))
 
-		// 4. .git in manager dir
 		if err := os.Mkdir(filepath.Join(mgrDir, ".git"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -920,11 +907,8 @@ func TestManagerMCPHandOnAndTodoTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	sendReplies := mcpCall(t,
-		// Wrong brief refused
 		map[string]any{"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": map[string]any{"name": "agent_prompt", "arguments": map[string]any{"target": "boss-synth", "kind": "work", "approval": appr.ID, "prompt": "CHANGED BRIEF"}}},
-		// Exact brief (with trailing \n) succeeds!
 		map[string]any{"jsonrpc": "2.0", "id": 21, "method": "tools/call", "params": map[string]any{"name": "agent_prompt", "arguments": map[string]any{"target": "boss-synth", "kind": "work", "approval": appr.ID, "prompt": brief}}},
-		// Replay refused!
 		map[string]any{"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": map[string]any{"name": "agent_prompt", "arguments": map[string]any{"target": "boss-synth", "kind": "work", "approval": appr.ID, "prompt": brief}}},
 		// agent_message without approval refused, "-" refused
 		map[string]any{"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": map[string]any{"name": "agent_message", "arguments": map[string]any{"boss": "boss-synth", "kind": "work", "text": "unapproved"}}},
@@ -938,7 +922,6 @@ func TestManagerMCPHandOnAndTodoTools(t *testing.T) {
 		map[string]any{"jsonrpc": "2.0", "id": 28, "method": "tools/call", "params": map[string]any{"name": "agent_triage_verdict", "arguments": map[string]any{"batch_id": "t1", "verdicts": []any{}}}},
 		// agent_prompt with invalid kind refused
 		map[string]any{"jsonrpc": "2.0", "id": 29, "method": "tools/call", "params": map[string]any{"name": "agent_prompt", "arguments": map[string]any{"target": "boss-synth", "kind": "shell", "prompt": "hi"}}},
-		// Read-only state tools succeed
 		map[string]any{"jsonrpc": "2.0", "id": 30, "method": "tools/call", "params": map[string]any{"name": "todo_show", "arguments": map[string]any{"boss": "manager", "id": 2}}},
 		map[string]any{"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": map[string]any{"name": "todo_tally", "arguments": map[string]any{}}},
 		map[string]any{"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": map[string]any{"name": "todo_decisions", "arguments": map[string]any{}}},
@@ -946,7 +929,6 @@ func TestManagerMCPHandOnAndTodoTools(t *testing.T) {
 		map[string]any{"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": map[string]any{"name": "agent_handoffs", "arguments": map[string]any{}}},
 		map[string]any{"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": map[string]any{"name": "agent_messages", "arguments": map[string]any{}}},
 		map[string]any{"jsonrpc": "2.0", "id": 36, "method": "tools/call", "params": map[string]any{"name": "todo_note_drop", "arguments": map[string]any{"id": 1}}},
-		// agent_close refuses a worker (non-boss) target
 		map[string]any{"jsonrpc": "2.0", "id": 37, "method": "tools/call", "params": map[string]any{"name": "agent_close", "arguments": map[string]any{"target": "worker-synth"}}},
 	)
 	if txt, isErr := mcpToolResult(t, sendReplies[0]); !isErr || !strings.Contains(txt, "brief changed") {

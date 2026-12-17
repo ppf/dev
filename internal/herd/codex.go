@@ -96,16 +96,12 @@ func CodexManagerArgs(exe, models string, mcpArgs ...string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	envVals := make([]string, len(codexManagerEnvVars))
-	for i, k := range codexManagerEnvVars {
-		v, err := agent.TOMLValue(k)
-		if err != nil {
-			return nil, err
-		}
-		envVals[i] = v
+	envVal, err := agent.TOMLValue(codexManagerEnvVars)
+	if err != nil {
+		return nil, err
 	}
 	mcpCfg := "mcp_servers." + CodexManagerMCPServer + "={command=" + cmdVal +
-		`,args=` + argsVal + `,default_tools_approval_mode="approve",env_vars=[` + strings.Join(envVals, ",") + "]}"
+		`,args=` + argsVal + `,default_tools_approval_mode="approve",env_vars=` + envVal + "}"
 	return []string{
 		"--sandbox", "read-only",
 		"--disable", "shell_tool",
