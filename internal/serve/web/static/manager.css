@@ -574,8 +574,6 @@ button.sb-boss-head:focus-visible { outline: 2px solid var(--act); outline-offse
   border: 0;
   background: var(--canvas);
 }
-  border-radius: 7px;
-}
 
 .scroll-lane {
   flex: 1;

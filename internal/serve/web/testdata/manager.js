@@ -1334,6 +1334,10 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('nor by a change of size', lane.scrollTop === 1000);
   check('toggle doesn’t bubble: the lane captures it', lane.captures === 'toggle');
   const css = fs.readFileSync(path.join(process.argv[2], 'manager.css'), 'utf8');
+  // A stray brace makes the browser drop the rule after it
+  let depth = 0, lowest = 0;
+  for (const c of css.replace(/\/\*[^]*?\*\//g, '')) lowest = Math.min(lowest, depth += c === '{' ? 1 : c === '}' ? -1 : 0);
+  check('the style sheet’s braces match', depth === 0 && lowest === 0);
   check('the lane and the inbox leave scroll anchoring to manager.js', /\n\.scroll-lane \{[^}]*overflow-anchor: none/.test(css) && /\n\.inbox-body \{[^}]*overflow-anchor: none/.test(css));
 
   // Sending
