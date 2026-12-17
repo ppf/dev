@@ -454,12 +454,12 @@ func TestMaskAcrossLines(t *testing.T) {
 	if !f.Blocks(`a quote: it:\nJan Testowy wants`) {
 		t.Error("a name after an escaped line break isn't blocked")
 	}
-	g, err := NewFilter([]string{"acme-shop"}, []string{`A\ B`, `x[ -]y`, `[[:digit:] ]z`, `[] ]q`})
+	g, err := NewFilter([]string{"acme", "acme-shop", "own/repo.x"}, []string{`A\ B`, `x[ -]y`, `[[:digit:] ]z`, `[] ]q`, `\Qm n\E`, `^first`, `last$`})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if text, n := g.Lines("one\nthe acme-\nshop list\nlast"); text != "one\n\n\nlast" || n != 2 {
-		t.Errorf("Lines = %q, %d; want both lines of the wrapped name gone", text, n)
+	if text, n := g.Lines("one\nthe acme-\nshop list\nown/\nrepo-x\nend"); text != "one\n\n\n\n\nend" || n != 4 {
+		t.Errorf("Lines = %q, %d; want both lines of each wrapped name gone", text, n)
 	}
 	if _, err := NewFilter([]string{"-"}, nil); err == nil {
 		t.Error("a name of separators only was accepted")
@@ -468,6 +468,9 @@ func TestMaskAcrossLines(t *testing.T) {
 		if !g.Restricted(s) {
 			t.Errorf("%q isn't restricted", s)
 		}
+	}
+	if got := g.Mask("m\nn\nfirst\nat last\nend"); got != "[…]\n\n[…]\nat […]\nend" {
+		t.Errorf("Mask by line = %q", got)
 	}
 	if g.Mask("a b, x y, x-y, 1z, ]q") != "[…], […], […], […], […]" {
 		t.Errorf("Mask = %q", g.Mask("a b, x y, x-y, 1z, ]q"))

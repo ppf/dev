@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/ppf/dev/internal/secrets"
 )
@@ -24,7 +25,7 @@ type Source struct {
 // Filter says what neither a model nor the report may see: in the input a text that names a restricted project or looks
 // like a secret is left out and a deny pattern's match is masked; in a finding each of them blocks it.
 type Filter struct {
-	restricted *regexp.Regexp
+	restricted []*regexp.Regexp // one per name: in a joint pattern a short name hides a longer one
 	deny       []*regexp.Regexp
 }
 
@@ -32,24 +33,26 @@ type Filter struct {
 var alwaysRestricted = []string{"vitay"}
 
 // NewFilter takes the deny patterns and the projects restricted besides alwaysRestricted, both in any case. A space in a
-// pattern also matches a line break, and the parts of a project's name any separator.
+// pattern also matches a line break, ^ and $ match at each line, and the parts of a project's name any separator.
 func NewFilter(restricted, deny []string) (Filter, error) {
 	var f Filter
-	var names []string
-	for _, n := range restricted {
-		if parts := strings.FieldsFunc(regexp.QuoteMeta(n), func(r rune) bool { return strings.ContainsRune("-_ ", r) }); len(parts) > 0 {
-			names = append(names, strings.Join(parts, `[-_./\s]*`))
+	for _, n := range slices.Concat(restricted, alwaysRestricted) {
+		parts := strings.FieldsFunc(n, func(r rune) bool { return strings.ContainsRune("-_./", r) || unicode.IsSpace(r) })
+		for i := range parts {
+			parts[i] = regexp.QuoteMeta(parts[i])
+		}
+		if len(parts) > 0 {
+			f.restricted = append(f.restricted, regexp.MustCompile(`(?i)`+strings.Join(parts, `[-_./\s]*`)))
 		}
 	}
-	if len(names) == 0 {
+	if len(f.restricted) == len(alwaysRestricted) {
 		return f, errors.New("name at least one restricted project")
 	}
-	f.restricted = regexp.MustCompile(`(?i)` + strings.Join(append(names, alwaysRestricted...), "|"))
 	for i, p := range deny {
 		if strings.TrimSpace(p) == "" {
 			continue
 		}
-		re, err := regexp.Compile(`(?i)(?:` + anySpace(p) + `)`)
+		re, err := regexp.Compile(`(?im)(?:` + anySpace(p) + `)`)
 		if err != nil {
 			// The pattern may hold a name: only its place is told
 			return f, fmt.Errorf("deny pattern %d is no regular expression", i+1)
@@ -62,13 +65,16 @@ func NewFilter(restricted, deny []string) (Filter, error) {
 // class is a regular expression's character class, with the named classes and the first bracket it may hold.
 const class = `\[\^?\]?(?:\[:\^?\w+:\]|\\.|[^\]\\])*\]`
 
-var spaceOrAtom = regexp.MustCompile(`(?s)\\.|` + class + `| `)
+var spaceOrAtom = regexp.MustCompile(`(?s)\\Q.*?(?:\\E|$)|\\.|` + class + `| `)
 
 // anySpace is pattern with each plain space matching any run of white space; one in a class or after a backslash stays.
 func anySpace(pattern string) string {
 	return spaceOrAtom.ReplaceAllStringFunc(pattern, func(atom string) string {
-		if atom == " " {
+		switch {
+		case atom == " ":
 			return `(?:\s+)`
+		case strings.HasPrefix(atom, `\Q`):
+			return strings.ReplaceAll(atom, " ", `\E(?:\s+)\Q`)
 		}
 		return atom
 	})
@@ -76,7 +82,7 @@ func anySpace(pattern string) string {
 
 // Restricted reports whether text must not reach a model.
 func (f Filter) Restricted(text string) bool {
-	if f.restricted.MatchString(text) {
+	if slices.ContainsFunc(f.restricted, func(re *regexp.Regexp) bool { return re.MatchString(text) }) {
 		return true
 	}
 	_, secret := secrets.Check(text)
@@ -186,10 +192,12 @@ func (f Filter) Lines(text string) (string, int) {
 	lines, masked := strings.Split(text, "\n"), strings.Split(f.Mask(text), "\n")
 	// A restricted name can wrap over a line break: every line it touches goes
 	wrapped := make([]bool, len(lines))
-	for _, m := range f.restricted.FindAllStringIndex(text, -1) {
-		first := strings.Count(text[:m[0]], "\n")
-		for i := range strings.Count(text[m[0]:m[1]], "\n") + 1 {
-			wrapped[first+i] = true
+	for _, re := range f.restricted {
+		for _, m := range re.FindAllStringIndex(text, -1) {
+			first := strings.Count(text[:m[0]], "\n")
+			for i := range strings.Count(text[m[0]:m[1]], "\n") + 1 {
+				wrapped[first+i] = true
+			}
 		}
 	}
 	dropped, inKey := 0, false

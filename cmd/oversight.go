@@ -266,7 +266,7 @@ func oversightTasks(project string, sel selectorContext, list todo.List, f overs
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		guard = append(guard, oversight.Source{Label: "projects.toml (agents, selector)", Text: agents})
+		guard = append(guard, oversight.Source{Label: "projects.toml (agents, selector)", Text: f.Mask(agents)})
 	}
 	for _, name := range []string{"dev-agents", "dev-agents-manager", "panes-and-memory", "worker-rules-claude", "worker-rules-codex", "worker-rules-agy"} {
 		text, err := skill.Text(name)
