@@ -297,9 +297,9 @@ func TestTodoNoteRule(t *testing.T) {
 func TestSettleRule(t *testing.T) {
 	for name, text := range byName {
 		for _, want := range []string{
-			"- **Settle, don't ask, what is cheap, reversible and inside what the user already agreed** (a picked contract, an earlier pick, a standing rule): take your recommended option, record it at once with `dev todo ask '<question?>' --type <local_check|work_order|other> --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' --knew '<facts>' --decided '<why>' --basis '<plan/rule>' --unless '<what would change it>'` (e.g. `--knew 'CI timed out once' --decided 're-run before debugging' --basis 'agreed CI retry' --unless 'second timeout'`; optional `--basis-ref <project>:<seq>`; written for the record, no client data beyond what the question needs; ticked, under Done as \"decided for you\" with Overrule), never only as a line in your pane, and report it in one line (a worker's question with one clear answer needs only the report above). Give `--type` on every ask, not only with the bot. Permission prompts and dialogs, and the manager's hand-on gate where there is one, stay as they are.",
+			"- **Settle, don't ask, what is cheap, reversible and inside what the user already agreed** (a picked contract, an earlier pick, a standing rule): take your recommended option, record it at once with `dev todo ask '<question?>' --type <local_check|work_order|other> --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' --knew '<facts>' --decided '<why>' --basis '<plan/rule>' --unless '<what would change it>'` (e.g. `--knew 'CI timed out once' --decided 're-run before debugging' --basis 'agreed CI retry' --unless 'second timeout'`; optional `--basis-ref <project>:<seq>`; written for the record, no client data beyond what the question needs; ticked, under Done as \"decided for you\" with Overrule), never only as chat text, and report it in one line (a worker's question with one clear answer needs only the report above). Give `--type` on every ask, not only with the bot. Permission prompts and dialogs, and the manager's hand-on gate where there is one, stay as they are.",
 			"  - **Settle:** rebuild a local dev server, which test key a demo container uses, a workspace or a single file for tests, add the missing test in this PR, order of agreed work.",
-			"  - **Ask:** a merge into someone else's repo, a force-push, a send to a person, drafts (`--type draft`, manager confirms by approved rule), people and preferences (`--type people` or `taste`), a settings or secrets change, new scope, real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask.",
+			"  - **Ask:** a merge into someone else's repo, a force-push, a send to a person, drafts (`--type draft`, in `dev boss` the manager may confirm by approved rule), people and preferences (`--type people` or `taste`), a settings or secrets change, new scope, real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask.",
 			"- **Drafts, communication and preferences:** never use `--decided` or `--obvious` for `--type draft`, `people` or `taste`",
 			"load `dev agent skill draft-reply` for the full workflow",
 		} {
@@ -318,6 +318,7 @@ func TestSettleRule(t *testing.T) {
 		"Say each in your reply to the user in one line: `<boss> #<n>: took <option> over <other>; overrule on the board`.",
 		"dev refuses it with no single recommended option, once answered or changed, missing any reason field, and for a hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are.",
 		"The manager may settle an unmarked ask too, when it is on the Settle side above.",
+		"`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager --knew '<facts>' --why '<why>' --basis '<rule>' --unless '<what would change it>'`",
 		"`dev todo tally` counts per list over 7 days (`--days`) the asks answered by the user, settled by a boss and by you, and overruled (not `dev agent handoffs`, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.",
 	} {
 		if !strings.Contains(DevAgents, want) {
@@ -525,7 +526,20 @@ func TestWorkerRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Text(draft-reply): %v", err)
 	}
-	for _, want := range []string{"Only the user sends messages to other people.", "dev todo ask --type draft", "second-reader", "project's drafts place", "Stricter project rules win."} {
+	for _, want := range []string{
+		"Only the user sends messages to other people.",
+		"dev todo ask --type draft",
+		"second-reader",
+		"project's drafts place",
+		"Stricter project rules win.",
+		"OpenBot",
+		"custom question kind",
+		"--knew",
+		"--why",
+		"--basis",
+		"--unless",
+		"5 per day",
+	} {
 		if !strings.Contains(dr, want) {
 			t.Errorf("draft-reply skill: missing %q", want)
 		}

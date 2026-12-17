@@ -813,7 +813,7 @@ func TestPromptSettleRule(t *testing.T) {
 			`Say each in your reply to the user in one line: "<boss> #<n>: took <option> over <other>; overrule on the board".`,
 			"dev refuses it with no single recommended option, once answered or changed, missing any reason field, and for a hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are.",
 			"Drafts and approved rules: for --type draft asks, check the context file",
-			"--recommended --rule <id>",
+			"`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager --knew '<facts>' --why '<why>' --basis '<rule>' --unless '<what would change it>'`",
 			"Nothing is sent without the user's explicit \"send\".",
 			"dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.",
 		}},
@@ -1440,5 +1440,93 @@ func TestBossEffort(t *testing.T) {
 	}
 	if err := Open(c, "hi", "/hi", "", agent.Start{}, &agent.Start{Model: "opus", Effort: "high"}); err != nil {
 		t.Errorf("existing boss Open = %v; want nil", err)
+	}
+}
+
+func TestBossCreateBundlesOptionsAndKillsOnFailure(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir := t.TempDir()
+
+	for _, kind := range []string{agent.Claude, agent.Codex, agent.Agy} {
+		var launch []string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "has-session":
+				return "", errors.New("not found")
+			case "start-server":
+				return "/bin/zsh\n", nil
+			case "new-session":
+				launch = slices.Clone(args)
+				return "%1\t$1\t100\n", nil
+			case "split-window":
+				return "%2\n", nil
+			case "display-message":
+				return "$1\n", nil
+			default:
+				return "", nil
+			}
+		})
+		if _, _, _, err := OpenBackground(c, "demo", dir, kind, agent.Start{}, &agent.Start{}); err != nil {
+			t.Fatalf("OpenBackground(%s): %v", kind, err)
+		}
+		joined := strings.Join(launch, " ")
+		for _, want := range []string{
+			"set-option -t =boss-demo: " + OptHerd + " 1",
+			"set-option -t =boss-demo: @project demo",
+			"set-option -p -t =boss-demo: " + OptPane + " " + RoleCoordinator,
+		} {
+			if !strings.Contains(joined, want) {
+				t.Errorf("%s new-session missing %q in: %s", kind, want, joined)
+			}
+		}
+		wantAgent := "set-option -t =boss-demo: " + OptAgent + " " + kind
+		if kind == agent.Claude {
+			if strings.Contains(joined, OptAgent) {
+				t.Errorf("claude new-session unexpectedly set %s: %s", OptAgent, joined)
+			}
+		} else if !strings.Contains(joined, wantAgent) {
+			t.Errorf("%s new-session missing %q in: %s", kind, wantAgent, joined)
+		}
+		if kind == agent.Agy && !strings.Contains(joined, "set-option -p -t =boss-demo: "+inbox.OptAgyPrompt+" ") {
+			t.Errorf("agy new-session missing %s in: %s", inbox.OptAgyPrompt, joined)
+		}
+	}
+
+	for _, failAt := range []string{"split-window", "set-hook"} {
+		var killed string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "has-session":
+				return "", errors.New("not found")
+			case "start-server":
+				return "/bin/zsh\n", nil
+			case "new-session":
+				return "%1\t$1\t100\n", nil
+			case "split-window":
+				if failAt == "split-window" {
+					return "", errors.New("split failed")
+				}
+				return "%2\n", nil
+			case "display-message":
+				return "$1\n", nil
+			case "set-option":
+				if failAt == "set-hook" && slices.Contains(args, "set-hook") {
+					return "", errors.New("bind failed")
+				}
+				return "", nil
+			case "kill-session":
+				killed = strings.Join(args, " ")
+				return "", nil
+			default:
+				return "", nil
+			}
+		})
+		if _, created, _, err := OpenBackground(c, "demo", "/demo", agent.Claude, agent.Start{}, &agent.Start{}); err == nil || created {
+			t.Fatalf("failAt=%s: got created=%v err=%v, want false and error", failAt, created, err)
+		}
+		if killed != "kill-session -t $1" {
+			t.Errorf("failAt=%s: killed = %q, want %q", failAt, killed, "kill-session -t $1")
+		}
 	}
 }

@@ -1,12 +1,20 @@
 package cmd
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/spf13/cobra"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -125,5 +133,173 @@ func TestBossManagerAgentFlags(t *testing.T) {
 		if _, _, err := execute(t, "", "boss", "--agent", "agy"); !errors.Is(err, tmux.ErrNoSocket) {
 			t.Errorf("boss --agent agy with valid PreToolUse (%s): err = %v, want ErrNoSocket", valid, err)
 		}
+	}
+}
+
+func fakeAgentRow(session, pane, cmd, state, stateCmd string) string {
+	return tmux.FormatRow(
+		session, "1", pane, "/app", "", cmd, state, stateCmd, "", "app", "",
+		"$1", "", "1", "", "", "", "", "", "", "", "", "/tmp/tmux-test/default", "100", "", "", "",
+	)
+}
+
+func TestBossAttachResolvesKindAndSkipsAgyChecks(t *testing.T) {
+	withConfig(t, `[[project]]
+name = "app"
+path = "/app"
+agents = ["claude", "codex", "agy"]
+[project.models]
+claude = ["opus", "sonnet"]
+codex = ["gpt-5", "gpt-5-mini"]
+agy = ["gemini-3-pro", "gemini-3-flash"]
+`)
+	p := config.Project{Name: "app", Path: "/app"}
+	cmd := &cobra.Command{}
+	cmd.SetErr(&bytes.Buffer{})
+
+	// Attaching to an existing Codex boss with --model and omitted --agent resolves kind and skips checkCodexFlags.
+	cCodex := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "has-session":
+			return "", nil
+		case "show-option":
+			if args[len(args)-1] == herd.OptAgent {
+				return agent.Codex + "\n", nil
+			}
+		case "list-panes":
+			return fakeAgentRow("boss-app", "%1", "codex", "idle", "codex"), nil
+		}
+		return "", nil
+	})
+	fresh, err := prepareProjectBoss(cmd, cCodex, p, "/app", "", agent.Start{Model: "gpt-5"}, time.Second)
+	if err != nil || fresh != nil {
+		t.Fatalf("attach codex with --model gpt-5: fresh=%v err=%v, want nil, nil", fresh, err)
+	}
+
+	// Attaching to a running agy boss with a state skips checkAgyModel and agyHooked even without hooks.json.
+	t.Setenv("HOME", t.TempDir())
+	cAgyRunning := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "has-session":
+			return "", nil
+		case "list-panes":
+			return fakeAgentRow("boss-app", "%1", "agy", "idle", "agy"), nil
+		}
+		return "", nil
+	})
+	if fresh, err := prepareProjectBoss(cmd, cAgyRunning, p, "/app", agent.Agy, agent.Start{Model: "gemini-3-pro"}, time.Second); err != nil || fresh != nil {
+		t.Fatalf("attach running agy boss: fresh=%v err=%v, want nil, nil", fresh, err)
+	}
+
+	// Attaching to an unstated agy boss still checks agyHooked, even when --agent is omitted.
+	for _, passKind := range []string{agent.Agy, ""} {
+		cAgyUnstated := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "has-session":
+				return "", nil
+			case "show-option":
+				if args[len(args)-1] == herd.OptAgent {
+					return agent.Agy + "\n", nil
+				}
+			case "list-panes":
+				return fakeAgentRow("boss-app", "%1", "agy", "", ""), nil
+			}
+			return "", nil
+		})
+		if _, err := prepareProjectBoss(cmd, cAgyUnstated, p, "/app", passKind, agent.Start{}, time.Second); err == nil || !strings.Contains(err.Error(), "agy runs no dev state --agy hooks") {
+			t.Fatalf("attach unstated agy boss (kind=%q) without hooks: err=%v, want missing hooks error", passKind, err)
+		}
+	}
+}
+
+func TestBossOpenBackgroundAwaitsExistingAgent(t *testing.T) {
+	cmd := &cobra.Command{}
+	cmd.SetOut(&bytes.Buffer{})
+	cmd.SetErr(&bytes.Buffer{})
+
+	// Existing session with no agent pane yet: openBackground must call AwaitAgent and time out instead of skipping.
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "has-session":
+			return "", nil
+		case "show-option":
+			if args[len(args)-1] == herd.OptHerd {
+				return "1\n", nil
+			}
+			return "", nil
+		case "list-panes":
+			return fakeAgentRow("boss-app", "%1", "zsh", "", ""), nil
+		case "capture-pane":
+			return "starting...\n", nil
+		default:
+			return "", nil
+		}
+	})
+	err := openBackground(cmd, c, "app", "/app", "", agent.Start{}, nil, 0, false, false)
+	if !errors.Is(err, control.ErrTimeout) {
+		t.Fatalf("openBackground existing unready session: err = %v, want control.ErrTimeout", err)
+	}
+
+	// Existing session whose agent registers on a subsequent poll succeeds and prints the session name.
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	polls := 0
+	cReady := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "has-session":
+			return "", nil
+		case "show-option":
+			if args[len(args)-1] == herd.OptHerd {
+				return "1\n", nil
+			}
+			return "", nil
+		case "list-panes":
+			polls++
+			if polls == 1 {
+				return fakeAgentRow("boss-app", "%1", "zsh", "", ""), nil
+			}
+			return fakeAgentRow("boss-app", "%1", "claude", "idle", "claude"), nil
+		case "display-message":
+			return tmux.FormatRow("$1", "100", "boss-app", "1", "", "/tmp/tmux-test/default"), nil
+		default:
+			return "", nil
+		}
+	})
+	if err := openBackground(cmd, cReady, "app", "/app", "", agent.Start{}, nil, time.Second, false, false); err != nil {
+		t.Fatalf("openBackground existing session becoming ready: %v", err)
+	}
+	if polls < 2 {
+		t.Errorf("polls = %d, want >= 2", polls)
+	}
+	if got := strings.TrimSpace(out.String()); got != "boss-app" {
+		t.Errorf("output = %q, want %q", got, "boss-app")
+	}
+}
+
+func TestCodexBossReadyManagerRetryMessage(t *testing.T) {
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "show-option":
+			if args[len(args)-1] == herd.OptAgent {
+				return agent.Codex + "\n", nil
+			}
+			return "", nil
+		case "list-panes":
+			return fakeAgentRow(herd.Manager, "%1", "codex", "", ""), nil
+		case "capture-pane":
+			return "Sign in to Codex\n", nil
+		default:
+			return "", nil
+		}
+	})
+	err := codexBossReady(c, herd.Manager, 0)
+	if err == nil {
+		t.Fatal("codexBossReady(manager): got nil, want error")
+	}
+	if !strings.Contains(err.Error(), "run dev boss --agent codex again") {
+		t.Errorf("codexBossReady(manager) = %q, want %q", err.Error(), "run dev boss --agent codex again")
+	}
+	if strings.Contains(err.Error(), "dev boss manager") {
+		t.Errorf("codexBossReady(manager) = %q, must not mention 'dev boss manager'", err.Error())
 	}
 }

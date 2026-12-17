@@ -12,12 +12,12 @@ General workflow for preparing a reply draft in any project. Stricter project ru
    - Gather verbatim request, channel, length, facts with their sources, what stays out, what must not be promised, and the latest message of the thread.
    - Check every fact against repo docs or project records, never from a summary.
    - For important texts (request, agreement, date, document; not thanks, confirmations, live answers): first check whether we already have or can get what is asked, then run `dev agent skill second-reader` with a fresh Claude before asking for confirmation.
-3. **Ask the manager to confirm (`dev todo ask --type draft`).**
+3. **Ask for confirmation (`dev todo ask --type draft`).**
    - Put the full draft, the message it answers, sources, and any doubts in a file whose path is the last `--context` line.
    - Offer at least two options with exactly one marked `(Recommended)` (e.g. save to drafts place vs escalate to the user).
-   - Never use `--decided` or `--obvious` on `--type draft`, `--type people`, or `--type taste`.
-   - If the manager returns remarks once, fix the draft and update the same ask with `dev todo ask --replaces <n>`.
-   - Without an active approved rule (or if the draft touches anything reserved for the user), the ask stays open for the user.
+   - Never use `--decided` or `--obvious` on boss-restricted types (`--type draft`, `--type people`, `--type taste`, or any custom question kind).
+   - In projects with OpenBot enabled (`bot = true` or `bot_all` in `projects.toml`), asks route to OpenBot (`dev` refuses manager answers). Otherwise, in `dev boss`, the manager reviews the context file: if it returns remarks once, fix the draft and update the same ask with `dev todo ask --replaces <n>`.
+   - To settle under an active approved rule (`--rule <id>`), the manager must still pass `--knew`, `--why`, `--basis`, and `--unless`; rule-settled `--type draft` asks are capped at 5 per day across all projects (and auto-paused on overrule/disagree). Without an active approved rule, at the daily cap, or if the draft touches anything reserved for the user, the ask stays open for the user.
 4. **Save confirmed draft to the project's drafts place.**
    - Re-read the last message of the thread right before saving. If something new arrived, do not save — report it instead.
    - Place one clean, paste-ready final text (and any needed checked diagram/file) in the project's drafts place, addressed only to the user. Never send to the addressee, chat, or thread.

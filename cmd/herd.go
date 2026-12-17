@@ -52,8 +52,8 @@ and inbox via dev state --agy hooks (PreInvocation and Stop), and requiring hand
 or manager that exists --agent is an error unless it runs that agent (never two managers at once).
 A tmux restore restarts a Codex boss too, in its conversation when that and its directory are still there, else fresh.
 --background creates the boss without attaching or switching a client, marks it started by the boss session
-dev runs in, prints its name and waits until its Claude registered (as dev agent start does); an existing
-boss is only printed. With --adopt, run in the manager's pane, an existing boss no live session started becomes
+dev runs in, prints its name and waits until its coordinator registered (as dev agent start does); an existing
+boss still waits for its coordinator to register and become ready before printing its name. With --adopt, run in the manager's pane, an existing boss no live session started becomes
 the manager's as if it had started it: its news goes up to the manager, it shows in the manager's --mine list and
 previews, and it keeps its workers and list.
 Every dev boss (the manager, a project's boss, --background; not --adopt) starts
@@ -147,42 +147,9 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if err != nil {
 				return err
 			}
-			_, missing := c.Run("has-session", "-t", tmux.SessionTarget(herd.SessionName(p.Name)))
-			effective := start
-			if _, err := checkProjectAllowed(cmd, p.Name, cmp.Or(kind, agent.Claude), &effective, missing == nil); err != nil {
+			fresh, err := prepareProjectBoss(cmd, c, p, dir, kind, start, timeout)
+			if err != nil {
 				return err
-			}
-			var fresh *agent.Start
-			if missing != nil {
-				effective = herd.BossStart(kind, p.BossEffort, effective)
-				fresh = &effective
-			}
-			switch kind {
-			case agent.Codex:
-				if err := checkCodexFlags(effective, timeout); err != nil {
-					return err
-				}
-				// A running Codex boss with a state is not refused: the check is for a start, or a boss still to be recorded idle
-				running, noBoss := control.Resolve(c, herd.SessionName(p.Name))
-				if noBoss != nil || running.State == "" {
-					// Before the boss starts: one without them would run with no inbox or start list
-					if err := checkCodexHooks(cmd, c, dir); err != nil {
-						return err
-					}
-				}
-			case agent.Agy:
-				if effective.Model != "" {
-					if err := checkAgyModel(effective.Model, timeout); err != nil {
-						return err
-					}
-				}
-				hooked, err := agyHooked(dir)
-				if err != nil {
-					return err
-				}
-				if !hooked {
-					return errors.New("agy runs no dev state --agy hooks (PreInvocation and Stop): an agy boss gets no inbox without them")
-				}
 			}
 			// A detached boss skips the first-run restore, which switches clients (as dev agent start does)
 			if background {
@@ -223,8 +190,65 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 	return cmd
 }
 
+// prepareProjectBoss validates agent, model, effort and hooks for starting or attaching p's boss.
+func prepareProjectBoss(cmd *cobra.Command, c *tmux.Client, p config.Project, dir, kind string, start agent.Start, timeout time.Duration) (*agent.Start, error) {
+	session := herd.SessionName(p.Name)
+	_, missing := c.Run("has-session", "-t", tmux.SessionTarget(session))
+	effective := start
+	checkKind := kind
+	if checkKind == "" {
+		if missing == nil {
+			if runs, err := herd.Kind(c, session); err == nil {
+				checkKind = runs
+			}
+		}
+		checkKind = cmp.Or(checkKind, agent.Claude)
+	}
+	if _, err := checkProjectAllowed(cmd, p.Name, checkKind, &effective, missing == nil); err != nil {
+		return nil, err
+	}
+	var fresh *agent.Start
+	if missing != nil {
+		effective = herd.BossStart(kind, p.BossEffort, effective)
+		fresh = &effective
+	}
+	switch checkKind {
+	case agent.Codex:
+		if missing != nil {
+			if err := checkCodexFlags(effective, timeout); err != nil {
+				return nil, err
+			}
+		}
+		// A running Codex boss with a state is not refused: the check is for a start, or a boss still to be recorded idle
+		running, noBoss := control.Resolve(c, session)
+		if noBoss != nil || running.State == "" {
+			// Before the boss starts: one without them would run with no inbox or start list
+			if err := checkCodexHooks(cmd, c, dir); err != nil {
+				return nil, err
+			}
+		}
+	case agent.Agy:
+		if missing != nil && effective.Model != "" {
+			if err := checkAgyModel(effective.Model, timeout); err != nil {
+				return nil, err
+			}
+		}
+		running, noBoss := control.Resolve(c, session)
+		if noBoss != nil || running.State == "" {
+			hooked, err := agyHooked(dir)
+			if err != nil {
+				return nil, err
+			}
+			if !hooked {
+				return nil, errors.New("agy runs no dev state --agy hooks (PreInvocation and Stop): an agy boss gets no inbox without them")
+			}
+		}
+	}
+	return fresh, nil
+}
+
 // openBackground is dev boss <project> --background: the boss exists detached, started by the boss session this
-// runs in, and is printed once its Claude registered, or its Codex shows its input box (codexBossReady); adopt only
+// runs in, and is printed once its Claude registered, or its Codex/agy shows its input box (codexBossReady/agyBossReady); adopt only
 // makes an open one the manager's (herd.TakeOver); channel marks one it made for dev channels poll (markChannelBoss).
 func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind string, start agent.Start, fresh *agent.Start, timeout time.Duration, adopt, channel bool) error {
 	pane := os.Getenv("TMUX_PANE")
@@ -255,12 +279,12 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind strin
 				return err
 			}
 		}
-		if _, err := control.AwaitAgent(c, control.RealClock, session, timeout); err != nil {
-			return err
-		}
 	}
-	// An existing one too: its first start may have stopped at a screen the user answered since.
-	// One timeout for both waits
+	// An existing one too: it may still be starting, or its first start may have stopped at a screen the user answered since.
+	// One timeout for all waits
+	if _, err := control.AwaitAgent(c, control.RealClock, session, max(timeout-time.Since(began), 0)); err != nil {
+		return err
+	}
 	if err := codexBossReady(c, session, max(timeout-time.Since(began), 0)); err != nil {
 		return err
 	}
@@ -292,7 +316,11 @@ func codexBossReady(c *tmux.Client, session string, timeout time.Duration) error
 		return err
 	}
 	if left != "" {
-		return fmt.Errorf("%s: %s", session, strings.Replace(left, "run this start again", "run dev boss "+strings.TrimPrefix(session, "boss-")+" --background again", 1))
+		again := "run dev boss " + strings.TrimPrefix(session, "boss-") + " --background again"
+		if session == herd.Manager {
+			again = "run dev boss --agent codex again"
+		}
+		return fmt.Errorf("%s: %s", session, strings.Replace(left, "run this start again", again, 1))
 	}
 	return nil
 }
