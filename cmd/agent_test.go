@@ -123,7 +123,7 @@ func TestAgentSkill(t *testing.T) {
 	if out, _, err := execute(t, "", "agent", "skill", "panes-and-memory"); err != nil || !strings.Contains(out, "## Codex panes") || !strings.Contains(out, "## agy panes") || !strings.Contains(out, "## Shared memory and rules") {
 		t.Errorf("agent skill panes-and-memory = %.60q, %v", out, err)
 	}
-	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex` {
+	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, list-cleaner, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex` {
 		t.Errorf("agent skill boss = %v, want an unknown-skill error", err)
 	}
 }
