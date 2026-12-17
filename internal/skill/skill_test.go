@@ -490,9 +490,14 @@ func TestWorkerRules(t *testing.T) {
 	if strings.Contains(claude, "invoke_subagent") || strings.Contains(claude, "200k tokens") {
 		t.Errorf("Claude worker rules should not include agy subagent/compaction rules:\n%s", claude)
 	}
-	for _, want := range []string{"Agent tool", "`model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "Never `fable` unless the project's rules name it.", "A review subagent runs on `opus`"} {
+	for _, want := range []string{"do not call the advisor.", `Every subagent prompt you write says "Do not call the advisor."`, "Agent tool", "`model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "Never `fable` unless the project's rules name it.", "A review subagent runs on `opus`"} {
 		if !strings.Contains(claude, want) {
 			t.Errorf("Claude WorkerRules missing %q:\n%s", want, claude)
+		}
+	}
+	for _, gone := range []string{"call it before", "report done", "when stuck", "before you start"} {
+		if strings.Contains(claude, gone) {
+			t.Errorf("Claude WorkerRules still contains mandatory advisor trigger %q:\n%s", gone, claude)
 		}
 	}
 	if strings.Contains(agy, "dvisor") || strings.Contains(agy, "wait-until") || strings.Contains(agy, "Agent tool") ||
