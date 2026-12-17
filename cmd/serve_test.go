@@ -334,8 +334,12 @@ func TestServeConfigGuard(t *testing.T) {
 		dir := t.TempDir()
 		h := serve.Handler(serveConfig(io.Discard, dir, tc.kind))
 		for _, path := range []string{"/v1/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule"} {
-			if got := do(h, path, `{}`, tc.host, nil).Code; got != http.StatusUnauthorized {
-				t.Errorf("%s%s unpaired: %d, want 401", tc.host, path, got)
+			want := http.StatusUnauthorized
+			if path == "/v1/overrule" && tc.kind == serve.LAN {
+				want = http.StatusForbidden
+			}
+			if got := do(h, path, `{}`, tc.host, nil).Code; got != want {
+				t.Errorf("%s%s unpaired: %d, want %d", tc.host, path, got, want)
 			}
 		}
 		code, err := serve.NewCode(dir, time.Now())
@@ -1001,7 +1005,7 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	}
 
 	// Loopback wants a session with the route's scope, and strips hand_on when it lacks the manager's.
-	_, srvLoop := newServer(serve.Loopback)
+	authLoop, srvLoop := newServer(serve.Loopback)
 	defer srvLoop.Close()
 	if code := getWith(t, srvLoop, "/v1/board", "", nil); code != http.StatusUnauthorized {
 		t.Errorf("loopback /v1/board without auth = %d, want 401", code)
@@ -1115,11 +1119,18 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	if code := postRate("", mgrCookie, `{"id":"H1","verdict":"agree"}`, false); code != http.StatusForbidden {
 		t.Errorf("missing X-Dev-Page /v1/manager/handoffs/rate = %d, want 403", code)
 	}
+	if code := postRate("", mgrCookie, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusForbidden {
+		t.Errorf("manager-scoped cookie without rates right /v1/manager/handoffs/rate = %d, want 403", code)
+	}
+	mgrDevice := "dev-mgr (" + strings.TrimPrefix(srvLoop.URL, "http://") + ")"
+	if err := serve.SetRates(authLoop.Dir, mgrDevice, true); err != nil {
+		t.Fatalf("SetRates: %v", err)
+	}
 	if code := postRate("", mgrCookie, `{"id":"","verdict":"agree"}`, true); code != http.StatusBadRequest {
 		t.Errorf("empty id /v1/manager/handoffs/rate = %d, want 400", code)
 	}
 	if code := postRate("", mgrCookie, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusOK {
-		t.Errorf("manager-scoped browser cookie /v1/manager/handoffs/rate = %d, want 200", code)
+		t.Errorf("rates-enabled browser cookie /v1/manager/handoffs/rate = %d, want 200", code)
 	}
 
 	// /v1/manager/handoffs/stop and /v1/manager/handoffs/policy require manager scope + X-Dev-Page: 1.

@@ -65,6 +65,9 @@ const (
 	// ScopeAnswers is the right to answer permission prompts. No pairing grants it, not even --scope all: the user gives
 	// it to one paired device (SetAnswers).
 	ScopeAnswers = "answers"
+	// ScopeRates is the right to rate decisions/handoffs and overrule decisions. No pairing grants it, not even
+	// --scope all: the user gives it to a paired device (SetRates).
+	ScopeRates = "rates"
 )
 
 // AllScopes lists every pairing scope in order.
@@ -431,6 +434,7 @@ type PairedDeviceInfo struct {
 	Device  string
 	Paired  time.Time
 	Answers bool
+	Rates   bool
 }
 
 func Devices(dir string) ([]PairedDeviceInfo, error) {
@@ -440,7 +444,12 @@ func Devices(dir string) ([]PairedDeviceInfo, error) {
 	}
 	var out []PairedDeviceInfo
 	for _, s := range sessions {
-		out = append(out, PairedDeviceInfo{Device: s.Device, Paired: time.Unix(s.Paired, 0), Answers: slices.Contains(s.Scopes, ScopeAnswers)})
+		out = append(out, PairedDeviceInfo{
+			Device:  s.Device,
+			Paired:  time.Unix(s.Paired, 0),
+			Answers: slices.Contains(s.Scopes, ScopeAnswers),
+			Rates:   slices.Contains(s.Scopes, ScopeRates),
+		})
 	}
 	return out, nil
 }
@@ -478,6 +487,39 @@ func SetAnswers(dir, device string, on bool) error {
 		return errors.New("it doesn't see /manager with its permission prompts: pair it again with dev serve pair --scope all, then give it the right")
 	default:
 		s.Scopes = append(s.Scopes, ScopeAnswers)
+	}
+	return writeFile(dir, sessionFile, sessions)
+}
+
+// SetRates gives the paired device, named in full, the right to rate decisions/handoffs and overrule decisions, or
+// takes it away. Unlike SetAnswers, browsers on a Mac are allowed. It holds for that pairing: a new one, under the
+// same name too, starts without.
+func SetRates(dir, device string, on bool) error {
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	sessions, err := readSessions(dir)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(sessions, func(s session) bool { return s.Device == device })
+	if i < 0 {
+		return fmt.Errorf("no paired device named %q: dev serve rates lists them", device)
+	}
+	s := &sessions[i]
+	has := slices.Contains(s.Scopes, ScopeRates)
+	switch {
+	case on == has:
+		return nil
+	case !on:
+		s.Scopes = slices.DeleteFunc(s.Scopes, func(v string) bool { return v == ScopeRates })
+	default:
+		if len(s.Scopes) == 0 {
+			s.Scopes = []string{ScopeBoard}
+		}
+		s.Scopes = append(s.Scopes, ScopeRates)
 	}
 	return writeFile(dir, sessionFile, sessions)
 }
@@ -584,6 +626,10 @@ func (a *Auth) sessionGuard(scope string, allowLAN, cookieOnly bool) func(http.H
 				writeError(w, http.StatusForbidden, "this device has no right to answer permission prompts: dev serve answers in a terminal gives it")
 				return
 			}
+			if scope == ScopeRates && !sessionHasScope(sess, scope) {
+				writeError(w, http.StatusForbidden, "this device has no right to rate or overrule decisions: dev serve rates in a terminal gives it")
+				return
+			}
 			if scope != "" && !sessionHasScope(sess, scope) {
 				flags := "--scope " + scope
 				if scope != ScopeManager {
@@ -614,6 +660,11 @@ func (a *Auth) HasScope(r *http.Request, scope string, allowLAN bool) bool {
 // MayAnswer reports whether AnswersGuard's session guard would let r through: a browser's cookie, not a bearer token.
 func (a *Auth) MayAnswer(r *http.Request) bool {
 	return strings.TrimSpace(r.Header.Get("Authorization")) == "" && a.HasScope(r, ScopeAnswers, false)
+}
+
+// MayRate reports whether ManagerRateGuard's session guard would let r through: a browser's cookie, not a bearer token.
+func (a *Auth) MayRate(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get("Authorization")) == "" && a.HasScope(r, ScopeRates, false)
 }
 
 func sessionHasScope(s session, scope string) bool {
@@ -757,7 +808,7 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	scopes := slices.DeleteFunc(slices.Clone(p.Scopes), func(s string) bool { return s == ScopeAnswers })
+	scopes := slices.DeleteFunc(slices.Clone(p.Scopes), func(s string) bool { return s == ScopeAnswers || s == ScopeRates })
 	if a.BindKind == LAN {
 		scopes = []string{ScopeBoard}
 	} else if len(scopes) == 0 {

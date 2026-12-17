@@ -21,14 +21,14 @@ function node() {
   return n;
 }
 const els = {};
-let version = 'v1', tag = 'A', status = 200, text = '', lists = null, postStatus = 200, held = null, postHeld = null;
+let version = 'v1', tag = 'A', status = 200, text = '', lists = null, postStatus = 200, held = null, postHeld = null, mayRate = false;
 // The server's project colours (sidebar.ProjectColourOf) of the bosses here
 const pc = { a: { light: '#4246c0', dark: '#9a9cf0' }, x: { light: '#086a85', dark: '#5cc8e0' } };
 const board = () => {
   const ls = lists || [{ boss: 'boss-a', items: [{ id: 1, text: text || 'item ' + tag, done: false, status: 'yours' }] }];
   // Each list's project a colour, as the server gives one to every list
   const project_colours = { ...pc, ...Object.fromEntries(ls.map(l => l.boss.startsWith('local_') ? 'desktop' : l.boss.replace(/^boss-/, '')).map(p => [p, pc[p] ?? pc.a])) };
-  return { version, statuses: [], counts: { decide: 0, yours: 0 }, manager_runs: false, generated: 1, project_colours, lists: ls };
+  return { version, ...(mayRate ? { may_rate: true } : {}), statuses: [], counts: { decide: 0, yours: 0 }, manager_runs: false, generated: 1, project_colours, lists: ls };
 };
 const calls = [], posts = [], media = { matches: false, addEventListener() {} };
 const ctx = {
@@ -627,6 +627,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const settled = { id: 34, text: 'Re-run CI on #301?', assignee: { kind: 'you' }, answer: 'Re-run', done_at: at, done_by: 'manager',
     options: ['Re-run (Recommended)', 'Look first | a worker reads the log'],
     decided: { by: 'manager', pick: 'Re-run (Recommended)', over: ['Look first | a worker reads the log'], why: 'known flake', at } };
+  mayRate = false;
+  s = await sheetOf([{ boss: 'boss-a', items: [], finished: [settled] }], "item('boss-a', 34, " + at + ')');
+  check('Done: without may_rate, Overrule controls are hidden and Reopen is not shown instead',
+    cls(/^opt$/)(s).length === 0 && !reopenBtns(s).length && !/Overrule with/.test(s.map(textOf).join('')));
+  mayRate = true;
   s = await sheetOf([{ boss: 'boss-a', items: [], finished: [settled] }], "item('boss-a', 34, " + at + ')');
   const dec = cls(/^live decided$/)(s)[0], overs = cls(/^opt$/)(s);
   check('Done: an ask decided for you: who and when, the pick over the others and why, not "You answered": ' + textOf(dec || {}),
@@ -638,6 +643,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await settle();
   check('Overrule sends the option as stored: ' + JSON.stringify(posts), posts.length === 1 && posts[0][0] === '/v1/overrule'
     && posts[0][1] === JSON.stringify({ boss: 'boss-a', id: 34, text: 'Re-run CI on #301?', option: 'Look first | a worker reads the log' }));
+  mayRate = false;
+  s = await sheetOf([{ boss: 'boss-a', items: [], finished: [settled] }], "item('boss-a', 34, " + at + ')');
+  check('Done: revoking may_rate hides Overrule controls on update', cls(/^opt$/)(s).length === 0 && !reopenBtns(s).length);
   const card34 = run("doneRow(findDone('boss-a', 34, " + at + '))');
   check('Done card: "decided for you: manager" on a line of its own', /has-dec/.test(card34.className) && cls(/^tag dec$/)([card34]).map(textOf).join() === 'decided for you: manager');
   const devTicked = { id: 213, text: 'Check v0.83.0 on the iPad', assignee: { kind: 'you' }, done_at: at, done_by: 'dev', result: 'closed by dev: v0.93.0 replaced v0.83.0 (#310)' };
