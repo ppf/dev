@@ -356,8 +356,8 @@ func TestManagerSwitchCarriesQueuedInboxNotes(t *testing.T) {
 		if _, err := oldBox.Add(Note{Kind: Message, Text: "boss-dev: in-flight before close", Key: "m-inflight"}, now); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := oldBox.TakeForSend(now, false); err != nil {
-			t.Fatal(err)
+		if bt, _, err := oldBox.TakeForSend(now.Add(collectWindow), false); err != nil || len(bt.Notes) != 1 {
+			t.Fatalf("TakeForSend = %+v, %v; want 1 in-flight note", bt.Notes, err)
 		}
 		if _, err := oldBox.Add(Answer(1, "Ship v1?", "Yes"), now); err != nil {
 			t.Fatal(err)

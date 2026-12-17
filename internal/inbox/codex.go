@@ -153,8 +153,8 @@ func codexText(bt Batch, id string) string {
 
 // sendCodex queues b's pending notes into the Codex thread of a's pane, one batch in flight at a time, and again a
 // batch ExpireCodex found unseen. done=false leaves the notes to the paste: no thread known (no prompt reached that
-// Codex yet, or its session ended), a batch lost maxSends times (PasteNext), or a failed queue (err), whose batch goes
-// back first.
+// Codex yet, or its session ended), a batch lost maxSends times (PasteNext), a new urgent note waiting while a Codex
+// batch is in flight, or a failed queue (err), whose batch goes back first.
 func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool) (done bool, err error) {
 	out, err := c.Run("display-message", "-p", "-t", a.Pane, "#{"+OptCodexThread+"}\t#{"+OptCodexBin+"}\t#{"+OptCodexHome+"}")
 	thread, bin, home := splitTab3(strings.TrimRight(out, "\n"))
@@ -397,15 +397,16 @@ func splitTab3(s string) (a, b, c string) {
 
 // TakeForCodex is TakeForSend for a Codex coordinator: q is the batch to queue, a new one or the one in flight
 // ExpireCodex marked for a resend, counted; no Text while one is in flight or none is due. paste reports pending notes
-// left to the paste after a batch was lost (PasteNext). Managers require sendCodex's thread.
-func (b Box) TakeForCodex(now time.Time, hold bool) (q attempt, paste bool, err error) {
+// left to the paste after a batch was lost (PasteNext) or when an urgent note waits while a Codex batch is in flight.
+// Managers require sendCodex's thread.
+func (b Box) TakeForCodex(now time.Time, _ bool) (q attempt, paste bool, err error) {
 	if b.manager {
 		return attempt{}, false, errors.New("inbox: manager queue requires a thread")
 	}
-	return b.takeForCodex(now, hold, "")
+	return b.takeForCodex(now, false, "")
 }
 
-func (b Box) takeForCodex(now time.Time, hold bool, thread string) (q attempt, paste bool, err error) {
+func (b Box) takeForCodex(now time.Time, _ bool, thread string) (q attempt, paste bool, err error) {
 	err = b.update(func(s *state) error {
 		if s.Held != nil {
 			return nil
@@ -414,10 +415,12 @@ func (b Box) takeForCodex(now time.Time, hold bool, thread string) (q attempt, p
 			if f.Resend {
 				f.Resend, f.Sends, f.At = false, f.Sends+1, now.Unix()
 				q = attempt{ID: f.ID, Text: f.Text, Sends: f.Sends}
+			} else if s.codexInFlight() && s.hasUrgent(b.manager) {
+				paste = true
 			}
 			return nil
 		}
-		if !s.due(now, hold, b.manager) {
+		if !s.due(now, b.manager) {
 			return nil
 		}
 		if s.PasteNext {

@@ -21,32 +21,33 @@ import (
 func TestCodexFlight(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
+	due := now.Add(collectWindow)
 	_, _ = b.Add(note("a", "1"), now)
-	text, paste, err := takeText(b, now)
+	text, paste, err := takeText(b, due)
 	if err != nil || paste || !strings.HasPrefix(text, "[dev boss inbox] batch b1, 1 worker update(s):\n- a finished: 1") ||
 		!strings.Contains(text, "if you acted on b1 already, it is done") {
 		t.Fatalf("TakeForCodex = %q, %v, %v", text, paste, err)
 	}
 	_, _ = b.Add(note("b", "2"), now)
-	if again, _, _ := takeText(b, now); again != "" {
+	if again, _, _ := takeText(b, due); again != "" {
 		t.Errorf("second take while b1 is in flight: %q, want none", again)
 	}
 	if _, repeat, _ := b.Repeated(text); repeat {
 		t.Error("b1 in flight counts as a repeat")
 	}
-	if err := b.Arrived("what was "+text, now); err != nil {
+	if err := b.Arrived("what was "+text, due); err != nil {
 		t.Fatal(err)
 	}
 	if _, repeat, _ := b.Repeated(text); repeat {
 		t.Error("a prompt quoting b1 counts as its arrival")
 	}
-	if err := b.Arrived(text, now); err != nil {
+	if err := b.Arrived(text, due); err != nil {
 		t.Fatal(err)
 	}
 	if id, repeat, err := b.Repeated(text); id != "b1" || !repeat || err != nil {
 		t.Errorf("b1 again after it arrived: %q, %v, %v; want a repeat", id, repeat, err)
 	}
-	next, _, _ := takeText(b, now)
+	next, _, _ := takeText(b, due)
 	if !strings.HasPrefix(next, codexMark("b2")) {
 		t.Errorf("next batch %q, want b2", next)
 	}
@@ -66,7 +67,7 @@ func TestExpireCodex(t *testing.T) {
 	notShown := func(string) (bool, error) { return false, nil }
 
 	b := testBox(t)
-	_, _ = b.Add(note("a", "1"), rest)
+	_, _ = b.Add(note("a", "1"), rest.Add(-collectWindow))
 	text, _, _ := takeText(b, rest)
 	var asked []string
 	shown := func(mark string) (bool, error) { asked = append(asked, mark); return true, nil }
@@ -84,7 +85,7 @@ func TestExpireCodex(t *testing.T) {
 	}
 
 	b = testBox(t)
-	_, _ = b.Add(note("a", "1"), rest)
+	_, _ = b.Add(note("a", "1"), rest.Add(-collectWindow))
 	text, _, _ = takeText(b, rest)
 	at := rest
 	for send := 2; send <= maxSends; send++ {
@@ -202,7 +203,7 @@ func TestSendCodex(t *testing.T) {
 
 	box := testBox(t)
 	b := Boss{Name: "boss-p", Box: box}
-	_, _ = box.Add(note("a", "1"), now)
+	_, _ = box.Add(note("a", "1"), now.Add(-collectWindow))
 	thread = ""
 	if done, err := send(c, clk, b, a, false); done || err != nil || queued != nil {
 		t.Errorf("no thread: done %v, %v, queued %q", done, err, queued)
@@ -332,7 +333,7 @@ func TestSendCodexFailKeepsNext(t *testing.T) {
 		if err := box.Arrived(text, now); err != nil {
 			t.Fatal(err)
 		}
-		_, _ = box.Add(note("b", "2"), now)
+		_, _ = box.Add(note("b", "2"), now.Add(-collectWindow))
 		if next, _, _ := takeText(box, now); !strings.HasPrefix(next, codexMark("b2")) {
 			t.Fatalf("next batch %q, want b2", next)
 		}
@@ -340,7 +341,7 @@ func TestSendCodexFailKeepsNext(t *testing.T) {
 	}
 	c := tmux.NewFake(func(args []string) (string, error) { return "t-1\t/opt/codex\t\n", nil })
 	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
-	_, _ = box.Add(note("a", "1"), now)
+	_, _ = box.Add(note("a", "1"), now.Add(-collectWindow))
 	if done, err := send(c, clk, b, control.Agent{Pane: "%1", Label: "Codex"}, false); done || err == nil {
 		t.Fatalf("failed queue: done %v, %v", done, err)
 	}
@@ -410,5 +411,229 @@ func TestResendWithdrawsTicked(t *testing.T) {
 		if bt, err := b.Take(); err != nil || tt.want == "" && len(bt.Notes) != len(tt.notes)-1 {
 			t.Errorf("%s: waiting for its next turn %+v, %v", tt.name, bt.Notes, err)
 		}
+	}
+}
+
+// While a Codex batch bN is in flight, Stop (TakeAwake) and TakeForPaste do not inject a second delivery;
+// bN's UserPromptSubmit clears the flight and delivers any waiting notes in the same turn, and a repeat is blocked.
+func TestCodexStopDedupWithInFlightBatch(t *testing.T) {
+	c := bossTmux(t, "1")
+	b, ok, err := Self(c, "%1")
+	if !ok || err != nil {
+		t.Fatalf("Self = %v, %v", ok, err)
+	}
+	now := time.Now()
+	if _, err := b.Box.Add(Note{Worker: "w1", Kind: Failed, Text: "build broke", Key: "f1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	q, paste, err := b.Box.TakeForCodex(now, false)
+	if err != nil || paste || !strings.HasPrefix(q.Text, codexMark("b1")) {
+		t.Fatalf("TakeForCodex = %+v, paste=%v, err=%v", q, paste, err)
+	}
+	if _, err := b.Box.Add(note("w2", "PR merged"), now); err != nil {
+		t.Fatal(err)
+	}
+	if out, busy, err := BossHookFor(c, "%1", agent.Codex, []byte(`{"hook_event_name":"Stop"}`), noHint); err != nil || busy || out != "" {
+		t.Fatalf("Stop while b1 in flight = (%q, busy=%v, err=%v), want empty/idle", out, busy, err)
+	}
+	if bt, err := b.Box.TakeForPaste(now.Add(collectWindow+pasteGap), false); err != nil || len(bt.Notes) != 0 {
+		t.Fatalf("TakeForPaste while b1 in flight = %+v, %v; want empty", bt, err)
+	}
+	ups := `{"hook_event_name":"UserPromptSubmit","prompt":` + strconv.Quote(q.Text) + `}`
+	out, busy, err := BossHookFor(c, "%1", agent.Codex, []byte(ups), noHint)
+	if err != nil || busy || !strings.Contains(out, "w2 finished: PR merged") {
+		t.Fatalf("UserPromptSubmit for b1 = (%q, busy=%v, err=%v), want w2 attached", out, busy, err)
+	}
+	if block, err := RepeatBlock(c, "%1", []byte(ups)); err != nil || !strings.Contains(block, `"decision":"block"`) {
+		t.Fatalf("RepeatBlock(b1) = %q, %v; want block", block, err)
+	}
+
+	if _, err := b.Box.Add(note("w3", "tests green"), now); err != nil {
+		t.Fatal(err)
+	}
+	if out, busy, err := BossHookFor(c, "%1", agent.Codex, []byte(`{"hook_event_name":"Stop"}`), noHint); err != nil || !busy || !strings.Contains(out, "w3 finished: tests green") {
+		t.Fatalf("Stop with no flight = (%q, busy=%v, err=%v), want w3 delivered", out, busy, err)
+	}
+	if q2, paste, err := b.Box.TakeForCodex(now.Add(collectWindow), false); err != nil || paste || q2.Text != "" {
+		t.Fatalf("TakeForCodex after Stop = %+v, paste=%v, err=%v; want empty", q2, paste, err)
+	}
+	if bt, err := b.Box.TakeForPaste(now.Add(collectWindow+pasteGap), false); err != nil || len(bt.Notes) != 0 {
+		t.Fatalf("TakeForPaste after Stop = %+v, %v; want empty", bt, err)
+	}
+
+	// Non-Codex (Claude socket) InFlight has empty Text and does not suppress TakeAwake.
+	if _, err := b.Box.Add(Note{Worker: "w4", Kind: Failed, Text: "sock err", Key: "f4"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if bt, paste, err := b.Box.TakeForSend(now, false); err != nil || paste || len(bt.Notes) != 1 {
+		t.Fatalf("TakeForSend = %+v, paste=%v, err=%v", bt.Notes, paste, err)
+	}
+	if _, err := b.Box.Add(note("w5", "next"), now); err != nil {
+		t.Fatal(err)
+	}
+	if bt, err := b.Box.TakeAwake(); err != nil || len(bt.Notes) != 1 || bt.Notes[0].Worker != "w5" {
+		t.Fatalf("TakeAwake with Claude socket flight = %+v, %v; want w5", bt.Notes, err)
+	}
+}
+
+// If a Codex batch b1 is in flight and its acknowledgment never arrives, a new distinct urgent note
+// (Failed, Asks, approval-gated order) in s.Notes still delivers immediately via Stop or paste while
+// keeping b1 in flight and deduped (never re-delivering b1).
+func TestCodexInFlightAllowsDistinctUrgentNotes(t *testing.T) {
+	c := bossTmux(t, "1")
+	b, ok, err := Self(c, "%1")
+	if !ok || err != nil {
+		t.Fatalf("Self = %v, %v", ok, err)
+	}
+	now := time.Now()
+	if _, err := b.Box.Add(Note{Worker: "w1", Kind: Failed, Text: "initial failure", Key: "f1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	q, paste, err := b.Box.TakeForCodex(now, false)
+	if err != nil || paste || !strings.HasPrefix(q.Text, codexMark("b1")) {
+		t.Fatalf("TakeForCodex = %+v, paste=%v, err=%v", q, paste, err)
+	}
+
+	// Non-urgent note still waits while b1 is unacknowledged.
+	if _, err := b.Box.Add(note("w2", "PR merged"), now); err != nil {
+		t.Fatal(err)
+	}
+	if out, busy, err := BossHookFor(c, "%1", agent.Codex, []byte(`{"hook_event_name":"Stop"}`), noHint); err != nil || busy || out != "" {
+		t.Fatalf("Stop with only non-urgent note = (%q, busy=%v, err=%v), want empty/idle", out, busy, err)
+	}
+
+	// New distinct Failed note arrives while b1 is still unacknowledged: Stop delivers it immediately without duplicating b1.
+	if _, err := b.Box.Add(Note{Worker: "w3", Kind: Failed, Text: "deploy broke", Key: "f3"}, now); err != nil {
+		t.Fatal(err)
+	}
+	out, busy, err := BossHookFor(c, "%1", agent.Codex, []byte(`{"hook_event_name":"Stop"}`), noHint)
+	if err != nil || !busy || !strings.Contains(out, "w3 failed: deploy broke") || strings.Contains(out, "initial failure") {
+		t.Fatalf("Stop with urgent Failed while b1 unacked = (%q, busy=%v, err=%v), want w3 without b1", out, busy, err)
+	}
+
+	// New distinct Asks note arrives while b1 is still unacknowledged: TakeForPaste delivers it immediately without duplicating b1.
+	if _, err := b.Box.Add(Note{Worker: "w4", Kind: Asks, Text: "ship now?", Key: "a4"}, now); err != nil {
+		t.Fatal(err)
+	}
+	bt, err := b.Box.TakeForPaste(now.Add(pasteGap), false)
+	if err != nil || len(bt.Notes) != 1 || bt.Notes[0].Key != "a4" {
+		t.Fatalf("TakeForPaste with urgent Asks while b1 unacked = %+v, %v; want [a4]", bt.Notes, err)
+	}
+
+	// New distinct approval-gated order arrives while b1 is still unacknowledged: TakeAwake delivers it immediately.
+	if _, err := b.Box.Add(Note{Worker: Manager, Kind: Message, Text: "approved deploy", Key: "m5", ApprovalID: "appr-5"}, now); err != nil {
+		t.Fatal(err)
+	}
+	bt, err = b.Box.TakeAwake()
+	if err != nil || len(bt.Notes) != 1 || bt.Notes[0].ApprovalID != "appr-5" {
+		t.Fatalf("TakeAwake with approval-gated order while b1 unacked = %+v, %v; want [appr-5]", bt.Notes, err)
+	}
+
+	// b1 remained in flight untouched throughout, never duplicated or dropped.
+	st, err := b.Box.locked()
+	if err != nil || st.InFlight == nil || st.InFlight.ID != "b1" || len(st.InFlight.Notes) != 1 || st.InFlight.Notes[0].Key != "f1" {
+		t.Fatalf("InFlight after urgent bypasses = %+v, %v; want b1 intact", st.InFlight, err)
+	}
+}
+
+// Regression test for the real deliver -> send -> sendCodex -> TakeForPaste path:
+// while an unacknowledged Codex batch b1 is in flight, non-urgent notes wait, whereas a newly arrived
+// urgent note causes sendCodex to yield (done=false) so deliver reaches TakeForPaste and pastes it
+// immediately without re-queuing or dropping b1.
+func TestDeliverCodexInFlightUrgentNote(t *testing.T) {
+	r := newSureRig(t, agent.Codex)
+	var queued []string
+	orig := codexQueue
+	t.Cleanup(func() { codexQueue = orig })
+	codexQueue = func(_, _, _, text string) error {
+		queued = append(queued, text)
+		return nil
+	}
+
+	now := r.now
+	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}
+	sid, created, _ := strings.Cut(r.boss.Box.Session(), "-")
+	var loadedBuf string
+	var pasted []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if len(args) == 0 {
+			return "", nil
+		}
+		joined := strings.Join(args, " ")
+		switch {
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
+			if strings.Contains(joined, "=manager:") {
+				return "", errors.New("can't find session: manager")
+			}
+			return tmux.FormatRow(sid, created, r.boss.Name, "1", "", r.boss.socket), nil
+		case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
+			return tmux.FormatRow("", "0", "", "", "", "", "", "", "", ""), nil
+		case args[0] == "display-message" && strings.Contains(joined, OptCodexThread):
+			return "th-1\t/opt/codex\t\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, OptCodexTranscript):
+			return "\n", nil
+		case args[0] == "display-message" && strings.Contains(joined, "@agent_state"):
+			return tmux.FormatRow("codex", "idle", "codex", "1", "", strconv.FormatInt(now.Unix(), 10), "conv-1", ""), nil
+		case args[0] == "list-panes":
+			return tmux.FormatRow(r.boss.Name, "1", "%2", "/tmp", "t", "codex", "idle", "codex", "", "", "", sid, "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
+		case args[0] == "capture-pane":
+			return "› \x1b[2mAsk Codex to do anything\x1b[0m\n", nil
+		case args[0] == "load-buffer":
+			data, err := os.ReadFile(args[len(args)-1])
+			if err != nil {
+				return "", err
+			}
+			loadedBuf = string(data)
+			return "", nil
+		case args[0] == "paste-buffer":
+			pasted = append(pasted, loadedBuf)
+			return "", nil
+		case args[0] == "send-keys" || args[0] == "delete-buffer":
+			return "", nil
+		}
+		return "", nil
+	})
+
+	// Initial urgent note goes out via codexQueue as b1 and remains unacknowledged in flight.
+	if _, err := r.boss.Box.Add(Note{Worker: "w1", Kind: Failed, Text: "initial failure", Key: "f1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := deliver(c, clk, r.boss); err != nil {
+		t.Fatalf("first deliver: %v", err)
+	}
+	if len(queued) != 1 || !strings.HasPrefix(queued[0], codexMark("b1")) || len(pasted) != 0 {
+		t.Fatalf("after first deliver: queued=%d pasted=%d, want 1 queued b1 and 0 pasted", len(queued), len(pasted))
+	}
+
+	// Non-urgent note past collectWindow still waits while b1 is unacknowledged (sendCodex returns done=true).
+	if _, err := r.boss.Box.Add(note("w2", "PR merged"), now); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(collectWindow + pasteGap)
+	if _, _, err := deliver(c, clk, r.boss); err != nil {
+		t.Fatalf("deliver with non-urgent while b1 in flight: %v", err)
+	}
+	if len(queued) != 1 || len(pasted) != 0 {
+		t.Fatalf("non-urgent while b1 in flight: queued=%d pasted=%d, want still 1 queued and 0 pasted", len(queued), len(pasted))
+	}
+
+	// Newly arrived urgent note bypasses sendCodex's done=true and delivers immediately via TakeForPaste.
+	if _, err := r.boss.Box.Add(Note{Worker: "w3", Kind: Failed, Text: "deploy broke", Key: "f3"}, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := deliver(c, clk, r.boss); err != nil {
+		t.Fatalf("deliver with urgent while b1 in flight: %v", err)
+	}
+	if len(queued) != 1 {
+		t.Fatalf("queued count = %d, want 1 (b1 must not be re-queued)", len(queued))
+	}
+	if len(pasted) != 1 || !strings.Contains(pasted[0], "w3 failed: deploy broke") || strings.Contains(pasted[0], "initial failure") {
+		t.Fatalf("pasted = %q, want 1 paste containing w3 without b1", pasted)
+	}
+
+	// b1 remains intact in flight and Notes is drained.
+	st, err := r.boss.Box.locked()
+	if err != nil || st.InFlight == nil || st.InFlight.ID != "b1" || len(st.InFlight.Notes) != 1 || st.InFlight.Notes[0].Key != "f1" || len(st.Notes) != 0 {
+		t.Fatalf("state after urgent deliver = InFlight:%+v Notes:%+v err:%v; want b1 intact and empty Notes", st.InFlight, st.Notes, err)
 	}
 }
