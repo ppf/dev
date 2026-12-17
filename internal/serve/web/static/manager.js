@@ -1240,14 +1240,16 @@ function renderDialogs() {
 
 const EFFECT = 'Co się stanie, gdy zatwierdzisz';
 
-// splitEffect takes the line a draft's boss wrote about what approving does out of its context; none is made up.
-function splitEffect(context, draft) {
-  const lines = [context || []].flat();
-  const at = draft ? lines.findIndex(l => l.startsWith(EFFECT + ':')) : -1;
-  return {
-    context: lines.filter((_, i) => i !== at).join('\n'),
-    effect: at < 0 ? '' : lines[at].slice(EFFECT.length + 1).trim(),
-  };
+// draftText is a draft card's context and details, with the line its boss wrote about what approving does apart; none is
+// made up. The draft itself is often only a file on the Mac, which the context names.
+function draftText(item) {
+  let effect = '';
+  const rest = text => [text || []].flat().join('\n').split('\n').filter(l => {
+    if (!l.startsWith(EFFECT + ':')) return true;
+    effect = l.slice(EFFECT.length + 1).trim();
+    return false;
+  }).join('\n').trim();
+  return { context: rest(item.context), details: rest(item.details), effect };
 }
 
 // whyWaits is why an item with nothing to pick waits on the user.
@@ -1319,7 +1321,7 @@ function renderQuestions() {
     const ho = item.hand_on;
     const opts = parseChoices(item.options);
     const draft = item.type === 'draft';
-    const { context, effect } = splitEffect(item.context, draft);
+    const { context, details, effect } = draft ? draftText(item) : { context: [item.context || []].flat().join('\n') };
     const input = el('input', {
       type: 'text',
       placeholder: draft ? 'Co zmienić?' : 'Własna odpowiedź…',
@@ -1350,7 +1352,8 @@ function renderQuestions() {
         picked && el('span', { class: 'tag wait' }, 'Czyszczenie')
       ),
       el('p', { class: 'qtitle' }, item.text),
-      context && (draft ? el('pre', { class: 'brief-box', tabindex: '0', 'aria-label': 'Treść szkicu' }, context) : el('p', { class: 'qctx' }, context)),
+      context && el('p', { class: 'qctx' }, context),
+      details && el('pre', { class: 'brief-box' }, details),
       effect && el('p', { class: 'effect' }, el('b', null, EFFECT), effect),
       ho?.brief && el('pre', { class: 'brief-box' }, ho.brief),
       opts.length > 0 && el('div', { class: 'opt-list' },

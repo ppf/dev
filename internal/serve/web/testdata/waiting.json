@@ -19,7 +19,7 @@
       { "id": 1, "text": "Read the guide", "status": "boss-closed", "assignee": { "kind": "you" } },
       { "id": 2, "text": "A test ask", "status": "decide", "quiet": true, "options": ["a", "b"], "assignee": { "kind": "you" }, "needs_you": true },
       { "id": 3, "text": "Answered", "status": "", "done": true, "options": ["a", "b"], "assignee": { "kind": "you" } },
-      { "id": 4, "text": "Draft: the notice", "type": "draft", "status": "decide", "context": ["To: support", "The shop closes on Saturday."], "options": ["Approve", "Don't send"], "assignee": { "kind": "you" }, "needs_you": true }
+      { "id": 4, "text": "Draft: the notice", "type": "draft", "status": "decide", "context": ["~/drafts/notice.md"], "details": "To: support\nThe shop closes on Saturday.", "options": ["Approve", "Don't send"], "assignee": { "kind": "you" }, "needs_you": true }
     ] }
   ]
 }

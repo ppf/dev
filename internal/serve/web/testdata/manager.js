@@ -986,7 +986,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     const draft = () => cards().find(c => c.dataset.key === 'ask:boss-docs/4');
     check('a draft shows whole and says it isn’t sent', textOf(draft()).includes('Szkic, nie wysłano') && textOf(draft()).includes('To: support\nThe shop closes on Saturday.'));
     check('with no word of what approving does, none is made up', !textOf(draft()).includes('Co się stanie'));
-    board.lists[1].items[3].context.push('Co się stanie, gdy zatwierdzisz: boss-docs wyśle to.');
+    board.lists[1].items[3].details += '\nCo się stanie, gdy zatwierdzisz: boss-docs wyśle to.';
     await run('refreshAll(false)');
     check('its own word of it shows apart', textOf(find(draft(), n => n.className === 'effect')) === 'Co się stanie, gdy zatwierdziszboss-docs wyśle to.' && !textOf(find(draft(), n => n.className === 'brief-box')).includes('Co się stanie'));
     const late = cards().find(c => c.dataset.key === 'ask:boss-shop/6');
