@@ -203,7 +203,7 @@ func hold(c *tmux.Client, pane string, p paneView, e event, n note, bundleID str
 		return true, nil // a finished turn's reminder: nothing to answer
 	}
 	// Reported now, by the hook: the timer's errors show nowhere
-	if _, err := exec.LookPath(notifier); err != nil {
+	if _, err := Notifier(); err != nil {
 		return false, nil
 	}
 	h := Held{Pane: pane, Since: p.Since, Prompts: p.Prompts, Session: p.Conversation}
@@ -361,15 +361,13 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 	return args, p.Since, true, nil
 }
 
-const notifier = "terminal-notifier"
-
 // send starts terminal-notifier; tests may replace it.
 var send = startNotifier
 
 // startNotifier starts terminal-notifier without waiting for it: stdio is /dev/null (nothing holds the hook's
 // pipes) and its own process group keeps it out of signals sent to the hook's group.
 func startNotifier(args []string) error {
-	bin, err := exec.LookPath(notifier)
+	bin, err := Notifier()
 	if err != nil {
 		return fmt.Errorf("notify: terminal-notifier not in PATH (brew install terminal-notifier, or tmux set -g @dev_notify off): %w", err)
 	}

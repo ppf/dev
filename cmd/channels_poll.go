@@ -26,6 +26,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -248,7 +249,7 @@ func claudeQuotaLow(ctx context.Context) bool {
 func channelWarner(log io.Writer) func(project, channel, text string) {
 	return func(project, channel, text string) {
 		fmt.Fprintf(log, "⚠ dev channels: %s/%s: %s\n", project, channel, text)
-		bin, err := exec.LookPath("terminal-notifier")
+		bin, err := notify.Notifier()
 		if err != nil {
 			return
 		}
