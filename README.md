@@ -238,6 +238,7 @@ dev delivered <worktree> [--json]              # close's delivered checks only, 
 dev agent skill > ~/.claude/skills/dev-agents/SKILL.md   # the coordinator skill, without its manager section
 dev agent skill dev-agents-manager             # that manager section, which the manager reads
 dev agent skill worker-rules                   # a worker's standing rules (Claude: worker-rules-claude; agy: worker-rules-agy; Codex: worker-rules-codex), for a brief to one dev gives none
+dev agent skill list-cleaner                   # the weekly check of a project's list for items that are over
 dev agent skill desktop-boss > ~/.claude/skills/desktop-boss/SKILL.md   # its desktop-app twin (start_session, SendMessage)
 ```
 

@@ -36,6 +36,11 @@ var SecondReader string
 //go:embed draft-reply.md
 var DraftReply string
 
+// ListCleaner is list-cleaner.md: the role of the weekly session that finds the items of a project's list that are over.
+//
+//go:embed list-cleaner.md
+var ListCleaner string
+
 // Default is the skill `dev agent skill` prints without a name.
 const Default = "dev-agents"
 
@@ -52,7 +57,7 @@ var byName = map[string]string{"dev-agents": DevAgents, "desktop-boss": DesktopB
 
 var printed = map[string]string{
 	"dev-agents": DevAgents, "dev-agents-manager": DevAgentsManager, "panes-and-memory": PanesAndMemory, "desktop-boss": DesktopBoss,
-	"second-reader": SecondReader, "draft-reply": DraftReply,
+	"second-reader": SecondReader, "draft-reply": DraftReply, "list-cleaner": ListCleaner,
 	"worker-rules": WorkerRules("") + "\n", "worker-rules-claude": WorkerRules("claude") + "\n", "worker-rules-agy": WorkerRules("agy") + "\n", "worker-rules-codex": WorkerRules("codex") + "\n",
 }
 
@@ -62,7 +67,7 @@ var printed = map[string]string{
 func Text(name string) (string, error) {
 	text, ok := printed[name]
 	if !ok {
-		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex", name)
+		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, list-cleaner, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex", name)
 	}
 	return text, nil
 }

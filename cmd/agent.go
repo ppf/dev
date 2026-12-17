@@ -1585,8 +1585,8 @@ func printLeft(out io.Writer, open []inbox.Thread, session string, now time.Time
 
 func newAgentSkillCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "skill [dev-agents|dev-agents-manager|panes-and-memory|desktop-boss|second-reader|draft-reply|worker-rules|worker-rules-claude|worker-rules-agy|worker-rules-codex]",
-		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, panes-and-memory covers Codex/agy panes and shared memory, desktop-boss uses the desktop app's tools, second-reader for important texts to people, draft-reply for preparing replies to them; or the standing rules (worker-rules, Claude's worker-rules-claude, agy's worker-rules-agy, Codex's worker-rules-codex) for the brief of a worker dev gives none",
+		Use:   "skill [dev-agents|dev-agents-manager|panes-and-memory|desktop-boss|second-reader|draft-reply|list-cleaner|worker-rules|worker-rules-claude|worker-rules-agy|worker-rules-codex]",
+		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, panes-and-memory covers Codex/agy panes and shared memory, desktop-boss uses the desktop app's tools, second-reader for important texts to people, draft-reply for preparing replies to them, list-cleaner for the weekly check of a project's list; or the standing rules (worker-rules, Claude's worker-rules-claude, agy's worker-rules-agy, Codex's worker-rules-codex) for the brief of a worker dev gives none",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := skill.Default
