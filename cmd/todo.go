@@ -29,7 +29,7 @@ import (
 )
 
 func newTodoCmd() *cobra.Command {
-	var asJSON, all, forceDisk bool
+	var asJSON, all, forceDisk, waiting bool
 	var boss string
 	cmd := &cobra.Command{
 		Use:   "todo",
@@ -45,9 +45,14 @@ A decision for the user goes on the list with dev todo ask and its options; the 
 which ticks it and tells the boss. dev todo note keeps the boss's decisions, what the user said and open risks beside the list.
 dev todo take-over takes over an earlier boss's list for this project, of any kind (tmux, desktop app).
 --all prints every dev boss's list on this tmux server. If the server isn't running, --all and --boss <boss-name>
-read saved lists and show bosses as closed. --disk skips tmux entirely. File reads report source "disk" in JSON.`,
+read saved lists and show bosses as closed. --disk skips tmux entirely. File reads report source "disk" in JSON.
+--all --waiting prints, in Polish, only the open items that wait on the user, closed bosses' too, one line each, or that none does; desktop app
+lists and open dialogs are not in it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if waiting && (!all || asJSON || forceDisk) {
+				return errors.New("--waiting goes with --all, without --json or --disk (which reads no worker)")
+			}
 			if all {
 				if boss != "" {
 					return errors.New("--all lists every boss: leave out --boss")
@@ -55,6 +60,9 @@ read saved lists and show bosses as closed. --disk skips tmux entirely. File rea
 				var c *tmux.Client
 				if !forceDisk {
 					c = todoTmux()
+				}
+				if waiting {
+					return printWaiting(cmd.OutOrStdout(), cmd.ErrOrStderr(), c)
 				}
 				return printAll(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, asJSON)
 			}
@@ -121,6 +129,7 @@ read saved lists and show bosses as closed. --disk skips tmux entirely. File rea
 	list.Flags().BoolVar(&asJSON, "json", false, "print the JSON dev todo --json describes")
 	list.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, as dev todo --all")
 	for _, read := range []*cobra.Command{cmd, list} {
+		read.Flags().BoolVar(&waiting, "waiting", false, "with --all: only the open items that wait on the user, in Polish, one line each")
 		read.Flags().BoolVar(&forceDisk, "disk", false, "read saved files without contacting tmux, showing bosses as closed (use --all or --boss boss-… or --boss manager)")
 	}
 	cmd.AddCommand(list, newTodoSetCmd(&boss), newTodoAddCmd(&boss), newTodoAskCmd(&boss), newTodoAnswerCmd(&boss), newTodoStartCmd(&boss), newTodoDoingCmd(&boss), newTodoReopenCmd(&boss), newTodoOverruleCmd(&boss), newTodoAskingCmd(&boss), newTodoShowCmd(&boss), newTodoBoardCmd(&boss), newTodoDoneCmd(&boss), newTodoClearCmd(&boss), newTodoCheckCmd(&boss), newTodoNoteCmd(&boss), newTodoTakeOverCmd(&boss), newTodoTallyCmd(&boss), newTodoDecisionsCmd(&boss), newTodoRateCmd(&boss))

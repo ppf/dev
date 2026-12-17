@@ -154,6 +154,15 @@ func TestTodoStatus(t *testing.T) {
 		}
 	}
 
+	// --waiting: the user's own and the blocked workers', a closed boss's list too
+	s.T("new-session", "-d", "-s", "boss-b", "sleep", "3600")
+	s.T("set-option", "-t", "=boss-b:", "@dev_herd", "1")
+	dev([]string{"TMUX_PANE=" + s.T("display", "-t", "=boss-b:", "-p", "#{pane_id}"), "CLAUDECODE=1"}, "todo", "add", "--no-details", "left behind")
+	s.T("kill-session", "-t", "=boss-b")
+	out, _ = dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "todo", "--all", "--waiting")
+	check(t, "--all --waiting", out, "Czeka na Ciebie: 4\n- boss-a #1: mine\n- boss-a #3: asks (worker w-ask czeka na Ciebie)\n"+
+		"- boss-a #5: failed (worker w-failed czeka na Ciebie)\n- boss-b #1: left behind (boss zamknięty)\n")
+
 	// The boss's inbox off: no one is told the question, so it is the user's again
 	s.T("set-option", "-t", "=boss-a:", "@dev_boss_inbox", "off")
 	out, _ = dev([]string{"TMUX_PANE=", "CLAUDECODE="}, "todo", "--all", "--json")
