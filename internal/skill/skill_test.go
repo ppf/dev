@@ -511,7 +511,7 @@ func TestWorkerRules(t *testing.T) {
 		strings.Replace(codex, codexRule+"\n\n", "", 1) != other {
 		t.Errorf("only a Codex worker gets the codex rule:\n%s", codex)
 	}
-	for _, want := range []string{"`spawn_agent`", "`fork_turns: \"none\"`", "parent conversation history", "AG8", "2–3 combined subagents", "6+ separate subagents"} {
+	for _, want := range []string{"`spawn_agent`", "`fork_turns: \"none\"`", "parent conversation history", "overriding the per-role split in `AGENTS.md`", "AG8", "at most 2–3 combined subagents total per round", "grouping all applicable roles"} {
 		if !strings.Contains(codex, want) {
 			t.Errorf("Codex WorkerRules missing %q:\n%s", want, codex)
 		}

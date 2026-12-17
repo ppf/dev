@@ -60,8 +60,8 @@ const (
 		"read or check; keep `inherit` only for a security or consent review, or a hard bug. " +
 		"Compact after exploring, when the context passes about 200k tokens, with the plan and findings saved to a file first."
 
-	codexRule = "For `spawn_agent`, always pass `fork_turns: \"none\"` (never copy full parent conversation history into subagents). " +
-		"Group minor specialist review roles (AG8) into at most 2–3 combined subagents per round instead of spawning 6+ separate subagents."
+	codexRule = "For every `spawn_agent` call, always pass `fork_turns: \"none\"` (never copy full parent conversation history into subagents). " +
+		"On Codex (overriding the per-role split in `AGENTS.md` and global workflow rules), AG8 specialist review runs at most 2–3 combined subagents total per round (grouping all applicable roles across them) instead of spawning separate subagents per role."
 
 	backgroundRule = "Before your last message, stop every background command or subagent you no longer need: while one runs, " +
 		"your boss is not told that you finished."
