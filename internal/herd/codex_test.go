@@ -209,9 +209,73 @@ func TestCodexManagerBossActions(t *testing.T) {
 			t.Errorf("unexpected manager scope for %q", rule)
 		}
 	}
-	for _, rule := range []string{`Pass a "may be cleared" note to the user`, `on your own list with dev todo add "<file what on boss-<project> at its next start>" --on boss`, "reopening the confirmed hand-on card", "on the /manager page or in the session via dev goto <session>"} {
+	for _, rule := range []string{`Pass a "may be cleared" note to the user`, `on your own list with todo_add (text: "<file what on boss-<project> at its next start>", on: "boss")`, "reopening the confirmed hand-on card", "on the /manager page or in the session via dev goto <session>", "dev_manager", "boss_last_session", "the now tool"} {
 		if !strings.Contains(CodexManagerPrompt, rule) {
 			t.Errorf("missing Codex manager rule %q", rule)
 		}
+	}
+}
+
+func TestCodexManagerArgsStartAndResume(t *testing.T) {
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	home, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := tmux.NewFake(func(args []string) (string, error) { return "/bin/sh\n", nil })
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"start", nil},
+		{"resume", []string{"resume", "019a-thread"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, err := coordinatorCmd(c, Manager, t.TempDir(), agent.Codex, &home, tc.args...)
+			if err != nil {
+				t.Fatalf("coordinatorCmd(%s): %v", tc.name, err)
+			}
+			joined := strings.Join(cmd, " ")
+			for _, want := range []string{
+				tmux.ShellJoin("--sandbox", "read-only"),
+				tmux.ShellJoin("--disable", "shell_tool"),
+				tmux.ShellJoin("--disable", "unified_exec"),
+				tmux.ShellJoin("--disable", "multi_agent"),
+				tmux.ShellJoin("--disable", "goals"),
+				tmux.ShellJoin("--disable", "view_image"),
+				tmux.ShellJoin("--disable", "tui_workspace"),
+				tmux.ShellJoin("--disable", "apps"),
+				tmux.ShellJoin("--disable", "plugins"),
+				`approval_policy="never"`,
+				tmux.ShellJoin("--disable", "image_generation"),
+				"agents.enabled=false",
+				`mcp_servers.codex_tui={command="/usr/bin/false",enabled=false}`,
+				"model_catalog_json=",
+				`model="` + CodexManagerModel + `"`,
+				`web_search="disabled"`,
+				"export " + agent.MarkerEnv + "=" + agent.Codex + " " + CodexManagerEnv + "=",
+				"mcp_servers." + CodexManagerMCPServer + "=",
+				`args=["manager", "mcp"]`,
+				`default_tools_approval_mode="approve",required=true`,
+				`"` + CodexManagerEnv + `"`,
+				`"TMUX_PANE"`,
+				`"CODEX_HOME"`,
+			} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("%s command missing %q\ncmd=%s", tc.name, want, joined)
+				}
+			}
+			if _, err := coordinatorCmd(c, Manager, t.TempDir(), agent.Codex, &home, append(tc.args, "-m", "gpt-9")...); err == nil || !strings.Contains(err.Error(), "runs only on "+CodexManagerModel) {
+				t.Errorf("another model: %v", err)
+			}
+			if tc.name == "resume" && !strings.Contains(joined, tmux.ShellJoin("resume", "019a-thread")) {
+				t.Errorf("resume command missing resume args: %s", joined)
+			}
+		})
 	}
 }
