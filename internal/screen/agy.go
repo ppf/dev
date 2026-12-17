@@ -229,8 +229,9 @@ const agyDialogLines = 40
 
 // AgyPermission reads an agy permission or decision dialog at the bottom of its captured screen: command
 // permission prompts ("Requesting permission for:"), file access prompts ("File access" / "Read:" / path), and
-// general agy numbered-option menus ("> 1. ..." with "↑/↓ Navigate" or "esc to cancel"), excluding agy's
-// ask_question dialog (which has its own PreToolUse hook). ok=false without one, or when the input box is shown.
+// general agy numbered-option menus ("> 1. ..." with "↑/↓ navigate", confirm/esc hints, or "esc to cancel"),
+// excluding agy's ask_question dialog (which has its own PreToolUse hook). ok=false without one, or when the
+// input box is shown.
 func AgyPermission(capture string) (tool, what, title string, ok bool) {
 	plain := plainScreen(capture)
 	if len(plain) == 0 || AgyBox(capture) || AgyBoxBottom(capture) || !agyDialogFooter(plain) {
@@ -247,6 +248,14 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 	}
 	var titleLines []string
 	for ; i >= 0 && len(titleLines) < 4 && plain[i] != "" && !isRule(plain[i]); i-- {
+		if len(titleLines) > 0 && strings.HasPrefix(plain[i], "Reason:") {
+			if strings.HasSuffix(titleLines[len(titleLines)-1], "?") {
+				drop := len(titleLines) - 1
+				titleLines = titleLines[drop:]
+				i += drop
+			}
+			break
+		}
 		titleLines = append([]string{plain[i]}, titleLines...)
 	}
 	titleStart := i + 1
@@ -312,24 +321,35 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 }
 
 // agyDialogFooter reports agy's dialog footer at the bottom of plain: "esc to cancel" on the last line,
-// or "↑/↓ Navigate" in the last few lines.
+// "↑/↓ navigate" (any case), or a confirm/esc hint in the last few lines.
 func agyDialogFooter(plain []string) bool {
 	if strings.HasPrefix(plain[len(plain)-1], "esc to cancel") {
 		return true
 	}
-	for i := len(plain) - 1; i >= 0 && i >= len(plain)-3; i-- {
-		if strings.Contains(plain[i], "↑/↓ Navigate") {
+	var hasConfirm, hasEsc bool
+	for i := len(plain) - 1; i >= 0 && i >= len(plain)-4; i-- {
+		low := strings.ToLower(plain[i])
+		if strings.Contains(low, "↑/↓ navigate") {
 			return true
 		}
+		hasConfirm = hasConfirm || strings.Contains(low, "enter confirm")
+		hasEsc = hasEsc || hasAgyEscHint(low)
 	}
-	return false
+	return hasConfirm && hasEsc
+}
+
+func hasAgyEscHint(low string) bool {
+	return strings.Contains(low, "esc deny") || strings.Contains(low, "esc cancel") || strings.Contains(low, "esc dismiss")
 }
 
 // agyOptions finds a numbered option menu near the bottom of plain (starting at "1." with at least one
 // option marked by the ">" cursor). Wrapped option continuations between numbered options are skipped.
 func agyOptions(plain []string) (first, last int, ok bool) {
 	last = -1
-	for i := len(plain) - 1; i >= 0 && i >= len(plain)-6; i-- {
+	for i := len(plain) - 1; i >= 0 && i >= len(plain)-8; i-- {
+		if isRule(plain[i]) {
+			break
+		}
 		if isAgyOption(plain[i]) {
 			last = i
 			break
@@ -462,10 +482,12 @@ func isStyledPathContinuation(raw []string, m int) bool {
 }
 
 func isAgyFooterLine(l string) bool {
+	low := strings.ToLower(l)
 	return l == "esc to cancel" ||
 		strings.HasPrefix(l, "esc to cancel ") ||
-		l == "↑/↓ Navigate" ||
-		strings.HasPrefix(l, "↑/↓ Navigate ")
+		low == "↑/↓ navigate" ||
+		strings.HasPrefix(low, "↑/↓ navigate ") ||
+		((strings.HasPrefix(low, "enter confirm") || strings.HasPrefix(low, "y/enter confirm")) && hasAgyEscHint(low))
 }
 
 func isAgyTurnStop(l string) bool {
