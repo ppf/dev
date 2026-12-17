@@ -66,7 +66,7 @@ func TestClearOffer(t *testing.T) {
 	app := pane("boss-app")
 	s.T("set-option", "-p", "-t", app, "@dev_boss_pane", "coordinator")
 	waitFor(t, "boss-app registered", func() bool { return opt(app, "@agent_session") == "s0" })
-	s.T("set-option", "-p", "-t", app, "@agent_context", "30")
+	s.T("set-option", "-p", "-t", app, "@agent_context", "22")
 	// round is one watch round's offer, after past the boss's idle stretch's start
 	round := func(after time.Duration) {
 		t.Helper()
@@ -81,7 +81,7 @@ func TestClearOffer(t *testing.T) {
 		}
 	}
 	noteAt := func(idle string) string {
-		return "[dev boss inbox] 1 worker update(s):\n- boss-app may be cleared: idle " + idle + ", no worker running, context 30%: clear it? (dev agent clear boss-app, in the background)"
+		return "[dev boss inbox] 1 worker update(s):\n- boss-app may be cleared: idle " + idle + ", no worker running, context 22%: clear it? (dev agent clear boss-app, in the background)"
 	}
 	note := noteAt("31m")
 
@@ -96,7 +96,7 @@ func TestClearOffer(t *testing.T) {
 	round(bossclear.IdleLimit + time.Minute)
 	check(t, "context under 20%", take(), "")
 	s.T("set-option", "-pu", "-t", app, bossclear.OptChecked)
-	s.T("set-option", "-p", "-t", app, "@agent_context", "30")
+	s.T("set-option", "-p", "-t", app, "@agent_context", "22")
 	s.T("set-option", "-p", "-t", w, "@agent_state", "working")
 	round(bossclear.IdleLimit + time.Minute)
 	check(t, "a worker working", take(), "")
@@ -217,26 +217,26 @@ func TestClearOfferBossBig(t *testing.T) {
 		}
 	}
 	quiet := bossclear.QuietFor + time.Minute
-	round("30", quiet)
-	check(t, "under 40%", take(), "")
+	round("24", quiet)
+	check(t, "under 25%", take(), "")
 	s.T("set-option", "-p", "-t", w, "@agent_state", "working", ";", "set-option", "-p", "-t", w, "@agent_cmd", "sleep")
-	round("45", quiet+2*time.Minute)
-	check(t, "40% but a worker working", take(), "")
+	round("25", quiet+2*time.Minute)
+	check(t, "25% but a worker working", take(), "")
 	s.T("set-option", "-p", "-t", w, "@agent_state", "idle")
 	if err := mb.Box.SetAsking([]inbox.Asking{{Boss: "boss-app", ID: 3, Text: "Ship v2?", At: time.Now().Unix()}}); err != nil {
 		t.Fatal(err)
 	}
-	round("45", quiet+4*time.Minute)
-	check(t, "40% but its ask is up in the manager", take(), "")
+	round("25", quiet+4*time.Minute)
+	check(t, "25% but its ask is up in the manager", take(), "")
 	if err := mb.Box.SetAsking([]inbox.Asking{{Boss: "boss-other", ID: 1, Text: "Ship v3?", At: time.Now().Unix()}}); err != nil {
 		t.Fatal(err)
 	}
-	round("45", quiet+6*time.Minute)
-	check(t, "40% and quiet, another boss's ask up: offered", take(),
-		"[dev boss inbox] 1 worker update(s):\n- boss-app may be cleared: idle 9m, no worker running, context 45%: clear it? (dev agent clear boss-app, in the background)")
+	round("25", quiet+6*time.Minute)
+	check(t, "25% and quiet, another boss's ask up: offered", take(),
+		"[dev boss inbox] 1 worker update(s):\n- boss-app may be cleared: idle 9m, no worker running, context 25%: clear it? (dev agent clear boss-app, in the background)")
 	// Declined or failed: the stretch's mark gone, no new offer for IdleLimit
 	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
-	round("45", quiet+8*time.Minute)
+	round("25", quiet+8*time.Minute)
 	check(t, "not offered again at once", take(), "")
 	t.Log("✅ a boss's clear is offered by size after a quiet moment")
 }

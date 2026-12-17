@@ -23,7 +23,7 @@ const (
 	// IdleLimit is how long a boss rests before dev offers to clear it (Offer).
 	IdleLimit = 30 * time.Minute
 	// BigContext is the context share (percent) from which a boss is offered a clear after only QuietFor of rest.
-	BigContext = 40
+	BigContext = 25
 	// QuietFor is how long a boss rests, at BigContext or more, before dev offers its clear.
 	QuietFor = 2 * time.Minute
 	// OptOffered is the coordinator pane option holding the idle stretch (its @agent_since) last offered a clear, or,
