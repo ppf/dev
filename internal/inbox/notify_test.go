@@ -507,3 +507,63 @@ func TestNotifyHeld(t *testing.T) {
 		}
 	})
 }
+
+// A notification stays while its decision, idle session or failure still waits for the user, or when dev can't tell.
+func TestNoticeOpen(t *testing.T) {
+	const since = "1700000000"
+	dialog := " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+	box := "────────────────────\n❯ \n────────────────────\n"
+	set := func(kv ...string) func(watchPane) {
+		return func(p watchPane) {
+			for i := 0; i < len(kv); i += 2 {
+				p[kv[i]] = kv[i+1]
+			}
+		}
+	}
+	failure := set("@agent_state", agent.Idle, "@agent_waiting_for", "")
+	for _, tt := range []struct {
+		name   string
+		change func(watchPane)
+		screen string
+		failed bool
+		want   bool
+	}{
+		{name: "decision open", screen: dialog, want: true},
+		{name: "a newer decision open", change: set("@agent_since", "1700000050"), screen: dialog, want: true},
+		{name: "declined, no hook ran", screen: box},
+		{name: "decided, at work", change: set("@agent_state", agent.Working), screen: box},
+		{name: "decided, a tool run alongside ended", change: set("@agent_state", agent.Working), screen: dialog, want: true},
+		{name: "decided, turn over", change: set("@agent_state", agent.Idle, "@agent_since", "1700000050")},
+		{name: "idle reminder", change: set("@agent_waiting_for", agent.IdlePrompt), want: true},
+		{name: "idle reminder, worked since", change: set("@agent_waiting_for", agent.IdlePrompt, "@agent_since", "1700000050")},
+		{name: "Codex approval open", change: set("pane_current_command", "codex", "@agent_cmd", "codex"), screen: dialog, want: true},
+		{name: "Codex approval decided, no hook yet", change: set("pane_current_command", "codex", "@agent_cmd", "codex"), screen: "\x1b[1m›\x1b[0m \n"},
+		{name: "agy at work", change: set("pane_current_command", "agy", "@agent_cmd", "agy", "@agent_state", agent.Working)},
+		{name: "agent ended", change: set("@agent_state", "", "@agent_cmd", "", "pane_current_command", "zsh")},
+		{name: "another program in front", change: set("pane_current_command", "nvim"), want: true},
+		{name: "failed", failed: true, change: failure, want: true},
+		{name: "failed, then reminded", failed: true, change: set("@agent_waiting_for", agent.IdlePrompt, "@agent_since", "1700000060"), want: true},
+		{name: "failed, from an older dev", failed: true, change: func(p watchPane) { failure(p); delete(p, notify.OptFailedAt) }, want: true},
+		{name: "failed, at work", failed: true, change: set("@agent_state", agent.Working)},
+		{name: "failed, worked since", failed: true, change: func(p watchPane) { failure(p); p["@agent_prompts"] = "8" }},
+		{name: "failed, another conversation", failed: true, change: func(p watchPane) { failure(p); p["@agent_session"] = "s-2" }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			p := makeWatchPane("app-w", "$2", "%3", "", "", agent.Waiting, agent.PermissionPrompt, since, "")
+			p["@agent_prompts"], p["@agent_session"] = "7", "s-1"
+			p[notify.OptNotifiedSince], p[notify.OptFailedAt] = since, notify.Turn("7", "s-1")
+			if tt.change != nil {
+				tt.change(p)
+			}
+			r := newWatchRig(t, []watchPane{p})
+			r.captures["%3"] = tt.screen
+			if got, err := NoticeOpen(r.client, "%3", tt.failed); err != nil || got != tt.want {
+				t.Errorf("NoticeOpen = %v, %v; want %v", got, err, tt.want)
+			}
+		})
+	}
+	boom := tmux.NewFake(func([]string) (string, error) { return "", errors.New("boom") })
+	if open, err := NoticeOpen(boom, "%3", false); !open || err == nil {
+		t.Errorf("tmux failing = %v, %v; want open and the error", open, err)
+	}
+}

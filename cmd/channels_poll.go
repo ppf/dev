@@ -47,6 +47,7 @@ func newChannelsPollCmd() *cobra.Command {
 background when closed, at most ` + strconv.Itoa(channels.DailyLimit) + ` deliveries per channel a day, none while Claude's weekly limit
 is under 10%. Messages over a limit wait and go together with the next delivery; nothing is lost.
 Only the channel's name and the IDs' file reach the boss. A channel that stops answering warns once.
+It also removes dev's macOS notifications whose card, decision, failure or session is over.
 The launchd agent (dev channels install) runs this every minute.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -55,6 +56,10 @@ The launchd agent (dev channels install) runs this every minute.`,
 			}
 			// Each tick also wakes a closed manager when urgent or mature notes wait in pending, channels or not.
 			defer wakeManagerIfDue(cmd.Context(), tmux.New(), cmd.ErrOrStderr())
+			// Before the checks, which may take minutes to start a boss
+			if err := clearNotifications(cmd.Context(), tmux.New()); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev channels: old notifications: %v\n", err)
+			}
 			store, err := loadChannelStore(cmd)
 			if err != nil {
 				return err

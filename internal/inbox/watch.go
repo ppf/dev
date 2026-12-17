@@ -1077,6 +1077,39 @@ func wakeAhead(c *tmux.Client, pane string, now time.Time) (bool, error) {
 	return ok, err
 }
 
+// NoticeOpen reports whether the matter of pane's last notification, a failure when failed, still waits for the user.
+// What it can't tell counts as open.
+func NoticeOpen(c *tmux.Client, pane string, failed bool) (bool, error) {
+	st, err := control.ReadChecked(c, pane)
+	if err != nil {
+		return true, err
+	}
+	trusted := st.Trusted()
+	if trusted == "" {
+		// Ended, or another program in front of the agent for now
+		return st.State != "", nil
+	}
+	marks, err := tmux.Display[struct {
+		Notified string `tmux:"@dev_notify_since"`  // notify.OptNotifiedSince
+		Failed   string `tmux:"@dev_notify_failed"` // notify.OptFailedAt
+	}](c, pane)
+	if err != nil {
+		return true, err
+	}
+	rests := resting(trusted, st.WaitingFor)
+	if failed {
+		return rests && (marks.Failed == "" || marks.Failed == notify.Turn(st.Prompts, st.Session)), nil
+	}
+	if rests {
+		return marks.Notified == "" || marks.Notified == st.Since, nil // Claude's idle reminder, if nothing came since
+	}
+	deciding, codex := agent.Deciding(trusted, st.WaitingFor), agent.CodexCommand(st.Command)
+	if codex || !deciding && agent.ClaudeCommand(st.Command) {
+		return dialogShown(c, pane, deciding, codex)
+	}
+	return deciding, nil
+}
+
 // stillOpen reports the decision that came to pane at since as open, by st and, where the hooks can't tell, its screen.
 func stillOpen(c *tmux.Client, pane, since string, st control.Status) (bool, error) {
 	deciding := agent.Deciding(st.Trusted(), st.WaitingFor)
@@ -1094,12 +1127,17 @@ func stillOpen(c *tmux.Client, pane, since string, st control.Status) (bool, err
 		return deciding, nil
 	}
 	// A deciding Codex too: it runs no hook on an approval, only once the command ends
+	return dialogShown(c, pane, deciding, codex)
+}
+
+// dialogShown reports a decision's dialog open on the screen of a Claude or Codex pane, deciding by its state or not.
+func dialogShown(c *tmux.Client, pane string, deciding, codex bool) (bool, error) {
 	shot, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
 	if err != nil {
 		return false, err
 	}
 	// A dialog takes the input box's place
-	if codex && screen.CodexBox(shot) || claude && screen.ClaudeState(shot) != "" {
+	if codex && screen.CodexBox(shot) || !codex && screen.ClaudeState(shot) != "" {
 		return false, nil
 	}
 	// Past waiting, a screen without the box isn't enough: its choices show too, also with the dialog's top scrolled off
