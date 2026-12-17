@@ -249,6 +249,22 @@ echo "$STUB_PID 1 codex"
 	if err != nil {
 		t.Fatal(err)
 	}
+	models := managerhome.ModelsPath(profile)
+	if got, err := os.ReadFile(models); err != nil || !strings.Contains(string(got), `"apply_patch_tool_type":null`) || !strings.Contains(string(raw), `model_catalog_json="`+models+`"`) {
+		t.Errorf("model catalogue %v %.200s", err, got)
+	}
+	checked, err := os.ReadFile(filepath.Join(home, "checked"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want := range strings.SplitSeq(string(raw), "\n") {
+		if strings.HasPrefix(want, "developer_instructions=") {
+			break
+		}
+		if !strings.HasPrefix(want, "model_catalog_json=") && !strings.HasPrefix(want, "mcp_servers.dev_manager=") && !strings.Contains(string(checked), want+"\n") {
+			t.Errorf("the start check ran without %q", want)
+		}
+	}
 	args, settings, ok := strings.Cut(string(raw), "developer_instructions=")
 	if !ok || !strings.Contains(args, "read-only") || strings.Contains(args, "dev-boss") || strings.Contains(args, "dev_memory") || strings.Contains(args, "opus") || strings.Contains(args, "model_reasoning_effort") {
 		t.Fatalf("manager args %q", args)
@@ -468,6 +484,24 @@ echo "$STUB_PID 1 codex"
 			}
 		})
 	}
+	t.Run("second thread", func(t *testing.T) {
+		out := string(runHook(t, map[string]string{"hook_event_name": "SessionStart", "session_id": "second-thread", "source": "startup"}))
+		if !strings.Contains(out, `"continue":false`) || !strings.Contains(out, "use /clear instead of /new") {
+			t.Errorf("start: %.300s", out)
+		}
+		out = string(runHook(t, map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "second-thread", "prompt": "fictional"}))
+		if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "use /clear instead of /new") {
+			t.Errorf("prompt: %.300s", out)
+		}
+		blocked, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@dev_manager_context_blocked}")
+		ready, readyErr := managerReadyPath(string(launch), false)
+		if err != nil || readyErr != nil || strings.TrimSpace(blocked) != "" {
+			t.Fatalf("manager blocked %q %v %v", blocked, err, readyErr)
+		}
+		if got, err := os.ReadFile(ready); err != nil || string(got) != "fixture-thread\n" {
+			t.Errorf("ready thread %q %v", got, err)
+		}
+	})
 	prompts := func(t *testing.T) string {
 		t.Helper()
 		n, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_prompts}")

@@ -56,13 +56,17 @@ func confirmedManagerThread(launch string) (string, error) {
 	return strings.TrimSuffix(string(data), "\n"), err
 }
 
-// A thread the model opened starts with source "startup" too: only the launch's first one may.
+// A thread the model or /new opened starts with source "startup" too, and one left unconfirmed can compact: only the
+// launch's first thread may start, and only the confirmed one compact. /clear and /resume are the user's.
 var errManagerSecond = errors.New("another Codex thread already is this manager")
 
 func managerGate(launch, event string, input []byte) (managerContext, error) {
-	if event == "SessionStart" && agent.ParseHook(input).Source == "startup" {
+	if source := agent.ParseHook(input).Source; event == "SessionStart" && (source == "startup" || source == "compact") {
 		confirmed, err := confirmedManagerThread(launch)
-		if thread := agent.HookSession(input).ID; err == nil && confirmed != "" && thread != confirmed {
+		if err != nil {
+			return managerContext{}, fmt.Errorf("%w: %w", errManagerInvalidation, err)
+		}
+		if thread := agent.HookSession(input).ID; confirmed != "" && thread != confirmed {
 			return managerContext{thread: thread}, errManagerSecond
 		}
 	}
@@ -85,7 +89,9 @@ func managerGate(launch, event string, input []byte) (managerContext, error) {
 	if err != nil {
 		return g, err
 	}
-	if string(data) != g.thread+"\n" {
+	if confirmed := strings.TrimSuffix(string(data), "\n"); confirmed != "" && confirmed != g.thread {
+		return g, errManagerSecond
+	} else if confirmed == "" {
 		return g, errors.New("manager context unconfirmed for this thread")
 	}
 	return g, nil
@@ -171,19 +177,26 @@ func blockManagerParent(c *tmux.Client, launch, pane string) error {
 }
 
 func refuseManager(cmd *cobra.Command, event string, cause error) {
-	if event == "UserPromptSubmit" {
-		fmt.Fprintln(cmd.OutOrStdout(), `{"decision":"block","reason":"dev: manager context unverified. Check the coordinator pane. If restoration failed, follow the original stop instructions before acting."}`)
-		return
-	}
 	reason := "dev: manager context unverified. Check the coordinator pane."
-	if errors.Is(cause, errManagerSecond) {
+	second := errors.Is(cause, errManagerSecond)
+	if event == "UserPromptSubmit" && !second {
+		reason += " If restoration failed, follow the original stop instructions before acting."
+	}
+	if second {
 		reason = "dev: the manager already runs in another thread of this Codex, which stays the manager. Go back to it, or use /clear instead of /new."
 	} else if errors.Is(cause, errManagerStale) {
 		reason = "dev: failed to invalidate manager readiness and confirm a pane block. Readiness may be stale. Do not retry or reconnect to this launch. Keep work stopped until confirmed teardown, a fresh verified launch and a successful SessionStart."
 	} else if event == "SessionStart" {
 		reason += inbox.ManagerReload
 	}
-	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"continue": false, "stopReason": reason}); err != nil {
+	if cause != nil && !second {
+		reason += " Cause: " + cause.Error()
+	}
+	reply := map[string]any{"continue": false, "stopReason": reason}
+	if event == "UserPromptSubmit" {
+		reply = map[string]any{"decision": "block", "reason": reason}
+	}
+	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(reply); err != nil {
 		fmt.Fprintln(cmd.ErrOrStderr(), err)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/herd"
@@ -28,7 +29,8 @@ func fixtureRequest(tools, items string) string {
 
 func TestManagerToolsClosed(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
-		{"closed", fixtureToolRequest(`,{"type":"function","name":"request_user_input","namespace":"x"}`, ""), "request_user_input"},
+		{"same name without its namespace", fixtureToolRequest(`,{"type":"function","name":"request_user_input","namespace":"x"}`, ""), "request_user_input"},
+		{"all allowed", fixtureToolRequest(`,{"type":"namespace","name":"functions","tools":[{"name":"list_mcp_resource_templates"},{"name":"list_mcp_resources"},{"name":"read_mcp_resource"}]},{"type":"namespace","name":"message_user","tools":[{"name":"request_user_input"}]}`, ""), ""},
 		{"only dev's", fixtureToolRequest("", `,{"type":"message"}`), ""},
 		{"imagegen", fixtureToolRequest(`,{"type":"namespace","name":"image_gen","tools":[{"name":"imagegen"}]}`, ""), "image_gen.imagegen"},
 		{"subagent", fixtureToolRequest(`,{"type":"namespace","name":"collaboration","tools":[{"name":"spawn_agent"}]}`, ""), "collaboration.spawn_agent"},
@@ -57,6 +59,20 @@ func TestClosedManagerModels(t *testing.T) {
 	}
 	if _, err := closedManagerModels([]byte(`{"models":[` + other + `]}`)); err == nil || !strings.Contains(err.Error(), "has no model "+herd.CodexManagerModel) {
 		t.Errorf("without the pinned model: %v", err)
+	}
+}
+
+func TestManagerToolsShellJobAndCause(t *testing.T) {
+	began := time.Now()
+	_, err := checkManagerTools(func(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+		script := "echo no such switch; exit 2"
+		if args[0] == "debug" {
+			script = `sleep 10 & echo '{"models":[{"slug":"` + herd.CodexManagerModel + `"}]}'`
+		}
+		return exec.CommandContext(ctx, "/bin/sh", "-c", script)
+	})
+	if err == nil || !strings.Contains(err.Error(), "no such switch") || time.Since(began) > 8*time.Second {
+		t.Errorf("after %s: %v", time.Since(began), err)
 	}
 }
 
@@ -110,8 +126,13 @@ func TestManagerThread(t *testing.T) {
 	if err := start("main", "startup"); err != nil {
 		t.Fatal(err)
 	}
-	if err := start("second", "startup"); err == nil {
-		t.Error("a second thread took the manager over")
+	for _, source := range []string{"startup", "compact"} {
+		if err := start("second", source); err == nil {
+			t.Errorf("a second thread took the manager over by %s", source)
+		}
+	}
+	if err := start("main", "compact"); err != nil {
+		t.Errorf("the manager's own compact: %v", err)
 	}
 	verify := verifyLiveCodexManagerMCP
 	t.Cleanup(func() { verifyLiveCodexManagerMCP = verify })

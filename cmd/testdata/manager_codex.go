@@ -25,6 +25,9 @@ func toolCheck() {
 	if _, err := os.Stat(filepath.Join(home, "auth.json")); err != nil {
 		return
 	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(exe), "checked"), []byte(strings.Join(os.Args[1:], "\n")), 0o600); err != nil {
+		panic(err)
+	}
 	config, err := os.ReadFile(filepath.Join(home, "config.toml"))
 	if err != nil {
 		panic(err)

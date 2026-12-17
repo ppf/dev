@@ -57,7 +57,10 @@ func confirmLiveManagerThread(thread string) error {
 	if err != nil {
 		return err
 	}
-	if thread == "" || thread != confirmed {
+	if confirmed == "" {
+		return errors.New("refused: the manager's start didn't complete, so no Codex thread is confirmed; reload the manager")
+	}
+	if thread != confirmed {
 		return fmt.Errorf("refused: Codex thread %q is not the manager's own", thread)
 	}
 	return nil
@@ -296,7 +299,7 @@ func decodeInt(raw json.RawMessage) (int, error) {
 
 // runManagerCLI executes a dev CLI subcommand in-process through the exact same Cobra handlers and guards,
 // skipping only PersistentPreRunE's duplicate checkCurrentManagerProfile because verifyLiveCodexManagerMCP ran it.
-func runManagerCLI(stdin io.Reader, asJSON bool, argv ...string) (string, error) {
+func runManagerCLI(stdin io.Reader, argv ...string) (string, error) {
 	if stdin == nil {
 		stdin = strings.NewReader("")
 	}
@@ -318,7 +321,7 @@ func runManagerCLI(stdin io.Reader, asJSON bool, argv ...string) (string, error)
 		}
 		return "", errors.New(strings.Join(parts, "\n"))
 	}
-	if !asJSON && stderr != "" {
+	if stderr != "" {
 		if stdout == "" {
 			return stderr, nil
 		}
@@ -393,7 +396,6 @@ func cliTool(name, desc string, base []string, fields []mcpField, extraCheck fun
 			}
 			var subArgs, flagArgs, posArgs []string
 			var stdin io.Reader
-			asJSON := false
 			for _, f := range fields {
 				rv, present := vals[f.name]
 				if !present || bytes.Equal(bytes.TrimSpace(rv), []byte("null")) {
@@ -456,9 +458,6 @@ func cliTool(name, desc string, base []string, fields []mcpField, extraCheck fun
 						return "", fmt.Errorf("%s: must be a boolean", f.name)
 					}
 					if b {
-						if f.name == "json" {
-							asJSON = true
-						}
 						flagArgs = append(flagArgs, f.target)
 					}
 				case "S":
@@ -492,7 +491,7 @@ func cliTool(name, desc string, base []string, fields []mcpField, extraCheck fun
 			if len(posArgs) > 0 {
 				argv = append(append(argv, "--"), posArgs...)
 			}
-			return runManagerCLI(stdin, asJSON, argv...)
+			return runManagerCLI(stdin, argv...)
 		},
 	}
 }
@@ -747,7 +746,7 @@ func agentTriageVerdictTool() managerMCPTool {
 			if err != nil {
 				return "", err
 			}
-			return runManagerCLI(bytes.NewReader(payload), false, "agent", "triage", "verdict", "--input=-", "--", a.BatchID)
+			return runManagerCLI(bytes.NewReader(payload), "agent", "triage", "verdict", "--input=-", "--", a.BatchID)
 		},
 	}
 }

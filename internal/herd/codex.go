@@ -100,8 +100,9 @@ func CodexManagerArgs(exe, models string, mcpArgs ...string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	// required: Codex waits for the server, else it may ask its model before the tools are there
 	mcpCfg := "mcp_servers." + CodexManagerMCPServer + "={command=" + cmdVal +
-		`,args=` + argsVal + `,default_tools_approval_mode="approve",env_vars=` + envVal + "}"
+		`,args=` + argsVal + `,default_tools_approval_mode="approve",required=true,env_vars=` + envVal + "}"
 	return []string{
 		"--sandbox", "read-only",
 		"--disable", "shell_tool",

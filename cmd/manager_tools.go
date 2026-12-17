@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -70,9 +72,14 @@ func checkManagerTools(codex managerCodex) ([]byte, error) {
 		"HTTP_PROXY=http://127.0.0.1:1", "HTTPS_PROXY=http://127.0.0.1:1", "ALL_PROXY=http://127.0.0.1:1", "NO_PROXY=127.0.0.1"}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	raw, err := codex(ctx, dir, env, "debug", "models", "--bundled").Output()
-	if err != nil {
-		return nil, fmt.Errorf("codex debug models failed: %w; check codex --version", err)
+	list := codex(ctx, dir, env, "debug", "models", "--bundled")
+	var stderr bytes.Buffer
+	list.Stderr = &stderr
+	// A login shell's background job can hold the output open
+	list.WaitDelay = time.Second
+	raw, err := list.Output()
+	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
+		return nil, fmt.Errorf("codex debug models failed: %w; check codex --version: %s", cmp.Or(ctx.Err(), err), strings.TrimSpace(stderr.String()))
 	}
 	models, err := closedManagerModels(raw)
 	if err != nil {
@@ -263,11 +270,8 @@ func (s *modelStub) runCodex(ctx context.Context, cmd *exec.Cmd) error {
 	if err != nil {
 		return err
 	}
-	ended := make(chan struct{})
-	go func() {
-		defer close(ended)
-		answerTerminal(tty)
-	}()
+	ended := make(chan string, 1)
+	go func() { ended <- answerTerminal(tty) }()
 	defer func() {
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		_ = cmd.Wait()
@@ -281,25 +285,29 @@ func (s *modelStub) runCodex(ctx context.Context, cmd *exec.Cmd) error {
 		case <-ended:
 		}
 		return nil
-	case <-ended:
-		return errors.New("cannot read Codex's tool list: Codex ended before asking its model; check codex --version")
+	case screen := <-ended:
+		return fmt.Errorf("cannot read Codex's tool list: Codex ended before asking its model; check codex --version: %s", screen)
 	case <-ctx.Done():
 		return errors.New("cannot read Codex's tool list: Codex didn't ask its model in time; check codex --version")
 	}
 }
 
-// answerTerminal reads tty until it closes, answering the queries Codex waits on.
-func answerTerminal(tty io.ReadWriter) {
-	buf := make([]byte, 64<<10)
+var terminalCodes = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]`)
+
+// answerTerminal reads tty until it closes, answering the queries Codex waits on, and returns the last text on it.
+func answerTerminal(tty io.ReadWriter) string {
+	buf, last := make([]byte, 64<<10), []byte(nil)
 	for {
 		n, err := tty.Read(buf)
+		last = append(last, buf[:n]...)
+		last = last[max(0, len(last)-1000):]
 		for query, answer := range map[string]string{"\x1b[6n": "\x1b[1;1R", "\x1b[c": "\x1b[?62;c"} {
 			if bytes.Contains(buf[:n], []byte(query)) {
 				_, _ = io.WriteString(tty, answer)
 			}
 		}
 		if err != nil {
-			return
+			return strings.Join(strings.Fields(terminalCodes.ReplaceAllString(string(last), "")), " ")
 		}
 	}
 }

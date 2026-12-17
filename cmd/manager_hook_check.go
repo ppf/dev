@@ -342,7 +342,7 @@ func checkManagerConfigRead(raw []byte, home string) error {
 		} `json:"layers"`
 	}
 	if err := json.Unmarshal(raw, &r); err != nil {
-		return errors.New("cannot verify effective Codex manager configuration")
+		return fmt.Errorf("cannot verify effective Codex manager configuration: %w", err)
 	}
 	if r.Config.Policy == nil {
 		return errors.New("cannot verify effective Codex manager shell policy")

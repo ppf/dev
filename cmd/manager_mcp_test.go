@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/managerhome"
@@ -672,7 +673,7 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 		mgrDir := t.TempDir()
 		sysDir := t.TempDir()
 		cfgPath := filepath.Join(codexHome, "config.toml")
-		for extra, want := range map[string]string{"chatgpt_base_url = \"http://127.0.0.1:1/\"\n": `"chatgpt_base_url" is not allowed`, "[notice]\nhide_full_access_warning = true\n": ""} {
+		for extra, want := range map[string]string{"chatgpt_base_url = \"http://127.0.0.1:1/\"\n": `"chatgpt_base_url" is not allowed`, "model = \"x\"\n[notice]\nhide_full_access_warning = true\n[projects.\"/x\"]\ntrust_level = \"trusted\"\n[tui]\ntheme = \"x\"\n[hooks.state.x]\ntrusted_hash = \"x\"\n": ""} {
 			if err := os.WriteFile(cfgPath, append(slices.Clone(origCfg), extra...), 0o600); err != nil {
 				t.Fatal(err)
 			}
@@ -987,5 +988,22 @@ func TestManagerMCPHandOnAndTodoTools(t *testing.T) {
 	}
 	if txt, isErr := mcpToolResult(t, sendReplies[17]); !isErr || !strings.Contains(txt, "refused") {
 		t.Fatalf("agent_close on worker must be refused: (%q, %v)", txt, isErr)
+	}
+}
+
+// JSON output alone would hide that a list couldn't be read.
+func TestManagerMCPKeepsWarningsWithJSON(t *testing.T) {
+	verify, old := verifyLiveCodexManagerMCP, listRunningAgents
+	t.Cleanup(func() { verifyLiveCodexManagerMCP, listRunningAgents = verify, old })
+	verifyLiveCodexManagerMCP = func() error { return nil }
+	listRunningAgents = func(*tmux.Client) ([]control.Agent, error) {
+		return nil, &tmux.Error{Err: errors.New("exit status 1"), Stderr: "no server running on /x"}
+	}
+	for k, v := range map[string]string{agent.MarkerEnv: "", agent.CodexManagerEnv: "", "TMUX_PANE": "", "XDG_STATE_HOME": t.TempDir()} {
+		t.Setenv(k, v)
+	}
+	rep := mcpCall(t, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "agent_list", "arguments": map[string]any{"json": true}}})[0]
+	if text, isErr := mcpToolResult(t, rep); isErr || !strings.HasPrefix(text, "[]") || !strings.Contains(text, "no tmux server") {
+		t.Errorf("%v %q", isErr, text)
 	}
 }
