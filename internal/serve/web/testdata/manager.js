@@ -25,6 +25,9 @@ function node() {
     replaceChildren(...k) { n.children = k; for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; } },
     focus() { ctx.document.activeElement = n; }, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
     setSelectionRange(s, e) { n.selectionStart = s; n.selectionEnd = e; },
+    querySelectorAll(sel) { // [attr] only
+      return n.children.filter(c => c?.attrs).flatMap(c => [...(sel.slice(1, -1) in c.attrs ? [c] : []), ...c.querySelectorAll(sel)]);
+    },
     getContext() { return { drawImage(...args) { n.drawn = (n.drawn || []); n.drawn.push(args); } }; },
     toBlob(cb, type) { cb({ type: type || 'image/jpeg', size: 123456, resizedFromCanvas: true }); },
     style: {}, rect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 }, open: false,
@@ -1836,14 +1839,79 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const withWorkers = { name: 'boss-dev', state: 'working', line: { kind: 'working', titles: ['<b>check</b>'] }, workers };
   await tickBosses([withWorkers], 'rows-1');
   const workerRows = () => els['bosses-list'].children[0].children.at(-1);
-  check('#977 visible read-only workers replace duplicate task summary',
+  check('#977 visible workers replace duplicate task summary',
     textOf(bossBtn(0)) === 'boss-devworking' && !workerRows().hidden &&
     workerRows().children.map(textOf).join('|') === 'PracujelintCodex<b>check</b>|BezczynnydocsAntigravity' &&
-    !hasTag(workerRows(), 'b') && !hasTag(workerRows(), 'button'));
+    !hasTag(workerRows(), 'b'));
   bossBtn(0).on.click();
   workers[0].state = 'waiting';
   await tickBosses([withWorkers], 'rows-2');
   check('#977 worker-only update preserves expansion', textOf(workerRows()).includes('Czeka') && bossBtn(0).attrs['aria-expanded'] === 'true');
+
+  // A worker's details unfold under it, one at a time; their buttons only put text in the draft
+  {
+    const minsAgo = m => Math.floor(Date.now() / 1000) - m * 60 - 5;
+    const stuck = { name: 'export', state: 'working', agent: 'Claude', task: 'Export orders', model: 'opus', effort: 'high', active_at: minsAgo(41), stuck_since: minsAgo(41), steps_done: 3, steps: 5 };
+    const busy = { name: 'cart', state: 'working', agent: 'Agy', active_at: minsAgo(2) };
+    const still = { name: 'guide', state: 'idle', agent: 'Codex', active_at: minsAgo(130) };
+    const boss = { name: 'boss-shop', state: 'working', label: 'working', workers: [stuck, busy, still] };
+    const list = () => els['bosses-list'].children[0].children.at(-1).children;
+    const btn = i => list()[i].children[0];
+    const details = i => list()[i].children[1];
+    const act = (i, words) => details(i).children.find(c => c.tag === 'button' && textOf(c).includes(words));
+    const input = els['msg-input'], sent = ctx.sent.length;
+    const was = input.value;
+    const esc = () => ctx.document.on.keydown({ key: 'Escape', preventDefault() {} });
+    await tickBosses([boss], 'w-1');
+    check('stuck shows by its time, steps only where reported', list().map(textOf).join('|') ===
+      'UtknąłexportClaudeExport orders41 min bez aktywności · 3 z 5|PracujecartAntigravity|BezczynnyguideCodex');
+    check('every worker opens, closed at first', [0, 1, 2].every(i => btn(i).tag === 'button' && btn(i).attrs['aria-expanded'] === 'false' && !details(i)));
+    btn(0).on.click();
+    await settle();
+    check('a tap opens its task, state, last activity, model and effort', btn(0).attrs['aria-expanded'] === 'true' &&
+      textOf(details(0).children[0]) === 'ZadanieExport ordersStanUtknąłOstatnia aktywność41 min temuModel przy starcieopusEffort przy starciehigh');
+    btn(1).on.click();
+    await settle();
+    check('one open at a time, what isn’t known is said', !details(0) && !!details(1) && textOf(details(1)).includes('Zadaniebrak na liście bossa') &&
+      textOf(details(1)).includes('2 min temu') && textOf(details(1)).includes('Model przy starcienie podano') && !act(1, 'Wstaw prośbę'));
+    btn(1).focus();
+    const before = btn(1);
+    busy.active_at = minsAgo(0);
+    await tickBosses([boss], 'w-2');
+    check('a refresh keeps it open and focused, with the new time', btn(1) !== before && ctx.document.activeElement === btn(1) && textOf(details(1)).includes('przed chwilą'));
+    const drawn = btn(1);
+    still.active_at = minsAgo(1);
+    await tickBosses([boss], 'w-3');
+    check('another worker’s activity redraws nothing', btn(1) === drawn);
+
+    input.value = 'Pokaż mi wynik';
+    act(1, 'Odnieś się').on.click();
+    check('the address goes before the draft', input.value === 'Do cart (boss-shop): Pokaż mi wynik' && ctx.document.activeElement === input && run('ui.draftReplaced') === true);
+    btn(2).on.click();
+    act(2, 'Odnieś się').on.click();
+    check('another address takes its place', input.value === 'Do guide (boss-shop): Pokaż mi wynik');
+    btn(0).on.click();
+    act(0, 'Wstaw prośbę').on.click();
+    const asked = 'Sprawdź workera export (boss-shop): od 41 min nie ma aktywności. Napisz, co go blokuje i co radzisz.';
+    check('a check on a stuck worker goes under the draft', input.value === 'Do guide (boss-shop): Pokaż mi wynik\n' + asked);
+    act(0, 'Wstaw prośbę').on.click();
+    check('and only once', input.value.split(asked).length === 2);
+    input.value = '';
+    act(0, 'Wstaw prośbę').on.click();
+    act(0, 'Odnieś się').on.click();
+    check('a text only put there gives way to the next', input.value === 'Do export (boss-shop): ');
+    check('nothing was sent', ctx.sent.length === sent);
+
+    act(0, 'Odnieś się').focus();
+    esc();
+    check('Esc folds it, back on the worker', !details(0) && ctx.document.activeElement === btn(0));
+    btn(0).on.click();
+    await tickBosses([{ ...boss, workers: [busy] }], 'w-4');
+    check('a worker that went takes its details along', list().length === 1 && run('ui.workerOpen') === '');
+    input.value = was;
+    run("ui.putDraft = ui.addressee = ''");
+    ctx.document.activeElement = null;
+  }
 
   // Permission prompts: the whole command, and an answer only from a device with the right
   const longCmd = 'rm -rf \\\n  "~/work/old snapshots" \\\n  && ' + 'echo   "keep spaces" && '.repeat(14) + 'true';

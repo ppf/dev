@@ -88,7 +88,13 @@ func workerRows(workers []control.Agent, list bossItems, scrub func(string) stri
 		if name == "" || names[name] > 1 {
 			name = a.Session
 		}
-		w := serve.RunningWorker{Name: name, State: workerState(a), Agent: a.Label}
+		w := serve.RunningWorker{Name: name, State: workerState(a), Agent: a.Label, Model: a.Model, Effort: a.Effort, ActiveAt: a.ActiveAt}
+		if w.State == "working" {
+			w.StuckSince = a.StuckSince
+		}
+		if a.Progress != nil && a.Progress.Of != nil {
+			w.StepsDone, w.Steps = a.Progress.Of[0], a.Progress.Of[1]
+		}
 		if it, ok := itemOf(list, a.Session); ok {
 			w.Task = scrub(it.Text)
 			if w.State == "idle" && it.Status == todo.StatusBlocked {

@@ -12,6 +12,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -183,6 +184,8 @@ func TestManagerWorkerRows(t *testing.T) {
 	agents := []control.Agent{
 		{Session: "boss-dev", Boss: true},
 		{Session: "dev-api", Project: "dev", StartedBy: "boss-dev", State: agent.Idle, Label: "Codex"},
+		{Session: "late", StartedBy: "boss-dev", State: agent.Working, Model: "opus", Effort: "high", ActiveAt: 90, StuckSince: 100, Progress: &progress.Progress{Of: &[2]int{3, 5}}},
+		{Session: "held-up", StartedBy: "boss-dev", State: agent.Waiting, Deciding: true, StuckSince: 100, Progress: &progress.Progress{Now: "tests"}},
 		{Session: "docs", StartedBy: "boss-dev", Label: "Agy"},
 		{Session: "app-test", Project: "app", StartedBy: "boss-dev", State: agent.Waiting},
 		{Session: "ui-test", Project: "ui", StartedBy: "boss-dev", State: agent.Waiting, Deciding: true},
@@ -201,6 +204,8 @@ func TestManagerWorkerRows(t *testing.T) {
 	setBossLines(bosses, agents, []bossItems{{Boss: "boss-dev", Items: []bossItem{item, quiet, blocked}}}, now, strings.ToUpper)
 	want := []serve.RunningWorker{
 		{Name: "api", State: "idle", Agent: "Codex", Task: "REVIEW"},
+		{Name: "late", State: "working", Model: "opus", Effort: "high", ActiveAt: 90, StuckSince: 100, StepsDone: 3, Steps: 5},
+		{Name: "held-up", State: "waiting"},
 		{Name: "docs", State: "unknown", Agent: "Agy"},
 		{Name: "app-test", State: "idle"},
 		{Name: "ui-test", State: "waiting"},

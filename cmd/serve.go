@@ -861,6 +861,9 @@ func runningBosses(c *tmux.Client, lists []bossItems, now time.Time) ([]serve.Ru
 		}
 		return nil, err
 	}
+	if err := control.ReadActivity(c, agents); err != nil {
+		return nil, err
+	}
 	for i, a := range agents {
 		// Its note has the reset as a clock time only: from when it stopped. Unread, the limit shows without it
 		if _, limited := limitOf(a); limited && a.ResumeAt == "" {

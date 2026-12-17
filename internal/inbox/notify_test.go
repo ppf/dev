@@ -98,7 +98,7 @@ func newWatchRig(t *testing.T, panes []watchPane) *watchRig {
 			return p[args[4]] + "\n", nil
 		case "set-option":
 			// set-option -p [-u] -t <pane> <opt> [val]
-			unset := slices.Contains(args, "-u")
+			unset := slices.Contains(args, "-u") || slices.Contains(args, "-pu")
 			ti := slices.Index(args, "-t")
 			p := findTarget(args[ti+1])
 			if p == nil {

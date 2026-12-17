@@ -1217,3 +1217,22 @@ func TestOpenCodeWorkersServer(t *testing.T) {
 		t.Errorf("the worker's server got %q", got)
 	}
 }
+
+// A stuck mark older than the worker's last hook, or on one that stopped working, doesn't count.
+func TestReadActivity(t *testing.T) {
+	c := tmux.NewFake(func([]string) (string, error) {
+		return tmux.FormatRow("%1", "100", "200", "200", `{"now":"tests","of":[3,5]}`) +
+			tmux.FormatRow("%2", "100", "300", "200", "") +
+			tmux.FormatRow("%3", "100", "90", "200", "") +
+			tmux.FormatRow("%9", "1", "1", "", ""), nil
+	})
+	agents := []Agent{{Pane: "%1", State: "working"}, {Pane: "%2", State: "working"}, {Pane: "%3", State: "idle"}, {Pane: "%4"}}
+	if err := ReadActivity(c, agents); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []struct{ active, stuck int64 }{{200, 200}, {300, 0}, {100, 0}, {0, 0}} {
+		if a := agents[i]; a.ActiveAt != want.active || a.StuckSince != want.stuck || (a.Progress != nil) != (i == 0) {
+			t.Errorf("%s: active %d, stuck %d, progress %v, want %+v", a.Pane, a.ActiveAt, a.StuckSince, a.Progress, want)
+		}
+	}
+}

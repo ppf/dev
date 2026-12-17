@@ -79,6 +79,9 @@ const ui = {
   nowrapCmds: new Set(),
   bossesDrawn: '',
   bossesOpen: new Set(),
+  workerOpen: '', // the workerKey of the worker whose details show
+  addressee: '', // the last one referTo put in the draft
+  putDraft: '', // the draft when all of it was put there by a worker's button
   disagreeOpen: new Set(),
   disagreeDrafts: {},
   disagreePickDrafts: {},
@@ -845,7 +848,9 @@ function renderBosses() {
   box.hidden = false;
   if (countEl) countEl.textContent = String(bosses.length);
 
-  const sig = JSON.stringify(bosses);
+  const all = bosses.flatMap(b => (b?.workers || []).map(w => [workerKey(b.name, w), w]));
+  if (!all.some(([key]) => key === ui.workerOpen)) ui.workerOpen = '';
+  const sig = JSON.stringify([bosses, ui.workerOpen, all.map(([key, w]) => workerTimes(w, key === ui.workerOpen))], (k, v) => k === 'active_at' ? undefined : v);
   if (sig === ui.bossesDrawn) return;
   ui.bossesDrawn = sig;
 
@@ -863,23 +868,107 @@ function renderBosses() {
 
   listEl.hidden = false;
   emptyEl.hidden = true;
-  let refocus = null;
-  for (const b of bosses) {
-    const { row, button } = bossRow(b);
-    listEl.append(row);
-    if (button && focused === b.name) refocus = button;
+  listEl.append(...bosses.map(bossRow));
+  if (focused) {
+    const buttons = [...listEl.querySelectorAll('[data-boss]')];
+    const at = k => buttons.find(n => n.getAttribute('data-boss') === k);
+    // A worker's button that went leaves the focus on the worker
+    (at(focused) || at(focused.split('\n', 2).join('\n')))?.focus({ preventScroll: true });
   }
-  refocus?.focus({ preventScroll: true });
   if (scrolled !== null && scrollEl) scrollEl.scrollTop = scrolled;
 }
 
-function workerRow(w) {
-  const states = { working: 'Pracuje', idle: 'Bezczynny', waiting: 'Czeka', limit: 'Limit', error: 'Błąd' };
-  return el('li', { class: 'sb-worker', 'data-state': w.state },
-    el('span', { class: 'sb-worker-state' }, states[w.state] || 'Nieznany'),
-    el('span', { class: 'sb-worker-name' }, w.name),
-    el('span', null, w.agent === 'Agy' ? 'Antigravity' : w.agent),
-    w.task && el('span', { class: 'sb-worker-task' }, w.task));
+const WORKER_STATES = { working: 'Pracuje', idle: 'Bezczynny', waiting: 'Czeka', limit: 'Limit', error: 'Błąd', stuck: 'Utknął' };
+const workerShown = w => w.stuck_since ? 'stuck' : w.state;
+const workerKey = (boss, w) => boss + '\n' + w.name;
+const minutesSince = at => Math.max(0, Math.floor(Date.now() / 60000 - at / 60));
+
+function timeSpan(min) {
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `${h} godz. ${min % 60} min` : `${Math.floor(h / 24)} d. ${h % 24} godz.`;
+}
+
+// workerTimes is what a worker's row says by the clock: how long it is stuck, and in its details its last activity
+function workerTimes(w, open) {
+  const at = w.stuck_since || w.active_at;
+  return {
+    stuck: w.stuck_since ? timeSpan(minutesSince(w.stuck_since)) : '',
+    active: !open ? '' : !at ? 'nieznana' : minutesSince(at) < 1 ? 'przed chwilą' : timeSpan(minutesSince(at)) + ' temu',
+  };
+}
+
+function workerRow(boss, w) {
+  const key = workerKey(boss, w), open = ui.workerOpen === key, state = workerShown(w), times = workerTimes(w, open);
+  const more = [times.stuck && times.stuck + ' bez aktywności', w.steps && `${w.steps_done || 0} z ${w.steps}`].filter(Boolean).join(' · ');
+  return el('li', { class: 'sb-worker', 'data-state': state },
+    bossButton(key, { class: 'worker-btn', 'aria-expanded': String(open), 'aria-controls': open && 'worker-details', onclick: () => openWorker(open ? '' : key) },
+      el('span', { class: 'sb-worker-state' }, WORKER_STATES[state] || 'Nieznany'),
+      el('span', { class: 'sb-worker-name' }, w.name),
+      el('span', null, agentName(w)),
+      w.task && el('span', { class: 'sb-worker-task' }, w.task),
+      more && el('span', { class: 'sb-worker-more' }, more)),
+    open && workerDetails(boss, w, state, times));
+}
+
+const agentName = w => w.agent === 'Agy' ? 'Antigravity' : w.agent;
+
+function workerDetails(boss, w, state, times) {
+  const fact = (name, value) => [el('dt', null, name), el('dd', null, value)];
+  const key = workerKey(boss, w);
+  return el('div', { id: 'worker-details', class: 'worker-details' },
+    el('dl', null,
+      fact('Zadanie', w.task || 'brak na liście bossa'),
+      fact('Stan', el('span', { class: state === 'stuck' ? 'is-stuck' : '' }, WORKER_STATES[state] || 'Nieznany')),
+      fact('Ostatnia aktywność', times.active),
+      fact('Model przy starcie', w.model || 'nie podano'),
+      fact('Effort przy starcie', w.effort || 'nie podano')),
+    state === 'stuck' && bossButton(key + '\nask', { class: 'btn primary', onclick: () => askAbout(boss, w) }, 'Wstaw prośbę o sprawdzenie'),
+    bossButton(key + '\nrefer', { class: 'btn', onclick: () => referTo(boss, w) }, 'Odnieś się w czacie'),
+    el('p', { class: 'hint' }, 'Tekst trafi do pola czatu. Wysyłasz Ty.'));
+}
+
+// bossButton is a button of the bosses' list, whose focus renderBosses keeps by its key
+function bossButton(key, attrs, ...children) {
+  return el('button', { type: 'button', 'data-boss': key, ...attrs }, ...children);
+}
+
+function openWorker(key) {
+  ui.workerOpen = key;
+  renderBosses();
+  if (key) refreshAll(false); // its last activity comes with no tick of its own
+}
+
+// referTo puts the worker's address before the draft, in place of the one put there before
+function referTo(boss, w) {
+  const to = `Do ${w.name} (${boss}): `, draft = ownDraft();
+  const rest = ui.addressee && draft.startsWith(ui.addressee) ? draft.slice(ui.addressee.length) : draft;
+  ui.addressee = to;
+  putDraft(to + rest, 'Adresat jest w polu, nic nie wysłano');
+}
+
+function askAbout(boss, w) {
+  const text = `Sprawdź workera ${w.name} (${boss}): od ${timeSpan(minutesSince(w.stuck_since))} nie ma aktywności. Napisz, co go blokuje i co radzisz.`;
+  const draft = ownDraft().trimEnd();
+  putDraft(draft.includes(text) ? draft : draft ? draft + '\n' + text : text, 'Tekst jest w polu, nic nie wysłano');
+}
+
+// ownDraft is the draft without a text only putDraft wrote
+function ownDraft() {
+  const draft = byId('msg-input').value;
+  return draft === ui.putDraft ? '' : draft;
+}
+
+function putDraft(text, note) {
+  const input = byId('msg-input');
+  ui.putDraft = ownDraft().trim() ? '' : text;
+  ui.draftReplaced = true;
+  input.value = text;
+  renderComposerState();
+  setView('chat'); // closes the menu's drawer too
+  input.focus();
+  input.setSelectionRange(text.length, text.length);
+  flashSendStatus(note, 6000);
 }
 
 // Keep workers visible. A tap reveals full titles, including the boss's own work.
@@ -887,7 +976,7 @@ function bossRow(b) {
   const name = String(b?.name || '');
   const state = normalizeBossState(b?.state);
   const workers = [...(b?.workers || [])].sort((a, b) => Number(b.state === 'working') - Number(a.state === 'working'));
-  const workerList = workers.length > 0 && el('ul', { class: 'sb-workers' }, workers.map(workerRow));
+  const workerList = workers.length > 0 && el('ul', { class: 'sb-workers' }, workers.map(w => workerRow(name, w)));
   const covered = b?.line?.kind === 'working' && b.line.titles?.every(t => workers.some(w => w.state === 'working' && w.task === t));
   const line = covered ? null : b?.line || (state === 'idle' ? null : { kind: 'state', text: String(b?.label || state) });
   const titles = line?.titles || [];
@@ -897,11 +986,11 @@ function bossRow(b) {
     line && bossLine(line, state),
   ];
   if (!titles.length && !workers.some(w => w.task)) {
-    return { row: el('li', { class: 'sb-boss-item' }, el('div', { class: 'sb-boss-head' }, head), workerList) };
+    return el('li', { class: 'sb-boss-item' }, el('div', { class: 'sb-boss-head' }, head), workerList);
   }
 
   const full = titles.length > 0 && el('ul', { class: 'sb-boss-full' }, titles.map(t => el('li', null, t)));
-  const button = el('button', { class: 'sb-boss-head', type: 'button', 'data-boss': name }, head);
+  const button = bossButton(name, { class: 'sb-boss-head' }, head);
   const show = () => {
     const open = ui.bossesOpen.has(name);
     if (full) full.hidden = !open;
@@ -912,7 +1001,7 @@ function bossRow(b) {
     show();
   });
   show();
-  return { row: el('li', { class: 'sb-boss-item' }, button, full, workerList), button };
+  return el('li', { class: 'sb-boss-item' }, button, full, workerList);
 }
 
 function bossLine(line, state) {
@@ -4436,6 +4525,9 @@ document.addEventListener('keydown', ev => {
   if (isInboxOpen()) {
     ev.preventDefault?.();
     closeInbox();
+  } else if (ui.workerOpen && document.activeElement?.getAttribute?.('data-boss')?.startsWith(ui.workerOpen)) {
+    ev.preventDefault?.();
+    openWorker('');
   } else if (isMobileDrawerOpen()) {
     ev.preventDefault?.();
     closeMobileDrawer({ restoreFocus: true });
@@ -4512,7 +4604,12 @@ setInterval(() => {
 setInterval(() => {
   if (clearing()) renderClear();
   if (ui.managerState?.queue?.length) renderQueue();
-}, 15000); // its minutes & queue ages
+  renderBosses();
+}, 15000); // its minutes & queue ages, the workers' too
+
+setInterval(() => {
+  if (ui.workerOpen && document.visibilityState === 'visible') refreshAll(false);
+}, 60000); // the open worker's last activity
 
 addEventListener('pagehide', () => {
   if (ui.voice.stream) {
