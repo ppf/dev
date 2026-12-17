@@ -892,11 +892,12 @@ function timeSpan(min) {
 
 // workerTimes is what a worker's row says by the clock: how long it is stuck, and in its details its last activity
 function workerTimes(w, open) {
+  const stuck = w.stuck_since ? timeSpan(minutesSince(w.stuck_since)) : '';
   const at = w.stuck_since || w.active_at;
-  return {
-    stuck: w.stuck_since ? timeSpan(minutesSince(w.stuck_since)) : '',
-    active: !open ? '' : !at ? 'nieznana' : minutesSince(at) < 1 ? 'przed chwilą' : timeSpan(minutesSince(at)) + ' temu',
-  };
+  if (!open) return { stuck, active: '' };
+  if (!at) return { stuck, active: 'nieznana' };
+  const min = minutesSince(at);
+  return { stuck, active: min < 1 ? 'przed chwilą' : timeSpan(min) + ' temu' };
 }
 
 function workerRow(boss, w) {
@@ -909,14 +910,13 @@ function workerRow(boss, w) {
       el('span', null, agentName(w)),
       w.task && el('span', { class: 'sb-worker-task' }, w.task),
       more && el('span', { class: 'sb-worker-more' }, more)),
-    open && workerDetails(boss, w, state, times));
+    open && workerDetails(boss, key, w, state, times));
 }
 
 const agentName = w => w.agent === 'Agy' ? 'Antigravity' : w.agent;
 
-function workerDetails(boss, w, state, times) {
+function workerDetails(boss, key, w, state, times) {
   const fact = (name, value) => [el('dt', null, name), el('dd', null, value)];
-  const key = workerKey(boss, w);
   return el('div', { id: 'worker-details', class: 'worker-details' },
     el('dl', null,
       fact('Zadanie', w.task || 'brak na liście bossa'),
@@ -1345,7 +1345,6 @@ function draftText(item) {
   return { context: rest(item.context), details: rest(item.details), effect };
 }
 
-// whyWaits is why an item with nothing to pick waits on the user.
 function whyWaits(item) {
   if (item.status === 'blocked') return `Worker ${item.status_on} czeka na Ciebie.`;
   if (item.start_late) return 'Start nieodebrany: boss jeszcze się tym nie zajął.';
@@ -4352,8 +4351,8 @@ function syncPanels() {
   const menu = narrow.matches && isMobileDrawerOpen(), inbox = isInboxOpen();
   byId('main-col').inert = menu || inbox;
   byId('sidebar').inert = inbox || (narrow.matches && !menu);
-  const side = byId('inbox');
   byId('shell').classList.toggle('inbox-drawer', !isInboxColumn());
+  const side = byId('inbox');
   side.inert = !inboxShown();
   if (isInboxColumn()) for (const k of ['role', 'aria-modal']) side.removeAttribute(k);
   else {
@@ -4364,7 +4363,6 @@ function syncPanels() {
   byId('inbox-bar').setAttribute('aria-expanded', String(inbox));
   document.body?.classList?.toggle('drawer-open', menu || inbox);
 }
-// openInbox shows the inbox from opener, at the card of key when one is given.
 function openInbox(opener, key = '') {
   closeMobileDrawer();
   if (!isInboxColumn()) {
