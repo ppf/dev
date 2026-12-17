@@ -525,6 +525,7 @@ func managerMCPTools() []managerMCPTool {
 			{name: "boss", kind: "s", target: "--boss", desc: "Target boss"},
 			fJSON,
 			{name: "disk", kind: "b", target: "--disk", desc: "Read saved disk files"},
+			{name: "waiting", kind: "b", target: "--waiting", desc: "With all: only the open items that wait on the user"},
 		}, nil),
 		cliTool("todo_show", "Print one to-do item (context, details, hand-on brief) on any boss's list.", []string{"todo", "show", "--print"}, []mcpField{
 			{name: "boss", kind: "s", target: "pos", req: true, noDash: true, desc: "Boss session"},

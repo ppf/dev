@@ -56,8 +56,8 @@ func confirmedManagerThread(launch string) (string, error) {
 	return strings.TrimSuffix(string(data), "\n"), err
 }
 
-// A thread the model or /new opened starts with source "startup" too, and one left unconfirmed can compact: only the
-// launch's first thread may start, and only the confirmed one compact. /clear and /resume are the user's.
+// A thread the model or /new opened starts with source "startup" too, and one left unconfirmed can compact: while a
+// thread is confirmed, only that one may. /clear and /resume are the user's.
 var errManagerSecond = errors.New("another Codex thread already is this manager")
 
 func managerGate(launch, event string, input []byte) (managerContext, error) {
@@ -178,19 +178,18 @@ func blockManagerParent(c *tmux.Client, launch, pane string) error {
 
 func refuseManager(cmd *cobra.Command, event string, cause error) {
 	reason := "dev: manager context unverified. Check the coordinator pane."
-	second := errors.Is(cause, errManagerSecond)
-	if event == "UserPromptSubmit" && !second {
-		reason += " If restoration failed, follow the original stop instructions before acting."
+	if cause != nil {
+		reason += " Cause: " + strings.ReplaceAll(cause.Error(), "\n", "; ") + "."
 	}
-	if second {
+	switch {
+	case errors.Is(cause, errManagerSecond):
 		reason = "dev: the manager already runs in another thread of this Codex, which stays the manager. Go back to it, or use /clear instead of /new."
-	} else if errors.Is(cause, errManagerStale) {
+	case event == "UserPromptSubmit":
+		reason += " If restoration failed, follow the original stop instructions before acting."
+	case errors.Is(cause, errManagerStale):
 		reason = "dev: failed to invalidate manager readiness and confirm a pane block. Readiness may be stale. Do not retry or reconnect to this launch. Keep work stopped until confirmed teardown, a fresh verified launch and a successful SessionStart."
-	} else if event == "SessionStart" {
+	case event == "SessionStart":
 		reason += inbox.ManagerReload
-	}
-	if cause != nil && !second {
-		reason += " Cause: " + cause.Error()
 	}
 	reply := map[string]any{"continue": false, "stopReason": reason}
 	if event == "UserPromptSubmit" {

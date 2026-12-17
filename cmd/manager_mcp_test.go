@@ -1007,3 +1007,16 @@ func TestManagerMCPKeepsWarningsWithJSON(t *testing.T) {
 		t.Errorf("%v %q", isErr, text)
 	}
 }
+
+func TestManagerMCPTodoWaiting(t *testing.T) {
+	verify := verifyLiveCodexManagerMCP
+	t.Cleanup(func() { verifyLiveCodexManagerMCP = verify })
+	verifyLiveCodexManagerMCP = func() error { return nil }
+	for k, v := range map[string]string{agent.MarkerEnv: "", agent.CodexManagerEnv: "", "TMUX_PANE": "", "XDG_STATE_HOME": t.TempDir()} {
+		t.Setenv(k, v)
+	}
+	rep := mcpCall(t, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "todo_list", "arguments": map[string]any{"waiting": true}}})[0]
+	if text, isErr := mcpToolResult(t, rep); !isErr || !strings.Contains(text, "--waiting goes with --all") {
+		t.Errorf("%v %q", isErr, text)
+	}
+}

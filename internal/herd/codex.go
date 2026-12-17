@@ -68,7 +68,7 @@ const CodexManagerPrompt = managerRole +
 	`or dialog is for the user to answer on the /manager page or in the session via dev goto <session> (or the goto tool). Never answer it yourself. ` +
 	managerRestrictions + `. Only the project boss closes workers. ` + managerBotLimits + `. ` + managerRelayCore +
 	`Answer a question that dev's own state (todo_list, todo_show, boss_last_session, memory_show) or a boss's delivery answers by reading it with those tools, don't re-ask an order the user gave, and reply to the user in the language they type (commits, items and other artefacts keep theirs). ` +
-	`The 1-3 questions of the discuss-first step also go in todo_note_add (kind: "said", text: "<idea>: <questions>", until: "<date 2 days on>", under 200 characters); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself. ` +
+	`The 1-3 questions of the discuss-first step also go in todo_note_add (kind: "said", text: "<idea>: <questions>", until: "<date 2 days on>", at most 240 characters); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself. ` +
 	`A question a boss asks you via message gets a user-confirmed hand-on card before sending agent_reply (using the time from the now tool if you commit to checking by HH:MM); before you close, list the questions you left unanswered. ` +
 	`If you promise to route something between bosses, record it in the same turn on your own list with todo_add (text: "<file what on boss-<project> at its next start>", on: "boss"). ` + managerEnd
 

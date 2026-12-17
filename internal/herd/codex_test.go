@@ -261,7 +261,7 @@ func TestCodexManagerArgsStartAndResume(t *testing.T) {
 				"export " + agent.MarkerEnv + "=" + agent.Codex + " " + CodexManagerEnv + "=",
 				"mcp_servers." + CodexManagerMCPServer + "=",
 				`args=["manager", "mcp"]`,
-				`default_tools_approval_mode="approve"`,
+				`default_tools_approval_mode="approve",required=true`,
 				`"` + CodexManagerEnv + `"`,
 				`"TMUX_PANE"`,
 				`"CODEX_HOME"`,
