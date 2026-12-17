@@ -608,7 +608,7 @@ agents = ["agy"]
 			t.Fatal(err)
 		}
 		out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-		if err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-neon-medium ") ||
+		if err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-neon-medium ") ||
 			!strings.Contains(stderr, "agy quota not fully read") || !strings.Contains(stderr, tt.why) {
 			t.Errorf("pick with %q = %q, stderr %q, err %v", tt.script, out, stderr, err)
 		}
@@ -662,7 +662,7 @@ agents = ["agy"]
 			{"0%", "claude sonnet medium"},
 		} {
 			got, stderr := pick(t, tc.week, disabled)
-			if !strings.HasPrefix(got, "scoped-code: "+tc.model+" (") || stderr != "" {
+			if !strings.HasPrefix(got, "scoped-code (normal): "+tc.model+" (") || stderr != "" {
 				t.Errorf("week %s: pick %q, stderr %q; want %s without a warning", tc.week, got, stderr, tc.model)
 			}
 		}
@@ -714,9 +714,14 @@ agents = ["opencode"]
 	for _, tt := range []struct {
 		project, want string
 	}{
-		{"app", "scoped-code: claude sonnet medium (a fix or tests against a clear spec, docs for existing code, release chores)\n  app allows claude\n"},
-		{"pilot", "scoped-code: agy gemini-4-neon-medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
-			"  alternative: codex gpt-6.3-astra medium\n  alternative: claude sonnet medium\n  alternative: agy gemini-4-hydrogen-medium\n  alternative: agy claude-opus-5-5-medium\n  pilot allows claude, codex, agy\n"},
+		{"app", "scoped-code (normal): claude sonnet medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+			"  rule: table order (claude meter unknown)\n" +
+			"  pools: claude (unknown)\n" +
+			"  app allows claude\n"},
+		{"pilot", "scoped-code (normal): agy gemini-4-neon-medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+			"  rule: table order (agy-gemini meter unknown)\n" +
+			"  pools: agy-gemini 90% (unknown pace), codex (unknown), claude (unknown)\n" +
+			"  alternative: codex gpt-6.3-astra medium\n  alternative: claude sonnet medium\n  alternative: agy gemini-4-hydrogen-medium\n  pilot allows claude, codex, agy\n"},
 	} {
 		if out, _, err := execute(t, "", "agent", "pick", tt.project, "--kind", "scoped-code"); err != nil || out != tt.want {
 			t.Errorf("pick %s = %q, %v; want %q", tt.project, out, err, tt.want)
@@ -724,7 +729,7 @@ agents = ["opencode"]
 	}
 
 	outHard, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "feature", "--change", "hard", "--reason", "race", "--no-quota")
-	if err != nil || !strings.Contains(outHard, "alternative: codex gpt-6.3-astra high\n") {
+	if err != nil || !strings.Contains(outHard, "alternative: codex gpt-6.3-astra high\n") || !strings.Contains(outHard, "alternative: agy gemini-4-carbon-medium\n") {
 		t.Errorf("hard feature pick = %q, %v", outHard, err)
 	}
 
@@ -736,21 +741,23 @@ agents = ["opencode"]
 		t.Fatal(err)
 	}
 	outLow, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-	wantLow := "scoped-code: codex gpt-6.3-astra medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
-		"  alternative: claude sonnet medium\n  alternative: agy claude-opus-5-5-medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 3% < 10%)\n  skipped: agy gemini-4-hydrogen-medium (agy-gemini 3% < 10%)\n  pilot allows claude, codex, agy\n"
+	wantLow := "scoped-code (normal): codex gpt-6.3-astra medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+		"  rule: fallback (skipped agy-gemini 3% < 10%); table order (codex meter unknown)\n" +
+		"  pools: agy-gemini 3% (skipped), codex (unknown), claude (unknown)\n" +
+		"  alternative: claude sonnet medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 3% < 10%)\n  skipped: agy gemini-4-hydrogen-medium (agy-gemini 3% < 10%)\n  pilot allows claude, codex, agy\n"
 	if err != nil || outLow != wantLow {
 		t.Errorf("pick low quota = %q, %v; want %q", outLow, err, wantLow)
 	}
 	outNoQ, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code", "--no-quota")
-	if err != nil || !strings.HasPrefix(outNoQ, "scoped-code: agy gemini-4-neon-medium ") {
+	if err != nil || !strings.HasPrefix(outNoQ, "scoped-code (normal): agy gemini-4-neon-medium ") {
 		t.Errorf("pick --no-quota = %q, %v", outNoQ, err)
 	}
 	revOut, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--no-quota")
-	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic: codex gpt-6.3-astra medium (cross-model review for anthropic code, normal change)") {
+	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic (normal): codex gpt-6.3-astra medium (cross-model review for anthropic code, normal change)") {
 		t.Errorf("pick --review-of claude = %q, %v", revOut, err)
 	}
 	revLow, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--change", "simple", "--no-quota")
-	if err != nil || !strings.HasPrefix(revLow, "review-of:anthropic: codex gpt-6.3-astra low ") || !strings.Contains(revLow, "alternative: agy gemini-4-neon-low\n") {
+	if err != nil || !strings.HasPrefix(revLow, "review-of:anthropic (simple): codex gpt-6.3-astra low ") || !strings.Contains(revLow, "alternative: agy gemini-4-neon-low\n") {
 		t.Errorf("pick --review-of claude --change simple = %q, %v", revLow, err)
 	}
 	revOpen, _, err := execute(t, "", "agent", "pick", "plan", "--review-of", "claude", "--change", "hard", "--no-quota")
@@ -782,7 +789,7 @@ agents = ["opencode"]
 		t.Fatal(err)
 	}
 	outBothOut, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-	if err != nil || !strings.HasPrefix(outBothOut, "scoped-code: claude sonnet medium ") ||
+	if err != nil || !strings.HasPrefix(outBothOut, "scoped-code (normal): claude sonnet medium ") ||
 		!strings.Contains(outBothOut, "skipped: codex gpt-6.3-astra medium") || !strings.Contains(outBothOut, "skipped: agy gemini-4-neon-medium") {
 		t.Errorf("pick scoped-code both out = %q, %v; want claude sonnet medium with skipped codex and agy-gemini", outBothOut, err)
 	}
@@ -806,7 +813,7 @@ agents = ["opencode"]
 		t.Fatal(err)
 	}
 	revGem, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude")
-	if err != nil || !strings.HasPrefix(revGem, "review-of:anthropic: agy gemini-4-neon-medium ") ||
+	if err != nil || !strings.HasPrefix(revGem, "review-of:anthropic (normal): agy gemini-4-neon-medium ") ||
 		!strings.Contains(revGem, "skipped: codex gpt-6.3-astra medium") {
 		t.Errorf("pick --review-of claude codex out = %q, %v; want agy gemini-4-neon-medium skipping codex", revGem, err)
 	}
@@ -828,8 +835,12 @@ agents = ["opencode"]
 		args []string
 		err  string
 	}{
-		{[]string{"agent", "start", "pilot", "--change", "simple"}, "--change needs --kind"},
-		{[]string{"agent", "start", "pilot", "--reason", "race"}, "--change needs --kind"},
+		{[]string{"agent", "start", "pilot", "--change", "simple"}, "--change and --area need --kind"},
+		{[]string{"agent", "start", "pilot", "--reason", "race"}, "--change and --area need --kind"},
+		{[]string{"agent", "start", "pilot", "--area", "secrets"}, "--change and --area need --kind"},
+		{[]string{"agent", "pick", "pilot", "--kind", "scoped-code", "--change", "simple", "--area", "hooks"}, `pilot: sensitive area "hooks" cannot run as --change simple`},
+		{[]string{"agent", "pick", "pilot", "--kind", "easy", "--area", "secrets"}, `pilot: sensitive area "secrets" cannot run as --kind easy`},
+		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--change", "simple", "--area", "approvals"}, `pilot: sensitive area "approvals" cannot be reviewed as --change simple`},
 		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--reason", "race"}, "if any flags in the group [reason review-of]"},
 		{[]string{"agent", "pick", "app"}, `required flag(s) "kind" or "review-of" not set`},
 		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--review-of", "claude"}, `if any flags in the group [kind review-of] are set none of the others can be`},
@@ -929,12 +940,12 @@ agy = ["gemini-4-hydrogen"]
 
 	// Unknown model in [selector.models] warns on stderr without stopping.
 	out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-	if err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-neon-medium ") || !strings.Contains(stderr, "gpt-99-experimental") {
+	if err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-neon-medium ") || !strings.Contains(stderr, "gpt-99-experimental") {
 		t.Fatalf("pick with unknown model = %q, stderr=%q, err=%v", out, stderr, err)
 	}
-	// Per-project [project.models] overrides global agy list: neon filtered out, picks codex sol.
+	// Per-project [project.models] overrides global agy list: neon filtered out, picks codex astra.
 	outH, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code")
-	if err != nil || !strings.HasPrefix(outH, "scoped-code: codex gpt-6.3-astra medium ") || strings.Contains(outH, "gemini-4-neon") {
+	if err != nil || !strings.HasPrefix(outH, "scoped-code (normal): codex gpt-6.3-astra medium ") || strings.Contains(outH, "gemini-4-neon") {
 		t.Fatalf("pick hydrogen = %q, %v; want codex gpt-6.3-astra medium without neon", outH, err)
 	}
 	// Start without --kind refuses off-list model and omitted model for restricted codex.
@@ -977,7 +988,7 @@ agy = ["gemini-4-hydrogen"]
 	if !strings.Contains(stderrRev, "picked agy gemini-4-neon-high") || !strings.Contains(stderrRev, "pilot-a, pilot-b, pilot-c") {
 		t.Errorf("review over 3/3 cap stderr = %q; want fallback naming pilot-a, pilot-b, pilot-c", stderrRev)
 	}
-	if out, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-hydrogen-medium ") ||
+	if out, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-hydrogen-medium ") ||
 		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
 		t.Errorf("pick over 3/3 cap = %q, %v; want what start would take", out, err)
 	}
@@ -995,8 +1006,8 @@ agy = ["gemini-4-hydrogen"]
 		}, nil
 	}
 	_, stderrHi, _ := execute(t, "", "agent", "start", "pilot", "w5", "--kind", "feature", "--agent", "codex", "--change", "hard", "--reason", "race", "--effort", "high")
-	if !strings.Contains(stderrHi, "picked agy gemini-4-neon-medium") || !strings.Contains(stderrHi, "codex high cap 1/1 reached (pilot-hi)") {
-		t.Errorf("start over 1/1 high cap stderr = %q; want fallback to agy gemini-4-neon-medium naming pilot-hi (not boss-pilot)", stderrHi)
+	if !strings.Contains(stderrHi, "picked agy gemini-4-neon-high") || !strings.Contains(stderrHi, "codex high cap 1/1 reached (pilot-hi)") {
+		t.Errorf("start over 1/1 high cap stderr = %q; want fallback to agy gemini-4-neon-high naming pilot-hi (not boss-pilot)", stderrHi)
 	}
 	// Taking over pilot-hi (--from) excludes pilot-hi from the cap count, so its replacement is within cap.
 	capExcl, err := readCodexCap(tmux.New(), config.SelectorConfig{}, "pilot-hi")

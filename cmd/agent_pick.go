@@ -17,17 +17,18 @@ import (
 
 func newAgentPickCmd() *cobra.Command {
 	var asJSON, noQuota bool
-	var kind, reviewOf, change, reason string
+	var kind, reviewOf, change, reason, area string
 	cmd := &cobra.Command{
-		Use:   "pick <project> (--kind <kind> [--reason \"<why>\"] | --review-of <author>) [--change <level>]",
+		Use:   "pick <project> (--kind <kind> [--reason \"<why>\"] | --review-of <author>) [--change <level>] [--area <area>]",
 		Short: "Show the agent, model and effort a worker or cross-model reviewer starts with; starts nothing",
 		Long: `Show what dev agent start <project> --kind <kind> starts, or with --review-of <claude|codex|gemini|agent:model> the best
-allowed cross-model reviewer with positive Codex quota or the minimum for other pools (unless --no-quota), honoring [selector.models]
-(and per-project [project.models]) and, for --kind, the Codex worker cap, falling back automatically Codex -> Google (Antigravity's Gemini) -> Claude
-while keeping the table's first picks when quota is left. For --review-of, the author's own model family is always
-excluded (for agy authors, pass agy:<model>); when no cross-model pool has enough quota, dev refuses and reports
-when the first pool resets. --change says how hard the reviewed change is, which sets the review's effort: simple low,
-normal medium (the default), hard high, but medium at most on Codex; a fallback to another agent keeps the level. ` + kindEffortHelp + ` Kinds: ` + kindList() + `.`,
+allowed cross-model reviewer with quota above the minimum pool floor (unless --no-quota), honoring [selector.models]
+(and per-project [project.models]) and, for --kind, the Codex worker cap. Among healthy options sufficient for the
+requested difficulty, dev balances fresh pools by pace headroom (remaining % vs time to reset); stale or unknown meters
+keep table order and the pick reason says why. For --review-of, the author's own model family is always excluded (for
+agy authors, pass agy:<model>); when no cross-model pool has enough quota, dev refuses and reports when the first pool
+resets. --change says how hard the task or reviewed change is (simple, normal, hard); --area marks sensitive areas
+(` + strings.Join(selector.SensitiveAreas, ", ") + `) that never downgrade to simple. ` + kindEffortHelp + ` Kinds: ` + kindList() + `.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -38,9 +39,9 @@ normal medium (the default), hard high, but medium at most on Codex; a fallback 
 			var res selector.Result
 			var err error
 			if reviewOf != "" {
-				res, err = resolveReviewer(cmd, args[0], selector.ReviewRequest{Author: reviewOf, Change: change}, !noQuota, nil, "")
+				res, err = resolveReviewer(cmd, args[0], selector.ReviewRequest{Author: reviewOf, Change: change, Area: area}, !noQuota, nil, "")
 			} else {
-				res, err = resolveKind(cmd, args[0], selector.Request{Kind: kind, Change: change, Reason: reason}, !noQuota, tmux.New(), "")
+				res, err = resolveKind(cmd, args[0], selector.Request{Kind: kind, Change: change, Reason: reason, Area: area}, !noQuota, tmux.New(), "")
 			}
 			if err != nil {
 				return err
@@ -49,7 +50,21 @@ normal medium (the default), hard high, but medium at most on Codex; a fallback 
 			if asJSON {
 				return printJSON(out, res)
 			}
-			fmt.Fprintf(out, "%s: %s (%s)\n", res.Kind, res.Pick, res.What)
+			header := res.Kind
+			if res.Change != "" {
+				header += " (" + res.Change
+				if res.Area != "" {
+					header += ", area=" + res.Area
+				}
+				header += ")"
+			}
+			fmt.Fprintf(out, "%s: %s (%s)\n", header, res.Pick, res.What)
+			if res.Rule != "" {
+				fmt.Fprintf(out, "  rule: %s\n", res.Rule)
+			}
+			if len(res.Pools) > 0 {
+				fmt.Fprintf(out, "  pools: %s\n", selector.FormatPoolStates(res.Pools))
+			}
 			for _, o := range res.Alternatives {
 				fmt.Fprintf(out, "  alternative: %s\n", o)
 			}
@@ -69,19 +84,21 @@ normal medium (the default), hard high, but medium at most on Codex; a fallback 
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print a JSON object")
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools and pick purely from table order")
 	cmd.Flags().StringVar(&reviewOf, "review-of", "", "pick a cross-model reviewer for code by <claude|codex|gemini|agent:model>")
-	addChangeFlags(cmd, &change, &reason)
+	addChangeFlags(cmd, &change, &reason, &area)
 	addKindFlag(cmd, &kind)
 	cmd.MarkFlagsMutuallyExclusive("kind", "review-of")
 	return cmd
 }
 
-const kindEffortHelp = `With --kind, --change sets only Codex effort: simple low, normal medium (default), hard high.
-The easy row defaults to low. The hardest row stays high. For --change hard give --reason "<why>" (logged on start).`
+const kindEffortHelp = `With --kind, --change scales all models by difficulty: simple (Sonnet/Haiku, gemini-4-hydrogen-low, Astra low),
+normal (default table), or hard (Opus high, Astra high, gemini-4-neon-high with gemini-4-carbon-medium fallback).
+The easy row defaults to simple. The hardest row stays at its tier. For --change hard give --reason "<why>" (logged on start).`
 
-func addChangeFlags(cmd *cobra.Command, change, reason *string) {
+func addChangeFlags(cmd *cobra.Command, change, reason, area *string) {
 	cmd.Flags().StringVar(reason, "reason", "", "short reason for --kind with --change hard (logged on start)")
 	cmd.MarkFlagsMutuallyExclusive("reason", "review-of")
-	cmd.Flags().StringVar(change, "change", "", "with --kind or --review-of, how hard the change is: "+strings.Join(selector.Changes, ", "))
+	cmd.Flags().StringVar(change, "change", "", "with --kind or --review-of, how hard the task/change is: "+strings.Join(selector.Changes, ", "))
+	cmd.Flags().StringVar(area, "area", "", "sensitive work area(s) that cannot run as --change simple: "+strings.Join(selector.SensitiveAreas, ", "))
 }
 
 func addKindFlag(cmd *cobra.Command, kind *string) {
@@ -256,29 +273,34 @@ func resolveReviewer(cmd *cobra.Command, project string, r selector.ReviewReques
 	return res, nil
 }
 
-// startPick is what a start lets dev's table pick by: --kind or --review-of, with --change; agent is "" without --agent.
+// startPick is what a start lets dev's table pick by: --kind or --review-of, with --change and --area; agent is "" without --agent.
 type startPick struct {
-	kind, reviewOf, change, reason, agent, override string
-	noQuota                                         bool
+	kind, reviewOf, change, reason, area, agent, override string
+	noQuota                                               bool
 }
 
 func (p startPick) given() bool { return p.kind != "" || p.reviewOf != "" }
 
-// resolve is the pick for start's flags, what it fell back from and its note said on stderr.
+// resolve is the pick for start's flags, printing the pick reason and any notes on stderr.
 func (p startPick) resolve(cmd *cobra.Command, project string, start agent.Start, useQuota bool, c *tmux.Client, session string) (*selector.Result, error) {
 	var res selector.Result
 	var err error
 	if p.reviewOf != "" {
-		res, err = resolveReviewer(cmd, project, selector.ReviewRequest{Author: p.reviewOf, Change: p.change,
+		res, err = resolveReviewer(cmd, project, selector.ReviewRequest{Author: p.reviewOf, Change: p.change, Area: p.area,
 			Agent: p.agent, Model: start.Model, Effort: start.Effort, Override: p.override}, useQuota, c, session)
 	} else {
-		res, err = resolveKind(cmd, project, selector.Request{Kind: p.kind, Change: p.change, Reason: p.reason,
+		res, err = resolveKind(cmd, project, selector.Request{Kind: p.kind, Change: p.change, Reason: p.reason, Area: p.area,
 			Agent: p.agent, Model: start.Model, Effort: start.Effort, Override: p.override}, useQuota, c, session)
 	}
 	if err != nil {
 		return nil, err
 	}
-	for _, line := range []string{res.FallbackLine(), res.Note} {
+	if res.PickReason != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", res.PickReason)
+	} else if line := res.FallbackLine(); line != "" {
+		fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
+	}
+	for _, line := range []string{res.QuotaNote, res.Note} {
 		if line != "" {
 			fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", line)
 		}
@@ -354,6 +376,8 @@ func logStart(cmd *cobra.Command, e selector.Entry, sel *selector.Result, agentC
 		e.Kind = sel.Kind
 		// A reused session used no pick
 		if !e.Reused {
+			e.Change, e.Area = sel.Change, sel.Area
+			e.Rule, e.PickReason, e.Pools = sel.Rule, sel.PickReason, sel.Pools
 			e.Reason = sel.Reason
 			e.Pick, e.Override, e.Skipped, e.QuotaNote = &sel.Pick, sel.Override, sel.Skipped, sel.QuotaNote
 		}

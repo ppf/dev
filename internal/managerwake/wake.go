@@ -415,34 +415,21 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model str
 	return "", "", anyQuotaLow, reasons
 }
 
-// agyPoolStatus inspects agy's two quota pools (agy-gemini and agy-claude):
-//   - both known depleted -> ("", true, reason)
-//   - only one known depleted -> (otherHealthyPool, false, depletedReason) so the caller must pin a model in that pool
-//   - neither known depleted -> ("", false, "")
+// agyPoolStatus inspects agy's allowed Google quota pool (agy-gemini; agy-claude is disallowed):
+//   - agy-gemini known depleted -> ("", true, reason)
+//   - otherwise -> ("", false, "")
 func agyPoolStatus(limits map[string]selector.PoolLimits, floor float64) (healthyPool string, depleted bool, reason string) {
 	if len(limits) == 0 {
 		return "", false, ""
 	}
 	gem, hasGem := limits["agy-gemini"]
-	cl, hasCl := limits["agy-claude"]
-	var gemLow, clLow bool
-	var gemWhy, clWhy string
-	if hasGem {
-		gemLow, gemWhy = poolDepleted(gem, floor)
-	}
-	if hasCl {
-		clLow, clWhy = poolDepleted(cl, floor)
-	}
-	switch {
-	case gemLow && clLow:
-		return "", true, fmt.Sprintf("agy-gemini (%s) and agy-claude (%s)", gemWhy, clWhy)
-	case clLow:
-		return "agy-gemini", false, fmt.Sprintf("agy-claude (%s)", clWhy)
-	case gemLow:
-		return "agy-claude", false, fmt.Sprintf("agy-gemini (%s)", gemWhy)
-	default:
+	if !hasGem {
 		return "", false, ""
 	}
+	if gemLow, gemWhy := poolDepleted(gem, floor); gemLow {
+		return "", true, fmt.Sprintf("agy-gemini (%s)", gemWhy)
+	}
+	return "", false, ""
 }
 
 // AgentQuotaDepleted reports whether agentKind's quota pool(s) are below floor or exhausted.
@@ -461,21 +448,8 @@ func AgentQuotaDepleted(agentKind string, limits map[string]selector.PoolLimits,
 			return poolDepleted(p, floor)
 		}
 	case agent.Agy:
-		gem, hasGem := limits["agy-gemini"]
-		cl, hasCl := limits["agy-claude"]
-		if !hasGem && !hasCl {
-			return false, ""
-		}
-		gemLow, gemWhy := poolDepleted(gem, floor)
-		clLow, clWhy := poolDepleted(cl, floor)
-		if hasGem && hasCl && gemLow && clLow {
-			return true, fmt.Sprintf("agy-gemini (%s) and agy-claude (%s)", gemWhy, clWhy)
-		}
-		if hasGem && !hasCl && gemLow {
-			return true, gemWhy
-		}
-		if hasCl && !hasGem && clLow {
-			return true, clWhy
+		if gem, ok := limits["agy-gemini"]; ok {
+			return poolDepleted(gem, floor)
 		}
 	}
 	return false, ""

@@ -356,17 +356,17 @@ func TestWakeFailedLaunchesCountTowardDailyCapAndTimestampAtCompletion(t *testin
 	}
 }
 
-// Regression for review-466-r1 finding #4: mixed agy-gemini / agy-claude limits must constrain
-// the launch model to the healthy pool (or refuse if no model can be pinned) so agy never starts
-// unconstrained on a known depleted default pool.
-func TestWakeAgyMixedPoolsConstrainLaunchModel(t *testing.T) {
+// Regression for Stage 2 (#1216): agy-claude is removed from manager wake fallback.
+// When agy-gemini is healthy, agy starts even if agy-claude is depleted; when agy-gemini is depleted,
+// manager wake refuses as quota_low instead of falling back to agy-claude.
+func TestWakeAgyGeminiOnlyNoAgyClaudeFallback(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 
 	var gotAgent, gotModel string
 	w := &Waker{
 		Dir:       dir,
-		ServerKey: "srv-agy-mixed",
+		ServerKey: "srv-agy-gemini-only",
 		Enabled:   true,
 		Agents:    []string{agent.Claude, agent.Agy},
 		Now:       func() time.Time { return now },
@@ -385,28 +385,13 @@ func TestWakeAgyMixedPoolsConstrainLaunchModel(t *testing.T) {
 		},
 	}
 
-	// 1. Without AgyModelForPool (cannot pin agy-gemini): must refuse as quota_low rather than launching unconstrained.
+	// 1. agy-gemini healthy (even with agy-claude depleted): launches agy cleanly.
 	res, err := w.Wake(context.Background(), false)
-	if err != nil || res.Outcome != OutcomeQuotaLow || gotAgent != "" {
-		t.Fatalf("unpinned mixed agy = (%+v, %v, agent=%q), want quota_low and no start", res, err, gotAgent)
+	if err != nil || res.Outcome != OutcomeStarted || gotAgent != agent.Agy || gotModel != "" {
+		t.Fatalf("agy-gemini healthy = (%+v, %v, got=%s/%s), want started agy", res, err, gotAgent, gotModel)
 	}
 
-	// 2. With AgyModelForPool returning a Gemini model: launches agy pinned to that Gemini model.
-	w.AgyModelForPool = func(_ context.Context, pool string) (string, error) {
-		if pool == "agy-gemini" {
-			return "gemini-4-neon-high", nil
-		}
-		if pool == "agy-claude" {
-			return "claude-opus-5-5-medium", nil
-		}
-		return "", errors.New("unexpected pool " + pool)
-	}
-	res, err = w.Wake(context.Background(), false)
-	if err != nil || res.Outcome != OutcomeStarted || gotAgent != agent.Agy || gotModel != "gemini-4-neon-high" || res.Model != "gemini-4-neon-high" {
-		t.Fatalf("pinned agy-gemini = (%+v, %v, got=%s/%s), want started agy/gemini-4-neon-high", res, err, gotAgent, gotModel)
-	}
-
-	// 3. Reverse mix (agy-gemini depleted, agy-claude healthy): launches agy pinned to agy-claude model.
+	// 2. agy-gemini depleted, agy-claude healthy: refuses as quota_low (never falls back to agy-claude).
 	gotAgent, gotModel = "", ""
 	w.ReadQuota = func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
 		return testSnapshot(now, map[string]selector.PoolQuota{
@@ -416,7 +401,7 @@ func TestWakeAgyMixedPoolsConstrainLaunchModel(t *testing.T) {
 		}), nil
 	}
 	res, err = w.Wake(context.Background(), false)
-	if err != nil || res.Outcome != OutcomeStarted || gotAgent != agent.Agy || gotModel != "claude-opus-5-5-medium" || res.Model != "claude-opus-5-5-medium" {
-		t.Fatalf("pinned agy-claude = (%+v, %v, got=%s/%s), want started agy/claude-opus-5-5-medium", res, err, gotAgent, gotModel)
+	if err != nil || res.Outcome != OutcomeQuotaLow || gotAgent != "" {
+		t.Fatalf("agy-gemini depleted = (%+v, %v, got=%s/%s), want quota_low and no start", res, err, gotAgent, gotModel)
 	}
 }
