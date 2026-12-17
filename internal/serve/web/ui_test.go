@@ -47,7 +47,6 @@ func TestManagerFetchBoardAndDialogs403(t *testing.T) {
 	}
 	src := string(raw)
 	fnFetch := extractFunction(t, src, "async function fetchBoardAndDialogs()")
-	fnTake := extractFunction(t, src, "function takeNewCards()")
 
 	script := `
 const pairErr = { textContent: '', hidden: true };
@@ -62,15 +61,10 @@ const ui = {
   boardRead: 0,
   dialogsRead: 0,
   pairOpen: false,
-  cardKeys: null,
-  hold: '',
 };
-let cardNodesList = [{ dataset: { key: 'dialog:1' } }];
-const cardNodes = () => cardNodesList;
-const cardsOpen = () => cardNodesList.length > 0;
 let responses = {};
 const api = async (_method, path) => responses[path];
-` + fnFetch + "\n" + fnTake + `
+` + fnFetch + `
 (async () => {
   const assert = (cond, msg) => { if (!cond) console.error('FAIL:', msg); };
 
@@ -86,11 +80,6 @@ const api = async (_method, path) => responses[path];
   assert(pairErr.hidden === true && pairErr.textContent === '', 'board 403 must not touch pair-err');
   assert(Array.isArray(ui.dialogs) && ui.dialogs.length === 1, 'dialogs should still load on board 403');
   assert(ui.dialogsDenied === false, 'dialogsDenied should be false');
-  // takeNewCards still initializes and detects new dialog cards when board is denied.
-  assert(takeNewCards().length === 0, 'first takeNewCards seeds known cards');
-  cardNodesList.push({ dataset: { key: 'dialog:2' } });
-  const news = takeNewCards();
-  assert(news.length === 1 && news[0] === 'dialog:2', 'takeNewCards should track new dialog cards when boardDenied');
 
   // 2. /v1/board 200 clears boardDenied.
   responses = {

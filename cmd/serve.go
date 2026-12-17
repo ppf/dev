@@ -648,7 +648,7 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 			}
 		}
 		dlgs, derr := dialogsFn()
-		if derr == nil {
+		if derr == nil || len(dlgs) > 0 {
 			st.UrgentDialogs = len(dlgs)
 		}
 		if bosses, err := runningBosses(c, lists, time.Now()); err == nil {
@@ -861,6 +861,9 @@ func runningBosses(c *tmux.Client, lists []bossItems, now time.Time) ([]serve.Ru
 		}
 		return nil, err
 	}
+	if err := control.ReadActivity(c, agents); err != nil {
+		return nil, err
+	}
 	for i, a := range agents {
 		// Its note has the reset as a clock time only: from when it stopped. Unread, the limit shows without it
 		if _, limited := limitOf(a); limited && a.ResumeAt == "" {
@@ -975,6 +978,7 @@ func boardLists(c *tmux.Client, stderr io.Writer, now func() time.Time) func() (
 			lists[i].Error = scrub(lists[i].Error)
 			for j := range lists[i].Items {
 				it := &lists[i].Items[j]
+				it.Waiting = it.WaitsOnUser()
 				it.Now, it.Note, it.Details, it.Result = scrub(it.Now), scrub(it.Note), scrub(it.Details), scrub(it.Result)
 				if it.Context != nil {
 					it.Context = scrubAll(it.Context)

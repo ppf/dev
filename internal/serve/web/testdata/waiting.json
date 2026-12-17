@@ -1,0 +1,28 @@
+{
+  "count": 10,
+  "cards": 10,
+  "dialogs": [
+    { "session": "shop-export", "nonce": "n1", "key": "k1", "tool": "Bash", "title": "Do you want to proceed?", "read_only": false, "options": [{ "num": 1, "label": "Yes" }, { "num": 2, "label": "No" }] },
+    { "session": "boss-docs", "nonce": "n2", "key": "k2", "tool": "Write", "title": "Do you want to create guide.md?", "read_only": true },
+    { "session": "manager", "nonce": "n3", "key": "k3", "tool": "AskUserQuestion", "title": "Which format?", "read_only": true },
+    { "session": "manager", "nonce": "n4", "key": "k4", "tool": "Bash", "title": "Do you want to proceed?", "read_only": true },
+    { "session": "shop-cart", "nonce": "n5", "key": "k5", "tool": "AskUserQuestion", "title": "Which tests?", "read_only": true }
+  ],
+  "lists": [
+    { "boss": "boss-shop", "items": [
+      { "id": 1, "text": "Export orders", "status": "blocked", "status_on": "shop-export", "assignee": { "kind": "worker", "name": "shop-export" }, "needs_you": true },
+      { "id": 2, "text": "Export returns", "status": "blocked", "status_on": "shop-export", "assignee": { "kind": "worker", "name": "shop-export" }, "needs_you": true },
+      { "id": 3, "text": "Cart tests", "status": "working", "assignee": { "kind": "worker", "name": "shop-cart" } },
+      { "id": 4, "text": "Which format?", "status": "decide", "asking": true, "options": ["CSV", "XLSX"], "assignee": { "kind": "you" }, "needs_you": true },
+      { "id": 5, "text": "Being started", "status": "starting", "options": ["Go", "No"], "assignee": { "kind": "boss" } },
+      { "id": 6, "text": "Started late", "status": "starting", "start_late": true, "assignee": { "kind": "boss" }, "needs_you": true },
+      { "id": 7, "text": "Merge it", "status": "review", "status_on": "boss-docs", "assignee": { "kind": "you" }, "needs_you": true }
+    ] },
+    { "boss": "boss-docs", "closed": true, "items": [
+      { "id": 1, "text": "Read the guide", "status": "boss-closed", "assignee": { "kind": "you" } },
+      { "id": 2, "text": "A test ask", "status": "decide", "quiet": true, "options": ["a", "b"], "assignee": { "kind": "you" }, "needs_you": true },
+      { "id": 3, "text": "Answered", "status": "", "done": true, "options": ["a", "b"], "assignee": { "kind": "you" } },
+      { "id": 4, "text": "Draft: the notice", "type": "draft", "status": "decide", "context": ["~/drafts/notice.md"], "details": "To: support\nThe shop closes on Saturday.", "options": ["Approve", "Don't send"], "assignee": { "kind": "you" }, "needs_you": true }
+    ] }
+  ]
+}

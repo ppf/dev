@@ -28,7 +28,7 @@ func TestCodexManagerRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	dev := filepath.Join(home, "fixture dev")
-	build := exec.Command("go", "build", "-o", dev, "../..")
+	build := exec.Command("go", "build", "-ldflags=-X=github.com/ppf/dev/internal/notify.underTest=1", "-o", dev, "../..")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build dev: %v %s", err, out)
 	}

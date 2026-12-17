@@ -63,7 +63,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	devBin = filepath.Join(dir, "dev")
-	build := exec.Command("go", "build", "-o", devBin, "github.com/ppf/dev")
+	build := exec.Command("go", "build", "-ldflags=-X=github.com/ppf/dev/internal/notify.underTest=1", "-o", devBin, "github.com/ppf/dev")
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	if err := build.Run(); err != nil {
 		os.RemoveAll(dir)

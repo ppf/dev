@@ -35,7 +35,7 @@ func NewCard(c *tmux.Client, pane string, card Card, bundleID string) error {
 	if off, err := p.off(); off || err != nil {
 		return err
 	}
-	if _, err := exec.LookPath(notifier); err != nil {
+	if _, err := Notifier(); err != nil {
 		return nil // The hooks' notifications report it: not again at each ask
 	}
 	under, perr := parentRuns(c, p)

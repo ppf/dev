@@ -73,6 +73,8 @@ While the project is on, the manager doesn't see its asks in `dev todo --all` an
 
 A session whose news goes to a running boss or manager above it (`@dev_started_by`, not a worker started from outside tmux with `--boss`) holds its notification back, for prompts and failures alike, so of those only the manager and bosses with none above them notify at once. Claude's reminder that it sits idle is dropped there. With the session above closed, crashed or on `@dev_boss_inbox off`, the session below notifies as usual. A prompt still open after 3 minutes notifies once from its own session, also when the session above or its previews closed meanwhile: a tmux timer checks it, and the watch loop of the boss above (`@dev_notify_since` on the pane marks it sent). So does a failure with no prompt since; one dev resumes by itself (a rate limit, a model outage) only if the resume didn't come, or after the last try. With the pane in view it waits until you look away.
 
+`dev channels poll` (each minute with `dev channels install`) takes a notification out of Notification Centre once its matter is over: the card answered, the prompt decided, the failed session at work again, the session closed. One whose state it can't read stays, as does one of another running tmux server.
+
 ```bash
 tmux set -g @dev_notify off                                # turn off (or per session with -t)
 tmux set -g @dev_notify_activate com.mitchellh.ghostty     # app a click raises
@@ -376,7 +378,7 @@ dev todo done 4 --result "Mail sent 12:40 to accounts@…, id 19ab3f"  # tick on
 dev todo clear                                        # empty: no block
 dev todo [--json] [--boss <session|local_id>]         # print it
 dev todo --all [--json] [--disk]                      # every dev boss's list on this tmux server
-dev todo --all --waiting                              # only what waits on you, closed bosses' too, in Polish, one line each (no desktop app lists, no dialogs)
+dev todo --all --waiting                              # only what waits on you, closed bosses' and open terminal prompts too, in Polish, one line each (no desktop app lists)
 dev todo list --boss boss-dev --disk --json           # read one saved list without contacting tmux
 dev todo show --print boss-dev 5                      # print one item, an open one's context and details too; a worker reads its boss's item so
 dev todo check                                        # look up linked PRs now, print the list with what to re-check

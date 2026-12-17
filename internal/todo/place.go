@@ -150,3 +150,9 @@ func (p Placement) where() string {
 	}
 	return in
 }
+
+// WaitsOnUser reports an open item that waits on the user: their own (one they asked to start only once nobody took it
+// up) and one on a worker that needs them. No test item (Quiet). SetStatus ran before.
+func (it Shown) WaitsOnUser() bool {
+	return !it.Done && !it.Quiet && (it.Assignee.Kind == sidebar.AssigneeYou || it.NeedsYou)
+}

@@ -83,7 +83,7 @@ echo "$STUB_PID 1 codex"
 	}
 	buildBin := func(out, target string) {
 		t.Helper()
-		b := exec.Command("go", "build", "-o", out, target)
+		b := exec.Command("go", "build", "-ldflags=-X=github.com/ppf/dev/internal/notify.underTest=1", "-o", out, target)
 		b.Env = buildEnv
 		if raw, err := b.CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, raw)

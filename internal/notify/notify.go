@@ -27,6 +27,12 @@ const OptNotifiedSince = "@dev_notify_since"
 // @agent_since with the dialog still open, and a newer decision has its own timer.
 const OptHeld = "@dev_notify_held"
 
+// OptFailedAt is the pane option holding the Turn whose failure last notified: a later one's means the session works again.
+const OptFailedAt = "@dev_notify_failed"
+
+// Turn names a pane's turn by its @agent_prompts and @agent_session.
+func Turn(prompts, session string) string { return prompts + " " + session }
+
 // AnswerLimit is how long a held back prompt or failure, or a new card, waits for the boss above before its own session notifies.
 const AnswerLimit = 3 * time.Minute
 
@@ -65,6 +71,8 @@ type note struct {
 
 const maxText = 100
 
+const failedSubtitle = "Failed"
+
 // decide maps a hook event to its note; ok=false for events that never notify, a finished turn (Stop) among them.
 func decide(e event) (note, bool) {
 	switch e.Name {
@@ -77,7 +85,7 @@ func decide(e event) (note, bool) {
 		_ = json.Unmarshal(e.ToolInput, &in) // tool_input may be a string (a patch) without a description
 		return note{Subtitle: "Needs approval", Message: cmp.Or(clean(in.Description), clean(e.Tool), "Needs approval"), Sound: true}, true
 	case "StopFailure":
-		return note{Subtitle: "Failed", Message: cmp.Or(clean(e.Error), "Stopped on an error")}, true
+		return note{Subtitle: failedSubtitle, Message: cmp.Or(clean(e.Error), "Stopped on an error")}, true
 	}
 	return note{}, false
 }
@@ -203,7 +211,7 @@ func hold(c *tmux.Client, pane string, p paneView, e event, n note, bundleID str
 		return true, nil // a finished turn's reminder: nothing to answer
 	}
 	// Reported now, by the hook: the timer's errors show nowhere
-	if _, err := exec.LookPath(notifier); err != nil {
+	if _, err := Notifier(); err != nil {
 		return false, nil
 	}
 	h := Held{Pane: pane, Since: p.Since, Prompts: p.Prompts, Session: p.Conversation}
@@ -259,11 +267,11 @@ func Run(c *tmux.Client, pane string, input []byte, bundleID string) error {
 	if err != nil || !ok {
 		return errors.Join(holdErr, err)
 	}
+	if e.Name == "StopFailure" {
+		return errors.Join(holdErr, sendFailed(c, pane, args))
+	}
 	if err := send(args); err != nil {
 		return errors.Join(holdErr, err)
-	}
-	if e.Name == "StopFailure" {
-		return holdErr
 	}
 	return errors.Join(holdErr, markNotified(c, pane, since))
 }
@@ -302,11 +310,17 @@ func Failed(c *tmux.Client, pane, message, bundleID string) error {
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}
-	args, _, ok, err := buildArgs(c, pane, note{Subtitle: "Failed", Message: cmp.Or(clean(message), "Stopped on an error")}, tmuxBin, bundleID, nil)
+	args, _, ok, err := buildArgs(c, pane, note{Subtitle: failedSubtitle, Message: cmp.Or(clean(message), "Stopped on an error")}, tmuxBin, bundleID, nil)
 	if err != nil || !ok {
 		return err
 	}
-	return send(args)
+	return sendFailed(c, pane, args)
+}
+
+// sendFailed sends pane's failure, its turn marked first: the notification must not show with an earlier one's mark.
+func sendFailed(c *tmux.Client, pane string, args []string) error {
+	_, err := c.Run("set-option", "-pF", "-t", pane, OptFailedAt, Turn("#{@agent_prompts}", "#{@agent_session}"))
+	return errors.Join(err, send(args))
 }
 
 func markNotified(c *tmux.Client, pane, since string) error {
@@ -361,15 +375,13 @@ func buildArgs(c *tmux.Client, pane string, n note, tmuxBin, bundleID string, he
 	return args, p.Since, true, nil
 }
 
-const notifier = "terminal-notifier"
-
 // send starts terminal-notifier; tests may replace it.
 var send = startNotifier
 
 // startNotifier starts terminal-notifier without waiting for it: stdio is /dev/null (nothing holds the hook's
 // pipes) and its own process group keeps it out of signals sent to the hook's group.
 func startNotifier(args []string) error {
-	bin, err := exec.LookPath(notifier)
+	bin, err := Notifier()
 	if err != nil {
 		return fmt.Errorf("notify: terminal-notifier not in PATH (brew install terminal-notifier, or tmux set -g @dev_notify off): %w", err)
 	}

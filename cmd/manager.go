@@ -25,6 +25,7 @@ import (
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/managerwake"
+	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -383,7 +384,7 @@ func managerWarner(log io.Writer) func(text string) {
 		if log != nil {
 			fmt.Fprintf(log, "⚠ dev manager: %s\n", text)
 		}
-		bin, err := exec.LookPath("terminal-notifier")
+		bin, err := notify.Notifier()
 		if err != nil {
 			return
 		}
