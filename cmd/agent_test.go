@@ -128,6 +128,21 @@ func TestAgentSkill(t *testing.T) {
 	}
 }
 
+// "-" with nothing on stdin is refused before any target is looked up; other text goes on to the lookup.
+func TestAgentPromptDash(t *testing.T) {
+	const empty = `empty prompt: "-" reads it from stdin, which had no text`
+	for _, stdin := range []string{"", " \n\n"} {
+		for _, args := range [][]string{{"agent", "prompt", "app", "-"}, {"agent", "prompt", "app", "-", "--kind", "work", "--command", "Go"}} {
+			if _, _, err := execute(t, stdin, args...); err == nil || err.Error() != empty {
+				t.Errorf("%q with stdin %q = %v, want %q", args, stdin, err, empty)
+			}
+		}
+	}
+	if _, _, err := execute(t, "Fix it", "agent", "prompt", "no-such-agent", "-"); err == nil || err.Error() == empty {
+		t.Errorf("- with text = %v, want the missing agent's error", err)
+	}
+}
+
 func TestAgentArgs(t *testing.T) {
 	for _, tt := range []struct {
 		args []string
