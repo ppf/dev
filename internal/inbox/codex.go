@@ -226,7 +226,7 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 		}
 		var attempted bool
 		var transportErr error
-		blocked, qerr := store.WithBatchApprovalLock(b.Name, aids, clk.Now(), func() (bool, error) {
+		blocked, qerr := store.WithBatchApprovalLock(b.Name, aids, clk.Now, func() (bool, error) {
 			transportErr = runCodexQueue(approvalQueueTimeout, bin, home, thread, q.Text)
 			// Process never started (codexNotSent) is proven not sent; any post-start error or timeout is unknown.
 			attempted = !errors.As(transportErr, new(codexNotSent))

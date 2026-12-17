@@ -394,7 +394,7 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 		if len(aids) > 0 {
 			pasteClient = c.WithTimeout(approvalTmuxTimeout)
 		}
-		blocked, perr := b.withBatchApprovals(bt, clk.Now(), func() (bool, error) {
+		blocked, perr := b.withBatchApprovals(bt, clk.Now, func() (bool, error) {
 			_, transportErr = control.Prompt(pasteClient, clk, a.Pane, bt.String())
 			attempted = !control.NotSent(transportErr)
 			return attempted, transportErr

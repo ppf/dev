@@ -1507,9 +1507,6 @@ func (b Box) pasting() (bool, error) {
 
 // releaseHeld clears s.Held under one lock when this process holds it (matching PID and token).
 func (b Box) releaseHeld() error {
-	if s, err := b.locked(); err != nil || !heldBySelf(s.Held) {
-		return err
-	}
 	return b.update(func(s *state) error {
 		if heldBySelf(s.Held) {
 			s.Held = nil

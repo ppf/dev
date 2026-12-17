@@ -1231,7 +1231,7 @@ func (b Boss) dropBlockedApprovals(bt Batch, blocked map[string]ApprovalBlockRea
 	return bt, unconfirmed, errors.Join(b.dropPendingKeys(droppedKeys), b.Box.dropBatchNotes(bt.id, dropMatch))
 }
 
-func (b Boss) withBatchApprovals(bt Batch, now time.Time, fn func() (sent bool, err error)) (map[string]ApprovalBlockReason, error) {
+func (b Boss) withBatchApprovals(bt Batch, now func() time.Time, fn func() (sent bool, err error)) (map[string]ApprovalBlockReason, error) {
 	aids := BatchApprovalIDs(bt)
 	if len(aids) == 0 || b.socket == "" {
 		_, err := fn()
