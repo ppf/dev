@@ -1978,10 +1978,12 @@ func todoLine(it todo.Shown, now time.Time) string {
 			parts = append(parts, "due "+todo.FormatDue(it.Due, now.Location()))
 		}
 	}
-	if it.Overdue && (it.Due == 0 || now.Unix() < it.Due) {
-		parts = append(parts, "⚠ overdue ("+time.Unix(it.Until, 0).Format(todo.UntilLayout)+")")
-	} else if it.Until != 0 {
-		parts = append(parts, "until "+time.Unix(it.Until, 0).Format(todo.UntilLayout))
+	if it.Until != 0 {
+		if it.Overdue && now.Unix() >= it.Until {
+			parts = append(parts, "⚠ overdue ("+time.Unix(it.Until, 0).Format(todo.UntilLayout)+")")
+		} else {
+			parts = append(parts, "until "+time.Unix(it.Until, 0).Format(todo.UntilLayout))
+		}
 	}
 	if it.Link != "" {
 		parts = append(parts, it.Link)
@@ -2071,6 +2073,9 @@ func parseScheduleFlags(cmd *cobra.Command, it *todo.Item, priority, start, due 
 	}
 	if it.StartAt > 0 && it.Due > 0 && it.StartAt > it.Due {
 		return fmt.Errorf("--start %s is after --due %s", todo.FormatStart(it.StartAt, now.Location()), todo.FormatDue(it.Due, now.Location()))
+	}
+	if it.StartAt > 0 && it.Until > 0 && it.StartAt > it.Until {
+		return fmt.Errorf("--start %s is after --until %s", todo.FormatStart(it.StartAt, now.Location()), time.Unix(it.Until, 0).In(now.Location()).Format(todo.UntilLayout))
 	}
 	return nil
 }
