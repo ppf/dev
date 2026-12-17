@@ -714,7 +714,7 @@ func TestTail(t *testing.T) {
 func TestBoardNotes(t *testing.T) {
 	p := fixture(t)
 	p.Hooks = t.TempDir()
-	now := time.Now().Add(20 * time.Minute)
+	now := time.Now().Add(30 * time.Minute)
 	writeJSON(t, filepath.Join(p.Hooks, "cli-busy.json"), Hook{State: "working", Since: time.Now().Add(-time.Hour).Unix(), Active: time.Now().Unix()})
 	reset := time.Now().Add(-time.Minute)
 	writeJSON(t, filepath.Join(p.Hooks, "cli-idle.json"), Hook{State: "idle", RateLimited: true, ResetAt: reset.Unix()})
@@ -752,10 +752,10 @@ func TestBoardNotes(t *testing.T) {
 func TestBoardStatusChangeIsProgress(t *testing.T) {
 	p := fixture(t)
 	p.Hooks = t.TempDir()
-	now := time.Now().Add(20 * time.Minute)
+	now := time.Now().Add(30 * time.Minute)
 	writeJSON(t, filepath.Join(p.Hooks, "cli-busy.json"), Hook{State: "working", Since: 1, Active: 1})
 	writeJSON(t, filepath.Join(p.Hooks, "cli-idle.json"), Hook{State: "idle"})
-	for changed, stuck := range map[time.Duration]bool{time.Minute: false, 20 * time.Minute: true} {
+	for changed, stuck := range map[time.Duration]bool{time.Minute: false, 30 * time.Minute: true} {
 		writeJSON(t, filepath.Join(p.Live, "1.json"), map[string]any{"pid": os.Getpid(), "sessionId": "cli-busy", "status": "busy",
 			"statusUpdatedAt": now.Add(-changed).UnixMilli()})
 		workers, _, err := Board(p, boss, now)
@@ -839,7 +839,7 @@ func TestBoardNoHookFile(t *testing.T) {
 func TestBoardStatusWiring(t *testing.T) {
 	p := fixture(t)
 	now := time.Now()
-	old := now.Add(-20 * time.Minute)
+	old := now.Add(-30 * time.Minute)
 	busy := filepath.Join(p.Projects, "-wt-busy", "cli-busy.jsonl")
 	write(t, busy, lines(t,
 		assistant("claude-opus-5-5", map[string]any{"type": "tool_use", "id": "p1", "name": updatePlanTool, "input": map[string]any{
@@ -866,8 +866,8 @@ func TestBoardStatusWiring(t *testing.T) {
 	if want := []Step{{"one", StepDone}, {"two", StepCurrent}}; !slices.Equal(b.Plan, want) {
 		t.Errorf("busy plan = %v, want %v", b.Plan, want)
 	}
-	if b.Status != StatusStuck || b.StatusText != "no progress for 20m" {
-		t.Errorf("busy status = %s %q, want stuck: no progress for 20m", b.Status, b.StatusText)
+	if b.Status != StatusStuck || b.StatusText != "no progress for 30m" {
+		t.Errorf("busy status = %s %q, want stuck: no progress for 30m", b.Status, b.StatusText)
 	}
 	idle := workers[2]
 	if idle.ID != "local_idle" || idle.Status != StatusNeedsYou || idle.StatusText != interruptedNote {
