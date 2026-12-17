@@ -1001,10 +1001,10 @@ func TestBossInboxSocketLost(t *testing.T) {
 	if _, err := b.Box.Add(inbox.Note{Worker: "w", Kind: inbox.Finished, Text: "z", Key: "z"}, start.Add(10*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	if err := watch(10*time.Minute + 50*time.Second); err != nil || sent() {
+	if err := watch(11*time.Minute + 50*time.Second); err != nil || sent() {
 		t.Errorf("sent inside the window, %v", err)
 	}
-	if err := watch(11*time.Minute + 5*time.Second); err != nil || !sent() {
+	if err := watch(12*time.Minute + 5*time.Second); err != nil || !sent() {
 		t.Errorf("not sent past the window, %v", err)
 	}
 	arrived("z")

@@ -1492,10 +1492,16 @@ func (s *state) take() Batch {
 	return bt
 }
 
-// TakeAwake is Take on a coordinator's Stop: nothing when only quiet notes wait, so they don't keep it going.
+func (s state) codexInFlight() bool { return s.InFlight != nil && s.InFlight.Text != "" }
+
+// TakeAwake is Take on a coordinator's Stop: nothing when only quiet notes wait, so they don't keep it going,
+// or while a Codex batch is already in flight (its UserPromptSubmit delivers waiting notes in the same turn).
 func (b Box) TakeAwake() (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
+		if s.codexInFlight() {
+			return nil
+		}
 		if s.awake() {
 			bt = s.hold(time.Now())
 		}
@@ -1509,10 +1515,10 @@ func (s state) awake() bool {
 	return slices.ContainsFunc(s.Notes, func(n Note) bool { return !n.quiet() })
 }
 
-// collectWindow is how long a resting coordinator's notes that aren't urgent wait for more, so notes close together
-// go as one batch; Watch's rounds (the previews pane) deliver them, unless the coordinator's hooks or an urgent note
-// take them first. DEV_INBOX_COLLECT (a duration) overrides it, for tests: ParseCollect.
-var collectWindow = time.Minute
+// collectWindow is how long non-urgent notes wait for more, so notes close together go as one batch; Watch's
+// rounds (the previews pane) deliver them, unless the coordinator's hooks or an urgent note take them first.
+// DEV_INBOX_COLLECT (a duration) overrides it, for tests: ParseCollect.
+var collectWindow = 2 * time.Minute
 
 // managerCollectWindow is collectWindow for the manager's inbox: non-urgent notes (WorkDone, ClearIt, CloseIt,
 // non-urgent WaitsOnYou) batch over 10m while urgent notes go at once. DEV_MANAGER_COLLECT overrides it.
@@ -1542,24 +1548,24 @@ func ParseCollect() error {
 	return nil
 }
 
-// urgentFor reports whether note n wakes a resting coordinator immediately: every urgent kind, plus on the manager's
-// inbox non-quiet messages (e.g. a boss's answer to a question probe) and ask-card WaitsOnYou notes.
+// urgentFor reports whether note n wakes a coordinator immediately: every urgent kind, approval-gated orders,
+// plus on the manager's inbox non-quiet messages (e.g. a boss's answer to a question probe) and ask-card WaitsOnYou notes.
 func (n Note) urgentFor(manager bool) bool {
-	if urgent(n.Kind) {
+	if urgent(n.Kind) || strings.TrimSpace(n.ApprovalID) != "" {
 		return true
 	}
 	return manager && (n.Kind == Message || n.ofAsk())
 }
 
-// Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued at least the box's collect window ago, or a full inbox; or a batch in flight ExpireCodex marked for a resend.
-func (b Box) Due(now time.Time, hold bool) (bool, error) {
+// Due reports notes to deliver now: any that isn't quiet when urgent or queued at least the box's collect window ago,
+// or a full inbox; or a batch in flight ExpireCodex marked for a resend.
+func (b Box) Due(now time.Time, _ bool) (bool, error) {
 	s, err := b.locked()
-	return s.InFlight != nil && s.InFlight.Resend || s.due(now, hold, b.manager), err
+	return s.InFlight != nil && s.InFlight.Resend || s.due(now, b.manager), err
 }
 
-func (s *state) due(now time.Time, hold, manager bool) bool {
-	if hold && len(s.Notes) >= maxNotes && s.awake() {
+func (s *state) due(now time.Time, manager bool) bool {
+	if len(s.Notes) >= maxNotes && s.awake() {
 		// A full inbox goes before the cap drops any
 		return true
 	}
@@ -1568,7 +1574,7 @@ func (s *state) due(now time.Time, hold, manager bool) bool {
 		window = managerCollectWindow
 	}
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
-		return !n.quiet() && (!hold || n.urgentFor(manager) || now.Sub(time.Unix(n.At, 0)) >= window)
+		return !n.quiet() && (n.urgentFor(manager) || now.Sub(time.Unix(n.At, 0)) >= window)
 	})
 }
 
@@ -1576,13 +1582,13 @@ func (s *state) due(now time.Time, hold, manager bool) bool {
 // the rest when it next stops (unless only quiet ones wait) or the user types.
 const pasteGap = 10 * time.Second
 
-// TakeForPaste is Take, but at most once per pasteGap and only when due (Due with hold); it records now as the last
-// paste. Put the batch back with Restore if the paste fails. One with a pending note is in flight until got, and waits
-// while another is.
-func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
+// TakeForPaste is Take, but at most once per pasteGap and only when due (Due); it records now as the last
+// paste. Put the batch back with Restore if the paste fails. It waits while a Codex batch is in flight; one with a
+// pending note is in flight until got, and waits while another is.
+func (b Box) TakeForPaste(now time.Time, _ bool) (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		if s.Held != nil || !s.due(now, hold, b.manager) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
+		if s.Held != nil || s.codexInFlight() || !s.due(now, b.manager) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
 			return nil
 		}
 		pending := slices.ContainsFunc(s.Notes, sure)
@@ -1632,11 +1638,11 @@ func (s *state) restore(bt Batch) {
 const flightTimeout = 5 * time.Minute
 
 // TakeForSend takes the pending batch to send over Claude's messaging socket and records it in flight. It takes
-// nothing while a batch is in flight or none is due (Due with hold); paste reports pending notes left to the paste after
+// nothing while a batch is in flight or none is due (Due); paste reports pending notes left to the paste after
 // a lost batch (PasteNext).
-func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err error) {
+func (b Box) TakeForSend(now time.Time, _ bool) (bt Batch, paste bool, err error) {
 	err = b.update(func(s *state) error {
-		if s.InFlight != nil || s.Held != nil || !s.due(now, hold, b.manager) {
+		if s.InFlight != nil || s.Held != nil || !s.due(now, b.manager) {
 			return nil
 		}
 		if s.PasteNext {

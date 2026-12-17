@@ -197,15 +197,16 @@ func TestAddCaps(t *testing.T) {
 func TestTakeForPasteRateLimits(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
+	due := now.Add(collectWindow)
 	_, _ = b.Add(note("a", "1"), now)
-	if bt, _ := b.TakeForPaste(now, false); len(bt.Notes) != 1 {
+	if bt, _ := b.TakeForPaste(due, false); len(bt.Notes) != 1 {
 		t.Fatalf("first paste took %d", len(bt.Notes))
 	}
 	_, _ = b.Add(note("a", "2"), now)
-	if bt, _ := b.TakeForPaste(now.Add(pasteGap-time.Second), false); len(bt.Notes) != 0 {
+	if bt, _ := b.TakeForPaste(due.Add(pasteGap-time.Second), false); len(bt.Notes) != 0 {
 		t.Error("paste inside the gap")
 	}
-	bt, _ := b.TakeForPaste(now.Add(pasteGap), false)
+	bt, _ := b.TakeForPaste(due.Add(pasteGap), false)
 	if len(bt.Notes) != 1 {
 		t.Fatal("no paste after the gap")
 	}
@@ -214,7 +215,7 @@ func TestTakeForPasteRateLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A restored batch is due at once, ahead of newer notes
-	got, _ := b.TakeForPaste(now.Add(pasteGap), false)
+	got, _ := b.TakeForPaste(due.Add(pasteGap), false)
 	if got.String() != "[dev boss inbox] 2 worker update(s):\n- a finished: 2\n- b finished: 3" {
 		t.Errorf("after restore: %q", got)
 	}
@@ -1053,11 +1054,11 @@ func TestDue(t *testing.T) {
 	if pending, err := b.Pending(); err != nil || !pending {
 		t.Error("finished note isn't pending")
 	}
-	if due(now.Add(collectWindow-time.Second), true) {
+	if due(now.Add(collectWindow-time.Second), true) || due(now.Add(collectWindow-time.Second), false) {
 		t.Error("due inside the window")
 	}
-	if !due(now.Add(collectWindow), true) || !due(now, false) {
-		t.Error("not due past the window, or while working")
+	if !due(now.Add(collectWindow), true) || !due(now.Add(collectWindow), false) {
+		t.Error("not due past the window")
 	}
 	if bt, _ := b.TakeForPaste(now.Add(collectWindow-time.Second), true); len(bt.Notes) != 0 {
 		t.Error("pasted inside the window")
@@ -1151,7 +1152,7 @@ func TestAddCapsQuietFirst(t *testing.T) {
 func TestParseCollect(t *testing.T) {
 	defer func(d, m time.Duration) { collectWindow, managerCollectWindow = d, m }(collectWindow, managerCollectWindow)
 	t.Setenv("DEV_INBOX_COLLECT", "60")
-	if err := ParseCollect(); err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT=\"60\"") || collectWindow != time.Minute {
+	if err := ParseCollect(); err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT=\"60\"") || collectWindow != 2*time.Minute {
 		t.Errorf("bad value: %v, window %s", err, collectWindow)
 	}
 	t.Setenv("DEV_INBOX_COLLECT", "3s")
@@ -1390,6 +1391,67 @@ func TestNotesWritersLock(t *testing.T) {
 		}
 		if err := errors.Join(lock.Close(), <-wrote); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Non-urgent notes collect for 2m even while the coordinator is working (hold == false),
+// while urgent asks/answers/permissions/failures and approved orders are still due immediately.
+func TestCollectWindowTwoMinutesAndHoldFalse(t *testing.T) {
+	if collectWindow != 2*time.Minute {
+		t.Fatalf("collectWindow = %s, want 2m0s", collectWindow)
+	}
+	now := time.Unix(1000, 0)
+	b := testBox(t)
+	_, _ = b.Add(note("w1", "PR #1 merged"), now)
+	_, _ = b.Add(note("w2", "PR #2 merged"), now.Add(45*time.Second))
+
+	for _, hold := range []bool{false, true} {
+		for _, dt := range []time.Duration{0, time.Minute, 2*time.Minute - time.Second} {
+			if due, err := b.Due(now.Add(dt), hold); err != nil || due {
+				t.Errorf("Due(now+%s, hold=%v) = %v, %v; want false inside 2m window", dt, hold, due, err)
+			}
+		}
+		if due, err := b.Due(now.Add(2*time.Minute), hold); err != nil || !due {
+			t.Errorf("Due(now+2m, hold=%v) = %v, %v; want true at 2m", hold, due, err)
+		}
+	}
+	inside := now.Add(2*time.Minute - time.Second)
+	if bt, paste, err := b.TakeForSend(inside, false); err != nil || paste || len(bt.Notes) != 0 {
+		t.Fatalf("TakeForSend inside 2m = %+v, paste=%v, err=%v; want empty", bt.Notes, paste, err)
+	}
+	if q, paste, err := b.TakeForCodex(inside, false); err != nil || paste || q.Text != "" {
+		t.Fatalf("TakeForCodex inside 2m = %+v, paste=%v, err=%v; want empty", q, paste, err)
+	}
+	if bt, err := b.TakeForPaste(inside, false); err != nil || len(bt.Notes) != 0 {
+		t.Fatalf("TakeForPaste inside 2m = %+v, err=%v; want empty", bt.Notes, err)
+	}
+	bt, paste, err := b.TakeForSend(now.Add(2*time.Minute), false)
+	if err != nil || paste || len(bt.Notes) != 2 {
+		t.Fatalf("TakeForSend at 2m = %+v, paste=%v, err=%v; want 2 collected notes", bt.Notes, paste, err)
+	}
+
+	wsBox := testBox(t)
+	_, _ = wsBox.Add(Note{Worker: Manager, Kind: Message, Text: "plain msg", Key: "m-ws", ApprovalID: "   "}, now)
+	if due, err := wsBox.Due(now, false); err != nil || due {
+		t.Errorf("whitespace ApprovalID Due(now, false) = %v, %v; want false", due, err)
+	}
+
+	urgentNotes := []Note{
+		{Worker: "w", Kind: Asks, Text: "which branch?", Key: "a1"},
+		{Worker: "w", Kind: Decision, Text: "allow bash?", Key: "d1"},
+		{Worker: "w", Kind: Answered, Text: "you answered #1: Yes", Key: "ans1"},
+		{Worker: "w", Kind: Failed, Text: "tests failed", Key: "f1"},
+		{Worker: Manager, Kind: Message, Text: "approved order", Key: "m1", ApprovalID: "appr-1"},
+	}
+	for _, un := range urgentNotes {
+		ub := testBox(t)
+		_, _ = ub.Add(note("bg", "done"), now)
+		_, _ = ub.Add(un, now)
+		for _, hold := range []bool{false, true} {
+			if due, err := ub.Due(now, hold); err != nil || !due {
+				t.Errorf("urgent %s (ApprovalID=%q): Due(now, hold=%v) = %v, %v; want true immediately", un.Kind, un.ApprovalID, hold, due, err)
+			}
 		}
 	}
 }
