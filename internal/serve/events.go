@@ -168,10 +168,14 @@ func (cfg Config) events() http.Handler {
 		defer beat.Stop()
 		var lastManager, lastSent string
 		right := func() string {
+			var s string
 			if cfg.mayAnswer(r) {
-				return "+answers"
+				s += "+answers"
 			}
-			return ""
+			if cfg.mayRate(r) {
+				s += "+rates"
+			}
+			return s
 		}
 		lastRight := right()
 		sendManager := func(tag, ans string) bool {

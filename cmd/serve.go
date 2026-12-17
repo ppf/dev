@@ -186,7 +186,7 @@ refused as well.`, serve.DefaultPort),
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
 	cmd.MarkFlagsMutuallyExclusive("test", "install")
 	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
-	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd())
+	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeRatesCmd(), newServeDevicesCmd())
 	return cmd
 }
 
@@ -404,7 +404,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeManager, false)(next))
 	}
 	rateGuard := func(next http.Handler) http.Handler {
-		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
+		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeRates, false)(next))
 	}
 	dialogsGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeDialogs, false)(next))
@@ -439,6 +439,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerFeed:           managerFeedFn(tmux.New()),
 		ManagerDialogs:        dialogsFn,
 		MayAnswerDialogs:      auth.MayAnswer,
+		MayRate:               auth.MayRate,
 		ManagerDialogReply:    dialogs.reply,
 		ScrubHome:             screenHomeScrubber(),
 		ManagerSend:           drainer.Send,

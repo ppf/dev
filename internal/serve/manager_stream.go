@@ -306,6 +306,8 @@ type ManagerState struct {
 	TestMode bool `json:"test_mode,omitempty"`
 	// AnswersPrompts: the requesting device may answer permission prompts.
 	AnswersPrompts bool `json:"answers_prompts,omitempty"`
+	// MayRate: the requesting device may rate decisions/handoffs and overrule decisions.
+	MayRate bool `json:"may_rate,omitempty"`
 }
 
 // ClearCheck is why the manager can't be cleared now, none when it can, and its context share.
