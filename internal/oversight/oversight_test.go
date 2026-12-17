@@ -354,6 +354,9 @@ func TestWithReport(t *testing.T) {
 	if err := WithReport(dir, path, whole); err != nil || !slices.Equal(files(), []string{"report.md"}) {
 		t.Fatalf("err = %v, files %v; want only the report", err, files())
 	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "whole" {
+		t.Errorf("report = %q, %v", data, err)
+	}
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Errorf("the report's mode: %v, %v", info, err)
 	}
@@ -382,11 +385,11 @@ func TestWithReport(t *testing.T) {
 }
 
 func TestAlwaysRestricted(t *testing.T) {
-	f, err := NewFilter([]string{"another", "acme", "own/repo.x"}, "")
+	f, err := NewFilter([]string{"another", "acme\u00a0shop", "own/repo.x"}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"boss-VITAY asks", "boss-ANOTHER asks", "own repo_x", "own/\nrepo-x", "own\u00a0repo x"} {
+	for _, text := range []string{"boss-VITAY asks", "boss-ANOTHER asks", "own repo_x", "acme-shop", "acmeshop", "own/\nrepo-x", "own\u00a0repo x"} {
 		if f.Why(text) != ByProject {
 			t.Errorf("%q got through", text)
 		}
@@ -399,7 +402,7 @@ func TestAlwaysRestricted(t *testing.T) {
 // A deny file with Windows line ends and a byte order mark works like a plain one.
 func TestDenyFileLineEnds(t *testing.T) {
 	const deny = "Jan Testowy\n\n^Ala Nowa$\n"
-	for _, file := range []string{deny, strings.ReplaceAll(deny, "\n", "\r\n"), "\ufeff" + strings.ReplaceAll(deny, "\n", "\r\n")} {
+	for _, file := range []string{deny, strings.ReplaceAll(deny, "\n", "\r\n"), "\ufeff" + strings.ReplaceAll(deny, "\n", " \r\n")} {
 		f, err := NewFilter([]string{"x"}, file)
 		if err != nil {
 			t.Fatal(err)
@@ -413,12 +416,12 @@ func TestDenyFileLineEnds(t *testing.T) {
 }
 
 func TestDenyMatches(t *testing.T) {
-	f, err := NewFilter([]string{"acme"}, strings.Join([]string{`\bJan Testowy\b`, `A\ B`, `x[ -]y`, `[[:digit:] ]z`, `[] ]q`, `\Qm n\E`, `^first`, `last$`}, "\n"))
+	f, err := NewFilter([]string{"acme"}, strings.Join([]string{`\bJan Testowy\b`, `A\ B`, `x[ -]y`, `[[:digit:] ]z`, `[] ]q`, `\Qm n\E`, `^first`, `last$`, `\Qp q`}, "\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, text := range []string{"Jan\n  Testowy", "Jan\tTestowy", "Jan\u00a0Testowy", `it:\nJan Testowy`, "about_jan_testowy.md", "a b", "x y", "x-y", "1z", "]q",
-		"m\nn", "a\nfirst\nb", "a\nat last\nb"} {
+	for _, text := range []string{"Jan\n  Testowy", "Jan\tTestowy", "> by Jan\n> Testowy", "**Jan** Testowy", "Jan\u00a0Testowy", `it:\nJan Testowy`, "about_jan_testowy.md", "a b", "x y", "x-y", "1z", "]q",
+		"m\nn", "p\nq", "a\nfirst\nb", "a\nat last\nb"} {
 		if f.Why(text) != ByDeny {
 			t.Errorf("%q got through", text)
 		}
@@ -443,7 +446,8 @@ func TestParagraphs(t *testing.T) {
 		"- one\n  more\n- for secretproj\n  its rest\n2. two\n* three": "- one\n  more\n\n\n2. two\n* three",
 		"by secret-\nproj\n- two":                                      "\n\n- two",
 		"a\n\n" + begin + "\nbody\n\nbody\n" + end + "\n\nb":           "",
-		"plain": "plain",
+		"a\n\n" + begin + "\n\nbody":                                   "",
+		"plain":                                                        "plain",
 	} {
 		got, lost := f.Paragraphs(in)
 		if got != want || (len(lost) == 0) != (in == want) {
@@ -497,8 +501,8 @@ func TestReadBelow(t *testing.T) {
 		}
 	}
 	f := testFilter(t)
-	for name, want := range map[string]string{"plain.md": "", "to-plain.md": "", "secretproj.md": ByProject, "to-project.md": ByProject,
-		"jan_testowy.md": ByDeny, "out.md": byLink, "secretproj-gone.md": ByProject} {
+	for name, want := range map[string]string{"plain.md": "", "to-plain.md": "", "secretproj.md": byName + ByProject, "to-project.md": byName + ByProject,
+		"jan_testowy.md": byName + ByDeny, "out.md": byLink, "secretproj-gone.md": byName + ByProject} {
 		data, why, err := ReadBelow(root, filepath.Join(dir, name), f)
 		if err != nil || why != want || (data == "plain") != (want == "") {
 			t.Errorf("ReadBelow(%s) = %q, %q, %v; want %q", name, data, why, err, want)
@@ -580,6 +584,24 @@ func TestSame(t *testing.T) {
 		c.change(&other)
 		if got := same(base, other); got != c.want {
 			t.Errorf("%s: same = %t, want %t", name, got, c.want)
+		}
+	}
+}
+
+// A name in any of a finding's fields keeps it out of the report.
+func TestMergeChecksEveryField(t *testing.T) {
+	sources := []Source{{"rules", quote}}
+	for name, change := range map[string]func(*Finding){
+		"title":    func(f *Finding) { f.Title = "secretproj" },
+		"title_en": func(f *Finding) { f.TitleEN = "secretproj" },
+		"problem":  func(f *Finding) { f.Problem = "secretproj" },
+		"proposal": func(f *Finding) { f.Proposal = "secretproj" },
+		"quote":    func(f *Finding) { f.Evidence = []Evidence{{Source: "rules", Quote: "secretproj"}} },
+	} {
+		fd := finding(KindCard, "Plain")
+		change(&fd)
+		if m := Merge([]RoleAnswer{{Rules, sources, Answer{Findings: []Finding{fd}}}}, nil, testFilter(t)); m.Private != 1 {
+			t.Errorf("%s: %+v, want it stopped by the filter", name, m)
 		}
 	}
 }

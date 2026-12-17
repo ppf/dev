@@ -168,7 +168,7 @@ func oversightRound(cmd *cobra.Command, w io.Writer, project string, p config.Pr
 // oversightPick is the round's model from dev agent pick's table: Claude only, Sonnet at most, and none below the pool floor.
 func oversightPick(sel selectorContext) (selector.Option, error) {
 	res, err := selector.Resolve(selector.Request{Kind: selector.Notes, Table: sel.table, Models: sel.models,
-		ModelsSource: sel.projectsPath, Quota: sel.quota, MinRemainingPct: sel.minPct})
+		Quota: sel.quota, MinRemainingPct: sel.minPct})
 	if err != nil {
 		return selector.Option{}, err
 	}
@@ -237,14 +237,15 @@ func oversightTasks(project string, sel selectorContext, list todo.List, f overs
 	text, kept, lost := oversight.Rows(rows, 2500, 130_000)
 	notes = append(notes, oversightNote("Otwarte pozycje listy", kept, lost))
 	listSource := oversight.Source{Label: "lista To Do", Text: text}
-	text, _, _ = oversight.Rows(titles, 200, 30_000)
+	text, kept, lost = oversight.Rows(titles, 200, 30_000)
+	notes = append(notes, oversightNote("Tytuły otwartych pozycji", kept, lost))
 	titleSource := oversight.Source{Label: "tytuły otwartych pozycji", Text: text}
 
 	rules, files, paragraphs, err := oversightRules(f)
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	notes = append(notes, oversightNote("Pliki zasad", len(rules), files), "Akapity plików zasad: pominięto "+paragraphs.String()+".")
+	notes = append(notes, oversightNote("Pliki zasad", len(rules), files), "Akapity plików zasad: pominięto: "+paragraphs.String()+".")
 	decisions, decisionNotes, err := oversightDecisions(project, f, time.Now().AddDate(0, 0, -oversightDays))
 	if err != nil {
 		return nil, nil, nil, oversight.Fail("read the decisions", err)
@@ -276,7 +277,7 @@ func oversightTasks(project string, sel selectorContext, list todo.List, f overs
 		paragraphs.Merge(lost)
 		guard = append(guard, oversight.Source{Label: "skill " + name, Text: text})
 	}
-	notes = append(notes, "Akapity 6 skilli wbudowanych w dev: pominięto "+paragraphs.String()+".")
+	notes = append(notes, "Akapity 6 skilli wbudowanych w dev: pominięto: "+paragraphs.String()+".")
 	memory, lost, err := oversightMemory(project, f)
 	if err != nil {
 		return nil, nil, nil, err
@@ -293,11 +294,11 @@ func oversightTasks(project string, sel selectorContext, list todo.List, f overs
 
 // oversightNote says in Polish how much of a source the roles get and what was left out.
 func oversightNote(what string, kept int, lost oversight.Losses) string {
-	return fmt.Sprintf("%s: przeczytano %d, pominięto %s.", what, kept, lost)
+	return fmt.Sprintf("%s: przeczytano %d, pominięto: %s.", what, kept, lost)
 }
 
 // oversightRules are the rules every round needs: the global ones, the manager's and the approved decision rules, with the
-// files and the paragraphs left out. Without any of them there is no round.
+// files and the paragraphs left out. Without both the global and the manager's ones there is no round.
 func oversightRules(f oversight.Filter) (sources []oversight.Source, files, paragraphs oversight.Losses, err error) {
 	const doing = "read the rule files"
 	manager, err := config.ManagerDir()
@@ -310,6 +311,7 @@ func oversightRules(f oversight.Filter) (sources []oversight.Source, files, para
 		return nil, nil, nil, oversight.Fail(doing, err)
 	}
 	labels := map[string]string{filepath.Join(root, "memory", "_global", "AGENTS.md"): "global rules", filepath.Join(manager, "CLAUDE.md"): "manager's rules"}
+	mandatory := slices.Collect(maps.Values(labels))
 	for _, p := range approved {
 		labels[p] = oversight.Label("decision rule", filepath.Base(p))
 	}
@@ -329,8 +331,8 @@ func oversightRules(f oversight.Filter) (sources []oversight.Source, files, para
 			sources = append(sources, oversight.Source{Label: labels[p], Text: text})
 		}
 	}
-	if len(sources) == 0 {
-		return nil, nil, nil, fmt.Errorf("no round: the privacy filter leaves nothing of the rules; files: %s; paragraphs: %s", files, paragraphs)
+	if !slices.ContainsFunc(sources, func(s oversight.Source) bool { return slices.Contains(mandatory, s.Label) }) {
+		return nil, nil, nil, fmt.Errorf("no round: the privacy filter leaves nothing of the global and the manager's rules; files: %s; paragraphs: %s", files, paragraphs)
 	}
 	return sources, files, paragraphs, nil
 }
@@ -450,12 +452,12 @@ func oversightEvents(project string, f oversight.Filter, since time.Time) (_ []o
 	for sc.Scan() {
 		var e openbot.Event
 		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
-			return nil, fmt.Errorf("the event journal: %w", err)
+			return nil, oversight.Fail("parse the event journal", err)
 		}
 		if e.At.Before(since) || !slices.Contains([]string{"settle", "rating", "answer", "ask_changed"}, e.Type) {
 			continue
 		}
-		row, err := f.Row(e.Data, fmt.Sprintf("%s %s item %d by %s via %s | %s", e.At.Local().Format("2006-01-02 15:04"), e.Type, e.Item, e.Actor, e.Via, e.Data))
+		row, err := f.Row(e, fmt.Sprintf("%s %s item %d by %s via %s | %s", e.At.Local().Format("2006-01-02 15:04"), e.Type, e.Item, e.Actor, e.Via, e.Data))
 		if err != nil {
 			return nil, err
 		}
@@ -511,7 +513,7 @@ func oversightRepo(ctx context.Context, repo string) (string, error) {
 	git := func(args ...string) (string, error) {
 		out, err := exec.CommandContext(ctx, "git", append([]string{"--no-optional-locks", "-C", repo}, args...)...).Output()
 		if err != nil {
-			return "", fmt.Errorf("git %s of %s: %w", args[0], repo, err)
+			return "", oversight.Fail("git "+args[0], err)
 		}
 		return string(out), nil
 	}

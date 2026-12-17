@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/oversight"
 	"github.com/ppf/dev/internal/selector"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -25,6 +27,9 @@ func TestOversightPickRespectsTheFloor(t *testing.T) {
 	}
 	if pick, err := oversightPick(selectorContext{quota: quota(3), minPct: 10}); err == nil || !strings.Contains(err.Error(), "limit is too low") {
 		t.Errorf("at 3%%: %v, %v; want a refusal", pick, err)
+	}
+	if _, err := oversightPick(selectorContext{quota: quota(80), minPct: 10, projectsPath: "/private/projects.toml", models: map[string][]string{"claude": {"opus"}, "codex": {"x"}, "agy": {"x"}}}); err == nil || strings.Contains(err.Error(), "/private") {
+		t.Errorf("no model allowed: %v; want a refusal without the path", err)
 	}
 	pick, err := oversightPick(selectorContext{quota: quota(80), minPct: 10})
 	if err != nil || pick.Agent != "claude" || pick.Model != "sonnet" {
@@ -43,7 +48,7 @@ func TestOversightNeedsRestricted(t *testing.T) {
 
 func oversightFilter(t *testing.T) oversight.Filter {
 	t.Helper()
-	f, err := oversight.NewFilter([]string{"secretproj"}, `\bJan Testowy\b`)
+	f, err := oversight.NewFilter([]string{"secretproj"}, "\\bJan Testowy\\b\n^Ala Nowa$")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,15 +75,16 @@ func TestOversightRowsCheckWholeItem(t *testing.T) {
 		{ID: 2, Text: "Second", Details: strings.Repeat("b", 800)},
 		{ID: 3, Text: "Ticked", Done: true},
 		{ID: 4, Text: "Third", Details: strings.Repeat("a ", 345) + "Jan Testowy"}, // the cut would split the name
+		{ID: 5, Text: "Ala Nowa"},                                                  // matches whole only before its number is put in front
 	}}
 	f := oversightFilter(t)
 	open, rows, titles, err := oversightRows(list, f)
-	if err != nil || len(open) != 3 {
+	if err != nil || len(open) != 4 {
 		t.Fatalf("open = %+v, %v", open, err)
 	}
 	for name, r := range map[string][]oversight.Row{"rows": rows, "titles": titles} {
 		text, kept, lost := oversight.Rows(r, 2500, 10_000)
-		if strings.Contains(text, "Plain title") || kept != 1 || lost[oversight.ByProject].Units != 1 || lost[oversight.ByDeny].Units != 1 {
+		if strings.Contains(text, "Plain title") || kept != 1 || lost[oversight.ByProject].Units != 1 || lost[oversight.ByDeny].Units != 2 {
 			t.Errorf("%s: kept %d, lost %v:\n%s", name, kept, lost, text)
 		}
 	}
@@ -157,11 +163,12 @@ func TestOversightFilesHideNames(t *testing.T) {
 	}
 	f := oversightFilter(t)
 	rules, blocked, dropped, err := oversightRules(f)
-	if err != nil || len(rules) != 3 || blocked[oversight.ByProject].Units != 1 || dropped[oversight.ByProject].Units != 1 {
+	if err != nil || len(rules) != 3 || blocked.String() != "nazwa pliku, projekt zastrzeżony 1 (nieczytane)" || dropped[oversight.ByProject].Units != 1 {
 		t.Fatalf("rules = %+v, %v, %v, %v; want 3, 1 file and 1 paragraph left out", rules, blocked, dropped, err)
 	}
 	files, blocked, err := oversightMemory("dev", f)
-	if err != nil || len(files) != 1 || blocked[oversight.ByProject].Units != 3 || blocked[oversight.ByDeny].Units != 2 {
+	if err != nil || len(files) != 1 ||
+		blocked.String() != "nazwa pliku, projekt zastrzeżony 2 (nieczytane), nazwa pliku, wzorzec nazw 1 (nieczytane), projekt zastrzeżony 1 (30 znaków), wzorzec nazw 1 (35 znaków)" {
 		t.Fatalf("memory = %+v, %v, %v; want 1 and 5 left out", files, blocked, err)
 	}
 	for _, s := range append(rules, files...) {
@@ -205,8 +212,9 @@ func TestOversightNeedsRules(t *testing.T) {
 	for name := range files {
 		files[name] = "a rule of dev"
 	}
+	files["decisions/_all/3.md"] = "an optional rule, not enough"
 	writeFiles(t, filepath.Dir(memory), files)
-	if _, _, _, err := oversightRules(f); err == nil || !strings.Contains(err.Error(), "nothing of the rules") {
+	if _, _, _, err := oversightRules(f); err == nil || !strings.Contains(err.Error(), "leaves nothing of") {
 		t.Errorf("err = %v, want a round without rules refused", err)
 	}
 }
@@ -218,11 +226,96 @@ func TestOversightEventsCheckWholeEvent(t *testing.T) {
 		t.Fatal(err)
 	}
 	at := time.Now().Format(time.RFC3339)
-	writeFiles(t, state, map[string]string{"openbot/dev/events.jsonl": `{"seq":1,"at":"` + at + `","type":"answer","item":1,"data":{"pick":"first\nJan Testowy"}}
+	writeFiles(t, state, map[string]string{"openbot/dev/events.jsonl": `{"seq":0,"at":"` + at + `","type":"answer","item":3,"actor":"Ala Nowa","data":{}}
+{"seq":1,"at":"` + at + `","type":"answer","item":1,"data":{"pick":"first\nJan Testowy"}}
 {"seq":2,"at":"` + at + `","type":"answer","item":2,"data":{"pick":"token=\"` + "abcdef123456" + `\""}}
 `})
 	rows, err := oversightEvents("dev", oversightFilter(t), time.Now().Add(-time.Hour))
-	if err != nil || len(rows) != 2 || rows[0].Why != oversight.BySecret || rows[1].Why != oversight.ByDeny {
+	if err != nil || len(rows) != 3 || rows[2].Why != oversight.ByDeny || rows[0].Why != oversight.BySecret || rows[1].Why != oversight.ByDeny {
 		t.Errorf("rows = %+v, %v; want the secret and the name blocked", rows, err)
+	}
+}
+
+// Every source of every role goes through the filter.
+func TestOversightTasksFilterEverySource(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	memory, err := config.MemoryDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, filepath.Dir(memory), map[string]string{"memory/_global/AGENTS.md": "global rule", "manager/CLAUDE.md": "manager rule"})
+	socket := filepath.Join(t.TempDir(), "tmux")
+	old := todoTmux
+	todoTmux = func() *tmux.Client {
+		return tmux.NewFake(func([]string) (string, error) { return socket + "\n", nil })
+	}
+	t.Cleanup(func() { todoTmux = old })
+	store, err := inbox.OpenHandoffs(socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{inbox.TypedGo, "own"} {
+		if err := store.Add(inbox.Handoff{Kind: kind, At: time.Now().Unix(), Boss: "boss-dev", Brief: "ask worktree " + kind}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := oversight.NewFilter([]string{"secretproj"}, "worktree")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := selectorContext{project: config.Project{Agents: []string{"worktree"}}}
+	tasks, _, notes, err := oversightTasks("dev", sel, todo.List{}, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range tasks {
+		for _, s := range task.Sources {
+			if strings.Contains(strings.ToLower(s.Text), "worktree") {
+				t.Errorf("%s reads the name in %q", task.Role, s.Label)
+			}
+		}
+	}
+	// Both hand-ons were there to be stopped
+	if got := strings.Count(strings.Join(notes, "\n"), "przeczytano 0, pominięto: wzorzec nazw 1 "); got != 2 {
+		t.Errorf("%d of 2 hand-ons counted:\n%s", got, strings.Join(notes, "\n"))
+	}
+}
+
+// A dangling link fails the round without its target, and a name across the cut keeps the file out.
+func TestOversightFilesErrorsAndCut(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	memory, err := config.MemoryDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Dir(memory)
+	writeFiles(t, root, map[string]string{"memory/_global/AGENTS.md": "global rule", "manager/CLAUDE.md": "manager rule",
+		"decisions/_all/topsecretname.md": "rule", "memory/dev/topsecretname.md": "a wish", "memory/dev/cut.md": strings.Repeat("a ", 2996) + "Jan Testowy"})
+	f := oversightFilter(t)
+	rules, _, _, err := oversightRules(f)
+	if err != nil || len(rules) != 3 {
+		t.Fatalf("rules = %+v, %v", rules, err)
+	}
+	files, _, err := oversightMemory("dev", f)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("memory = %+v, %v; want the cut file left out", files, err)
+	}
+	for _, s := range append(rules, files...) {
+		if strings.Contains(s.Label, "topsecret") {
+			t.Errorf("label %q holds the file's name", s.Label)
+		}
+	}
+	for _, dir := range []string{"decisions/_all", "memory/dev"} {
+		if err := os.Symlink(filepath.Join(root, "secretproj-none"), filepath.Join(root, dir, "gone.md")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, _, rulesErr := oversightRules(f)
+	_, _, memoryErr := oversightMemory("dev", f)
+	for _, err := range []error{rulesErr, memoryErr} {
+		if err == nil || strings.Contains(err.Error(), "secretproj") || strings.Contains(err.Error(), "gone") {
+			t.Errorf("err = %v, want a failure without the link's target", err)
+		}
 	}
 }

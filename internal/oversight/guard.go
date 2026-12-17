@@ -63,7 +63,7 @@ func ReadBelow(root, path string, f Filter) (data, why string, err error) {
 		return "", byLink, nil
 	}
 	if why := f.Why(name); why != "" {
-		return "", why, nil
+		return "", byName + why, nil
 	}
 	realRoot, err := filepath.EvalSymlinks(root)
 	if err != nil {
@@ -77,7 +77,7 @@ func ReadBelow(root, path string, f Filter) (data, why string, err error) {
 		return "", byLink, nil
 	}
 	if why := f.Why(name); why != "" {
-		return "", why, nil
+		return "", byName + why, nil
 	}
 	text, err := os.ReadFile(real)
 	return string(text), "", err
@@ -101,7 +101,7 @@ func WithReport(dir, path string, write func(io.Writer) error) error {
 	if err := os.Link(f.Name(), target); err != nil {
 		return Fail("publish the report, it stays in its folder as "+filepath.Base(f.Name()), err)
 	}
-	return Fail("remove the report's temporary name", os.Remove(f.Name()))
+	return Fail("the report is published, but remove its temporary name "+filepath.Base(f.Name()), os.Remove(f.Name()))
 }
 
 // Fingerprint hashes the files at paths with their names, links followed as a reader of them does; a missing path counts

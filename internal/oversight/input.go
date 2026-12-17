@@ -37,6 +37,7 @@ const (
 	BySecret  = "sekret"
 	ByDeny    = "wzorzec nazw"
 	byRoom    = "nie zmieściło się"
+	byName    = "nazwa pliku, "
 	byLink    = "link poza folder ustawień dev"
 )
 
@@ -59,7 +60,11 @@ func (l Losses) Merge(other Losses) {
 func (l Losses) String() string {
 	var out []string
 	for _, why := range slices.Sorted(maps.Keys(l)) {
-		out = append(out, fmt.Sprintf("%s %d (%d znaków)", why, l[why].Units, l[why].Chars))
+		chars := fmt.Sprintf("%d znaków", l[why].Chars)
+		if l[why].Chars == 0 { // stopped by its name
+			chars = "nieczytane"
+		}
+		out = append(out, fmt.Sprintf("%s %d (%s)", why, l[why].Units, chars))
 	}
 	if len(out) == 0 {
 		return "nic"
@@ -87,10 +92,10 @@ func NewFilter(restricted []string, deny string) (Filter, error) {
 	if len(f.restricted) == len(alwaysRestricted) {
 		return f, errors.New("name at least one restricted project")
 	}
-	// Windows writes a byte order mark and a CR that would become part of a pattern
+	// A byte order mark, a CR or a space at the end would become part of a pattern
 	for i, p := range strings.Split(strings.TrimPrefix(deny, "\ufeff"), "\n") {
-		p = strings.TrimSuffix(p, "\r")
-		if strings.TrimSpace(p) == "" {
+		p = strings.TrimSpace(p)
+		if p == "" {
 			continue
 		}
 		re, err := regexp.Compile(`(?im)` + anySpace(p))
@@ -123,11 +128,11 @@ func anySpace(pattern string) string {
 
 var (
 	escapes    = strings.NewReplacer(`\n`, " ", `\r`, " ", `\t`, " ", `\"`, `"`)
-	separators = strings.NewReplacer("-", " ", "_", " ", ".", " ", "/", " ")
+	separators = strings.NewReplacer("-", " ", "_", " ", ".", " ", "/", " ", ">", " ", "*", " ", "`", " ")
 )
 
 // Why is the reason text may reach neither a model nor the report, "" for none. It looks at the text as it is, on one
-// line as the report prints it, with the escapes of a quoted JSON row read, and for names with the words of a slug apart.
+// line as the report prints it, with the escapes of a quoted JSON row read, and for names with the words of a slug, a quote or bold text apart.
 func (f Filter) Why(text string) string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	plain := []string{text, squash(text), squash(escapes.Replace(text))}
