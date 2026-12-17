@@ -3,15 +3,16 @@
 package oversight
 
 import (
-	"bytes"
-	"crypto/sha256"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/ppf/dev/internal/secrets"
 )
@@ -22,19 +23,57 @@ type Source struct {
 	Text  string
 }
 
-// Filter says what neither a model nor the report may see: in the input a text that names a restricted project or looks
-// like a secret is left out and a deny pattern's match is masked; in a finding each of them blocks it.
+// Filter says what neither a model nor the report may see: text that names a restricted project, looks like a secret or
+// matches a deny pattern. What it hits goes as a whole, a row, a paragraph, a file or a finding: a masked part would show
+// what is left of a name.
 type Filter struct {
-	restricted []*regexp.Regexp // one per name: in a joint pattern a short name hides a longer one
+	restricted []*regexp.Regexp
 	deny       []*regexp.Regexp
+}
+
+// Why a filter leaves text out, as the notes say it in Polish.
+const (
+	ByProject = "projekt zastrzeżony"
+	BySecret  = "sekret"
+	ByDeny    = "wzorzec nazw"
+	byRoom    = "nie zmieściło się"
+	byLink    = "link poza folder ustawień dev"
+)
+
+// Losses counts what was left out of the input, by reason.
+type Losses map[string]Loss
+
+// Loss is a number of rows, paragraphs or files and their characters.
+type Loss struct{ Units, Chars int }
+
+func (l Losses) Add(why, text string) {
+	l[why] = Loss{l[why].Units + 1, l[why].Chars + utf8.RuneCountInString(text)}
+}
+
+func (l Losses) Merge(other Losses) {
+	for why, o := range other {
+		l[why] = Loss{l[why].Units + o.Units, l[why].Chars + o.Chars}
+	}
+}
+
+func (l Losses) String() string {
+	var out []string
+	for _, why := range slices.Sorted(maps.Keys(l)) {
+		out = append(out, fmt.Sprintf("%s %d (%d znaków)", why, l[why].Units, l[why].Chars))
+	}
+	if len(out) == 0 {
+		return "nic"
+	}
+	return strings.Join(out, ", ")
 }
 
 // alwaysRestricted are the projects no round may read, whatever its caller names.
 var alwaysRestricted = []string{"vitay"}
 
-// NewFilter takes the deny patterns and the projects restricted besides alwaysRestricted, both in any case. A space in a
-// pattern also matches a line break, ^ and $ match at each line, and the parts of a project's name any separator.
-func NewFilter(restricted, deny []string) (Filter, error) {
+// NewFilter takes the projects restricted besides alwaysRestricted and the deny file's text, a pattern per line, both in
+// any case. A space in a pattern also matches a line break, ^ and $ match at each line, and the parts of a project's name
+// any separator.
+func NewFilter(restricted []string, deny string) (Filter, error) {
 	var f Filter
 	for _, n := range slices.Concat(restricted, alwaysRestricted) {
 		parts := strings.FieldsFunc(n, func(r rune) bool { return strings.ContainsRune("-_./", r) || unicode.IsSpace(r) })
@@ -48,7 +87,9 @@ func NewFilter(restricted, deny []string) (Filter, error) {
 	if len(f.restricted) == len(alwaysRestricted) {
 		return f, errors.New("name at least one restricted project")
 	}
-	for i, p := range deny {
+	// Windows writes a byte order mark and a CR that would become part of a pattern
+	for i, p := range strings.Split(strings.TrimPrefix(deny, "\ufeff"), "\n") {
+		p = strings.TrimSuffix(p, "\r")
 		if strings.TrimSpace(p) == "" {
 			continue
 		}
@@ -80,194 +121,125 @@ func anySpace(pattern string) string {
 	})
 }
 
-// Restricted reports whether text must not reach a model.
-func (f Filter) Restricted(text string) bool {
-	if slices.ContainsFunc(f.restricted, func(re *regexp.Regexp) bool { return re.MatchString(text) }) {
-		return true
+var (
+	escapes    = strings.NewReplacer(`\n`, " ", `\r`, " ", `\t`, " ", `\"`, `"`)
+	separators = strings.NewReplacer("-", " ", "_", " ", ".", " ", "/", " ")
+)
+
+// Why is the reason text may reach neither a model nor the report, "" for none. It looks at the text as it is, on one
+// line as the report prints it, with the escapes of a quoted JSON row read, and for names with the words of a slug apart.
+func (f Filter) Why(text string) string {
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	plain := []string{text, squash(text), squash(escapes.Replace(text))}
+	names := slices.Compact(append(plain, squash(separators.Replace(plain[2]))))
+	hit := func(list []*regexp.Regexp) bool {
+		return slices.ContainsFunc(list, func(re *regexp.Regexp) bool { return slices.ContainsFunc(names, re.MatchString) })
 	}
-	_, secret := secrets.Check(text)
-	return secret
+	secret := func(s string) bool { _, found := secrets.Check(s); return found }
+	switch {
+	case hit(f.restricted):
+		return ByProject
+	case slices.ContainsFunc(plain, secret):
+		return BySecret
+	case hit(f.deny):
+		return ByDeny
+	}
+	return ""
 }
 
-// RestrictedJSON is Restricted for a JSON value, its strings decoded too: an escaped quote or line break can hide a
-// secret. What isn't JSON is restricted.
-func (f Filter) RestrictedJSON(data []byte) bool {
-	var v any
-	if json.Unmarshal(data, &v) != nil || f.Restricted(string(data)) {
-		return true
-	}
-	var found func(v any) bool
-	found = func(v any) bool {
-		switch v := v.(type) {
-		case string:
-			return f.Restricted(v)
-		case []any:
-			return slices.ContainsFunc(v, found)
-		case map[string]any:
-			for key, value := range v {
-				if f.Restricted(key) || found(value) {
-					return true
-				}
+func (f Filter) Blocks(text string) bool { return f.Why(text) != "" }
+
+// whyValue is Why for a decoded JSON value: its keys and strings one by one, as a pattern may match only a whole one.
+func (f Filter) whyValue(v any) string {
+	switch v := v.(type) {
+	case string:
+		return f.Why(v)
+	case []any:
+		for _, value := range v {
+			if why := f.whyValue(value); why != "" {
+				return why
 			}
 		}
-		return false
-	}
-	return found(v)
-}
-
-// MaskJSON is v as JSON, masked string by string: in the finished JSON an escaped line break would stick to the name
-// after it.
-func (f Filter) MaskJSON(v any) (string, error) {
-	data, err := json.Marshal(v)
-	if err != nil {
-		return "", err
-	}
-	var plain any
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.UseNumber()
-	if err := d.Decode(&plain); err != nil {
-		return "", err
-	}
-	var mask func(v any) any
-	mask = func(v any) any {
-		switch v := v.(type) {
-		case string:
-			return f.Mask(v)
-		case []any:
-			for i := range v {
-				v[i] = mask(v[i])
+	case map[string]any:
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			if why := cmp.Or(f.Why(key), f.whyValue(v[key])); why != "" {
+				return why
 			}
-		case map[string]any:
-			out := make(map[string]any, len(v))
-			for key, value := range v {
-				out[f.Mask(key)] = mask(value)
-			}
-			return out
 		}
-		return v
 	}
-	data, err = json.Marshal(mask(plain))
-	return string(data), err
+	return ""
 }
 
-var escapes = strings.NewReplacer(`\n`, " ", `\r`, " ", `\t`, " ", `\"`, `"`)
-
-// Blocks reports whether text must not be in the report, also as the report prints it, on one line, and with the escapes
-// of a quoted JSON row read.
-func (f Filter) Blocks(text string) bool {
-	return slices.ContainsFunc([]string{text, squash(text), squash(escapes.Replace(text))}, func(s string) bool {
-		return f.Restricted(s) || slices.ContainsFunc(f.deny, func(re *regexp.Regexp) bool { return re.MatchString(s) })
-	})
-}
-
-// Label is the source label of the file name under dir; false when the name itself is restricted. One that a deny
-// pattern matches is replaced by a number that stays the same from round to round.
-func (f Filter) Label(dir, name string) (string, bool) {
-	words := strings.NewReplacer("-", " ", "_", " ", ".", " ", "/", " ").Replace(name)
-	if f.Restricted(name) || f.Restricted(words) {
-		return "", false
+// Paragraphs is text without the paragraphs and list items f blocks, their lines left empty so line numbers hold, and what
+// went. A text with a private key goes whole: the key's body alone looks like nothing.
+func (f Filter) Paragraphs(text string) (string, Losses) {
+	lost := Losses{}
+	if privateKey.MatchString(text) {
+		lost.Add(BySecret, text)
+		return "", lost
 	}
-	if f.Blocks(name) || f.Blocks(words) {
-		name = fmt.Sprintf("file-%.4x.md", sha256.Sum256([]byte(name)))
-	}
-	return dir + "/" + name, true
-}
-
-// Mask is text with every match of a deny pattern replaced, its line breaks kept. The matches are all found first: one
-// replaced before the next pattern looks would leave the rest of a longer name.
-func (f Filter) Mask(text string) string {
-	var spans [][]int
-	for _, re := range f.deny {
-		spans = append(spans, re.FindAllStringIndex(text, -1)...)
-	}
-	slices.SortFunc(spans, slices.Compare)
-	var b strings.Builder
-	end := 0
-	for i := 0; i < len(spans); {
-		from, to := spans[i][0], spans[i][1]
-		for i++; i < len(spans) && spans[i][0] < to; i++ {
-			to = max(to, spans[i][1])
+	lines := strings.Split(text, "\n")
+	for from := 0; from < len(lines); {
+		to := from + 1
+		for to < len(lines) && strings.TrimSpace(lines[to]) != "" && !listItem.MatchString(lines[to]) {
+			to++
 		}
-		b.WriteString(text[end:from] + "[…]" + strings.Repeat("\n", strings.Count(text[from:to], "\n")))
-		end = to
+		paragraph := strings.Join(lines[from:to], "\n")
+		if why := f.Why(paragraph); why != "" {
+			lost.Add(why, paragraph)
+			clear(lines[from:to])
+		}
+		from = to
 	}
-	return b.String() + text[end:]
+	return strings.Join(lines, "\n"), lost
 }
 
 var (
-	keyBegin = regexp.MustCompile(`BEGIN [A-Z ]*PRIVATE KEY`)
-	keyEnd   = regexp.MustCompile(`END [A-Z ]*PRIVATE KEY`)
+	privateKey = regexp.MustCompile(`BEGIN [A-Z ]*PRIVATE KEY`)
+	listItem   = regexp.MustCompile(`^\s*(?:[-*+]|\d+[.)])\s`)
 )
 
-// Lines is text masked and without its restricted lines, each replaced by an empty one so line numbers hold, and how
-// many there were. A private key goes whole, up to its end marker or the text's.
-func (f Filter) Lines(text string) (string, int) {
-	lines, masked := strings.Split(text, "\n"), strings.Split(f.Mask(text), "\n")
-	// A restricted name can wrap over a line break: every line it touches goes
-	wrapped := make([]bool, len(lines))
-	for _, re := range f.restricted {
-		for _, m := range re.FindAllStringIndex(text, -1) {
-			first := strings.Count(text[:m[0]], "\n")
-			for i := range strings.Count(text[m[0]:m[1]], "\n") + 1 {
-				wrapped[first+i] = true
-			}
-		}
-	}
-	dropped, inKey := 0, false
-	for i, l := range lines {
-		begin := keyBegin.FindAllStringIndex(l, -1)
-		blocked := inKey || wrapped[i] || begin != nil || f.Restricted(l) || f.Restricted(masked[i])
-		if begin != nil {
-			inKey = !keyEnd.MatchString(l[begin[len(begin)-1][1]:])
-		} else if keyEnd.MatchString(l) {
-			inKey = false
-		}
-		if blocked {
-			lines[i] = ""
-			dropped++
-			continue
-		}
-		lines[i] = masked[i]
-	}
-	return strings.Join(lines, "\n"), dropped
-}
-
-// Row is a source row: the text the roles read, and whether what it was cut from is restricted.
+// Row is a source row: the text the roles read, and why it must not reach them, "" for a row that may.
 type Row struct {
-	Text    string
-	Blocked bool
+	Text string
+	Why  string
 }
 
-// Row is text cut from v, checked as a whole.
+// Row is text made from v. Both are checked, v whole and each of its strings as stored: the text may leave some out or
+// put others around a match.
 func (f Filter) Row(v any, text string) (Row, error) {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return Row{}, err
 	}
-	return Row{text, f.RestrictedJSON(data)}, nil
+	var plain any
+	if err := json.Unmarshal(data, &plain); err != nil {
+		return Row{}, err
+	}
+	return Row{text, cmp.Or(f.whyValue(plain), f.Why(string(data)), f.Why(text))}, nil
 }
 
-// Rows joins the rows that aren't restricted, newest first as given, each masked and cut to maxRow characters, until
-// maxTotal. It counts the restricted rows and those that didn't fit.
-func (f Filter) Rows(rows []Row, maxRow, maxTotal int) (text string, kept, blocked, over int) {
+// Rows joins the rows that may be read, newest first as given, each cut to maxRow characters, until maxTotal.
+func Rows(rows []Row, maxRow, maxTotal int) (text string, kept int, lost Losses) {
 	var b strings.Builder
 	total := 0
+	lost = Losses{}
 	for _, row := range rows {
-		if row.Blocked || f.Restricted(row.Text) {
-			blocked++
+		if row.Why != "" {
+			lost.Add(row.Why, row.Text)
 			continue
 		}
-		r := Cut(f.Mask(row.Text), maxRow)
+		r := Cut(row.Text, maxRow)
 		n := len([]rune(r)) + 1
-		if over > 0 || total+n > maxTotal {
-			over++
+		if lost[byRoom].Units > 0 || total+n > maxTotal {
+			lost.Add(byRoom, r)
 			continue
 		}
 		total += n
 		kept++
 		b.WriteString(r + "\n")
 	}
-	return b.String(), kept, blocked, over
+	return b.String(), kept, lost
 }
 
 // Cut is text's first n characters, marked when something is missing.

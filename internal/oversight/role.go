@@ -1,7 +1,7 @@
 package oversight
 
 import (
-	"bytes"
+	"cmp"
 	"context"
 	"embed"
 	"encoding/json"
@@ -85,35 +85,26 @@ func (t Task) Run(ctx context.Context, claude, project, model, effort string) (_
 	}
 	dir, err := os.MkdirTemp("", "dev-oversight-")
 	if err != nil {
-		return Answer{}, Use{}, err
+		return Answer{}, Use{}, Fail("create the role's folder", err)
 	}
 	// Remove first: a role that left a file there is an error, and the file goes all the same
 	defer func() {
 		if rerr := os.Remove(dir); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("remove the role's folder: %w", rerr), os.RemoveAll(dir))
+			err = errors.Join(err, Fail("remove the role's folder", rerr), Fail("remove what is left of it", os.RemoveAll(dir)))
 		}
 	}()
 	cmd := exec.CommandContext(ctx, claude, RoleArgs(model, effort, system)...)
 	cmd.Dir, cmd.Stdin = dir, strings.NewReader(input)
 	cmd.Env = roleEnv(os.LookupEnv)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
 	out, runErr := cmd.Output()
 	a, use, err := parseAnswer(out)
 	if runErr != nil {
-		return Answer{}, use, fmt.Errorf("%w: %s", runErr, Cut(strings.TrimSpace(stderr.String()+" "+errText(err)), 300))
+		return Answer{}, use, Fail("ask claude", cmp.Or(ctx.Err(), runErr))
 	}
 	if err != nil {
 		return Answer{}, use, err
 	}
 	return a, use, a.Check()
-}
-
-func errText(err error) string {
-	if err == nil {
-		return ""
-	}
-	return err.Error()
 }
 
 func roleEnv(lookup func(string) (string, bool)) []string {
@@ -129,8 +120,6 @@ func roleEnv(lookup func(string) (string, bool)) []string {
 func parseAnswer(out []byte) (Answer, Use, error) {
 	var r struct {
 		IsError bool    `json:"is_error"`
-		Subtype string  `json:"subtype"`
-		Result  string  `json:"result"`
 		Cost    float64 `json:"total_cost_usd"`
 		Usage   struct {
 			Input  int `json:"input_tokens"`
@@ -145,16 +134,16 @@ func parseAnswer(out []byte) (Answer, Use, error) {
 		} `json:"structured_output"`
 	}
 	if err := json.Unmarshal(out, &r); err != nil {
-		return Answer{}, Use{}, fmt.Errorf("no JSON answer: %w", err)
+		return Answer{}, Use{}, Fault("claude gave no JSON answer")
 	}
 	use := Use{r.Usage.Input + r.Usage.Create + r.Usage.Read, r.Usage.Output, r.Cost}
 	switch {
 	case r.IsError:
-		return Answer{}, use, fmt.Errorf("claude: %s: %s", r.Subtype, Cut(r.Result, 200))
+		return Answer{}, use, Fault("claude reported an error")
 	case r.Structured == nil:
-		return Answer{}, use, errors.New("no structured answer")
+		return Answer{}, use, Fault("no structured answer")
 	case r.Structured.Count == nil || r.Structured.Findings == nil:
-		return Answer{}, use, errors.New("the answer misses its count or findings")
+		return Answer{}, use, Fault("the answer misses its count or findings")
 	}
 	return Answer{r.Structured.Covered, *r.Structured.Count, *r.Structured.Findings}, use, nil
 }
@@ -170,9 +159,7 @@ func Round(tasks []Task, run func(Task) (Answer, Use, error)) ([]RoleAnswer, []U
 			defer wg.Done()
 			a, use, err := run(t)
 			answers[i], uses[i] = RoleAnswer{t.Role, t.Sources, a}, use
-			if err != nil {
-				errs[i] = fmt.Errorf("%s: %w", t.Role, err)
-			}
+			errs[i] = Fail(t.Role, err)
 		}()
 	}
 	wg.Wait()

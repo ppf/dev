@@ -2,7 +2,7 @@ package cmd
 
 import (
 	"bufio"
-	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,8 +48,9 @@ Claude model per role, which has no tools, and merges the findings into one repo
 between rules and remarks on open items. Findings the open list already covers, without a quote dev finds in the source, or
 hit by the privacy filter are dropped and counted. Nothing is filed, closed or changed.
 
-Text that names a --restricted project or looks like a secret reaches neither a model nor the report. What matches a line of
---deny (regular expressions, in any case) is masked in the input, and a finding that still holds it is dropped. The model
+Text that names a --restricted project, looks like a secret or matches a line of --deny (regular expressions, in any case)
+reaches neither a model nor the report: the whole row, paragraph, memory file or finding is left out. --dry-run prints how
+much and why. Rule and memory files go by a kind and a stable id, not by name: search for the quote to find one. The model
 comes from the dev agent pick table (kind notes, Claude only, Sonnet at most); with Claude's pool below the floor the round doesn't start. A failed role fails the round: no partial report.
 --out takes a new .md file under dev's design folder (~/.local/state/dev/design); without it the report is printed.`,
 		Args:              cobra.ExactArgs(1),
@@ -67,24 +68,24 @@ comes from the dev agent pick table (kind notes, Claude only, Sonnet at most); w
 }
 
 func runOversight(cmd *cobra.Command, project string, restricted []string, denyFile, out string, dryRun bool) error {
-	var deny []string
+	var deny string
 	if denyFile != "" {
 		data, err := os.ReadFile(denyFile)
 		if err != nil {
-			return err
+			return oversight.Fail("read the deny file", err)
 		}
-		deny = strings.Split(string(data), "\n")
+		deny = string(data)
 	}
 	filter, err := oversight.NewFilter(restricted, deny)
 	if err != nil {
 		return err
 	}
-	if filter.Restricted(project) {
-		return fmt.Errorf("%s is restricted: no oversight round", project)
+	if filter.Blocks(project) {
+		return errors.New("the project is restricted or its name is denied: no oversight round")
 	}
 	sel, err := loadSelectorContext(cmd, project, true)
 	if err != nil {
-		return err
+		return oversight.Fail("load the project's settings (dev agent pick shows the reason)", err)
 	}
 	list, err := oversightList(cmd.Context(), project)
 	if err != nil {
@@ -127,7 +128,7 @@ func runOversight(cmd *cobra.Command, project string, restricted []string, denyF
 	}
 	state, err := config.StateDir()
 	if err != nil {
-		return err
+		return oversight.Fail("find dev's state folder", err)
 	}
 	return oversight.WithReport(filepath.Join(state, "design"), out, round)
 }
@@ -136,11 +137,11 @@ func runOversight(cmd *cobra.Command, project string, restricted []string, denyF
 func oversightRound(cmd *cobra.Command, w io.Writer, project string, p config.Project, pick selector.Option, tasks []oversight.Task, open []oversight.OpenItem, notes []string, f oversight.Filter) error {
 	claude, err := exec.LookPath(agent.Claude)
 	if err != nil {
-		return err
+		return oversight.Fail("find claude", err)
 	}
 	before, err := oversightState(cmd.Context(), project, p)
 	if err != nil {
-		return err
+		return oversight.Fail("read the state before the round", err)
 	}
 	ctx, cancel := context.WithTimeout(cmd.Context(), oversightTimeout)
 	defer cancel()
@@ -158,7 +159,7 @@ func oversightRound(cmd *cobra.Command, w io.Writer, project string, p config.Pr
 	// The answers are paid for: a state that can't be read again is said in the report, not a reason to drop it
 	after, stateErr := oversightState(cmd.Context(), project, p)
 	if stateErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "the state after the round is unknown: %v\n", stateErr)
+		fmt.Fprintln(cmd.ErrOrStderr(), oversight.Fail("read the state after the round", stateErr))
 	}
 	return oversight.Write(w, oversight.RoundInfo{Project: project, At: start, Took: took, Model: pick.String(), Uses: uses,
 		Notes: notes, Changed: oversight.Changed(before, after), Compared: slices.Sorted(maps.Keys(before)), Unknown: stateErr != nil}, answers, oversight.Merge(answers, open, f), f)
@@ -185,29 +186,27 @@ func oversightPick(sel selectorContext) (selector.Option, error) {
 
 // oversightList is the project's list as dev todo --json prints it.
 func oversightList(ctx context.Context, project string) (todo.List, error) {
+	const doing = "read the open list with dev todo --json"
 	self, err := os.Executable()
 	if err != nil {
-		return todo.List{}, err
+		return todo.List{}, oversight.Fail(doing, err)
 	}
-	var stderr bytes.Buffer
-	c := exec.CommandContext(ctx, self, "todo", "--boss", "boss-"+project, "--json")
-	c.Stderr = &stderr
-	data, err := c.Output()
+	data, err := exec.CommandContext(ctx, self, "todo", "--boss", "boss-"+project, "--json").Output()
 	if err != nil {
-		return todo.List{}, fmt.Errorf("reading boss-%s's list: %w: %s", project, err, strings.TrimSpace(stderr.String()))
+		return todo.List{}, oversight.Fail(doing, err)
 	}
 	var l todo.List
 	if err := json.Unmarshal(data, &l); err != nil {
-		return todo.List{}, err
+		return todo.List{}, oversight.Fail(doing, err)
 	}
 	if l.Stale {
-		return todo.List{}, fmt.Errorf("boss-%s's list can't be read fresh", project)
+		return todo.List{}, oversight.Fail(doing, oversight.Fault("it can't be read fresh"))
 	}
 	return l, nil
 }
 
-// oversightRows are the open items, for the cleaner whole but for long details and for the others by title. An item that is
-// restricted anywhere, cut or not, is left out of both.
+// oversightRows are the open items, for the cleaner whole but for long details and for the others by title. An item that the
+// filter stops anywhere, cut or not, is left out of both.
 func oversightRows(list todo.List, f oversight.Filter) (open []oversight.OpenItem, rows, titles []oversight.Row, err error) {
 	for _, it := range list.Items {
 		if it.Done {
@@ -218,12 +217,12 @@ func oversightRows(list todo.List, f oversight.Filter) (open []oversight.OpenIte
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		it.Details = oversight.Cut(f.Mask(it.Details), 700)
-		text, err := f.MaskJSON(it)
+		it.Details = oversight.Cut(it.Details, 700)
+		text, err := json.Marshal(it)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		rows = append(rows, oversight.Row{Text: text, Blocked: title.Blocked})
+		rows = append(rows, oversight.Row{Text: string(text), Why: title.Why})
 		titles = append(titles, title)
 	}
 	return open, rows, titles, nil
@@ -233,144 +232,140 @@ func oversightRows(list todo.List, f oversight.Filter) (open []oversight.OpenIte
 func oversightTasks(project string, sel selectorContext, list todo.List, f oversight.Filter) (tasks []oversight.Task, open []oversight.OpenItem, notes []string, err error) {
 	open, rows, titles, err := oversightRows(list, f)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, oversight.Fail("cut the open list", err)
 	}
-	note := func(what string, kept, blocked, over int) {
-		notes = append(notes, fmt.Sprintf("%s: przeczytano %d, pominięto przez filtr prywatności %d, nie zmieściło się %d.", what, kept, blocked, over))
-	}
-	text, kept, blocked, over := f.Rows(rows, 2500, 130_000)
-	note("Otwarte pozycje listy", kept, blocked, over)
+	text, kept, lost := oversight.Rows(rows, 2500, 130_000)
+	notes = append(notes, oversightNote("Otwarte pozycje listy", kept, lost))
 	listSource := oversight.Source{Label: "lista To Do", Text: text}
-	text, _, _, _ = f.Rows(titles, 200, 30_000)
+	text, _, _ = oversight.Rows(titles, 200, 30_000)
 	titleSource := oversight.Source{Label: "tytuły otwartych pozycji", Text: text}
 
-	ruleSources, ruleBlocked, lines, err := oversightRules(f)
+	rules, files, paragraphs, err := oversightRules(f)
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	notes = append(notes, oversightNote("Pliki zasad", len(rules), files), "Akapity plików zasad: pominięto "+paragraphs.String()+".")
 	decisions, decisionNotes, err := oversightDecisions(project, f, time.Now().AddDate(0, 0, -oversightDays))
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, oversight.Fail("read the decisions", err)
 	}
 	notes = append(notes, decisionNotes...)
 
-	settings, err := json.Marshal(map[string]any{"project": project, "agents": sel.project.Agents, "share_memory": sel.project.ShareMemory, "selector": sel.cfg})
+	guard := slices.Clone(rules)
+	settings := map[string]any{"project": project, "agents": sel.project.Agents, "share_memory": sel.project.ShareMemory, "selector": sel.cfg}
+	data, err := json.Marshal(settings)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, oversight.Fail("cut the settings", err)
 	}
-	guard := slices.Clone(ruleSources)
-	if f.RestrictedJSON(settings) {
-		notes = append(notes, "Ustawienia agentów z projects.toml pominął filtr prywatności.")
+	row, err := f.Row(settings, string(data))
+	if err != nil {
+		return nil, nil, nil, oversight.Fail("cut the settings", err)
+	}
+	if row.Why != "" {
+		notes = append(notes, "Ustawienia agentów z projects.toml pominął filtr prywatności: "+row.Why+".")
 	} else {
-		agents, err := f.MaskJSON(json.RawMessage(settings))
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		guard = append(guard, oversight.Source{Label: "projects.toml (agents, selector)", Text: f.Mask(agents)})
+		guard = append(guard, oversight.Source{Label: "projects.toml (agents, selector)", Text: row.Text})
 	}
+	paragraphs = oversight.Losses{}
 	for _, name := range []string{"dev-agents", "dev-agents-manager", "panes-and-memory", "worker-rules-claude", "worker-rules-codex", "worker-rules-agy"} {
 		text, err := skill.Text(name)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, oversight.Fail("read the built-in skills", err)
 		}
-		text, n := f.Lines(text)
-		lines += n
+		text, lost := f.Paragraphs(text)
+		paragraphs.Merge(lost)
 		guard = append(guard, oversight.Source{Label: "skill " + name, Text: text})
 	}
-	memory, files, blocked, err := oversightMemory(project, f)
+	notes = append(notes, "Akapity 6 skilli wbudowanych w dev: pominięto "+paragraphs.String()+".")
+	memory, lost, err := oversightMemory(project, f)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	guard = append(guard, memory...)
-	notes = append(notes, fmt.Sprintf("Zasady: pliki zasad %d, skille wbudowane w dev 6, pliki pamięci %d; pominięte przez filtr prywatności: pliki zasad %d, pliki pamięci %d, wiersze zasad i skilli %d. Poza zakresem: kod Go w internal/herd i kontrakty w design/.", len(ruleSources), files, ruleBlocked, blocked, lines))
+	notes = append(notes, oversightNote("Pliki pamięci", len(memory), lost), "Poza zakresem: kod Go w internal/herd i kontrakty w design/.")
 
 	return []oversight.Task{
-		{Role: oversight.Auditor, Sources: append(append(decisions, ruleSources...), titleSource)},
+		{Role: oversight.Auditor, Sources: append(append(decisions, rules...), titleSource)},
 		{Role: oversight.Rules, Sources: append(guard, titleSource)},
 		{Role: oversight.Cleaner, Sources: []oversight.Source{listSource}},
 	}, open, notes, nil
 }
 
-// oversightRules are the rules every round needs: the global ones, the manager's and the approved decision rules, and how many
-// files and lines the filter left out.
-func oversightRules(f oversight.Filter) (sources []oversight.Source, blocked, dropped int, err error) {
-	memory, err := config.MemoryDir()
-	if err != nil {
-		return nil, 0, 0, err
-	}
+// oversightNote says in Polish how much of a source the roles get and what was left out.
+func oversightNote(what string, kept int, lost oversight.Losses) string {
+	return fmt.Sprintf("%s: przeczytano %d, pominięto %s.", what, kept, lost)
+}
+
+// oversightRules are the rules every round needs: the global ones, the manager's and the approved decision rules, with the
+// files and the paragraphs left out. Without any of them there is no round.
+func oversightRules(f oversight.Filter) (sources []oversight.Source, files, paragraphs oversight.Losses, err error) {
+	const doing = "read the rule files"
 	manager, err := config.ManagerDir()
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, nil, oversight.Fail(doing, err)
 	}
-	paths := []string{filepath.Join(memory, "_global", "AGENTS.md"), filepath.Join(manager, "CLAUDE.md")}
-	approved, err := filepath.Glob(filepath.Join(filepath.Dir(manager), "decisions", "_all", "*.md"))
+	root := filepath.Dir(manager)
+	approved, err := filepath.Glob(filepath.Join(root, "decisions", "_all", "*.md"))
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, nil, oversight.Fail(doing, err)
 	}
-	for _, p := range append(paths, approved...) {
-		dir, err := filepath.Rel(filepath.Dir(manager), filepath.Dir(p))
+	labels := map[string]string{filepath.Join(root, "memory", "_global", "AGENTS.md"): "global rules", filepath.Join(manager, "CLAUDE.md"): "manager's rules"}
+	for _, p := range approved {
+		labels[p] = oversight.Label("decision rule", filepath.Base(p))
+	}
+	files, paragraphs = oversight.Losses{}, oversight.Losses{}
+	for _, p := range slices.Sorted(maps.Keys(labels)) {
+		data, why, err := oversight.ReadBelow(root, p, f)
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, nil, nil, oversight.Fail("read "+labels[p], err)
 		}
-		label, data, err := oversightFile(p, dir, f)
-		if err != nil {
-			return nil, 0, 0, err
-		}
-		if label == "" {
-			blocked++
+		if why != "" {
+			files.Add(why, data)
 			continue
 		}
-		text, n := f.Lines(data)
-		dropped += n
-		sources = append(sources, oversight.Source{Label: label, Text: text})
+		text, lost := f.Paragraphs(data)
+		paragraphs.Merge(lost)
+		if strings.TrimSpace(text) != "" {
+			sources = append(sources, oversight.Source{Label: labels[p], Text: text})
+		}
 	}
-	return sources, blocked, dropped, nil
+	if len(sources) == 0 {
+		return nil, nil, nil, fmt.Errorf("no round: the privacy filter leaves nothing of the rules; files: %s; paragraphs: %s", files, paragraphs)
+	}
+	return sources, files, paragraphs, nil
 }
 
-// oversightFile reads the file at path with its source label under dir; no label and nothing read when its name, or the path
-// it links to, is restricted.
-func oversightFile(path, dir string, f oversight.Filter) (label, data string, err error) {
-	real, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return "", "", err
-	}
-	label, ok := f.Label(dir, filepath.Base(path))
-	if _, realOK := f.Label("", real); !ok || !realOK {
-		return "", "", nil
-	}
-	text, err := os.ReadFile(real)
-	return label, string(text), err
-}
-
-// oversightMemory is the manager's and the project's memory files but for the indexes; a restricted file is left out
-// whole.
-func oversightMemory(project string, f oversight.Filter) (sources []oversight.Source, kept, blocked int, err error) {
+// oversightMemory is the manager's and the project's memory files but for the indexes; one that the filter stops is left
+// out whole.
+func oversightMemory(project string, f oversight.Filter) (sources []oversight.Source, lost oversight.Losses, err error) {
+	const doing = "read the memory files"
 	dir, err := config.MemoryDir()
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, nil, oversight.Fail(doing, err)
 	}
-	for _, name := range []string{"manager", project} {
-		files, err := filepath.Glob(filepath.Join(dir, name, "*.md"))
+	lost = oversight.Losses{}
+	for _, from := range []struct{ kind, name string }{{"manager memory", "manager"}, {"project memory", project}} {
+		files, err := filepath.Glob(filepath.Join(dir, from.name, "*.md"))
 		if err != nil {
-			return nil, 0, 0, err
+			return nil, nil, oversight.Fail(doing, err)
 		}
 		for _, p := range files {
 			if filepath.Base(p) == "MEMORY.md" {
 				continue
 			}
-			label, data, err := oversightFile(p, "memory/"+name, f)
+			label := oversight.Label(from.kind, filepath.Base(p))
+			data, why, err := oversight.ReadBelow(filepath.Dir(dir), p, f)
 			if err != nil {
-				return nil, 0, 0, err
+				return nil, nil, oversight.Fail("read "+label, err)
 			}
-			if label == "" || f.Restricted(data) {
-				blocked++
+			if why = cmp.Or(why, f.Why(data)); why != "" {
+				lost.Add(why, data)
 				continue
 			}
-			kept++
-			sources = append(sources, oversight.Source{Label: label, Text: oversight.Cut(f.Mask(data), 6000)})
+			sources = append(sources, oversight.Source{Label: label, Text: oversight.Cut(data, 6000)})
 		}
 	}
-	return sources, kept, blocked, nil
+	return sources, lost, nil
 }
 
 // oversightDecisions is what the auditor judges: unrated hand-ons without a card of any age, the manager's own decisions
@@ -413,21 +408,21 @@ func oversightDecisions(project string, f oversight.Filter, since time.Time) ([]
 			own = append(own, row)
 		}
 	}
-	text, kept, blocked, over := f.Rows(unrated, 1600, 50_000)
+	text, kept, lost := oversight.Rows(unrated, 1600, 50_000)
 	sources := []oversight.Source{{Label: "przekazania bez karty, bez oceny", Text: text}}
-	notes := []string{fmt.Sprintf("Kolejka „Do oceny”: bez oceny %d (przeczytano %d, filtr prywatności %d, nie zmieściło się %d), z oceną %d.", len(unrated), kept, blocked, over, rated)}
+	notes := []string{oversightNote(fmt.Sprintf("Kolejka „Do oceny” (z oceną %d, bez oceny %d)", rated, len(unrated)), kept, lost)}
 
-	text, kept, blocked, over = f.Rows(own, 500, 50_000)
+	text, kept, lost = oversight.Rows(own, 500, 50_000)
 	sources = append(sources, oversight.Source{Label: "decyzje własne managera", Text: text})
-	notes = append(notes, fmt.Sprintf("Decyzje własne managera z %d dni: przeczytano %d, filtr prywatności %d, nie zmieściło się %d.", oversightDays, kept, blocked, over))
+	notes = append(notes, oversightNote(fmt.Sprintf("Decyzje własne managera z %d dni", oversightDays), kept, lost))
 
 	events, err := oversightEvents(project, f, since)
 	if err != nil {
 		return nil, nil, err
 	}
-	text, kept, blocked, over = f.Rows(events, 700, 60_000)
+	text, kept, lost = oversight.Rows(events, 700, 60_000)
 	sources = append(sources, oversight.Source{Label: "dziennik decyzji", Text: text})
-	notes = append(notes, fmt.Sprintf("Dziennik decyzji z %d dni: przeczytano %d, filtr prywatności %d, nie zmieściło się %d.", oversightDays, kept, blocked, over))
+	notes = append(notes, oversightNote(fmt.Sprintf("Dziennik decyzji z %d dni", oversightDays), kept, lost))
 	return sources, notes, nil
 }
 
@@ -460,11 +455,7 @@ func oversightEvents(project string, f oversight.Filter, since time.Time) (_ []o
 		if e.At.Before(since) || !slices.Contains([]string{"settle", "rating", "answer", "ask_changed"}, e.Type) {
 			continue
 		}
-		data, err := f.MaskJSON(e.Data)
-		if err != nil {
-			return nil, err
-		}
-		row, err := f.Row(e.Data, fmt.Sprintf("%s %s item %d by %s via %s | %s", e.At.Local().Format("2006-01-02 15:04"), e.Type, e.Item, e.Actor, e.Via, data))
+		row, err := f.Row(e.Data, fmt.Sprintf("%s %s item %d by %s via %s | %s", e.At.Local().Format("2006-01-02 15:04"), e.Type, e.Item, e.Actor, e.Via, e.Data))
 		if err != nil {
 			return nil, err
 		}

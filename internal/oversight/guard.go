@@ -13,41 +13,95 @@ import (
 	"strings"
 )
 
-// CreateReport creates the round's only file: a new .md under dir, never over an existing one or through a link out of dir.
-func CreateReport(dir, path string) (*os.File, error) {
+// reportPath is where the round's only file goes: a new .md under dir, never over an existing one or through a link out
+// of dir.
+func reportPath(dir, path string) (string, error) {
 	if filepath.Ext(path) != ".md" {
-		return nil, fmt.Errorf("%s: the report is a .md file", path)
+		return "", Fault("--out: the report is a .md file")
 	}
 	root, err := filepath.EvalSymlinks(dir)
 	if err != nil {
-		return nil, err
+		return "", Fail("--out: find dev's design folder", err)
 	}
 	abs, err := filepath.Abs(path)
 	if err != nil {
-		return nil, err
+		return "", Fail("--out", err)
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(abs))
 	if err != nil {
-		return nil, err
+		return "", Fail("--out: find the report's folder", err)
 	}
-	rel, err := filepath.Rel(root, parent)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return nil, fmt.Errorf("%s: the report goes only under %s", path, dir)
+	if _, ok := below(root, parent); !ok {
+		return "", Fault("--out: the report goes only under dev's design folder")
 	}
-	return os.OpenFile(filepath.Join(parent, filepath.Base(abs)), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	target := filepath.Join(parent, filepath.Base(abs))
+	if _, err := os.Lstat(target); err == nil {
+		return "", Fault("--out: the report already exists")
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return "", Fail("--out: look for the report", err)
+	}
+	return target, nil
 }
 
-// WithReport runs write on the round's new report file and leaves no file behind when write or closing it fails, so the
-// round can be run again.
-func WithReport(dir, path string, write func(io.Writer) error) (err error) {
-	f, err := CreateReport(dir, path)
+// below is path relative to root, both resolved; false when it isn't under root.
+func below(root, path string) (string, bool) {
+	rel, err := filepath.Rel(root, path)
+	return rel, err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// Label is how a role and the report name a rule or memory file: its kind and an id that stays the same from round to
+// round. Its real name can hold what Filter keeps out.
+func Label(kind, name string) string {
+	return fmt.Sprintf("%s %.4x", kind, sha256.Sum256([]byte(name)))
+}
+
+// ReadBelow reads the file at path, or why f keeps it out: for its name or its link target's, both taken below root, as
+// what lies above is the same for every file. A link out of root is not followed.
+func ReadBelow(root, path string, f Filter) (data, why string, err error) {
+	name, ok := below(root, path)
+	if !ok {
+		return "", byLink, nil
+	}
+	if why := f.Why(name); why != "" {
+		return "", why, nil
+	}
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return "", "", err
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", "", err
+	}
+	if name, ok = below(realRoot, real); !ok {
+		return "", byLink, nil
+	}
+	if why := f.Why(name); why != "" {
+		return "", why, nil
+	}
+	text, err := os.ReadFile(real)
+	return string(text), "", err
+}
+
+// WithReport runs write on a private file next to path and gives it the report's name only when write succeeded: a failed
+// round leaves nothing behind and can be run again.
+func WithReport(dir, path string, write func(io.Writer) error) error {
+	target, err := reportPath(dir, path)
 	if err != nil {
 		return err
 	}
-	if err = errors.Join(write(f), f.Close()); err != nil {
-		return errors.Join(err, os.Remove(f.Name()))
+	f, err := os.CreateTemp(filepath.Dir(target), ".oversight-*.md")
+	if err != nil {
+		return Fail("create the report", err)
 	}
-	return nil
+	if err := errors.Join(write(f), Fail("close the report", f.Close())); err != nil {
+		return errors.Join(err, Fail("remove the unfinished report", os.Remove(f.Name())))
+	}
+	// A link, not a rename: that would replace a file made there during the round
+	if err := os.Link(f.Name(), target); err != nil {
+		return Fail("publish the report, it stays in its folder as "+filepath.Base(f.Name()), err)
+	}
+	return Fail("remove the report's temporary name", os.Remove(f.Name()))
 }
 
 // Fingerprint hashes the files at paths with their names, links followed as a reader of them does; a missing path counts

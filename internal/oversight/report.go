@@ -88,7 +88,7 @@ func Write(w io.Writer, info RoundInfo, answers []RoleAnswer, m Merged, f Filter
 		p("- ⚠ W czasie rundy zmieniło się: %s (role nie mają narzędzi do zapisu; mogła to zrobić inna sesja). Porównano: %s.", strings.Join(info.Changed, ", "), strings.Join(info.Compared, ", "))
 	}
 	_, err := io.WriteString(w, b.String())
-	return err
+	return Fail("write the report", err)
 }
 
 // oneLine keeps a model's text inside its list entry.

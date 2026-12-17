@@ -46,10 +46,10 @@ type Answer struct {
 // Check reports an answer that is not whole: an incomplete one must not pass for "nothing found".
 func (a Answer) Check() error {
 	if a.Count != len(a.Findings) {
-		return fmt.Errorf("states %d findings, returned %d", a.Count, len(a.Findings))
+		return Fault(fmt.Sprintf("states %d findings, returned %d", a.Count, len(a.Findings)))
 	}
 	if strings.TrimSpace(a.Covered) == "" {
-		return fmt.Errorf("doesn't say what it covered")
+		return Fault("doesn't say what it covered")
 	}
 	return nil
 }
@@ -87,7 +87,7 @@ func Merge(answers []RoleAnswer, open []OpenItem, f Filter) Merged {
 	for _, a := range answers {
 		for _, fd := range a.Answer.Findings {
 			fd.Roles = []string{a.Role}
-			if f.Blocks(fd.text()) {
+			if slices.ContainsFunc(fd.texts(), f.Blocks) {
 				m.Private++
 				continue
 			}
@@ -123,12 +123,13 @@ func (m *Merged) list(kind string) *[]Finding {
 	return &m.Cards
 }
 
-func (fd Finding) text() string {
+// texts are fd's texts one by one, as a pattern may match only a whole one, and all together.
+func (fd Finding) texts() []string {
 	parts := []string{fd.Title, fd.TitleEN, fd.Problem, fd.Proposal}
 	for _, e := range fd.Evidence {
 		parts = append(parts, e.Source, e.Quote)
 	}
-	return strings.Join(parts, "\n")
+	return append(parts, strings.Join(parts, "\n"))
 }
 
 // prove fills each quote's line and reports whether all of them are in their sources and the kind's other needs are met:
@@ -200,27 +201,15 @@ func coveredBy(fd Finding, open []OpenItem) int {
 	return 0
 }
 
-// same reports whether two roles' findings of one kind say the same: the same items, a similar title and proposal, and a
-// card or choice a shared quote and the same sources too. When unsure the report shows both: a joined one loses its text.
+// same reports whether two findings of one kind say the same: equal items, title, problem and proposal but for case and
+// spaces. Similar is not enough, as "enable" and "disable" are: the joined one's text is lost, its quotes aren't.
 func same(a, b Finding) bool {
+	equal := func(x, y string) bool { return strings.EqualFold(squash(x), squash(y)) }
 	x, y := slices.Clone(a.Items), slices.Clone(b.Items)
 	slices.Sort(x)
 	slices.Sort(y)
-	if slices.ContainsFunc(b.Roles, func(r string) bool { return slices.Contains(a.Roles, r) }) ||
-		!slices.Equal(slices.Compact(x), slices.Compact(y)) || !todo.Similar(a.Proposal, b.Proposal) ||
-		!todo.Similar(a.TitleEN, b.TitleEN) && !todo.Similar(a.Title, b.Title) {
-		return false
-	}
-	return a.Kind == KindItem || slices.Equal(a.sources(), b.sources()) && slices.ContainsFunc(a.Evidence, b.quotes)
-}
-
-func (fd Finding) sources() []string {
-	var out []string
-	for _, e := range fd.Evidence {
-		out = append(out, e.Source)
-	}
-	slices.Sort(out)
-	return slices.Compact(out)
+	return slices.Equal(slices.Compact(x), slices.Compact(y)) &&
+		equal(a.Title, b.Title) && equal(a.Problem, b.Problem) && equal(a.Proposal, b.Proposal)
 }
 
 func (fd Finding) quotes(e Evidence) bool {
