@@ -276,6 +276,7 @@ function renderSidebarNav(qs) {
 }
 
 function setView(nextView) {
+  closeInbox(false);
   const wasBoard = ui.view === 'board';
   ui.view = nextView === 'board' ? 'board' : 'chat';
   const showBoard = ui.view === 'board';
@@ -1458,7 +1459,7 @@ function renderQuestions() {
       picked && el('p', { class: 'hint' }, `Wybrano czyszczenie o ${formatTime(run.started)}. Karta zniknie, gdy manager będzie wyczyszczony. Jeśli się nie uda, zostanie z powodem.`),
       opts.length > 0 ? customForm : [
         el('p', { class: 'qctx' }, whyWaits(item)),
-        el('button', { type: 'button', class: 'btn', onclick: () => { closeInbox(false); setView('board'); } }, 'Otwórz tablicę'),
+        el('button', { type: 'button', class: 'btn', onclick: () => setView('board') }, 'Otwórz tablicę'),
       ]
     );
     cardState.set(card, state);
@@ -2233,7 +2234,7 @@ function renderDecisionsInbox() {
   if (chip) {
     chip.hidden = !show;
     if (show) {
-      chip.textContent = defaultItems.length > 0 ? `${defaultItems.length} do oceny` : 'Skrzynka';
+      chip.textContent = defaultItems.length > 0 ? `${defaultItems.length} do oceny` : 'Do oceny';
       chip.className = 'crumb-chip decisions-chip' + (defaultItems.length > 0 ? ' has-pending' : '');
     }
   }
@@ -4338,18 +4339,20 @@ function closeMobileDrawer({ restoreScroll = true, restoreFocus = false } = {}) 
   }
 }
 
-// The inbox is a column from 1280 px, a drawer below it
-const column = matchMedia('(min-width: 1280px)');
+// The inbox is a column from 1280 px, a drawer below it and while the board, which needs the width, is shown
+const wide = matchMedia('(min-width: 1280px)');
+function isInboxColumn() { return wide.matches && ui.view !== 'board'; }
 function isInboxOpen() { return byId('shell').classList.contains('inbox-open'); }
-function inboxShown() { return column.matches || isInboxOpen(); }
+function inboxShown() { return isInboxColumn() || isInboxOpen(); }
 // syncPanels keeps the keyboard in the drawer that is open
 function syncPanels() {
   const menu = narrow.matches && isMobileDrawerOpen(), inbox = isInboxOpen();
   byId('main-col').inert = menu || inbox;
   byId('sidebar').inert = inbox || (narrow.matches && !menu);
   const side = byId('inbox');
+  byId('shell').classList.toggle('inbox-drawer', !isInboxColumn());
   side.inert = !inboxShown();
-  if (column.matches) for (const k of ['role', 'aria-modal']) side.removeAttribute(k);
+  if (isInboxColumn()) for (const k of ['role', 'aria-modal']) side.removeAttribute(k);
   else {
     side.setAttribute('role', 'dialog');
     side.setAttribute('aria-modal', 'true');
@@ -4361,7 +4364,7 @@ function syncPanels() {
 // openInbox shows the inbox from opener, at the card of key when one is given.
 function openInbox(opener, key = '') {
   closeMobileDrawer();
-  if (!column.matches) {
+  if (!isInboxColumn()) {
     ui.inboxOpener = opener;
     ui.receipt = '';
     byId('shell').classList.add('inbox-open');
@@ -4384,7 +4387,7 @@ function closeInbox(refocus = true) {
   // The bar goes with the last matter. Not the message box: it would bring up the phone's keyboard
   if (refocus) (opener?.hidden ? byId('sidebar-open') : opener)?.focus();
 }
-column.addEventListener('change', () => {
+wide.addEventListener('change', () => {
   closeInbox(false);
   syncPanels();
 });

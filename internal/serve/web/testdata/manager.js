@@ -92,7 +92,7 @@ const ctx = {
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0, clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   location: { host: process.argv[3] },
   clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
-  recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
+  recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false, wideMatch: false,
   decisions: [], decisionRatePosts: [], decisionRateStatus: 200, overrulePosts: [], overruleStatus: 200,
   bosses: [], answersPrompts: false, mayRateAllowed: true, replyPosts: [], onReply: null,
   managerStateName: 'idle', queue: [], queueWaitReason: '', queueOnSend: false, queueSeq: 0, queueDeletes: [], queueClears: [],
@@ -100,7 +100,7 @@ const ctx = {
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
   matchMedia: q => ({
     addEventListener(event, f) { if (q === '(max-width: 860px)' && event === 'change') ctx.resizeLimits = f; },
-    get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; },
+    get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : q === '(min-width: 1280px)' ? ctx.wideMatch : false; },
   }),
   innerWidth: 390, innerHeight: 800, addEventListener() {},
   fetch: async (p, opts) => {
@@ -1234,6 +1234,27 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   lane.scrollTop = 600;
   run(`setView('board'); setView('chat');`);
   check('a scroll whose event is still to come survives the board', lane.scrollTop === 600);
+
+  // From 1280 px the inbox is a column beside the chat, and out of the board's way
+  {
+    ctx.wideMatch = true;
+    run(`setView('chat')`);
+    const shell = els.shell.classList;
+    check('beside the chat the inbox is a column', !shell.contains('inbox-drawer') && !els.inbox.inert && els.inbox.attrs.role === undefined);
+    reset();
+    scrollAt(500);
+    els['msg-input'].value = 'half a thought';
+    els['nav-view-board'].on.click();
+    check('the board takes its place', shell.contains('inbox-drawer') && !shell.contains('inbox-open') && els.inbox.inert);
+    run(`openInbox(byId('sidebar-open'))`);
+    check('over the board it opens as a drawer', shell.contains('inbox-open') && !els.inbox.inert && els.inbox.attrs.role === 'dialog' && els.scrim.hidden === false);
+    els['nav-view-chat'].on.click();
+    check('back in the chat: the column, the place and the draft', !shell.contains('inbox-drawer') && !shell.contains('inbox-open') && els.scrim.hidden === true &&
+      lane.scrollTop === 500 && els['msg-input'].value === 'half a thought');
+    els['msg-input'].value = '';
+    ctx.wideMatch = false;
+    run('syncPanels()');
+  }
 
   reset();
   scrollAt(500);
