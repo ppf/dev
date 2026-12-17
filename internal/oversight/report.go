@@ -22,8 +22,8 @@ type RoundInfo struct {
 	Compared []string // what was compared
 }
 
-// Write prints the report in Polish.
-func Write(w io.Writer, info RoundInfo, answers []RoleAnswer, m Merged) error {
+// Write prints the report in Polish. A role's word on what it covered goes through f here: the findings did in Merge.
+func Write(w io.Writer, info RoundInfo, answers []RoleAnswer, m Merged, f Filter) error {
 	var b strings.Builder
 	p := func(format string, a ...any) { fmt.Fprintf(&b, format+"\n", a...) }
 
@@ -60,7 +60,11 @@ func Write(w io.Writer, info RoundInfo, answers []RoleAnswer, m Merged) error {
 
 	p("## Co sprawdzono\n")
 	for _, a := range answers {
-		p("- **%s:** zgłoszeń %d. %s", names([]string{a.Role}), a.Answer.Count, oneLine(a.Answer.Covered))
+		covered := oneLine(a.Answer.Covered)
+		if f.Blocks(a.Answer.Covered) {
+			covered = "Opis zakresu zatrzymał filtr prywatności."
+		}
+		p("- **%s:** zgłoszeń %d. %s", names([]string{a.Role}), a.Answer.Count, covered)
 	}
 	for _, s := range info.Notes {
 		p("- %s", s)

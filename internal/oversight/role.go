@@ -87,10 +87,10 @@ func (t Task) Run(ctx context.Context, claude, project, model, effort string) (_
 	if err != nil {
 		return Answer{}, Use{}, err
 	}
-	// Remove, not RemoveAll: the folder must still be empty
+	// Remove first: a role that left a file there is an error, and the file goes all the same
 	defer func() {
 		if rerr := os.Remove(dir); rerr != nil {
-			err = errors.Join(err, fmt.Errorf("remove the role's folder: %w", rerr))
+			err = errors.Join(err, fmt.Errorf("remove the role's folder: %w", rerr), os.RemoveAll(dir))
 		}
 	}()
 	cmd := exec.CommandContext(ctx, claude, RoleArgs(model, effort, system)...)
@@ -138,7 +138,11 @@ func parseAnswer(out []byte) (Answer, Use, error) {
 			Read   int `json:"cache_read_input_tokens"`
 			Output int `json:"output_tokens"`
 		} `json:"usage"`
-		Structured *Answer `json:"structured_output"`
+		Structured *struct {
+			Covered  string     `json:"covered"`
+			Count    *int       `json:"count"`
+			Findings *[]Finding `json:"findings"`
+		} `json:"structured_output"`
 	}
 	if err := json.Unmarshal(out, &r); err != nil {
 		return Answer{}, Use{}, fmt.Errorf("no JSON answer: %w", err)
@@ -149,8 +153,10 @@ func parseAnswer(out []byte) (Answer, Use, error) {
 		return Answer{}, use, fmt.Errorf("claude: %s: %s", r.Subtype, Cut(r.Result, 200))
 	case r.Structured == nil:
 		return Answer{}, use, errors.New("no structured answer")
+	case r.Structured.Count == nil || r.Structured.Findings == nil:
+		return Answer{}, use, errors.New("the answer misses its count or findings")
 	}
-	return *r.Structured, use, nil
+	return Answer{r.Structured.Covered, *r.Structured.Count, *r.Structured.Findings}, use, nil
 }
 
 // Round runs the tasks at once and returns the answers in their order with what they took, also when some failed: the

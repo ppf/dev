@@ -103,9 +103,7 @@ func Merge(answers []RoleAnswer, open []OpenItem, f Filter) Merged {
 			}
 			list := m.list(fd.Kind)
 			if i := slices.IndexFunc(*list, func(o Finding) bool { return same(o, fd) }); i >= 0 {
-				if !slices.Contains((*list)[i].Roles, a.Role) {
-					(*list)[i].Roles = append((*list)[i].Roles, a.Role)
-				}
+				(*list)[i].join(fd)
 				m.Joined++
 				continue
 			}
@@ -134,7 +132,7 @@ func (fd Finding) text() string {
 }
 
 // prove fills each quote's line and reports whether all of them are in their sources and the kind's other needs are met:
-// two quotes for a choice, only open items for an item.
+// quotes from two sources for a choice, only open items for an item.
 func prove(fd *Finding, sources []Source, open []OpenItem) bool {
 	need := 1
 	switch fd.Kind {
@@ -148,7 +146,11 @@ func prove(fd *Finding, sources []Source, open []OpenItem) bool {
 	default:
 		return false
 	}
-	if len(fd.Evidence) < need {
+	quoted := map[string]bool{}
+	for _, e := range fd.Evidence {
+		quoted[e.Source] = true
+	}
+	if len(quoted) < need {
 		return false
 	}
 	fd.Evidence = slices.Clone(fd.Evidence)
@@ -198,18 +200,27 @@ func coveredBy(fd Finding, open []OpenItem) int {
 	return 0
 }
 
-// same reports whether two findings of one kind say the same: the same items, the same quote, or a similar title.
+// same reports whether two findings of one kind say the same: the same items, a similar title and a similar proposal. One
+// shared quote or item isn't enough: two faults can meet there.
 func same(a, b Finding) bool {
-	if a.Kind == KindItem {
-		x, y := slices.Clone(a.Items), slices.Clone(b.Items)
-		slices.Sort(x)
-		slices.Sort(y)
-		return slices.Equal(slices.Compact(x), slices.Compact(y))
-	}
-	for _, e := range a.Evidence {
-		if slices.ContainsFunc(b.Evidence, func(o Evidence) bool { return o.Source == e.Source && squash(o.Quote) == squash(e.Quote) }) {
-			return true
+	x, y := slices.Clone(a.Items), slices.Clone(b.Items)
+	slices.Sort(x)
+	slices.Sort(y)
+	return slices.Equal(slices.Compact(x), slices.Compact(y)) && todo.Similar(a.Proposal, b.Proposal) &&
+		(todo.Similar(a.TitleEN, b.TitleEN) || todo.Similar(a.Title, b.Title))
+}
+
+// join folds b, the same finding, into fd: its role, the quotes fd doesn't have, and its need of the user.
+func (fd *Finding) join(b Finding) {
+	for _, r := range b.Roles {
+		if !slices.Contains(fd.Roles, r) {
+			fd.Roles = append(fd.Roles, r)
 		}
 	}
-	return todo.Similar(a.TitleEN, b.TitleEN) || todo.Similar(a.Title, b.Title)
+	for _, e := range b.Evidence {
+		if !slices.ContainsFunc(fd.Evidence, func(o Evidence) bool { return o.Source == e.Source && squash(o.Quote) == squash(e.Quote) }) {
+			fd.Evidence = append(fd.Evidence, e)
+		}
+	}
+	fd.NeedsUser = fd.NeedsUser || b.NeedsUser
 }

@@ -3,6 +3,7 @@ package oversight
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,14 @@ import (
 	"testing"
 	"time"
 )
+
+func rows(texts ...string) []Row {
+	var out []Row
+	for _, t := range texts {
+		out = append(out, Row{Text: t})
+	}
+	return out
+}
 
 func testFilter(t *testing.T) Filter {
 	t.Helper()
@@ -47,7 +56,7 @@ func TestFilter(t *testing.T) {
 }
 
 func TestRowsCut(t *testing.T) {
-	text, kept, blocked, over := testFilter(t).Rows([]string{"aaaa", "secretproj", "żółćżółć", "cccc"}, 4, 15)
+	text, kept, blocked, over := testFilter(t).Rows(rows("aaaa", "secretproj", "żółćżółć", "cccc"), 4, 15)
 	if text != "aaaa\n" || kept != 1 || blocked != 1 || over != 2 {
 		t.Errorf("Rows = %q, %d, %d, %d; want one kept, one blocked, two that don't fit", text, kept, blocked, over)
 	}
@@ -64,12 +73,14 @@ func finding(kind, title string) Finding {
 }
 
 func TestMerge(t *testing.T) {
-	sources := []Source{{"rules", "# Rules\n\nAll  workers never run go   install here, ever.\nSecond rule about the sidebar toggle."}}
+	sources := []Source{{"rules", "# Rules\n\nAll  workers never run go   install here, ever.\nSecond rule about the sidebar toggle."}, {"skill", "The sidebar toggle stays with the user."}}
 	open := []OpenItem{{7, "Sidebar toggle loses the selected worker after reload"}, {8, "Other"}}
 
 	choice := finding(KindChoice, "Two rules on the sidebar toggle")
 	oneQuote := choice
-	choice.Evidence = []Evidence{{Source: "rules", Quote: quote}, {Source: "rules", Quote: "Second rule about the sidebar toggle."}}
+	choice.Evidence = []Evidence{{Source: "rules", Quote: quote}, {Source: "skill", Quote: "The sidebar toggle stays with the user."}}
+	oneSource := choice
+	oneSource.Evidence = []Evidence{{Source: "rules", Quote: quote}, {Source: "rules", Quote: "Second rule about the sidebar toggle."}}
 	named := finding(KindCard, "Całkiem inne słowa")
 	named.OpenItem = 8
 	gone := finding(KindCard, "Names an item that isn't open")
@@ -82,25 +93,32 @@ func TestMerge(t *testing.T) {
 	remark, closed := finding(KindItem, "Remark"), finding(KindItem, "On a ticked item")
 	remark.Items, closed.Items = []int{8, 7}, []int{3}
 	again := remark
-	again.Title, again.Items = "The same pair", []int{7, 8}
+	again.Items = []int{7, 8}
+	other := again
+	other.Title, other.TitleEN = "Another fault of the pair", "Another fault of the pair"
+	twice := gone
+	twice.NeedsUser, twice.Evidence = true, []Evidence{{Source: "rules", Quote: "Second rule about the sidebar toggle."}}
 
 	m := Merge([]RoleAnswer{
 		{Auditor, sources, Answer{Findings: []Finding{finding(KindCard, "Sidebar toggle loses the worker after a reload"), named, private, gone}}},
-		{Rules, sources, Answer{Findings: []Finding{choice, oneQuote, invented, noSource, finding(KindCard, "Same quote, other title")}}},
-		{Cleaner, sources, Answer{Findings: []Finding{remark, closed, again, finding("other", "Unknown kind")}}},
+		{Rules, sources, Answer{Findings: []Finding{choice, oneQuote, oneSource, invented, noSource, twice, finding(KindCard, "Same quote, other fault")}}},
+		{Cleaner, sources, Answer{Findings: []Finding{remark, closed, again, other, finding("other", "Unknown kind")}}},
 	}, open, testFilter(t))
 
-	if len(m.Cards) != 1 || m.Cards[0].Title != gone.Title || !slices.Equal(m.Cards[0].Roles, []string{Auditor, Rules}) || m.Cards[0].Evidence[0].Line != 3 {
-		t.Errorf("Cards = %+v, want the one from both roles with its quote on line 3", m.Cards)
+	if len(m.Cards) != 2 || m.Cards[0].Title != gone.Title || !slices.Equal(m.Cards[0].Roles, []string{Auditor, Rules}) || m.Cards[0].Evidence[0].Line != 3 {
+		t.Fatalf("Cards = %+v, want the one from both roles with its quote on line 3 and the other fault", m.Cards)
 	}
-	if len(m.Choices) != 1 || len(m.Items) != 1 {
-		t.Errorf("Choices = %d, Items = %d, want 1 each", len(m.Choices), len(m.Items))
+	if !m.Cards[0].NeedsUser || len(m.Cards[0].Evidence) != 2 {
+		t.Errorf("the joined card = %+v, want both quotes and the user's decision", m.Cards[0])
+	}
+	if len(m.Choices) != 1 || len(m.Items) != 2 {
+		t.Errorf("Choices = %d, Items = %d, want 1 and both faults of the same items", len(m.Choices), len(m.Items))
 	}
 	if !slices.Equal(m.AlreadyOpen, []Dropped{{"Sidebar toggle loses the worker after a reload", 7}, {named.Title, 8}}) {
 		t.Errorf("AlreadyOpen = %+v", m.AlreadyOpen)
 	}
-	if m.Private != 1 || m.Unproven != 5 || m.Joined != 2 {
-		t.Errorf("Private, Unproven, Joined = %d, %d, %d; want 1, 5, 2", m.Private, m.Unproven, m.Joined)
+	if m.Private != 1 || m.Unproven != 6 || m.Joined != 2 {
+		t.Errorf("Private, Unproven, Joined = %d, %d, %d; want 1, 6, 2", m.Private, m.Unproven, m.Joined)
 	}
 	if invented.Evidence[0].Line != 0 || choice.Evidence[0].Line != 0 {
 		t.Error("Merge wrote into its input")
@@ -229,7 +247,11 @@ echo '{"is_error":false,"total_cost_usd":0.5,"usage":{"input_tokens":1,"cache_cr
 	if _, _, err = task.Run(context.Background(), bin, "dev", "sonnet", ""); err == nil || !strings.Contains(err.Error(), "remove the role's folder") {
 		t.Errorf("a file left in the folder: %v; want an error", err)
 	}
-	for _, out := range []string{"", `{"is_error":true,"subtype":"x"}`, `{"is_error":false}`} {
+	if left, err := os.ReadDir(os.Getenv("TMPDIR")); err != nil || len(left) != 0 {
+		t.Errorf("left behind: %v, %v", left, err)
+	}
+	for _, out := range []string{"", `{"is_error":true,"subtype":"x"}`, `{"is_error":false}`, `{"structured_output":{"covered":"all"}}`,
+		`{"structured_output":{"covered":"all","count":0,"findings":null}}`} {
 		if _, _, err := parseAnswer([]byte(out)); err == nil {
 			t.Errorf("parseAnswer(%q) passed", out)
 		}
@@ -261,7 +283,7 @@ func TestWrite(t *testing.T) {
 	item.Items, item.Roles = []int{7}, []string{Cleaner}
 	var b strings.Builder
 	err := Write(&b, RoundInfo{Project: "dev", At: time.Unix(0, 0), Uses: []Use{{1, 2, 0.5}, {1, 2, 0.5}}, Changed: []string{"lista"}, Compared: []string{"lista", "pamięć"}},
-		[]RoleAnswer{{Role: Cleaner, Answer: Answer{Covered: "wiersze", Count: 1}}}, Merged{Items: []Finding{item}, AlreadyOpen: []Dropped{{"Tytuł", 9}}})
+		[]RoleAnswer{{Role: Cleaner, Answer: Answer{Covered: "wiersze", Count: 1}}}, Merged{Items: []Finding{item}, AlreadyOpen: []Dropped{{"Tytuł", 9}}}, testFilter(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,5 +294,120 @@ func TestWrite(t *testing.T) {
 	}
 	if strings.Contains(b.String(), "## Propozycje kart") {
 		t.Error("an empty section is printed")
+	}
+}
+
+func TestAlwaysRestricted(t *testing.T) {
+	f, err := NewFilter([]string{"another"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range append(slices.Clone(alwaysRestricted), "another") {
+		if !f.Restricted("boss-" + strings.ToUpper(p) + " asks") {
+			t.Errorf("%s got through", p)
+		}
+	}
+}
+
+// A secret can sit behind an escaped quote or a line break of the JSON it is stored in.
+func TestRestrictedJSON(t *testing.T) {
+	f := testFilter(t)
+	for data, want := range map[string]bool{
+		`{"a":["plain"],"b":{"c":1}}`:                          false,
+		`{"a":["x",{"b":"token=\"` + "abcdef123456" + `\""}]}`: true,
+		`{"a":{"secretproj":1}}`:                               true,
+		`{"a":"secret\u0070roj"}`:                              true,
+		`no json`:                                              true,
+	} {
+		if got := f.RestrictedJSON([]byte(data)); got != want {
+			t.Errorf("RestrictedJSON(%s) = %t, want %t", data, got, want)
+		}
+	}
+	if r, err := f.Row(map[string]string{"shown": "a", "hidden": "secretproj"}, "a"); err != nil || !r.Blocked {
+		t.Errorf("Row = %+v, %v; want it blocked for what its text leaves out", r, err)
+	}
+}
+
+func TestLinesDropWholeKey(t *testing.T) {
+	begin, end := "-----BEGIN RSA "+"PRIVATE KEY-----", "-----END RSA "+"PRIVATE KEY-----"
+	for in, want := range map[string]string{
+		"a\n" + begin + "\nbody one\nbody two\n" + end + "\nb": "a\n\n\n\n\nb",
+		"a\n" + begin + "\nbody one\nbody two":                 "a\n\n\n",
+		begin + " body " + end + "\nb":                         "\nb",
+		end + " " + begin + "\nbody":                           "\n",
+	} {
+		if got, _ := testFilter(t).Lines(in); got != want {
+			t.Errorf("Lines(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestLabel(t *testing.T) {
+	f := testFilter(t)
+	if l, ok := f.Label("memory/dev", "use-recommended.md"); !ok || l != "memory/dev/use-recommended.md" {
+		t.Errorf("a plain name = %q, %t", l, ok)
+	}
+	if l, ok := f.Label("decisions/_all", "SecretProj-rule.md"); ok {
+		t.Errorf("a restricted name = %q", l)
+	}
+	l, ok := f.Label("memory/dev", "jan_testowy.md")
+	again, _ := f.Label("memory/dev", "jan_testowy.md")
+	other, _ := f.Label("memory/dev", "about-jan-testowy.md")
+	if !ok || strings.Contains(l, "testowy") || l != again || l == other {
+		t.Errorf("names = %q, %q, %q; want stable ones without the name", l, again, other)
+	}
+}
+
+func TestWriteFiltersCovered(t *testing.T) {
+	for _, covered := range []string{"rows of SecretProj", "token: abcdef123456", "asked by Jan\nTestowy"} {
+		var b strings.Builder
+		if err := Write(&b, RoundInfo{}, []RoleAnswer{{Role: Rules, Answer: Answer{Covered: covered}}}, Merged{}, testFilter(t)); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(b.String(), oneLine(covered)) || !strings.Contains(b.String(), "zatrzymał filtr prywatności") {
+			t.Errorf("covered %q is in the report:\n%s", covered, b.String())
+		}
+	}
+}
+
+func TestWithReportRetryAfterFailure(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "report.md")
+	fail := errors.New("a role timed out")
+	if err := WithReport(dir, path, func(w io.Writer) error { _, _ = io.WriteString(w, "half"); return fail }); !errors.Is(err, fail) {
+		t.Fatalf("err = %v, want the round's", err)
+	}
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("a failed round left its file: %v", err)
+	}
+	if err := WithReport(dir, path, func(w io.Writer) error { _, err := io.WriteString(w, "whole"); return err }); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "whole" {
+		t.Errorf("report = %q, %v", data, err)
+	}
+}
+
+func TestFingerprintFollowsLinks(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	file := filepath.Join(outside, "rule.md")
+	for link, to := range map[string]string{"file.md": file, "folder": outside, "loop": dir} {
+		if err := os.Symlink(to, filepath.Join(dir, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var prints []string
+	for _, text := range []string{"one", "two"} {
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fp, err := Fingerprint(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prints = append(prints, fp)
+	}
+	if prints[0] == prints[1] {
+		t.Error("a change behind a link went unseen")
 	}
 }
