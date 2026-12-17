@@ -263,9 +263,10 @@ func newAgentPromptCmd() *cobra.Command {
 	var stall, timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "prompt <target> [text...]",
-		Short: "Paste a prompt into the agent and submit it (text from the arguments, else stdin)",
+		Short: "Paste a prompt into the agent and submit it (text from the arguments, else or with - stdin)",
 		Long: `Paste a prompt into the agent as one bracketed paste and press Enter, so multi-line text submits
-as a single prompt. Without text arguments the prompt is read from stdin. An agent showing a permission
+as a single prompt. Without text arguments, or with a single "-", the prompt is read from stdin;
+with "-" an empty one is an error. An agent showing a permission
 prompt or question, or a Codex or agy without its input box (a menu), is refused: the text would answer
 it (use send-keys). To a working agent it is queued (printed): Claude reads it at its turn's next step.
 A one-line slash command to an idle Claude is watched up to 3s: the dialog /effort and /model open
@@ -306,12 +307,16 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
 			noBrief := false
-			if len(args) == 1 && (!screenshot || cmd.InOrStdin() != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd()))) {
+			dash := len(args) == 2 && args[1] == "-"
+			if dash || len(args) == 1 && (!screenshot || cmd.InOrStdin() != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd()))) {
 				in, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
 					return err
 				}
 				text = strings.TrimRight(string(in), "\n")
+				if dash && strings.TrimSpace(text) == "" {
+					return errors.New(`empty prompt: "-" reads it from stdin, which had no text`)
+				}
 				// The user's plain command is its own brief
 				if noBrief = command != "" && strings.TrimSpace(text) == ""; noBrief {
 					text = command
