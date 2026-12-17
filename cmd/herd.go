@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -198,11 +197,14 @@ func prepareProjectBoss(cmd *cobra.Command, c *tmux.Client, p config.Project, di
 	checkKind := kind
 	if checkKind == "" {
 		if missing == nil {
-			if runs, err := herd.Kind(c, session); err == nil {
-				checkKind = runs
+			runs, err := herd.Kind(c, session)
+			if err != nil {
+				return nil, err
 			}
+			checkKind = runs
+		} else {
+			checkKind = agent.Claude
 		}
-		checkKind = cmp.Or(checkKind, agent.Claude)
 	}
 	if _, err := checkProjectAllowed(cmd, p.Name, checkKind, &effective, missing == nil); err != nil {
 		return nil, err
@@ -318,7 +320,7 @@ func codexBossReady(c *tmux.Client, session string, timeout time.Duration) error
 	if left != "" {
 		again := "run dev boss " + strings.TrimPrefix(session, "boss-") + " --background again"
 		if session == herd.Manager {
-			again = "run dev boss --agent codex again"
+			again = "run dev boss again"
 		}
 		return fmt.Errorf("%s: %s", session, strings.Replace(left, "run this start again", again, 1))
 	}
@@ -355,6 +357,9 @@ func resolveBoss(c *tmux.Client, session, kind string) (control.Agent, error) {
 	a, err := control.Resolve(c, session)
 	if control.NoAgent(err) {
 		if session == herd.Manager {
+			if kind == agent.Codex {
+				return a, fmt.Errorf("%s has no running %s: unless it is still starting, close the session, then run dev boss", session, kind)
+			}
 			return a, fmt.Errorf("%s has no running %s: unless it is still starting, close the session, then run dev boss --agent %s", session, kind, kind)
 		}
 		return a, fmt.Errorf("%s has no running %s: unless it is still starting, close the session, then run dev boss %s --agent %s", session, kind, strings.TrimPrefix(session, "boss-"), kind)

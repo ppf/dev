@@ -603,14 +603,14 @@ func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, cod
 	// From home: with no server yet, this starts it
 	out, err := c.RunFromHome(launch...)
 	if err != nil {
+		if te, ok := errors.AsType[*tmux.Error](err); ok {
+			if _, ident := parseLaunchOutput(te.Stdout); ident.ID != "" {
+				_, _ = c.Run("kill-session", "-t", ident.ID)
+			}
+		}
 		return "", SessionIdentity{}, err
 	}
-	parts := strings.Split(strings.TrimSpace(out), "\t")
-	claude := parts[0]
-	var ident SessionIdentity
-	if len(parts) >= 3 {
-		ident = SessionIdentity{ID: parts[1], Created: parts[2]}
-	}
+	claude, ident := parseLaunchOutput(out)
 	err = sidebar.MarkBossStart(c, session)
 	if set := start.SetOptions(target); set != nil {
 		run(set...)
@@ -625,6 +625,17 @@ func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, cod
 		return "", SessionIdentity{}, err
 	}
 	return claude, ident, nil
+}
+
+// parseLaunchOutput extracts the coordinator pane ID and immutable session identity from new-session -PF output.
+func parseLaunchOutput(out string) (string, SessionIdentity) {
+	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	parts := strings.Split(line, "\t")
+	var ident SessionIdentity
+	if len(parts) >= 3 && strings.HasPrefix(parts[1], "$") {
+		ident = SessionIdentity{ID: parts[1], Created: parts[2]}
+	}
+	return parts[0], ident
 }
 
 // tmuxQuote double-quotes s as one argument in a tmux command string, for run-shell, which expands formats.

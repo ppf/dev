@@ -1529,4 +1529,37 @@ func TestBossCreateBundlesOptionsAndKillsOnFailure(t *testing.T) {
 			t.Errorf("failAt=%s: killed = %q, want %q", failAt, killed, "kill-session -t $1")
 		}
 	}
+
+	// Failure inside the chained launch command after new-session printed its identity still kills the created session.
+	for _, tt := range []struct {
+		name       string
+		stdout     string
+		wantKilled string
+	}{
+		{name: "chained set-option fails after new-session", stdout: "%1\t$7\t200\n", wantKilled: "kill-session -t $7"},
+		{name: "new-session itself fails with no output", stdout: "", wantKilled: ""},
+	} {
+		var killed string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "has-session":
+				return "", errors.New("not found")
+			case "start-server":
+				return "/bin/zsh\n", nil
+			case "new-session":
+				return tt.stdout, errors.New("chained set-option failed")
+			case "kill-session":
+				killed = strings.Join(args, " ")
+				return "", nil
+			default:
+				return "", nil
+			}
+		})
+		if _, created, _, err := OpenBackground(c, "demo", "/demo", agent.Claude, agent.Start{}, &agent.Start{}); err == nil || created {
+			t.Fatalf("%s: got created=%v err=%v, want false and error", tt.name, created, err)
+		}
+		if killed != tt.wantKilled {
+			t.Errorf("%s: killed = %q, want %q", tt.name, killed, tt.wantKilled)
+		}
+	}
 }

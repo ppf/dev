@@ -210,6 +210,23 @@ agy = ["gemini-3-pro", "gemini-3-flash"]
 			t.Fatalf("attach unstated agy boss (kind=%q) without hooks: err=%v, want missing hooks error", passKind, err)
 		}
 	}
+
+	// Failed herd.Kind lookup on an existing session propagates the error instead of falling back to Claude.
+	kindErr := errors.New("show-option failed")
+	cKindFail := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "has-session":
+			return "", nil
+		case "show-option":
+			if args[len(args)-1] == herd.OptAgent {
+				return "", kindErr
+			}
+		}
+		return "", nil
+	})
+	if _, err := prepareProjectBoss(cmd, cKindFail, p, "/app", "", agent.Start{}, time.Second); !errors.Is(err, kindErr) {
+		t.Fatalf("attach with failed herd.Kind lookup: err=%v, want %v", err, kindErr)
+	}
 }
 
 func TestBossOpenBackgroundAwaitsExistingAgent(t *testing.T) {
@@ -277,6 +294,11 @@ func TestBossOpenBackgroundAwaitsExistingAgent(t *testing.T) {
 }
 
 func TestCodexBossReadyManagerRetryMessage(t *testing.T) {
+	withConfig(t, projectsTOML)
+	orig := hasTerminal
+	t.Cleanup(func() { hasTerminal = orig })
+	hasTerminal = func() bool { return false }
+
 	c := tmux.NewFake(func(args []string) (string, error) {
 		switch args[0] {
 		case "show-option":
@@ -296,10 +318,25 @@ func TestCodexBossReadyManagerRetryMessage(t *testing.T) {
 	if err == nil {
 		t.Fatal("codexBossReady(manager): got nil, want error")
 	}
-	if !strings.Contains(err.Error(), "run dev boss --agent codex again") {
-		t.Errorf("codexBossReady(manager) = %q, want %q", err.Error(), "run dev boss --agent codex again")
+	if !strings.Contains(err.Error(), "run dev boss again") {
+		t.Errorf("codexBossReady(manager) = %q, want %q", err.Error(), "run dev boss again")
 	}
-	if strings.Contains(err.Error(), "dev boss manager") {
-		t.Errorf("codexBossReady(manager) = %q, must not mention 'dev boss manager'", err.Error())
+	if strings.Contains(err.Error(), "--agent codex") || strings.Contains(err.Error(), "dev boss manager") {
+		t.Errorf("codexBossReady(manager) = %q, must not recommend forbidden command", err.Error())
+	}
+	// The recommended command must pass CLI validation (reaching tmux).
+	if _, _, cliErr := execute(t, "", "boss"); !errors.Is(cliErr, tmux.ErrNoSocket) {
+		t.Errorf("recommended 'dev boss' rejected by CLI: %v, want ErrNoSocket", cliErr)
+	}
+
+	cNoAgent := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "list-panes" {
+			return fakeAgentRow(herd.Manager, "%1", "zsh", "", ""), nil
+		}
+		return "", nil
+	})
+	if _, err := resolveBoss(cNoAgent, herd.Manager, agent.Codex); err == nil ||
+		!strings.Contains(err.Error(), "then run dev boss") || strings.Contains(err.Error(), "--agent codex") {
+		t.Errorf("resolveBoss(manager, codex) = %v, want 'then run dev boss' without '--agent codex'", err)
 	}
 }

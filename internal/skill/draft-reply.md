@@ -16,7 +16,7 @@ General workflow for preparing a reply draft in any project. Stricter project ru
    - Put the full draft, the message it answers, sources, and any doubts in a file whose path is the last `--context` line.
    - Offer at least two options with exactly one marked `(Recommended)` (e.g. save to drafts place vs escalate to the user).
    - Never use `--decided` or `--obvious` on boss-restricted types (`--type draft`, `--type people`, `--type taste`, or any custom question kind).
-   - In projects with OpenBot enabled (`bot = true` or `bot_all` in `projects.toml`), asks route to OpenBot (`dev` refuses manager answers). Otherwise, in `dev boss`, the manager reviews the context file: if it returns remarks once, fix the draft and update the same ask with `dev todo ask --replaces <n>`.
+   - In projects with OpenBot enabled (`bot = true`, or `bot_all` unless the project sets `bot = false`, in `projects.toml`), asks route to OpenBot (`dev` refuses manager answers). Otherwise, in `dev boss`, the manager reviews the context file: if it returns remarks once, fix the draft and update the same ask with `dev todo ask --replaces <n>`.
    - To settle under an active approved rule (`--rule <id>`), the manager must still pass `--knew`, `--why`, `--basis`, and `--unless`; rule-settled `--type draft` asks are capped at 5 per day across all projects (and auto-paused on overrule/disagree). Without an active approved rule, at the daily cap, or if the draft touches anything reserved for the user, the ask stays open for the user.
 4. **Save confirmed draft to the project's drafts place.**
    - Re-read the last message of the thread right before saving. If something new arrived, do not save — report it instead.

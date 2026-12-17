@@ -22,9 +22,10 @@ import (
 // ErrNoSocket is returned when a test binary tries to reach the user's default tmux server.
 var ErrNoSocket = errors.New("tmux: socket override (-L) required under test")
 
-// Error is a failed tmux invocation with its full argv and stderr.
+// Error is a failed tmux invocation with its full argv, stdout and stderr.
 type Error struct {
 	Args   []string
+	Stdout string
 	Stderr string
 	Err    error
 }
@@ -194,7 +195,7 @@ func (c *Client) runIn(dir string, args []string) (string, error) {
 		stdout, stderr, err = c.run(argv, c.env, dir)
 	}
 	if err != nil {
-		return "", &Error{Args: argv, Stderr: strings.TrimSpace(string(stderr)), Err: err}
+		return "", &Error{Args: argv, Stdout: string(stdout), Stderr: strings.TrimSpace(string(stderr)), Err: err}
 	}
 	return string(stdout), nil
 }
