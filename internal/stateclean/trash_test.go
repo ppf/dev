@@ -13,22 +13,22 @@ func hook(t *testing.T, do func(Topic)) {
 	t.Cleanup(func() { beforeRename = nil })
 }
 
-func pass(t *testing.T, now time.Time, counted bool) Pass {
+func pass(t *testing.T, now time.Time) Pass {
 	t.Helper()
-	p, err := Prune(now, counted)
+	p, err := Prune(now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return p
 }
 
-// purgeAt runs counted passes an hour apart from from until one purges or Passes+1 ran; it returns the purged and the
+// purgeAt runs passes an hour apart from from until one purges or Passes+1 ran; it returns the purged and the
 // count.
 func purgeAt(t *testing.T, from time.Time) (purged string, passes int) {
 	t.Helper()
 	for passes < Passes+1 {
 		passes++
-		if p := pass(t, from.Add(time.Duration(passes-1)*time.Hour), true); len(p.Purged) > 0 {
+		if p := pass(t, from.Add(time.Duration(passes-1)*time.Hour)); len(p.Purged) > 0 {
 			return names(p.Purged), passes
 		}
 	}
@@ -40,11 +40,11 @@ func purgeAt(t *testing.T, from time.Time) (purged string, passes int) {
 func ready(t *testing.T, state string) time.Time {
 	t.Helper()
 	write(t, "x", state, "design", "old.md")
-	if p := pass(t, later, false); names(p.Moved) != "design/old.md" {
+	if p := pass(t, later); names(p.Moved) != "design/old.md" {
 		t.Fatalf("moved %q", names(p.Moved))
 	}
 	for i := range Passes - 1 {
-		pass(t, later.Add(time.Duration(i)*time.Hour), true)
+		pass(t, later.Add(time.Duration(i)*time.Hour))
 	}
 	return later.Add(Hold)
 }
@@ -63,7 +63,7 @@ func TestMoveSwappedFolder(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	_, _ = Prune(later, false)
+	_, _ = Prune(later)
 	if !exists(list) {
 		t.Fatal("the live list went")
 	}
@@ -98,7 +98,7 @@ func TestNamedWhileMoving(t *testing.T) {
 	_, state := fixture(t)
 	report := write(t, "x", state, "design", "old-report.md")
 	hook(t, func(Topic) { write(t, "see design/old-report.md", state, "todo", "boss-dev.json") })
-	p := pass(t, later, false)
+	p := pass(t, later)
 	if len(p.Moved) > 0 || names(p.Restored) != "design/old-report.md" || !exists(report) {
 		t.Errorf("moved %q, restored %q", names(p.Moved), names(p.Restored))
 	}
@@ -107,11 +107,11 @@ func TestNamedWhileMoving(t *testing.T) {
 	if err := os.Remove(filepath.Join(state, "todo", "boss-dev.json")); err != nil {
 		t.Fatal(err)
 	}
-	if p := pass(t, later, false); names(p.Moved) != "design/old-report.md" {
+	if p := pass(t, later); names(p.Moved) != "design/old-report.md" {
 		t.Fatalf("moved %q", names(p.Moved))
 	}
 	write(t, "see design/old-report.md", state, "todo", "boss-dev.json")
-	if p := pass(t, later, true); names(p.Restored) != "design/old-report.md" || !exists(report) {
+	if p := pass(t, later); names(p.Restored) != "design/old-report.md" || !exists(report) {
 		t.Errorf("restored %q", names(p.Restored))
 	}
 }
@@ -125,13 +125,13 @@ func TestWrittenAfterMove(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = held.Close() }()
-	if p := pass(t, later, false); names(p.Moved) != "results/dev-a" {
+	if p := pass(t, later); names(p.Moved) != "results/dev-a" {
 		t.Fatalf("moved %q", names(p.Moved))
 	}
 	if err := held.WriteFile("fresh-proof.md", []byte("new"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	p := pass(t, later.Add(Hold+time.Hour), true)
+	p := pass(t, later.Add(Hold+time.Hour))
 	if len(p.Purged) > 0 || names(p.Restored) != "results/dev-a" || !exists(filepath.Join(state, "results", "dev-a", "fresh-proof.md")) {
 		t.Errorf("purged %q, restored %q", names(p.Purged), names(p.Restored))
 	}
@@ -148,7 +148,7 @@ func TestFailedMoveKeepsNamed(t *testing.T) {
 			write(t, "in the way", state, Trash, "design", "a")
 		}
 	})
-	p, err := Prune(later, false)
+	p, err := Prune(later)
 	if err == nil || !exists(report) || !exists(filepath.Join(state, "results", "dev-b", "RESULT.md")) {
 		t.Errorf("moved %q, restored %q, %v", names(p.Moved), names(p.Restored), err)
 	}
@@ -160,24 +160,24 @@ func TestFailedMoveKeepsNamed(t *testing.T) {
 	if err := os.Remove(filepath.Join(state, Trash, "design", "a")); err != nil {
 		t.Fatal(err)
 	}
-	p = pass(t, time.Now(), false)
+	p = pass(t, time.Now())
 	if names(p.Restored) != "design/stopped" || !exists(filepath.Join(state, "design", "stopped", "report.md")) {
 		t.Errorf("restored %q", names(p.Restored))
 	}
 }
 
-// Review finding 6: a clock 31 days ahead moves a file written now, but only Passes counted passes past Hold remove it.
+// Review finding 6: a clock 31 days ahead moves a file written now, but only Passes passes an hour apart remove it.
 func TestClockAhead(t *testing.T) {
 	_, state := fixture(t)
 	fresh := write(t, "proof written now", state, "handoff", "boss-dev", "x-proof.md")
 	ahead := time.Now().Add(31 * 24 * time.Hour)
-	if p := pass(t, ahead, false); names(p.Moved) != "handoff/boss-dev" {
+	if p := pass(t, ahead); names(p.Moved) != "handoff/boss-dev" {
 		t.Fatalf("moved %q", names(p.Moved))
 	}
 	far := ahead.Add(Hold + time.Hour)
-	for range 10 {
-		if p := pass(t, far, false); len(p.Purged) > 0 {
-			t.Fatal("purged by uncounted passes")
+	for range 10 { // count once
+		if p := pass(t, far); len(p.Purged) > 0 {
+			t.Fatal("purged")
 		}
 	}
 	if purged, n := purgeAt(t, far); purged != "handoff/boss-dev" || n != Passes {
@@ -195,17 +195,14 @@ func TestPurgeAfterHold(t *testing.T) {
 	if err != nil || len(held) != 1 || held[0].Name != "design/old.md" || held[0].Passes != Passes-1 {
 		t.Fatalf("held %+v %v", held, err)
 	}
-	if p := pass(t, at, false); len(p.Purged) > 0 {
-		t.Fatal("purged by an uncounted pass")
-	}
-	pass(t, later.Add(time.Duration(Passes-2)*time.Hour+10*time.Minute), true)
+	pass(t, later.Add(time.Duration(Passes-2)*time.Hour+10*time.Minute))
 	if held, err := Held(); err != nil || held[0].Passes != Passes-1 {
 		t.Fatalf("two passes counted within the hour: %+v %v", held, err)
 	}
-	if p := pass(t, at.Add(-time.Hour), true); len(p.Purged) > 0 {
+	if p := pass(t, at.Add(-time.Hour)); len(p.Purged) > 0 {
 		t.Fatal("purged before Hold")
 	}
-	if p := pass(t, at, true); names(p.Purged) != "design/old.md" {
+	if p := pass(t, at); names(p.Purged) != "design/old.md" {
 		t.Errorf("purged %q", names(p.Purged))
 	}
 	if held, err := Held(); err != nil || len(held) > 0 || exists(filepath.Join(state, Trash, "design", "old.md")) {
@@ -231,7 +228,7 @@ func TestPurgeDoubt(t *testing.T) {
 				}
 				t.Cleanup(func() { _ = os.Chmod(filepath.Join(state, "todo"), 0o700) })
 			}
-			p, err := Prune(at, true)
+			p, err := Prune(at)
 			if len(p.Purged) > 0 {
 				t.Fatal("purged")
 			}
@@ -257,12 +254,12 @@ func TestPurgeRetry(t *testing.T) {
 	}
 	locked := filepath.Join(state, Trash, "design", "old", "sub")
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	if p := pass(t, later, false); names(p.Moved) != "design/old" {
+	if p := pass(t, later); names(p.Moved) != "design/old" {
 		t.Fatalf("moved %q", names(p.Moved))
 	}
 	from := later.Add(Hold)
 	for i := range Passes {
-		p, err := Prune(from.Add(time.Duration(i)*time.Hour), true)
+		p, err := Prune(from.Add(time.Duration(i) * time.Hour))
 		if len(p.Purged) > 0 {
 			t.Fatal("purged though a file can't be removed")
 		}
@@ -280,7 +277,7 @@ func TestPurgeRetry(t *testing.T) {
 	if err := os.Chmod(locked, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if p := pass(t, from, false); names(p.Purged) != "design/old" || len(p.Restored) > 0 || exists(filepath.Join(state, Trash, "design", "old")) {
+	if p := pass(t, from); names(p.Purged) != "design/old" || len(p.Restored) > 0 || exists(filepath.Join(state, Trash, "design", "old")) {
 		t.Errorf("purged %q, restored %q", names(p.Purged), names(p.Restored))
 	}
 }
@@ -289,7 +286,7 @@ func TestPurgeRetry(t *testing.T) {
 func TestPurgeSwappedTrash(t *testing.T) {
 	home, state := fixture(t)
 	write(t, "x", state, "design", "x.md")
-	pass(t, later, false)
+	pass(t, later)
 	outside := write(t, "keep", home, "outside", "design", "x.md")
 	b, err := openBin(state, false)
 	if err != nil {
@@ -305,6 +302,9 @@ func TestPurgeSwappedTrash(t *testing.T) {
 	if err := b.purge("design/x.md"); err == nil || !exists(outside) || !exists(filepath.Join(state, "trash.real", "design", "x.md")) {
 		t.Errorf("purge %v", err)
 	}
+	if b.index["design/x.md"].Purging {
+		t.Error("marked as being removed, though nothing was")
+	}
 }
 
 // Content saved between the last check and the rename: back at once, not held as old.
@@ -317,7 +317,7 @@ func TestChangedWhileMoving(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
-	p := pass(t, later, false)
+	p := pass(t, later)
 	if data, err := os.ReadFile(plan); len(p.Moved) > 0 || err != nil || string(data) != "FRESH WORK" {
 		t.Errorf("moved %q, %q %v", names(p.Moved), data, err)
 	}
@@ -335,7 +335,7 @@ func TestRecheckUnread(t *testing.T) {
 			_ = os.Chmod(list, 0)
 		}
 	})
-	p, err := Prune(later, false)
+	p, err := Prune(later)
 	if err == nil || len(p.Moved) > 0 || names(p.Restored) != "design/a.md design/b.md" || !exists(filepath.Join(state, "design", "a.md")) {
 		t.Errorf("moved %q, restored %q, %v", names(p.Moved), names(p.Restored), err)
 	}
@@ -348,12 +348,12 @@ func TestRestore(t *testing.T) {
 	_, state := fixture(t)
 	write(t, "x", state, "design", "a.md")
 	write(t, "x", state, "design", "b.md")
-	pass(t, later, false)
+	pass(t, later)
 	if at, err := Restore("design/a.md", later); err != nil || at != "design/a.md" || !exists(filepath.Join(state, "design", "a.md")) {
 		t.Errorf("at %q, %v", at, err)
 	}
 	write(t, "new", state, "design", "b.md")
-	want := "design/b.md.restored-" + later.Format("20060102")
+	want := "design/b.md.restored-" + later.Format("20060102-150405")
 	if at, err := Restore("design/b.md", later); err != nil || at != want || !exists(filepath.Join(state, want)) {
 		t.Errorf("at %q, %v", at, err)
 	}
@@ -374,7 +374,16 @@ func TestPruneBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer b.close()
-	if p := pass(t, later, false); len(p.Moved) > 0 || !exists(filepath.Join(state, "design", "old.md")) {
+	if p := pass(t, later); len(p.Moved) > 0 || !exists(filepath.Join(state, "design", "old.md")) {
 		t.Errorf("moved %q", names(p.Moved))
+	}
+}
+
+// A dotfile in the trash, as Finder leaves, is no topic: it stays there.
+func TestTrashDotfile(t *testing.T) {
+	_, state := fixture(t)
+	ds := write(t, "x", state, Trash, "design", ".DS_Store")
+	if p := pass(t, time.Now()); len(p.Restored) > 0 || !exists(ds) || exists(filepath.Join(state, "design", ".DS_Store")) {
+		t.Errorf("restored %q", names(p.Restored))
 	}
 }

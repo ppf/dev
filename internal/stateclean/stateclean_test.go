@@ -62,7 +62,7 @@ func prune(t *testing.T, now time.Time, want string) {
 
 // moved are the topics a first pass at now moves to Trash.
 func moved(now time.Time) ([]Topic, error) {
-	pass, err := Prune(now, false)
+	pass, err := Prune(now)
 	return pass.Moved, err
 }
 

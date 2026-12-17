@@ -150,6 +150,9 @@ func (b *bin) entries() ([]string, error) {
 			return nil, err
 		}
 		for _, e := range list {
+			if strings.HasPrefix(e.Name(), ".") { // .DS_Store and the like: no topic
+				continue
+			}
 			names = append(names, dir+"/"+e.Name())
 		}
 	}
@@ -204,7 +207,8 @@ func (b *bin) move(t Topic, dirIno uint64) (Topic, error) {
 	return Topic{}, errChanged
 }
 
-// restore moves topic name back from the trash, to <name>.restored-<date> when its place is taken, and returns where.
+// restore moves topic name back from the trash, to <name>.restored-<date>-<time> when its place is taken, and
+// returns where.
 func (b *bin) restore(name string, now time.Time) (string, error) {
 	dir, base, _ := strings.Cut(name, "/")
 	from, err := sub(b.fd, dir, false)
@@ -220,7 +224,7 @@ func (b *bin) restore(name string, now time.Time) (string, error) {
 	at := base
 	err = renameExcl(from, base, to, at)
 	if errors.Is(err, sysunix.EEXIST) {
-		at = base + ".restored-" + now.Format("20060102")
+		at = base + ".restored-" + now.Format("20060102-150405")
 		err = renameExcl(from, base, to, at)
 	}
 	if err != nil {
@@ -232,12 +236,6 @@ func (b *bin) restore(name string, now time.Time) (string, error) {
 
 // purge removes topic name from the trash for good, never outside it.
 func (b *bin) purge(name string) error {
-	h := b.index[name]
-	h.Purging = true
-	if err := b.save(); err != nil {
-		h.Purging = false
-		return err
-	}
 	root, err := os.OpenRoot(filepath.Join(b.state, Trash))
 	if err != nil {
 		return err
@@ -258,6 +256,12 @@ func (b *bin) purge(name string) error {
 	}
 	if pinned.Ino != opened.Ino || pinned.Dev != opened.Dev {
 		return fmt.Errorf("%s: %w", Trash, errChanged)
+	}
+	h := b.index[name]
+	h.Purging = true
+	if err := b.save(); err != nil {
+		h.Purging = false
+		return err
 	}
 	if err := root.RemoveAll(name); err != nil {
 		return fmt.Errorf("%s perhaps removed in part, again next pass: %w", name, err)

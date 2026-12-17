@@ -17,13 +17,13 @@ func newServeOldFilesCmd(now func() time.Time) *cobra.Command {
 		Use:   "old-files",
 		Short: "List the old files dev serve would move to its trash now and those held there; --restore brings one back",
 		Long: `List what the hourly cleanup of dev serve would move now from design/, results/ and handoff/ in
-$XDG_STATE_HOME/dev to its trash, .old-files there, and what the trash holds; this command moves nothing. An entry
+$XDG_STATE_HOME/dev to its trash, .old-files there, and what the trash holds; the list moves nothing. An entry
 moves once nothing in it changed for 30 days, unless a to-do list, note, inbox, contract, clear status, project
 memory, last-session file, skill or an entry that stays names it or links into it. While one of those can't be read,
 nothing moves. An entry goes for good once it waited 7 days and ` + fmt.Sprint(stateclean.Passes) + ` hourly passes in the trash, unchanged
 and named by nothing; a change or a mention brings it back.
 
---restore <dir>/<name> brings an entry back now, to <name>.restored-<date> when its place is taken.`,
+--restore <dir>/<name> brings an entry back now, to <name>.restored-<date>-<time> when its place is taken.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
@@ -63,10 +63,10 @@ and named by nothing; a change or a mention brings it back.
 }
 
 // cleanState runs a pass of the old files' cleanup (stateclean) now and every interval until ctx ends, saying on
-// stderr what it did; only the passes at an interval count toward stateclean.Passes.
+// stderr what it did.
 func cleanState(ctx context.Context, interval time.Duration, now func() time.Time, stderr io.Writer) {
-	prune := func(counted bool) {
-		pass, err := stateclean.Prune(now(), counted)
+	prune := func() {
+		pass, err := stateclean.Prune(now())
 		for _, t := range pass.Moved {
 			_, _ = fmt.Fprintf(stderr, "dev serve: moved %s (%s) to the trash, unchanged since %s\n", t.Name, fileSize(t.Size), t.Changed.Format(time.DateOnly))
 		}
@@ -80,8 +80,8 @@ func cleanState(ctx context.Context, interval time.Duration, now func() time.Tim
 			_, _ = fmt.Fprintf(stderr, "⚠ dev serve: old files: %v\n", err)
 		}
 	}
-	prune(false)
-	repeat(ctx, interval, func() { prune(true) })
+	prune()
+	repeat(ctx, interval, prune)
 }
 
 // fileSize is n bytes as "512 B", "1.5 KB" or "20.8 MB".

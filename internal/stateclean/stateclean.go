@@ -73,8 +73,8 @@ type Pass struct {
 
 // Prune runs a pass at now: it moves the topics Due to Trash and removes for good those held there for Hold and
 // Passes, unchanged and named by nothing; a held topic that changed or is named goes back, as does one in Trash that
-// its index lacks. counted: an hourly pass, which counts toward Passes. Another pass running: Prune does nothing.
-func Prune(now time.Time, counted bool) (pass Pass, err error) {
+// its index lacks. Another pass running: Prune does nothing.
+func Prune(now time.Time) (pass Pass, err error) {
 	state, err := config.StateDir()
 	if err != nil {
 		return pass, err
@@ -144,8 +144,8 @@ func Prune(now time.Time, counted bool) (pass Pass, err error) {
 			restore(name)
 			continue
 		}
-		// One count an hour, however many dev serve processes run passes
-		if counted && now.Sub(h.Counted) >= passGap {
+		// One count an hour, however many dev serve processes run passes and restart
+		if now.Sub(h.Counted) >= passGap {
 			h.Passes++
 			h.Counted = now
 		}
@@ -210,8 +210,8 @@ func Prune(now time.Time, counted bool) (pass Pass, err error) {
 	return pass, errors.Join(append(errs, b.save())...)
 }
 
-// Restore moves topic name (as <dir>/<name>) back from Trash and returns where it went: to <name>.restored-<date>
-// when its place is taken.
+// Restore moves topic name (as <dir>/<name>) back from Trash and returns where it went: to
+// <name>.restored-<date>-<time> when its place is taken.
 func Restore(name string, now time.Time) (string, error) {
 	state, err := config.StateDir()
 	if err != nil {
@@ -423,7 +423,7 @@ func byAge(state string, now time.Time) (kept []string, due dueTopics, dirIno ma
 			if err != nil {
 				return nil, due, nil, err
 			}
-			if (e.IsDir() || e.Type().IsRegular()) && plain.MatchString(e.Name()) && now.Sub(t.Changed) > Keep {
+			if (e.IsDir() || e.Type().IsRegular()) && plain.MatchString(e.Name()) && !strings.HasPrefix(e.Name(), ".") && now.Sub(t.Changed) > Keep {
 				due.add(name, t)
 			} else {
 				kept = append(kept, name)
