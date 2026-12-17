@@ -53,6 +53,7 @@ type ApprovalBlockReason string
 
 const (
 	BlockRevoked        ApprovalBlockReason = "revoked"
+	BlockExpired        ApprovalBlockReason = "expired"
 	BlockAlreadySent    ApprovalBlockReason = "already_sent"
 	BlockTargetMismatch ApprovalBlockReason = "target_mismatch"
 )
@@ -326,7 +327,7 @@ func (s Handoffs) ApprovalReadyToQueue(id, targetBoss string, now time.Time) err
 }
 
 // WithBatchApprovalLock holds the approvals file lock across the final consent check and an irreversible batch send.
-// Any id that is missing, unclaimed, revoked, already sent, or bound to another boss is returned in blocked with its
+// Any id that is missing, unclaimed, revoked, expired, already sent, or bound to another boss is returned in blocked with its
 // distinct ApprovalBlockReason without calling fn. When fn returns sent=true (including unknown transport outcomes),
 // SentAt is stamped before releasing the lock so concurrent revocations see AlreadySent and no second delivery can occur.
 // Callers must never acquire pending or inbox locks inside fn (lock order: deliveries -> legacy -> pending -> inbox -> approvals).
@@ -384,6 +385,11 @@ func (s Handoffs) WithBatchApprovalLock(targetBoss string, ids []string, now tim
 				blocked = make(map[string]ApprovalBlockReason)
 			}
 			blocked[id] = BlockAlreadySent
+		case now.Unix() >= a.ExpiresAt:
+			if blocked == nil {
+				blocked = make(map[string]ApprovalBlockReason)
+			}
+			blocked[id] = BlockExpired
 		default:
 			validIdx[id] = idx
 		}

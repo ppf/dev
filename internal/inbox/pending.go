@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -1410,7 +1411,22 @@ func (s *state) hold(now time.Time) Batch {
 	bt.id = batchID("h")
 	s.Held = bt.flight(now)
 	s.Held.PID = os.Getpid()
+	s.Held.Token = procToken
 	return bt
+}
+
+var procToken = newProcToken()
+
+func newProcToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func heldBySelf(f *flight) bool {
+	return f != nil && f.PID == os.Getpid() && f.Token == procToken
 }
 
 var batchSeq atomic.Uint64
@@ -1448,9 +1464,11 @@ func (b Box) unhold() (back bool, err error) {
 	return b.unholdIf(func(f *flight) bool { return f.PID == os.Getpid() || !alive(f.PID) })
 }
 
-// backAndCheck is unhold, then withdrawStale, for a hook about to take b's notes.
+// backAndCheck puts back any held batch whose hook process is gone or expired, then withdraws stale notes.
 func (b Boss) backAndCheck(c *tmux.Client, now time.Time) error {
-	_, err := b.Box.unhold()
+	_, err := b.Box.unholdIf(func(f *flight) bool {
+		return f.PID == os.Getpid() || !alive(f.PID) || now.Unix()-f.At >= int64(flightTimeout.Seconds())
+	})
 	return errors.Join(err, b.withdrawStale(c, now))
 }
 
@@ -1487,6 +1505,19 @@ func (b Box) pasting() (bool, error) {
 	return s.InFlight != nil && strings.HasPrefix(s.InFlight.ID, "p"), err
 }
 
+// releaseHeld clears s.Held under one lock when this process holds it (matching PID and token).
+func (b Box) releaseHeld() error {
+	if s, err := b.locked(); err != nil || !heldBySelf(s.Held) {
+		return err
+	}
+	return b.update(func(s *state) error {
+		if heldBySelf(s.Held) {
+			s.Held = nil
+		}
+		return nil
+	})
+}
+
 // HookPrinted records the batch this process's hook took for the coordinator in pane as received: dev printed it, and
 // its agent takes the output.
 func HookPrinted(c *tmux.Client, pane string) error {
@@ -1500,9 +1531,5 @@ func HookPrinted(c *tmux.Client, pane string) error {
 	if !ok || err != nil {
 		return err
 	}
-	s, err := b.Box.locked()
-	if err != nil || s.Held == nil || s.Held.PID != os.Getpid() {
-		return err
-	}
-	return b.Box.got(s.Held.ID)
+	return b.Box.releaseHeld()
 }

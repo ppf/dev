@@ -468,4 +468,42 @@ func TestNotifyHeld(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	t.Run("failure resume timer fails notifies immediately", func(t *testing.T) {
+		h := notify.Held{Pane: "%3", Since: since, Failed: "server_error", Prompts: "7", Session: "s-1"}
+		p := makeWatchPane("app-w", "$2", "%3", "", "boss-app", agent.Idle, "", since, "")
+		p["@agent_prompts"], p["@agent_session"] = "7", "s-1"
+		resume(p)
+		r := newWatchRig(t, []watchPane{p, makeWatchPane("boss-app", "$1", "%2", "1", "", agent.Idle, "", since, "")})
+		var sent []string
+		failed, later := notifyFailed, notifyLater
+		t.Cleanup(func() { notifyFailed, notifyLater = failed, later })
+		notifyFailed = func(_ *tmux.Client, _, msg, _ string) error { sent = append(sent, msg); return nil }
+		boom := errors.New("timer failed")
+		notifyLater = func(_ *tmux.Client, _ notify.Held, _ time.Duration, _ string) error { return boom }
+		err := NotifyHeld(r.client, clk, h, "")
+		if !errors.Is(err, boom) {
+			t.Errorf("NotifyHeld = %v, want %v", err, boom)
+		}
+		if len(sent) != 1 || sent[0] != "server_error" {
+			t.Errorf("fallback sent = %q, want [server_error]", sent)
+		}
+	})
+	t.Run("failure in view timer fails does not resend", func(t *testing.T) {
+		h := notify.Held{Pane: "%3", Since: since, Failed: "server_error", Prompts: "7", Session: "s-1"}
+		p := makeWatchPane("app-w", "$2", "%3", "", "boss-app", agent.Idle, "", since, "")
+		p["@agent_prompts"], p["@agent_session"] = "7", "s-1"
+		r := newWatchRig(t, []watchPane{p})
+		calls := 0
+		failed, later := notifyFailed, notifyLater
+		t.Cleanup(func() { notifyFailed, notifyLater = failed, later })
+		notifyFailed = func(_ *tmux.Client, _, _, _ string) error { calls++; return notify.ErrInView }
+		boom := errors.New("timer failed")
+		notifyLater = func(_ *tmux.Client, _ notify.Held, _ time.Duration, _ string) error { return boom }
+		if err := NotifyHeld(r.client, clk, h, ""); !errors.Is(err, boom) {
+			t.Errorf("NotifyHeld = %v, want %v", err, boom)
+		}
+		if calls != 1 {
+			t.Errorf("notifyFailed calls = %d, want 1", calls)
+		}
+	})
 }

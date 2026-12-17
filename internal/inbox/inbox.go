@@ -756,8 +756,9 @@ type flight struct {
 	Text   string `json:"text,omitempty"`
 	Sends  int    `json:"sends,omitempty"`
 	Resend bool   `json:"resend,omitempty"`
-	// PID is the process of the hook that holds it (state.Held)
-	PID int `json:"pid,omitempty"`
+	// PID is the process of the hook that holds it (state.Held); Token is that process's nonce.
+	PID   int    `json:"pid,omitempty"`
+	Token string `json:"token,omitempty"`
 }
 
 func (f *flight) batch() Batch {
