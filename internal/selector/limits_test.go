@@ -573,6 +573,82 @@ func TestAgyDisabledWindow(t *testing.T) {
 	}
 }
 
+// Both windows disabled on an agy pool is a valid read with Known=false, no error, and no stale percentages.
+func TestAgyBothWindowsDisabled(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 13, 0, 0, time.UTC)
+	const gemini = "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t90%\t2026-12-08T15:13:06Z\n"
+	const claudeBothDisabled = "Claude and GPT models\tWeekly Limit Remaining\tdisabled\t\nClaude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n"
+	const geminiBothDisabled = "Gemini Models\tWeekly Limit Remaining\tdisabled\t\nGemini Models\tFive Hour Limit Remaining\tdisabled\t\n"
+
+	dir, asked := t.TempDir(), 0
+	read := func(at time.Time, windows bool, out string) *QuotaSnapshot {
+		t.Helper()
+		snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: at, Windows: windows,
+			RunAgy: func(context.Context) ([]byte, error) {
+				asked++
+				return []byte(out), nil
+			}})
+		if err != nil {
+			t.Fatalf("ReadQuota: %v", err)
+		}
+		return snap
+	}
+
+	read(now.Add(-10*time.Minute), true, gemini+"Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-13T11:34:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t70%\t2026-12-08T12:00:00Z\n")
+	snap := read(now, true, gemini+claudeBothDisabled)
+	if _, known := snap.Remaining("agy-claude", now); known {
+		t.Fatal("both windows disabled should leave agy-claude Known=false")
+	}
+	l := snap.Limits(0, now)[3]
+	wantLimit(t, "5h", l.FiveHour, LimitDisabled, -1, now)
+	wantLimit(t, "week", l.Week, LimitDisabled, -1, now)
+	if l.Error != "" || l.Out {
+		t.Errorf("agy-claude limits = %+v; want no error and not out", l)
+	}
+
+	// Display read within TTL reuses cached disabled state without calling agy again.
+	later := now.Add(time.Minute)
+	read(later, true, "")
+	if asked != 2 {
+		t.Fatalf("display read asked %d times, want 2 (reused cache)", asked)
+	}
+	clCached := cachedLimits(t, dir, later)["agy-claude"]
+	wantLimit(t, "cached 5h", clCached.FiveHour, LimitDisabled, -1, now)
+	wantLimit(t, "cached week", clCached.Week, LimitDisabled, -1, now)
+	if clCached.Error != "" {
+		t.Errorf("cached error = %q, want empty", clCached.Error)
+	}
+
+	// Pick read (Windows=false) re-queries agy instead of reusing disabled windows.
+	read(later, false, gemini+claudeBothDisabled)
+	if asked != 3 {
+		t.Fatalf("pick read asked %d times, want 3", asked)
+	}
+
+	// Both pools completely disabled still updates display cache cleanly.
+	read(now.Add(10*time.Minute), true, geminiBothDisabled+claudeBothDisabled)
+	allCached := cachedLimits(t, dir, now.Add(11*time.Minute))
+	for _, pool := range []string{"agy-gemini", "agy-claude"} {
+		if allCached[pool].FiveHour.State != LimitDisabled || allCached[pool].Week.State != LimitDisabled || allCached[pool].Error != "" {
+			t.Errorf("%s = %+v; want both windows disabled without error", pool, allCached[pool])
+		}
+	}
+
+	// An unreadable pool after a both-disabled cache entry must not be treated as fresh on the next display read.
+	atErr := now.Add(20 * time.Minute)
+	if _, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: atErr, Windows: true,
+		RunAgy: func(context.Context) ([]byte, error) {
+			asked++
+			return []byte(claudeBothDisabled), nil
+		}}); err == nil {
+		t.Fatal("missing agy-gemini should return an error")
+	}
+	read(atErr.Add(time.Minute), true, geminiBothDisabled+claudeBothDisabled)
+	if asked != 6 {
+		t.Fatalf("asked = %d, want 6 (error cache entry must not be reused as fresh)", asked)
+	}
+}
+
 // A read without one pool keeps that pool's older figures, and a limit hit since those.
 func TestAgyPoolMissing(t *testing.T) {
 	state := t.TempDir()

@@ -53,16 +53,16 @@ var byName = map[string]string{"dev-agents": DevAgents, "desktop-boss": DesktopB
 var printed = map[string]string{
 	"dev-agents": DevAgents, "dev-agents-manager": DevAgentsManager, "panes-and-memory": PanesAndMemory, "desktop-boss": DesktopBoss,
 	"second-reader": SecondReader, "draft-reply": DraftReply,
-	"worker-rules": WorkerRules("") + "\n", "worker-rules-claude": WorkerRules("claude") + "\n", "worker-rules-agy": WorkerRules("agy") + "\n",
+	"worker-rules": WorkerRules("") + "\n", "worker-rules-claude": WorkerRules("claude") + "\n", "worker-rules-agy": WorkerRules("agy") + "\n", "worker-rules-codex": WorkerRules("codex") + "\n",
 }
 
 // Text returns the skill named name: dev-agents is the coordinator skill (pointing to on-demand sub-skills
-// dev-agents-manager and panes-and-memory); worker-rules, worker-rules-claude and worker-rules-agy are WorkerRules,
-// for a brief to a worker dev gives none.
+// dev-agents-manager and panes-and-memory); worker-rules, worker-rules-claude, worker-rules-agy and worker-rules-codex
+// are WorkerRules, for a brief to a worker dev gives none.
 func Text(name string) (string, error) {
 	text, ok := printed[name]
 	if !ok {
-		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude or worker-rules-agy", name)
+		return "", fmt.Errorf("unknown skill %q, want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex", name)
 	}
 	return text, nil
 }

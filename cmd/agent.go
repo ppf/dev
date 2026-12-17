@@ -691,7 +691,7 @@ Codex worker cap).
 ` + kindEffortHelp + `
 
 --review-of <author> [--change simple|normal|hard] starts a cross-model reviewer in place of --kind, the one dev agent pick
-shows for them unless the Codex worker cap, which only the start counts, is reached; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
+shows for them; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
 --effort high needs --override "<why>" (access, secrets, data loss).
 
 Each start and takeover writes a line to the selector log
@@ -900,6 +900,8 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 						rules = "worker-rules-claude"
 					case "Agy":
 						rules = "worker-rules-agy"
+					case "Codex":
+						rules = "worker-rules-codex"
 					}
 					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %s has no mark of a coordinator that started it, so dev gives it no standing rules: its brief carries what dev agent skill %s prints\n", a.Session, rules)
 				}
@@ -1578,8 +1580,8 @@ func printLeft(out io.Writer, open []inbox.Thread, session string, now time.Time
 
 func newAgentSkillCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "skill [dev-agents|dev-agents-manager|panes-and-memory|desktop-boss|second-reader|draft-reply|worker-rules|worker-rules-claude|worker-rules-agy]",
-		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, panes-and-memory covers Codex/agy panes and shared memory, desktop-boss uses the desktop app's tools, second-reader for important texts to people, draft-reply for preparing replies to them; or the standing rules (worker-rules, Claude's worker-rules-claude, agy's worker-rules-agy) for the brief of a worker dev gives none",
+		Use:   "skill [dev-agents|dev-agents-manager|panes-and-memory|desktop-boss|second-reader|draft-reply|worker-rules|worker-rules-claude|worker-rules-agy|worker-rules-codex]",
+		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, panes-and-memory covers Codex/agy panes and shared memory, desktop-boss uses the desktop app's tools, second-reader for important texts to people, draft-reply for preparing replies to them; or the standing rules (worker-rules, Claude's worker-rules-claude, agy's worker-rules-agy, Codex's worker-rules-codex) for the brief of a worker dev gives none",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := skill.Default

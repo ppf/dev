@@ -23,7 +23,7 @@ func newAgentPickCmd() *cobra.Command {
 		Short: "Show the agent, model and effort a worker or cross-model reviewer starts with; starts nothing",
 		Long: `Show what dev agent start <project> --kind <kind> starts, or with --review-of <claude|codex|gemini|agent:model> the best
 allowed cross-model reviewer with quota above the minimum pool floor (unless --no-quota), honoring [selector.models]
-(and per-project [project.models]) and, for --kind, the Codex worker cap. Among healthy options sufficient for the
+(and per-project [project.models]) and the Codex worker cap. Among healthy options sufficient for the
 requested difficulty, dev balances fresh pools by pace headroom (remaining % vs time to reset); stale or unknown meters
 keep table order and the pick reason says why. For --review-of, the author's own model family is always excluded (for
 agy authors, pass agy:<model>); when no cross-model pool has enough quota, dev refuses and reports when the first pool
@@ -39,7 +39,7 @@ resets. --change says how hard the task or reviewed change is (simple, normal, h
 			var res selector.Result
 			var err error
 			if reviewOf != "" {
-				res, err = resolveReviewer(cmd, args[0], selector.ReviewRequest{Author: reviewOf, Change: change, Area: area}, !noQuota, nil, "")
+				res, err = resolveReviewer(cmd, args[0], selector.ReviewRequest{Author: reviewOf, Change: change, Area: area}, !noQuota, tmux.New(), "")
 			} else {
 				res, err = resolveKind(cmd, args[0], selector.Request{Kind: kind, Change: change, Reason: reason, Area: area}, !noQuota, tmux.New(), "")
 			}

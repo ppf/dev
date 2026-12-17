@@ -109,7 +109,7 @@ func TestAgentSkill(t *testing.T) {
 	if err != nil || !strings.HasPrefix(manager, "## Manager\n") || !strings.Contains(manager, "**You manage, the bosses work.**") || strings.Contains(manager, "## Messages between bosses") {
 		t.Errorf("agent skill dev-agents-manager = %.60q, %v, want the manager section alone", manager, err)
 	}
-	for name, kind := range map[string]string{"worker-rules": "", "worker-rules-claude": "claude", "worker-rules-agy": "agy"} {
+	for name, kind := range map[string]string{"worker-rules": "", "worker-rules-claude": "claude", "worker-rules-agy": "agy", "worker-rules-codex": "codex"} {
 		if out, _, err := execute(t, "", "agent", "skill", name); err != nil || out != skill.WorkerRules(kind)+"\n" {
 			t.Errorf("agent skill %s = %q, %v", name, out, err)
 		}
@@ -123,7 +123,7 @@ func TestAgentSkill(t *testing.T) {
 	if out, _, err := execute(t, "", "agent", "skill", "panes-and-memory"); err != nil || !strings.Contains(out, "## Codex panes") || !strings.Contains(out, "## agy panes") || !strings.Contains(out, "## Shared memory and rules") {
 		t.Errorf("agent skill panes-and-memory = %.60q, %v", out, err)
 	}
-	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude or worker-rules-agy` {
+	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex` {
 		t.Errorf("agent skill boss = %v, want an unknown-skill error", err)
 	}
 }
@@ -492,6 +492,9 @@ func TestCodexWorkerRules(t *testing.T) {
 		var got struct{ V string }
 		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(agent.Codex)+"\n\n"+inbox.CodexWorkerMemoryRule("app") {
 			t.Errorf("%s: %q, %v; want %q before the rules", tt.name, got.V, err, tt.want)
+		}
+		if !strings.Contains(got.V, `fork_turns: "none"`) || !strings.Contains(got.V, "spawn_agent") {
+			t.Errorf("%s: codex worker rules missing spawn_agent fork_turns rule: %q", tt.name, got.V)
 		}
 	}
 	writeTestFile(t, filepath.Join(home, "config.toml"), trust)
@@ -994,6 +997,10 @@ agy = ["gemini-4-hydrogen"]
 	if out, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-hydrogen-medium ") ||
 		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
 		t.Errorf("pick over 3/3 cap = %q, %v; want what start would take", out, err)
+	}
+	if out, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--change", "hard"); err != nil || !strings.HasPrefix(out, "review-of:anthropic (hard): agy gemini-4-neon-high ") ||
+		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
+		t.Errorf("pick --review-of over 3/3 cap = %q, %v; want agy gemini-4-neon-high with codex cap note", out, err)
 	}
 	// Start without --kind over 3/3 cap refuses and names running workers.
 	if _, _, err := execute(t, "", "agent", "start", "pilot", "w4", "--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "medium"); err == nil ||
