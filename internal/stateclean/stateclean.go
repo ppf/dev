@@ -97,6 +97,14 @@ func Prune(now time.Time, counted bool) (pass Pass, err error) {
 		restored[name] = at
 		pass.Restored = append(pass.Restored, Topic{Name: at})
 	}
+	purge := func(name string) {
+		h := b.index[name]
+		if err := b.purge(name); err != nil {
+			errs = append(errs, err)
+			return
+		}
+		pass.Purged = append(pass.Purged, Topic{Name: name, Size: h.Size, Changed: h.Changed})
+	}
 	inBin, err := b.entries()
 	if err != nil {
 		return pass, fmt.Errorf("old files stay: %w", err)
@@ -107,15 +115,10 @@ func Prune(now time.Time, counted bool) (pass Pass, err error) {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(b.index)) {
-		h := b.index[name]
 		if !slices.Contains(inBin, name) {
 			delete(b.index, name)
-		} else if h.Purging {
-			if err := b.purge(name); err != nil {
-				errs = append(errs, err)
-			} else {
-				pass.Purged = append(pass.Purged, Topic{Name: name, Size: h.Size, Changed: h.Changed})
-			}
+		} else if b.index[name].Purging {
+			purge(name)
 		}
 	}
 	p, err := check(state, now, b.index)
@@ -140,14 +143,9 @@ func Prune(now time.Time, counted bool) (pass Pass, err error) {
 		if counted {
 			h.Passes++
 		}
-		if !h.ready(now) {
-			continue
+		if h.ready(now) {
+			purge(name)
 		}
-		if err := b.purge(name); err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		pass.Purged = append(pass.Purged, Topic{Name: name, Size: h.Size, Changed: h.Changed})
 	}
 
 	// Stays: what was not moved, what came back
@@ -315,7 +313,6 @@ func (due dueTopics) add(key string, t Topic) {
 	}
 }
 
-// live are the due topics not in Trash, by name.
 func (due dueTopics) live() (live []Topic) {
 	for key, t := range due.topics {
 		if !strings.HasPrefix(key, Trash+"/") {

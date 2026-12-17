@@ -27,7 +27,6 @@ var beforeRename func(Topic)
 // errChanged: the topic is not the one checked.
 var errChanged = errors.New("changed meanwhile")
 
-// held is a topic in the trash.
 type held struct {
 	Size    int64     `json:"size"`
 	Changed time.Time `json:"changed"` // last change before the move
