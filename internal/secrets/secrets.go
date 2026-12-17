@@ -29,7 +29,7 @@ var rules = []rule{
 	{regexp.MustCompile(`(?i)authorization[ \t]*[:=][ \t]*["']?bearer[ \t]+([^\s"',;}{` + "`" + `]{6,})["']?`), "Bearer authorization header", 1, valueAllowRe},
 	{regexp.MustCompile(`BEGIN [A-Z ]*PRIVATE KEY`), "private key block", 0, literalAllowRe},
 	{regexp.MustCompile(`(?:^|[^A-Za-z0-9_])((?:AKIA|ASIA)[A-Z0-9]{16})`), "AWS access key ID", 1, literalAllowRe},
-	{regexp.MustCompile(`[a-z]+://[^/\s]+:([^/@\s]+)@`), "credentials embedded in URL", 1, valueAllowRe},
+	{regexp.MustCompile(`(?i)[a-z]+://[^/\s]+:([^/@\s]+)@`), "credentials embedded in URL", 1, valueAllowRe},
 	{regexp.MustCompile(`(?:^|[^A-Za-z0-9_])(gh[pousr]_[A-Za-z0-9]{20,})`), "GitHub token", 1, literalAllowRe},
 	{regexp.MustCompile(`(?:^|[^A-Za-z0-9_])(github_pat_[A-Za-z0-9_]{20,})`), "GitHub fine-grained token", 1, literalAllowRe},
 	{regexp.MustCompile(`(?:^|[^A-Za-z0-9_-])(xox[baprs]-[A-Za-z0-9-]{10,})`), "Slack token", 1, literalAllowRe},

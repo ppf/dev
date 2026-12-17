@@ -289,15 +289,39 @@ func TestMemoryWriters(t *testing.T) {
 	}
 	check(t, "saves recorded", strings.Join(saves, "\n"), strings.Join(want, "\n"))
 
-	// A save is recorded though its index line fails, and one that can't be recorded says so
+	// An invalid/non-regular MEMORY.md is rejected before writing the topic or recording the save
 	codex := append(slices.Clone(env), "TMUX_PANE="+d.T("display-message", "-t", "=own-codex:", "-p", "#{pane_id}"))
 	index, record := filepath.Join(mem, "other", "MEMORY.md"), filepath.Join(d.tmp, "state", "dev", "memory-saves.jsonl")
 	if err := errors.Join(os.Remove(index), os.Mkdir(index, 0o755)); err != nil {
 		t.Fatal(err)
 	}
-	refused("index line fails", "other/unindexed is saved, but its line in MEMORY.md is not", codex, "set", "other", "unindexed", "--desc", "d")
-	if data, err := os.ReadFile(record); err != nil || !strings.Contains(string(data), `"note":"unindexed"`) {
-		t.Errorf("a saved note whose index line failed isn't recorded: %v %s", err, data)
+	refused("non-regular index rejected", "MEMORY.md is not a regular file", codex, "set", "other", "rejected", "--desc", "d")
+	if _, err := os.Stat(filepath.Join(mem, "other", "rejected.md")); !os.IsNotExist(err) {
+		t.Errorf("topic written despite non-regular MEMORY.md: %v", err)
+	}
+	if data, err := os.ReadFile(record); err != nil || strings.Contains(string(data), `"note":"rejected"`) {
+		t.Errorf("rejected save should not be recorded: %v %s", err, data)
+	}
+	if err := errors.Join(os.Remove(index), os.WriteFile(index, nil, 0o644)); err != nil {
+		t.Fatal(err)
+	}
+
+	// A save is recorded though its index line fails, and one that can't be recorded says so
+	if os.Geteuid() != 0 {
+		if err := os.Chmod(index, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(index, 0o644) })
+		refused("index line fails", "other/unindexed is saved, but its line in MEMORY.md is not", codex, "set", "other", "unindexed", "--desc", "d")
+		if _, err := os.Stat(filepath.Join(mem, "other", "unindexed.md")); err != nil {
+			t.Errorf("unindexed topic should have been saved: %v", err)
+		}
+		if data, err := os.ReadFile(record); err != nil || !strings.Contains(string(data), `"note":"unindexed"`) {
+			t.Errorf("a saved note whose index line failed isn't recorded: %v %s", err, data)
+		}
+		if err := os.Chmod(index, 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := errors.Join(os.Remove(record), os.Mkdir(record, 0o755)); err != nil {
 		t.Fatal(err)
