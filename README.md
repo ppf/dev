@@ -235,7 +235,7 @@ dev agent handoffs [--json]                    # what the manager sent its bosse
 dev delivered <worktree> [--json]              # close's delivered checks only, for a desktop-app boss: exit 0 if delivered
 dev agent skill > ~/.claude/skills/dev-agents/SKILL.md   # the coordinator skill, without its manager section
 dev agent skill dev-agents-manager             # that manager section, which the manager reads
-dev agent skill worker-rules                   # a worker's standing rules (Claude: worker-rules-claude; agy: worker-rules-agy), for a brief to one dev gives none
+dev agent skill worker-rules                   # a worker's standing rules (Claude: worker-rules-claude; agy: worker-rules-agy; Codex: worker-rules-codex), for a brief to one dev gives none
 dev agent skill desktop-boss > ~/.claude/skills/desktop-boss/SKILL.md   # its desktop-app twin (start_session, SendMessage)
 ```
 
@@ -407,7 +407,7 @@ A worker a coordinator started (`dev agent start` from a tmux pane or with `--bo
 - Claude: from its `SessionStart` hook at a start, `/clear` or compaction (dev adds the compaction hook with `--settings`).
 - `agy`: with its first `PreInvocation`, again after each compaction (a new `CHECKPOINT` step in its transcript).
 - Codex: as `-c developer_instructions`, after your own from `config.toml` (the one Codex would take: a trusted project's, else yours), from a file under `$XDG_STATE_HOME/dev/prompts`.
-- A worker started outside tmux without `--boss`, a session you opened that a boss reuses, one a plain session started after `dev resurrect` (it loses its mark) and an `agy` without dev's hooks get none: the brief carries what `dev agent skill worker-rules` (Claude: `worker-rules-claude`; `agy`: `worker-rules-agy`) prints. `dev agent start` warns of missing `agy` hooks and, from a tmux pane or with `--boss`, of a reused session without a mark.
+- A worker started outside tmux without `--boss`, a session you opened that a boss reuses, one a plain session started after `dev resurrect` (it loses its mark) and an `agy` without dev's hooks get none: the brief carries what `dev agent skill worker-rules` (Claude: `worker-rules-claude`; `agy`: `worker-rules-agy`; Codex: `worker-rules-codex`) prints. `dev agent start` warns of missing `agy` hooks and, from a tmux pane or with `--boss`, of a reused session without a mark.
 
 A boss, the manager and a session you opened yourself get none.
 

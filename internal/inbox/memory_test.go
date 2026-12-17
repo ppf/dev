@@ -335,6 +335,11 @@ func TestWorkerRules(t *testing.T) {
 					t.Errorf("%s (share=%v): agy rule %q = %v", tt.name, share, sub, got)
 				}
 			}
+			for _, sub := range []string{"spawn_agent", "fork_turns"} {
+				if strings.Contains(out, sub) {
+					t.Errorf("%s (share=%v): unexpected codex rule %q in hook output", tt.name, share, sub)
+				}
+			}
 			if got := strings.Contains(out, memo); tt.kind == agent.Agy && got != share {
 				t.Errorf("%s (share=%v): memory %v", tt.name, share, got)
 			}

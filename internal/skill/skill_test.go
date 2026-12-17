@@ -483,13 +483,13 @@ func TestWorkerRules(t *testing.T) {
 			}
 		}
 	}
-	other, claude, agy := WorkerRules(""), WorkerRules("claude"), WorkerRules("agy")
-	if strings.Contains(other, "dvisor") || strings.Contains(other, "wait-until") || strings.Contains(other, "invoke_subagent") || strings.Contains(other, "Agent tool") ||
+	other, claude, agy, codex := WorkerRules(""), WorkerRules("claude"), WorkerRules("agy"), WorkerRules("codex")
+	if strings.Contains(other, "dvisor") || strings.Contains(other, "wait-until") || strings.Contains(other, "invoke_subagent") || strings.Contains(other, "Agent tool") || strings.Contains(other, "spawn_agent") || strings.Contains(other, "fork_turns") ||
 		strings.Replace(strings.Replace(strings.Replace(claude, advisorRule+"\n\n", "", 1), claudeSubagentRule+"\n\n", "", 1), networkRule, networkRuleOther, 1) != other {
 		t.Errorf("only a Claude worker gets the advisor/subagent rules and the planned wait:\n%s", other)
 	}
-	if strings.Contains(claude, "invoke_subagent") || strings.Contains(claude, "200k tokens") {
-		t.Errorf("Claude worker rules should not include agy subagent/compaction rules:\n%s", claude)
+	if strings.Contains(claude, "invoke_subagent") || strings.Contains(claude, "200k tokens") || strings.Contains(claude, "spawn_agent") || strings.Contains(claude, "fork_turns") {
+		t.Errorf("Claude worker rules should not include agy or codex subagent rules:\n%s", claude)
 	}
 	for _, want := range []string{"do not call the advisor.", `Every subagent prompt you write says "Do not call the advisor."`, "Agent tool", "`model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "Never `fable` unless the project's rules name it.", "A review subagent runs on `opus`"} {
 		if !strings.Contains(claude, want) {
@@ -501,7 +501,7 @@ func TestWorkerRules(t *testing.T) {
 			t.Errorf("Claude WorkerRules still contains mandatory advisor trigger %q:\n%s", gone, claude)
 		}
 	}
-	if strings.Contains(agy, "dvisor") || strings.Contains(agy, "wait-until") || strings.Contains(agy, "Agent tool") ||
+	if strings.Contains(agy, "dvisor") || strings.Contains(agy, "wait-until") || strings.Contains(agy, "Agent tool") || strings.Contains(agy, "spawn_agent") || strings.Contains(agy, "fork_turns") ||
 		strings.Replace(agy, agyRule+"\n\n", "", 1) != other {
 		t.Errorf("only an agy worker gets the agy rule:\n%s", agy)
 	}
@@ -512,6 +512,18 @@ func TestWorkerRules(t *testing.T) {
 	}
 	if got, err := Text("worker-rules-agy"); err != nil || got != agy+"\n" {
 		t.Errorf("Text(worker-rules-agy) = %q, %v", got, err)
+	}
+	if strings.Contains(codex, "dvisor") || strings.Contains(codex, "wait-until") || strings.Contains(codex, "Agent tool") || strings.Contains(codex, "invoke_subagent") ||
+		strings.Replace(codex, codexRule+"\n\n", "", 1) != other {
+		t.Errorf("only a Codex worker gets the codex rule:\n%s", codex)
+	}
+	for _, want := range []string{"`spawn_agent`", "`fork_turns: \"none\"`", "parent conversation history", "overriding the per-role split in `AGENTS.md`", "AG8", "at most 2–3 combined subagents total per round", "grouping all applicable roles"} {
+		if !strings.Contains(codex, want) {
+			t.Errorf("Codex WorkerRules missing %q:\n%s", want, codex)
+		}
+	}
+	if got, err := Text("worker-rules-codex"); err != nil || got != codex+"\n" {
+		t.Errorf("Text(worker-rules-codex) = %q, %v", got, err)
 	}
 	for _, want := range []string{workerHead, networkRule, commitPRRule, secondReaderRule, "If your work has reviews: list the review findings you declined", backgroundRule} {
 		if strings.Count(claude, want) != 1 {
