@@ -1,6 +1,7 @@
 package stateclean
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,13 +51,40 @@ func names(topics []Topic) string {
 
 func prune(t *testing.T, now time.Time, want string) {
 	t.Helper()
-	removed, err := Prune(now)
+	removed, err := moved(now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := names(removed); got != want {
 		t.Errorf("removed %q, want %q", got, want)
 	}
+}
+
+// moved are the topics a first pass at now moves to Trash.
+func moved(now time.Time) ([]Topic, error) {
+	pass, err := Prune(now, false)
+	return pass.Moved, err
+}
+
+// moveDue moves due to Trash as a pass would, its folders checked against their inodes now; errChanged counts as none.
+func moveDue(t *testing.T, state string, due []Topic) (n int, err error) {
+	t.Helper()
+	b, err := openBin(state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.close()
+	_, _, dirIno, _ := byAge(state, later)
+	var errs []error
+	for _, d := range due {
+		dir, _, _ := strings.Cut(d.Name, "/")
+		if _, err := b.move(d, dirIno[dir]); err == nil {
+			n++
+		} else if !errors.Is(err, errChanged) {
+			errs = append(errs, err)
+		}
+	}
+	return n, errors.Join(errs...)
 }
 
 func exists(path string) bool {
@@ -127,7 +155,7 @@ func TestPruneKeepsNamed(t *testing.T) {
 			if err := os.Chmod(src, 0); err != nil {
 				t.Fatal(err)
 			}
-			if removed, err := Prune(later); err == nil || len(removed) > 0 || !exists(filepath.Join(state, "results", "dev-other")) {
+			if removed, err := moved(later); err == nil || len(removed) > 0 || !exists(filepath.Join(state, "results", "dev-other")) {
 				t.Errorf("unread: removed %v, %v", removed, err)
 			}
 		})
@@ -153,7 +181,7 @@ func TestPruneUnreadFolder(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = os.Chmod(unread, 0o700) }()
-			if removed, err := Prune(later); err == nil || len(removed) > 0 || !exists(old) {
+			if removed, err := moved(later); err == nil || len(removed) > 0 || !exists(old) {
 				t.Errorf("removed %v, %v", removed, err)
 			}
 		})
@@ -178,7 +206,7 @@ func TestPruneLinkedSkill(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(home, "skills")); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := Prune(later); err == nil || len(removed) > 0 {
+	if removed, err := moved(later); err == nil || len(removed) > 0 {
 		t.Errorf("a dead link: removed %v, %v", removed, err)
 	}
 }
@@ -219,7 +247,7 @@ func TestPruneKeptReports(t *testing.T) {
 	if err := os.Chmod(filepath.Join(state, "handoff", "boss-dev", "new.md"), 0); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := Prune(later); err == nil || len(removed) > 0 || !exists(gone) {
+	if removed, err := moved(later); err == nil || len(removed) > 0 || !exists(gone) {
 		t.Errorf("a kept report not read: removed %v, %v", removed, err)
 	}
 }
@@ -242,7 +270,7 @@ func TestPruneSymlinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(home, "outside"), filepath.Join(state, "results")); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := Prune(later); err == nil || len(removed) > 0 || !exists(outside) {
+	if removed, err := moved(later); err == nil || len(removed) > 0 || !exists(outside) {
 		t.Errorf("removed %v, %v", removed, err)
 	}
 	// Made one after the check
@@ -251,8 +279,8 @@ func TestPruneSymlinks(t *testing.T) {
 	if due, _ = stat(state, due.Name); due.Changed.IsZero() {
 		t.Fatal("no topic behind the symlink")
 	}
-	if removed, err := remove([]Topic{due}); err == nil || len(removed) > 0 || !exists(filepath.Join(home, "outside", "t", "f")) {
-		t.Errorf("removed %v, %v", removed, err)
+	if n, err := moveDue(t, state, []Topic{due}); err == nil || n > 0 || !exists(filepath.Join(home, "outside", "t", "f")) {
+		t.Errorf("moved %d, %v", n, err)
 	}
 }
 
@@ -268,8 +296,8 @@ func TestRemoveChangedMeanwhile(t *testing.T) {
 	if err := os.RemoveAll(gone); err != nil {
 		t.Fatal(err)
 	}
-	if removed, err := remove(due); err != nil || len(removed) > 0 || !exists(filepath.Join(state, "design", "a", "new")) {
-		t.Errorf("removed %v, %v", removed, err)
+	if n, err := moveDue(t, state, due); err != nil || n > 0 || !exists(filepath.Join(state, "design", "a", "new")) {
+		t.Errorf("moved %d, %v", n, err)
 	}
 }
 

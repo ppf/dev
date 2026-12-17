@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -21,8 +22,14 @@ import (
 	"github.com/ppf/dev/internal/config"
 )
 
-// Keep is how long a topic stays after the last change of anything in it.
+// Keep is how long a topic stays after the last change of anything in it; then a pass moves it to Trash.
 const Keep = 30 * 24 * time.Hour
+
+// Hold is how long a topic waits in Trash before a pass removes it for good.
+const Hold = 7 * 24 * time.Hour
+
+// Passes is how many hourly passes a topic waits in Trash too, so a clock set ahead can't remove it early.
+const Passes = 151
 
 const results = "results"
 
@@ -33,89 +40,343 @@ type Topic struct {
 	Name    string // with its folder: design/2026-12-01-layout
 	Size    int64
 	Changed time.Time
+	ino     uint64
+	dir     bool
 }
 
-// Due are the topics Prune would remove at now: unchanged for Keep, and named neither in a source (sources) nor in a
-// topic that stays. An error, a source not read included, means none.
+// Due are the topics a pass would move to Trash at now: unchanged for Keep, and named neither in a source (sources)
+// nor in a topic that stays. An error, a source not read included, means none.
 func Due(now time.Time) ([]Topic, error) {
 	state, err := config.StateDir()
 	if err != nil {
 		return nil, err
 	}
-	kept, due, err := byAge(state, now)
-	if err != nil || len(due.topics) == 0 {
+	index, err := readIndex(state)
+	if err != nil {
 		return nil, err
 	}
+	p, err := check(state, now, index)
+	if err != nil {
+		return nil, err
+	}
+	return p.due.live(), nil
+}
+
+// Pass is what one pass did; Restored are where the topics went back to.
+type Pass struct {
+	Moved, Restored, Purged []Topic
+}
+
+// Prune runs a pass at now: it moves the topics Due to Trash and removes for good those held there for Hold and
+// Passes, unchanged and named by nothing; a held topic that changed or is named goes back, as does one in Trash that
+// its index lacks. counted: an hourly pass, which counts toward Passes. Another pass running: Prune does nothing.
+func Prune(now time.Time, counted bool) (pass Pass, err error) {
+	state, err := config.StateDir()
+	if err != nil {
+		return pass, err
+	}
+	if _, err := os.Lstat(state); errors.Is(err, fs.ErrNotExist) {
+		return pass, nil
+	}
+	b, err := openBin(state, false)
+	if errors.Is(err, errBusy) {
+		return pass, nil
+	}
+	if err != nil {
+		return pass, fmt.Errorf("old files stay: %w", err)
+	}
+	defer b.close()
+	var errs []error
+	restored := map[string]string{}
+	restore := func(name string) {
+		at, err := b.restore(name, now)
+		if err != nil {
+			errs = append(errs, err)
+			return
+		}
+		restored[name] = at
+		pass.Restored = append(pass.Restored, Topic{Name: at})
+	}
+	inBin, err := b.entries()
+	if err != nil {
+		return pass, fmt.Errorf("old files stay: %w", err)
+	}
+	for _, name := range inBin {
+		if b.index[name] == nil { // a pass stopped between the move and the index
+			restore(name)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.index)) {
+		h := b.index[name]
+		if !slices.Contains(inBin, name) {
+			delete(b.index, name)
+		} else if h.Purging {
+			if err := b.purge(name); err != nil {
+				errs = append(errs, err)
+			} else {
+				pass.Purged = append(pass.Purged, Topic{Name: name, Size: h.Size, Changed: h.Changed})
+			}
+		}
+	}
+	p, err := check(state, now, b.index)
+	if err != nil {
+		return pass, errors.Join(append(errs, fmt.Errorf("old files stay: %w", err), b.save())...)
+	}
+	for _, key := range p.taken {
+		if name, ok := strings.CutPrefix(key, Trash+"/"); ok {
+			restore(name)
+		}
+	}
+	for _, key := range slices.Sorted(maps.Keys(p.due.topics)) {
+		name, ok := strings.CutPrefix(key, Trash+"/")
+		if !ok {
+			continue
+		}
+		h := b.index[name]
+		if !h.same(p.due.topics[key]) {
+			restore(name)
+			continue
+		}
+		if counted {
+			h.Passes++
+		}
+		if !h.ready(now) {
+			continue
+		}
+		if err := b.purge(name); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		pass.Purged = append(pass.Purged, Topic{Name: name, Size: h.Size, Changed: h.Changed})
+	}
+
+	// Stays: what was not moved, what came back
+	var kept []string
+	for _, key := range p.kept {
+		if name, ok := strings.CutPrefix(key, Trash+"/"); !ok {
+			kept = append(kept, key)
+		} else if at, ok := restored[name]; ok {
+			kept = append(kept, at)
+		}
+	}
+	again := dueTopics{topics: map[string]Topic{}, words: map[string][]string{}}
+	for _, t := range p.due.live() {
+		dir, _, _ := strings.Cut(t.Name, "/")
+		var after Topic
+		err := errChanged
+		if b.index[t.Name] == nil { // else one of its name waits in Trash
+			after, err = b.move(t, p.dirIno[dir])
+		}
+		if err != nil {
+			if !errors.Is(err, errChanged) {
+				errs = append(errs, err)
+			}
+			kept = append(kept, t.Name)
+			continue
+		}
+		b.index[t.Name] = &held{Size: t.Size, Changed: t.Changed, Moved: now, AfterSize: after.Size, AfterChanged: after.Changed, AfterIno: after.ino}
+		after.Name = t.Name
+		again.add(Trash+"/"+t.Name, after)
+		pass.Moved = append(pass.Moved, t)
+	}
+	if err := b.save(); err != nil {
+		return pass, errors.Join(append(errs, err)...)
+	}
+	if len(again.topics) == 0 {
+		return pass, errors.Join(errs...)
+	}
+
+	// Named while it moved: back at once
 	srcs, err := sources(state)
+	var taken []string
+	if err == nil {
+		taken, _, err = again.keep(state, srcs, kept)
+	}
 	if err != nil {
-		return nil, err
+		errs = append(errs, fmt.Errorf("moved old files go back: %w", err))
+		taken = slices.Collect(maps.Keys(again.topics))
 	}
-	for _, s := range srcs {
-		if err := readTree(s.path, map[string]bool{}, func(data []byte) {
-			kept = append(kept, due.take(data, s.sessions)...)
-		}); err != nil {
-			return nil, err
-		}
+	back := map[string]bool{}
+	for _, key := range taken {
+		name := strings.TrimPrefix(key, Trash+"/")
+		back[name] = true
+		restore(name)
 	}
-	// A topic a kept one names is kept too, so chains of names hold
-	for ; len(kept) > 0 && len(due.topics) > 0; kept = kept[1:] {
-		if err := readTopic(filepath.Join(state, kept[0]), func(data []byte) {
-			kept = append(kept, due.take(data, true)...)
-		}); err != nil {
-			return nil, err
-		}
-	}
-	return slices.SortedFunc(maps.Values(due.topics), func(a, b Topic) int { return strings.Compare(a.Name, b.Name) }), nil
+	pass.Moved = slices.DeleteFunc(pass.Moved, func(t Topic) bool { return back[t.Name] })
+	return pass, errors.Join(append(errs, b.save())...)
 }
 
-// Prune removes the topics Due at now and returns them; one that changed meanwhile stays.
-func Prune(now time.Time) (removed []Topic, err error) {
-	due, err := Due(now)
+// Restore moves topic name (as <dir>/<name>) back from Trash and returns where it went: to <name>.restored-<date>
+// when its place is taken.
+func Restore(name string, now time.Time) (string, error) {
+	state, err := config.StateDir()
 	if err != nil {
-		return nil, fmt.Errorf("old files stay: %w", err)
+		return "", err
 	}
-	return remove(due)
+	b, err := openBin(state, true)
+	if err != nil {
+		return "", err
+	}
+	defer b.close()
+	if h := b.index[name]; h != nil && h.Purging {
+		return "", fmt.Errorf("%s is being removed", name)
+	}
+	inBin, err := b.entries()
+	if err != nil {
+		return "", err
+	}
+	if !slices.Contains(inBin, name) {
+		return "", fmt.Errorf("%s is not in %s", name, filepath.Join(state, Trash))
+	}
+	at, err := b.restore(name, now)
+	if err != nil {
+		return "", err
+	}
+	return at, b.save()
 }
 
-func remove(due []Topic) (removed []Topic, err error) {
-	if len(due) == 0 {
-		return nil, nil
-	}
+// Entry is a topic in Trash: Changed is its last change before the move.
+type Entry struct {
+	Topic
+	Moved  time.Time
+	Passes int
+}
+
+// Held are the topics in Trash by its index.
+func Held() ([]Entry, error) {
 	state, err := config.StateDir()
 	if err != nil {
 		return nil, err
 	}
-	// Refuses a path that a symlink takes out of state
-	root, err := os.OpenRoot(state)
+	index, err := readIndex(state)
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = root.Close() }()
-	var errs []error
-	for _, t := range due {
-		again, err := stat(state, t.Name)
-		if errors.Is(err, fs.ErrNotExist) || err == nil && again != t {
-			continue
-		}
-		if err == nil {
-			if err = root.RemoveAll(t.Name); err != nil {
-				err = fmt.Errorf("%s (%d bytes) perhaps removed in part: %w", t.Name, t.Size, err)
-			}
-		}
-		if err != nil {
-			errs = append(errs, err)
-			continue
-		}
-		removed = append(removed, t)
+	var held []Entry
+	for _, name := range slices.Sorted(maps.Keys(index)) {
+		h := index[name]
+		held = append(held, Entry{Topic{Name: name, Size: h.Size, Changed: h.Changed}, h.Moved, h.Passes})
 	}
-	return removed, errors.Join(errs...)
+	return held, nil
 }
 
-// dueTopics are topics by name, words the topics by what a text may call them, kept when a topic is taken:
-// the name without the folder, a file's also without its extension.
+// plan: due are the topics, live and in Trash (as Trash/<dir>/<name>), that nothing names; taken the due ones named,
+// kept every topic that stays, taken included; dirIno the inode of each of dirs.
+type plan struct {
+	due         dueTopics
+	taken, kept []string
+	dirIno      map[string]uint64
+}
+
+func check(state string, now time.Time, index map[string]*held) (p plan, err error) {
+	p.kept, p.due, p.dirIno, err = byAge(state, now)
+	if err != nil {
+		return p, err
+	}
+	for name, h := range index {
+		if h.Purging {
+			continue
+		}
+		t, err := stat(state, Trash+"/"+name)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return p, err
+		}
+		t.Name = name
+		p.due.add(Trash+"/"+name, t)
+	}
+	if len(p.due.topics) == 0 {
+		return p, nil
+	}
+	srcs, err := sources(state)
+	if err != nil {
+		return p, err
+	}
+	p.taken, p.kept, err = p.due.keep(state, srcs, p.kept)
+	return p, err
+}
+
+// dueTopics are topics by key, their path in state, words the keys by what a text may call them, kept when a topic
+// is taken: the name without the folder, a file's also without its extension.
 type dueTopics struct {
 	topics map[string]Topic
 	words  map[string][]string
+}
+
+func (due dueTopics) add(key string, t Topic) {
+	due.topics[key] = t
+	word := path.Base(t.Name)
+	due.words[word] = append(due.words[word], key)
+	if !t.dir {
+		word = strings.TrimSuffix(word, path.Ext(word))
+		due.words[word] = append(due.words[word], key)
+	}
+}
+
+// live are the due topics not in Trash, by name.
+func (due dueTopics) live() (live []Topic) {
+	for key, t := range due.topics {
+		if !strings.HasPrefix(key, Trash+"/") {
+			live = append(live, t)
+		}
+	}
+	slices.SortFunc(live, func(a, b Topic) int { return strings.Compare(a.Name, b.Name) })
+	return live
+}
+
+// keep takes from due what the sources name, through a symlink too, and the topics that stay, kept and those taken,
+// name; it returns the keys it took and all that stay.
+func (due dueTopics) keep(state string, srcs []source, kept []string) (taken, all []string, err error) {
+	real, err := filepath.EvalSymlinks(state)
+	if err != nil {
+		return nil, nil, err
+	}
+	take := func(keys []string) {
+		kept = append(kept, keys...)
+		taken = append(taken, keys...)
+	}
+	for _, s := range srcs {
+		seen := map[string]bool{}
+		if err := readTree(s.path, seen, func(data []byte) { take(due.take(data, s.sessions)) }); err != nil {
+			return nil, nil, err
+		}
+		// A source that links into a topic keeps it: an installed skill may be a design folder
+		own := topicKey(state, s.path)
+		for at := range seen {
+			if key := topicKey(real, at); key != own {
+				if _, ok := due.topics[key]; ok {
+					delete(due.topics, key)
+					take([]string{key})
+				}
+			}
+		}
+	}
+	// A topic a kept one names is kept too, so chains of names hold
+	for i := 0; i < len(kept) && len(due.topics) > 0; i++ {
+		if err := readTopic(filepath.Join(state, kept[i]), func(data []byte) { take(due.take(data, true)) }); err != nil {
+			return nil, nil, err
+		}
+	}
+	return taken, kept, nil
+}
+
+// topicKey is the key of the topic at or above path in state, "" for none.
+func topicKey(state, at string) string {
+	rel, err := filepath.Rel(state, at)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	prefix := ""
+	if parts[0] == Trash {
+		parts, prefix = parts[1:], Trash+"/"
+	}
+	if len(parts) < 2 || !slices.Contains(dirs, parts[0]) {
+		return ""
+	}
+	return prefix + parts[0] + "/" + parts[1]
 }
 
 // plain is a name that every text writes the same way; a topic named otherwise stays, as a mention of it could be missed.
@@ -129,56 +390,57 @@ var nameByte = func() (is [256]bool) {
 	return is
 }()
 
-// byAge parts the topics into those unchanged for Keep and the names of the others.
-func byAge(state string, now time.Time) (kept []string, due dueTopics, err error) {
+// byAge parts the topics into those unchanged for Keep and the names of the others; dirIno is each folder's inode.
+func byAge(state string, now time.Time) (kept []string, due dueTopics, dirIno map[string]uint64, err error) {
 	due = dueTopics{topics: map[string]Topic{}, words: map[string][]string{}}
+	dirIno = map[string]uint64{}
 	for _, dir := range dirs {
 		path := filepath.Join(state, dir)
-		info, err := os.Lstat(path)
-		if errors.Is(err, fs.ErrNotExist) {
+		var st sysunix.Stat_t
+		if err := sysunix.Lstat(path, &st); errors.Is(err, sysunix.ENOENT) {
 			continue
+		} else if err != nil {
+			return nil, due, nil, &fs.PathError{Op: "lstat", Path: path, Err: err}
 		}
-		if err != nil {
-			return nil, due, err
+		if st.Mode&sysunix.S_IFMT != sysunix.S_IFDIR {
+			return nil, due, nil, fmt.Errorf("%s must be a real directory, not a symlink or a file", path)
 		}
-		if !info.IsDir() {
-			return nil, due, fmt.Errorf("%s must be a real directory, not a symlink or a file", path)
-		}
+		dirIno[dir] = st.Ino
 		entries, err := os.ReadDir(path)
 		if err != nil {
-			return nil, due, err
+			return nil, due, nil, err
 		}
 		for _, e := range entries {
 			name := dir + "/" + e.Name()
 			t, err := stat(state, name)
 			if err != nil {
-				return nil, due, err
+				return nil, due, nil, err
 			}
 			if (e.IsDir() || e.Type().IsRegular()) && plain.MatchString(e.Name()) && now.Sub(t.Changed) > Keep {
-				due.topics[name] = t
-				due.words[e.Name()] = append(due.words[e.Name()], name)
-				if word := strings.TrimSuffix(e.Name(), filepath.Ext(e.Name())); !e.IsDir() {
-					due.words[word] = append(due.words[word], name)
-				}
+				due.add(name, t)
 			} else {
 				kept = append(kept, name)
 			}
 		}
 	}
-	return kept, due, nil
+	return kept, due, dirIno, nil
 }
 
 // stat reads topic name with everything in it, following no symlink. A change is of content or, as a move keeps the
 // old time of that, of the inode.
 func stat(state, name string) (Topic, error) {
 	t := Topic{Name: name}
-	err := filepath.WalkDir(filepath.Join(state, name), func(path string, _ fs.DirEntry, err error) error {
+	root := filepath.Join(state, name)
+	err := filepath.WalkDir(root, func(path string, _ fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		var st sysunix.Stat_t
 		if err := sysunix.Lstat(path, &st); err != nil {
 			return &fs.PathError{Op: "lstat", Path: path, Err: err}
+		}
+		if path == root {
+			t.ino, t.dir = st.Ino, st.Mode&sysunix.S_IFMT == sysunix.S_IFDIR
 		}
 		for _, ts := range []sysunix.Timespec{st.Mtim, st.Ctim} {
 			if at := time.Unix(ts.Unix()); at.After(t.Changed) {
@@ -312,7 +574,7 @@ func readTopic(path string, read func([]byte)) error {
 	})
 }
 
-// take removes from due the topics text names and returns their names. With sessions a results topic counts only with
+// take removes from due the topics text names and returns their keys. With sessions a results topic counts only with
 // its folder before it: results/<name> or ../<name>.
 func (due dueTopics) take(text []byte, sessions bool) (named []string) {
 	for i := 0; i < len(text); i++ {
@@ -332,14 +594,13 @@ func (due dueTopics) take(text []byte, sessions bool) (named []string) {
 			}
 		}
 		for _, w := range forms {
-			for _, name := range slices.Concat(due.words[string(w)], due.words[string(bytes.Trim(w, "._-"))]) {
-				if sessions && strings.HasPrefix(name, results+"/") && !bytes.HasSuffix(before, []byte(results+"/")) && !bytes.HasSuffix(before, []byte("../")) {
+			for _, key := range slices.Concat(due.words[string(w)], due.words[string(bytes.Trim(w, "._-"))]) {
+				t, ok := due.topics[key]
+				if !ok || sessions && strings.HasPrefix(t.Name, results+"/") && !bytes.HasSuffix(before, []byte(results+"/")) && !bytes.HasSuffix(before, []byte("../")) {
 					continue
 				}
-				if _, ok := due.topics[name]; ok {
-					delete(due.topics, name)
-					named = append(named, name)
-				}
+				delete(due.topics, key)
+				named = append(named, key)
 			}
 		}
 	}

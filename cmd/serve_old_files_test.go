@@ -29,6 +29,16 @@ func TestCleanState(t *testing.T) {
 	if _, err := os.Stat(topic); !os.IsNotExist(err) {
 		t.Errorf("old topic stays: %v", err)
 	}
+	restore := newServeOldFilesCmd(time.Now)
+	var restored bytes.Buffer
+	restore.SetOut(&restored)
+	restore.SetArgs([]string{"--restore", "results/dev-a"})
+	if err := restore.Execute(); err != nil || restored.String() != "restored results/dev-a\n" {
+		t.Errorf("restore %q %v", restored.String(), err)
+	}
+	if _, err := os.Stat(filepath.Join(topic, "r.md")); err != nil {
+		t.Error(err)
+	}
 	unread := filepath.Join(home, "state", "dev", "todo")
 	if err := os.WriteFile(filepath.Join(home, "state", "dev", "results", "dev-b"), nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -38,10 +48,10 @@ func TestCleanState(t *testing.T) {
 	}
 	var warned bytes.Buffer
 	cleanState(ctx, 0, func() time.Time { return time.Now().Add(31 * 24 * time.Hour) }, &warned)
-	if got := warned.String(); !strings.HasPrefix(got, "⚠ dev serve: remove old files: old files stay: reading "+unread) {
+	if got := warned.String(); !strings.HasPrefix(got, "⚠ dev serve: old files: old files stay: reading "+unread) {
 		t.Errorf("warning %q", got)
 	}
-	if got := log.String(); !strings.HasPrefix(got, "dev serve: removed results/dev-a (11 B), unchanged since ") || strings.Contains(got, "secret") {
+	if got := log.String(); !strings.HasPrefix(got, "dev serve: moved results/dev-a (11 B) to the trash, unchanged since ") || strings.Contains(got, "secret") {
 		t.Errorf("log %q", got)
 	}
 }
@@ -63,7 +73,7 @@ func TestServeOldFilesRemovesNothing(t *testing.T) {
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
 	}
-	if got := out.String(); !strings.HasPrefix(got, "design/old.md  1 B  unchanged since ") || !strings.HasSuffix(got, "\n1 to remove, 1 B\n") {
+	if got := out.String(); !strings.HasPrefix(got, "design/old.md  1 B  unchanged since ") || !strings.HasSuffix(got, "\n1 to move to the trash, 1 B\n0 in the trash, 0 B\n") {
 		t.Errorf("out %q", out.String())
 	}
 	if _, err := os.Stat(path); err != nil {
