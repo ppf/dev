@@ -200,14 +200,31 @@ func coveredBy(fd Finding, open []OpenItem) int {
 	return 0
 }
 
-// same reports whether two findings of one kind say the same: the same items, a similar title and a similar proposal. One
-// shared quote or item isn't enough: two faults can meet there.
+// same reports whether two roles' findings of one kind say the same: the same items, a similar title and proposal, and a
+// card or choice a shared quote and the same sources too. When unsure the report shows both: a joined one loses its text.
 func same(a, b Finding) bool {
 	x, y := slices.Clone(a.Items), slices.Clone(b.Items)
 	slices.Sort(x)
 	slices.Sort(y)
-	return slices.Equal(slices.Compact(x), slices.Compact(y)) && todo.Similar(a.Proposal, b.Proposal) &&
-		(todo.Similar(a.TitleEN, b.TitleEN) || todo.Similar(a.Title, b.Title))
+	if slices.ContainsFunc(b.Roles, func(r string) bool { return slices.Contains(a.Roles, r) }) ||
+		!slices.Equal(slices.Compact(x), slices.Compact(y)) || !todo.Similar(a.Proposal, b.Proposal) ||
+		!todo.Similar(a.TitleEN, b.TitleEN) && !todo.Similar(a.Title, b.Title) {
+		return false
+	}
+	return a.Kind == KindItem || slices.Equal(a.sources(), b.sources()) && slices.ContainsFunc(a.Evidence, b.quotes)
+}
+
+func (fd Finding) sources() []string {
+	var out []string
+	for _, e := range fd.Evidence {
+		out = append(out, e.Source)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func (fd Finding) quotes(e Evidence) bool {
+	return slices.ContainsFunc(fd.Evidence, func(o Evidence) bool { return o.Source == e.Source && squash(o.Quote) == squash(e.Quote) })
 }
 
 // join folds b, the same finding, into fd: its role, the quotes fd doesn't have, and its need of the user.
@@ -218,7 +235,7 @@ func (fd *Finding) join(b Finding) {
 		}
 	}
 	for _, e := range b.Evidence {
-		if !slices.ContainsFunc(fd.Evidence, func(o Evidence) bool { return o.Source == e.Source && squash(o.Quote) == squash(e.Quote) }) {
+		if !fd.quotes(e) {
 			fd.Evidence = append(fd.Evidence, e)
 		}
 	}

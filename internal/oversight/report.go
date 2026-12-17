@@ -20,6 +20,7 @@ type RoundInfo struct {
 	Notes    []string // what was cut from the input
 	Changed  []string // what differs since before the round
 	Compared []string // what was compared
+	Unknown  bool     // the state after the round couldn't be read
 }
 
 // Write prints the report in Polish. A role's word on what it covered goes through f here: the findings did in Merge.
@@ -79,7 +80,9 @@ func Write(w io.Writer, info RoundInfo, answers []RoleAnswer, m Merged, f Filter
 		in, out, cost = in+u.InputTokens, out+u.OutputTokens, cost+u.CostUSD
 	}
 	p("- Model: %s, 3 role naraz, %s. Tokeny: wejście %d, wyjście %d; według cennika API %.2f USD (rozlicza limit subskrypcji).", info.Model, info.Took.Round(time.Second), in, out, cost)
-	if len(info.Changed) == 0 {
+	if info.Unknown {
+		p("- ⚠ Nie udało się odczytać stanu po rundzie, więc nie wiadomo, czy coś się zmieniło. Role nie mają narzędzi do zapisu.")
+	} else if len(info.Changed) == 0 {
 		p("- Stan przed i po jest taki sam: %s.", strings.Join(info.Compared, ", "))
 	} else {
 		p("- ⚠ W czasie rundy zmieniło się: %s (role nie mają narzędzi do zapisu; mogła to zrobić inna sesja). Porównano: %s.", strings.Join(info.Changed, ", "), strings.Join(info.Compared, ", "))

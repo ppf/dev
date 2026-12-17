@@ -30,13 +30,14 @@ type Filter struct {
 // alwaysRestricted are the projects no round may read, whatever its caller names.
 var alwaysRestricted = []string{"vitay"}
 
-// NewFilter takes the deny patterns and the projects restricted besides alwaysRestricted, both in any case.
+// NewFilter takes the deny patterns and the projects restricted besides alwaysRestricted, both in any case. A space in a
+// pattern also matches a line break, and the parts of a project's name any separator.
 func NewFilter(restricted, deny []string) (Filter, error) {
 	var f Filter
 	var names []string
 	for _, n := range restricted {
 		if n = strings.TrimSpace(n); n != "" {
-			names = append(names, regexp.QuoteMeta(n))
+			names = append(names, strings.Join(strings.FieldsFunc(regexp.QuoteMeta(n), func(r rune) bool { return strings.ContainsRune("-_ ", r) }), `[-_./\s]*`))
 		}
 	}
 	if len(names) == 0 {
@@ -47,7 +48,7 @@ func NewFilter(restricted, deny []string) (Filter, error) {
 		if strings.TrimSpace(p) == "" {
 			continue
 		}
-		re, err := regexp.Compile(`(?i)(?:` + p + `)`)
+		re, err := regexp.Compile(`(?i)(?:` + anySpace(p) + `)`)
 		if err != nil {
 			// The pattern may hold a name: only its place is told
 			return f, fmt.Errorf("deny pattern %d is no regular expression", i+1)
@@ -55,6 +56,29 @@ func NewFilter(restricted, deny []string) (Filter, error) {
 		f.deny = append(f.deny, re)
 	}
 	return f, nil
+}
+
+// anySpace is pattern with each plain space matching any run of white space; one in a class or after a backslash stays.
+func anySpace(pattern string) string {
+	var b strings.Builder
+	class, escaped := false, false
+	for _, r := range pattern {
+		switch {
+		case escaped:
+			escaped = false
+		case r == '\\':
+			escaped = true
+		case r == '[':
+			class = true
+		case r == ']':
+			class = false
+		case r == ' ' && !class:
+			b.WriteString(`(?:\s+)`)
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
 }
 
 // Restricted reports whether text must not reach a model.
@@ -92,9 +116,43 @@ func (f Filter) RestrictedJSON(data []byte) bool {
 	return found(v)
 }
 
-// Blocks reports whether text must not be in the report, also as the report prints it, on one line.
+// MaskJSON is v as JSON, masked string by string: in the finished JSON an escaped line break would stick to the name
+// after it.
+func (f Filter) MaskJSON(v any) (string, error) {
+	data, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	var plain any
+	if err := json.Unmarshal(data, &plain); err != nil {
+		return "", err
+	}
+	var mask func(v any) any
+	mask = func(v any) any {
+		switch v := v.(type) {
+		case string:
+			return f.Mask(v)
+		case []any:
+			for i := range v {
+				v[i] = mask(v[i])
+			}
+		case map[string]any:
+			for key := range v {
+				v[key] = mask(v[key])
+			}
+		}
+		return v
+	}
+	data, err = json.Marshal(mask(plain))
+	return string(data), err
+}
+
+var escapes = strings.NewReplacer(`\n`, " ", `\r`, " ", `\t`, " ", `\"`, `"`)
+
+// Blocks reports whether text must not be in the report, also as the report prints it, on one line, and with the escapes
+// of a quoted JSON row read.
 func (f Filter) Blocks(text string) bool {
-	return slices.ContainsFunc([]string{text, squash(text)}, func(s string) bool {
+	return slices.ContainsFunc([]string{text, squash(text), squash(escapes.Replace(text))}, func(s string) bool {
 		return f.Restricted(s) || slices.ContainsFunc(f.deny, func(re *regexp.Regexp) bool { return re.MatchString(s) })
 	})
 }
@@ -112,10 +170,10 @@ func (f Filter) Label(dir, name string) (string, bool) {
 	return dir + "/" + name, true
 }
 
-// Mask is text with every match of a deny pattern replaced.
+// Mask is text with every match of a deny pattern replaced, its line breaks kept.
 func (f Filter) Mask(text string) string {
 	for _, re := range f.deny {
-		text = re.ReplaceAllLiteralString(text, "[…]")
+		text = re.ReplaceAllStringFunc(text, func(m string) string { return "[…]" + strings.Repeat("\n", strings.Count(m, "\n")) })
 	}
 	return text
 }
@@ -128,11 +186,11 @@ var (
 // Lines is text masked and without its restricted lines, each replaced by an empty one so line numbers hold, and how
 // many there were. A private key goes whole, up to its end marker or the text's.
 func (f Filter) Lines(text string) (string, int) {
-	lines := strings.Split(text, "\n")
+	lines, masked := strings.Split(text, "\n"), strings.Split(f.Mask(text), "\n")
 	dropped, inKey := 0, false
 	for i, l := range lines {
 		begin := keyBegin.FindAllStringIndex(l, -1)
-		blocked := inKey || begin != nil || f.Restricted(l)
+		blocked := inKey || begin != nil || f.Restricted(l) || f.Restricted(masked[i])
 		if begin != nil {
 			inKey = !keyEnd.MatchString(l[begin[len(begin)-1][1]:])
 		} else if keyEnd.MatchString(l) {
@@ -143,7 +201,7 @@ func (f Filter) Lines(text string) (string, int) {
 			dropped++
 			continue
 		}
-		lines[i] = f.Mask(l)
+		lines[i] = masked[i]
 	}
 	return strings.Join(lines, "\n"), dropped
 }

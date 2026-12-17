@@ -54,34 +54,53 @@ func WithReport(dir, path string, write func(io.Writer) error) (err error) {
 // as empty.
 func Fingerprint(paths ...string) (string, error) {
 	h := sha256.New()
+	// Another session may remove a file while this reads
+	gone := func(err error) bool {
+		if !errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		fmt.Fprintln(h, "missing")
+		return true
+	}
 	// above are the folders on the way to path, resolved: a link back to one of them ends there
 	var add func(path string, above []string) error
 	add = func(path string, above []string) error {
+		fmt.Fprintf(h, "%q ", path)
 		real, err := filepath.EvalSymlinks(path)
-		if errors.Is(err, fs.ErrNotExist) {
-			fmt.Fprintf(h, "%q missing\n", path)
+		var info fs.FileInfo
+		if err == nil {
+			info, err = os.Stat(real)
+		}
+		if gone(err) {
 			return nil
 		}
 		if err != nil {
-			return err
-		}
-		info, err := os.Stat(real)
-		if err != nil {
+			// A link in circles leads to no file a reader could open: its own text is all there is
+			if to, lerr := os.Readlink(path); lerr == nil {
+				fmt.Fprintf(h, "-> %q\n", to)
+				return nil
+			}
 			return err
 		}
 		if info.Mode().IsRegular() {
 			data, err := os.ReadFile(real)
+			if gone(err) {
+				return nil
+			}
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(h, "%q %q %x\n", path, real, sha256.Sum256(data))
+			fmt.Fprintf(h, "%q %x\n", real, sha256.Sum256(data))
 			return nil
 		}
-		fmt.Fprintf(h, "%q %q\n", path, real)
+		fmt.Fprintf(h, "%q\n", real)
 		if !info.IsDir() || slices.Contains(above, real) {
 			return nil
 		}
 		entries, err := os.ReadDir(real)
+		if gone(err) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}

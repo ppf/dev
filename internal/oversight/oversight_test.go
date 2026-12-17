@@ -97,11 +97,13 @@ func TestMerge(t *testing.T) {
 	other := again
 	other.Title, other.TitleEN = "Another fault of the pair", "Another fault of the pair"
 	twice := gone
-	twice.NeedsUser, twice.Evidence = true, []Evidence{{Source: "rules", Quote: "Second rule about the sidebar toggle."}}
+	twice.NeedsUser, twice.Evidence = true, []Evidence{{Source: "rules", Quote: quote}, {Source: "rules", Quote: "Second rule about the sidebar toggle."}}
+	opposite := choice
+	opposite.Title, opposite.TitleEN, opposite.Proposal = "Two rules on the sidebar toggle of bosses", "Two rules on the sidebar toggle of bosses", "B"
 
 	m := Merge([]RoleAnswer{
 		{Auditor, sources, Answer{Findings: []Finding{finding(KindCard, "Sidebar toggle loses the worker after a reload"), named, private, gone}}},
-		{Rules, sources, Answer{Findings: []Finding{choice, oneQuote, oneSource, invented, noSource, twice, finding(KindCard, "Same quote, other fault")}}},
+		{Rules, sources, Answer{Findings: []Finding{choice, opposite, oneQuote, oneSource, invented, noSource, twice, finding(KindCard, "Same quote, other fault")}}},
 		{Cleaner, sources, Answer{Findings: []Finding{remark, closed, again, other, finding("other", "Unknown kind")}}},
 	}, open, testFilter(t))
 
@@ -111,14 +113,14 @@ func TestMerge(t *testing.T) {
 	if !m.Cards[0].NeedsUser || len(m.Cards[0].Evidence) != 2 {
 		t.Errorf("the joined card = %+v, want both quotes and the user's decision", m.Cards[0])
 	}
-	if len(m.Choices) != 1 || len(m.Items) != 2 {
-		t.Errorf("Choices = %d, Items = %d, want 1 and both faults of the same items", len(m.Choices), len(m.Items))
+	if len(m.Choices) != 2 || len(m.Items) != 3 {
+		t.Errorf("Choices = %d, Items = %d, want both of one role and all three remarks", len(m.Choices), len(m.Items))
 	}
 	if !slices.Equal(m.AlreadyOpen, []Dropped{{"Sidebar toggle loses the worker after a reload", 7}, {named.Title, 8}}) {
 		t.Errorf("AlreadyOpen = %+v", m.AlreadyOpen)
 	}
-	if m.Private != 1 || m.Unproven != 6 || m.Joined != 2 {
-		t.Errorf("Private, Unproven, Joined = %d, %d, %d; want 1, 6, 2", m.Private, m.Unproven, m.Joined)
+	if m.Private != 1 || m.Unproven != 6 || m.Joined != 1 {
+		t.Errorf("Private, Unproven, Joined = %d, %d, %d; want 1, 6, 1", m.Private, m.Unproven, m.Joined)
 	}
 	if invented.Evidence[0].Line != 0 || choice.Evidence[0].Line != 0 {
 		t.Error("Merge wrote into its input")
@@ -302,7 +304,7 @@ func TestAlwaysRestricted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range append(slices.Clone(alwaysRestricted), "another") {
+	for _, p := range []string{"vitay", "another"} {
 		if !f.Restricted("boss-" + strings.ToUpper(p) + " asks") {
 			t.Errorf("%s got through", p)
 		}
@@ -391,7 +393,7 @@ func TestWithReportRetryAfterFailure(t *testing.T) {
 func TestFingerprintFollowsLinks(t *testing.T) {
 	dir, outside := t.TempDir(), t.TempDir()
 	file := filepath.Join(outside, "rule.md")
-	for link, to := range map[string]string{"file.md": file, "folder": outside, "loop": dir} {
+	for link, to := range map[string]string{"file.md": file, "folder": outside, "loop": dir, "self": filepath.Join(dir, "self")} {
 		if err := os.Symlink(to, filepath.Join(dir, link)); err != nil {
 			t.Fatal(err)
 		}
@@ -409,5 +411,69 @@ func TestFingerprintFollowsLinks(t *testing.T) {
 	}
 	if prints[0] == prints[1] {
 		t.Error("a change behind a link went unseen")
+	}
+}
+
+func TestSame(t *testing.T) {
+	base := finding(KindChoice, "Rules on sending messages contradict")
+	base.Roles, base.Proposal = []string{Auditor}, "A: keep the rule on sending messages"
+	base.Evidence = []Evidence{{Source: "a", Quote: "one"}, {Source: "b", Quote: "two"}}
+	for name, c := range map[string]struct {
+		change func(*Finding)
+		want   bool
+	}{
+		"another role's":  {func(f *Finding) {}, true},
+		"the same role's": {func(f *Finding) { f.Roles = []string{Auditor} }, false},
+		"another rule": {func(f *Finding) {
+			f.Evidence = []Evidence{{Source: "a", Quote: "one"}, {Source: "c", Quote: "three"}}
+		}, false},
+		"other quotes": {func(f *Finding) {
+			f.Evidence = []Evidence{{Source: "a", Quote: "four"}, {Source: "b", Quote: "five"}}
+		}, false},
+		"another proposal": {func(f *Finding) { f.Proposal = "B: delete everything" }, false},
+	} {
+		other := base
+		other.Roles = []string{Rules}
+		c.change(&other)
+		if got := same(base, other); got != c.want {
+			t.Errorf("%s: same = %t, want %t", name, got, c.want)
+		}
+	}
+}
+
+// A name is masked wherever a line of the text or an escape of its JSON breaks it or touches it.
+func TestMaskAcrossLines(t *testing.T) {
+	f := testFilter(t)
+	if text, _ := f.Lines("rule from Jan\n  Testowy here\nnext"); text != "rule from […]\n here\nnext" {
+		t.Errorf("Lines = %q", text)
+	}
+	got, err := f.MaskJSON(map[string]any{"details": "first\nJan Testowy asked", "n": 1797533700, "list": []string{"Jan\tTestowy"}})
+	if want := `{"details":"first\n[…] asked","list":["[…]"],"n":1797533700}`; err != nil || got != want {
+		t.Errorf("MaskJSON = %s, %v; want %s", got, err, want)
+	}
+	if !f.Blocks(`a quote: it:\nJan Testowy wants`) {
+		t.Error("a name after an escaped line break isn't blocked")
+	}
+	g, err := NewFilter([]string{"acme-shop"}, []string{`A\ B`, `x[ -]y`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{"acme_shop.md", "the Acme shop", "acmeshop"} {
+		if !g.Restricted(s) {
+			t.Errorf("%q isn't restricted", s)
+		}
+	}
+	if g.Mask("a b, x y, x-y") != "[…], […], […]" {
+		t.Errorf("Mask = %q", g.Mask("a b, x y, x-y"))
+	}
+}
+
+func TestWriteUnknownState(t *testing.T) {
+	var b strings.Builder
+	if err := Write(&b, RoundInfo{Unknown: true, Changed: []string{"x"}}, nil, Merged{}, testFilter(t)); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "nie wiadomo, czy coś się zmieniło") || strings.Contains(b.String(), "taki sam") {
+		t.Errorf("the report hides that the state is unknown:\n%s", b.String())
 	}
 }
