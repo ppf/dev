@@ -234,7 +234,7 @@ func TestBossOpenBackgroundAwaitsExistingAgent(t *testing.T) {
 	cmd.SetOut(&bytes.Buffer{})
 	cmd.SetErr(&bytes.Buffer{})
 
-	// Existing session with no agent pane yet: openBackground must call AwaitAgent and time out instead of skipping.
+	// Existing session with a coordinator pane still starting: openBackground must call AwaitAgent and time out instead of skipping.
 	c := tmux.NewFake(func(args []string) (string, error) {
 		switch args[0] {
 		case "has-session":
@@ -245,6 +245,9 @@ func TestBossOpenBackgroundAwaitsExistingAgent(t *testing.T) {
 			}
 			return "", nil
 		case "list-panes":
+			if len(args) > 1 && args[1] == "-s" {
+				return herd.RoleCoordinator + "\t0\n" + herd.RolePreviews + "\t0\n", nil
+			}
 			return fakeAgentRow("boss-app", "%1", "zsh", "", ""), nil
 		case "capture-pane":
 			return "starting...\n", nil
@@ -255,6 +258,38 @@ func TestBossOpenBackgroundAwaitsExistingAgent(t *testing.T) {
 	err := openBackground(cmd, c, "app", "/app", "", agent.Start{}, nil, 0, false, false)
 	if !errors.Is(err, control.ErrTimeout) {
 		t.Fatalf("openBackground existing unready session: err = %v, want control.ErrTimeout", err)
+	}
+
+	// Existing session whose coordinator pane was killed or died (remain-on-exit) fails immediately via resolveBoss instead of timing out in AwaitAgent.
+	for _, panes := range []string{
+		herd.RolePreviews + "\t0\n",
+		herd.RoleCoordinator + "\t1\n" + herd.RolePreviews + "\t0\n",
+	} {
+		cGone := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "has-session":
+				return "", nil
+			case "show-option":
+				switch args[len(args)-1] {
+				case herd.OptHerd:
+					return "1\n", nil
+				case herd.OptAgent:
+					return agent.Codex + "\n", nil
+				}
+				return "", nil
+			case "list-panes":
+				if len(args) > 1 && args[1] == "-s" {
+					return panes, nil
+				}
+				return fakeAgentRow("boss-app", "%2", "dev", "", ""), nil
+			default:
+				return "", nil
+			}
+		})
+		err = openBackground(cmd, cGone, "app", "/app", agent.Codex, agent.Start{}, nil, 10*time.Second, false, false)
+		if want := "boss-app has no running codex: unless it is still starting, close the session, then run dev boss app --agent codex"; err == nil || err.Error() != want {
+			t.Fatalf("openBackground coordinator pane gone (%q): err = %v, want %q", panes, err, want)
+		}
 	}
 
 	// Existing session whose agent registers on a subsequent poll succeeds and prints the session name.
@@ -271,6 +306,9 @@ func TestBossOpenBackgroundAwaitsExistingAgent(t *testing.T) {
 			}
 			return "", nil
 		case "list-panes":
+			if len(args) > 1 && args[1] == "-s" {
+				return herd.RoleCoordinator + "\t0\n" + herd.RolePreviews + "\t0\n", nil
+			}
 			polls++
 			if polls == 1 {
 				return fakeAgentRow("boss-app", "%1", "zsh", "", ""), nil

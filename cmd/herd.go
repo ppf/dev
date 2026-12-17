@@ -282,10 +282,27 @@ func openBackground(cmd *cobra.Command, c *tmux.Client, project, dir, kind strin
 			}
 		}
 	}
-	// An existing one too: it may still be starting, or its first start may have stopped at a screen the user answered since.
-	// One timeout for all waits
-	if _, err := control.AwaitAgent(c, control.RealClock, session, max(timeout-time.Since(began), 0)); err != nil {
-		return err
+	wait := created
+	if !wait {
+		wait, err = hasCoordinatorPane(c, session)
+		if err != nil {
+			return err
+		}
+	}
+	if wait {
+		// An existing one too: it may still be starting, or its first start may have stopped at a screen the user answered since.
+		// One timeout for all waits
+		if _, err := control.AwaitAgent(c, control.RealClock, session, max(timeout-time.Since(began), 0)); err != nil {
+			return err
+		}
+	} else {
+		runs, err := herd.Kind(c, session)
+		if err != nil {
+			return err
+		}
+		if _, err := resolveBoss(c, session, runs); err != nil {
+			return err
+		}
 	}
 	if err := codexBossReady(c, session, max(timeout-time.Since(began), 0)); err != nil {
 		return err
@@ -350,6 +367,21 @@ func agyBossReady(c *tmux.Client, session string, timeout time.Duration) error {
 		return fmt.Errorf("%s: %s", session, strings.Replace(left, "run this start again", again, 1))
 	}
 	return nil
+}
+
+// hasCoordinatorPane reports whether boss session still has a live pane marked as its coordinator.
+func hasCoordinatorPane(c *tmux.Client, session string) (bool, error) {
+	out, err := c.Run("list-panes", "-s", "-t", tmux.SessionTarget(session), "-F", "#{"+herd.OptPane+"}\t#{pane_dead}")
+	if err != nil {
+		return false, err
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		role, dead, _ := strings.Cut(strings.TrimSpace(line), "\t")
+		if role == herd.RoleCoordinator && dead != "1" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // resolveBoss is control.Resolve of boss session, whose coordinator runs kind, saying what to do once that exited.
