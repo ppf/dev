@@ -311,7 +311,7 @@ button.sb-boss-head:focus-visible { outline: 2px solid var(--act); outline-offse
 .sb-worker-more { grid-column: 1 / -1; font-variant-numeric: tabular-nums; }
 .sb-worker[data-state="stuck"] .sb-worker-state, .sb-worker[data-state="stuck"] .sb-worker-more, .worker-details .is-stuck { color: var(--wait); font-weight: 500; }
 .sb-worker[data-state="stuck"] .sb-worker-name { color: var(--ink); font-weight: 500; }
-.worker-details { padding: 4px 6px 12px; }
+.worker-details { padding: 4px 6px 12px; color: var(--ink); }
 .worker-details dl {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
@@ -2449,7 +2449,7 @@ body.lb-open, body.drawer-open {
   .crumb-board { min-width: 44px; justify-content: center; }
   .nav-dot { margin-top: 0; }
   .sb-toggle, .attach-btn, .mic-btn, .send-btn { width: 44px; min-width: 44px; height: 44px; min-height: 44px; }
-  #clear-btn { min-height: 44px; }
+  #clear-btn, .msg-copy, .decisions-filters button, .sidebar .btn { min-height: 44px; }
   .crumb-bar { height: calc(52px + env(safe-area-inset-top)); }
   .composer-card textarea, .inbox .custom-reply input { font-size: 16px; }
 }

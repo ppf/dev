@@ -937,7 +937,9 @@ function bossButton(key, attrs, ...children) {
 function openWorker(key) {
   ui.workerOpen = key;
   renderBosses();
-  if (key) refreshAll(false); // its last activity comes with no tick of its own
+  if (!key) return;
+  byId('worker-details')?.scrollIntoView({ block: 'nearest' });
+  refreshAll(false); // its last activity comes with no tick of its own
 }
 
 // referTo puts the worker's address before the draft, in place of the one put there before
@@ -946,6 +948,7 @@ function referTo(boss, w) {
   const rest = ui.addressee && draft.startsWith(ui.addressee) ? draft.slice(ui.addressee.length) : draft;
   ui.addressee = to;
   putDraft(to + rest, 'Adresat jest w polu, nic nie wysłano');
+  byId('msg-input').scrollTop = 0; // the address shows above a long draft
 }
 
 function askAbout(boss, w) {
