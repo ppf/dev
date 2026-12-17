@@ -961,6 +961,7 @@ func TestBotTodoStartRacesPageStart(t *testing.T) {
 	for round := 0; round < 5; round++ {
 		t.Run(fmt.Sprintf("round_%d", round), func(t *testing.T) {
 			h := newBotStartHarness(t, botStartEnabledConfig)
+			h.now = time.Now() // the page's Start reads the real clock
 			id := h.addCard(todo.Item{Text: "Race card", On: todo.Boss, Details: "d"})
 			sh := h.showCard(id)
 
