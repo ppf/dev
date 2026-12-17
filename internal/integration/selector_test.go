@@ -60,10 +60,13 @@ func TestSelectorStart(t *testing.T) {
 	w2 := start("plain", "w2", "--kind", "scoped-code", "--item", "8")
 	check(t, "plain's pick", fmt.Sprint(w2["agent"], " ", w2["model"], " ", w2["effort"]), "Claude sonnet medium")
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature")
-	check(t, "reused session against another pick", status+" "+errOut, "1 ❌ session pilot-w1 already runs Codex, not claude\n")
+	if status != "1" || !strings.HasSuffix(errOut, "❌ session pilot-w1 already runs Codex, not claude\n") {
+		t.Errorf("❌ reused session against another pick: exit %s: %s", status, errOut)
+	}
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature", "--agent", "claude", "--model", "opus")
-	check(t, "reused session against another pick's flags", status+" "+errOut,
-		"1 ❌ session pilot-w1 was started with --model gpt-6.3-astra, not opus: --model and --effort only apply to a new session\n")
+	if status != "1" || !strings.HasSuffix(errOut, "❌ session pilot-w1 was started with --model gpt-6.3-astra, not opus: --model and --effort only apply to a new session\n") {
+		t.Errorf("❌ reused session against another pick's flags: exit %s: %s", status, errOut)
+	}
 	// Refused before openProject, which would make the missing worktree again
 	gone := filepath.Join(pilot, ".claude", "worktrees", "w1")
 	if err := os.Rename(gone, gone+".away"); err != nil {

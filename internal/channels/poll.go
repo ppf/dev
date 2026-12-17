@@ -236,65 +236,88 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 	case r.Count == 0:
 		r.Outcome = OutcomeNoNew
 		return r, nil
-	case !canToday:
-		r.Outcome = OutcomeDailyLimit
-		var warn bool
-		if err := p.update(e, func(cs *ChannelState) { warn = cs.RecordDailyCapHit(p.now()) }); err != nil {
+	}
+	delivered := 0
+	finish := func(outcome Outcome, err error) (Result, error) {
+		if delivered > 0 {
+			r.Outcome, r.Count = OutcomeDelivered, delivered
 			return r, err
 		}
-		if warn {
-			p.warn(e, fmt.Sprintf("daily limit of %d deliveries reached: new messages wait for tomorrow", DailyLimit))
+		r.Outcome = outcome
+		return r, err
+	}
+	for {
+		if !canToday {
+			var warn bool
+			if err := p.update(e, func(cs *ChannelState) { warn = cs.RecordDailyCapHit(p.now()) }); err != nil {
+				return finish(OutcomeDailyLimit, err)
+			}
+			if warn {
+				p.warn(e, fmt.Sprintf("daily limit of %d deliveries reached: new messages wait for tomorrow", DailyLimit))
+			}
+			return finish(OutcomeDailyLimit, nil)
 		}
-		return r, nil
-	case p.QuotaLow != nil && p.QuotaLow(ctx):
-		r.Outcome = OutcomeQuotaLow
-		var warn bool
+		if p.QuotaLow != nil && p.QuotaLow(ctx) {
+			var warn bool
+			if err := p.update(e, func(cs *ChannelState) {
+				today := dayKey(p.now())
+				warn = cs.QuotaWarnedOn != today
+				cs.QuotaWarnedOn = today
+			}); err != nil {
+				return finish(OutcomeQuotaLow, err)
+			}
+			if warn {
+				p.warn(e, "Claude's weekly limit is below 10%: new messages wait until it is back")
+			}
+			return finish(OutcomeQuotaLow, nil)
+		}
+		if still, err := p.stillActive(e); !still || err != nil {
+			if delivered > 0 {
+				return finish(OutcomeDelivered, err)
+			}
+			return inactive(r, err)
+		}
+		b, err := p.batch(e)
+		if err != nil {
+			if delivered > 0 {
+				return finish(OutcomeDelivered, err)
+			}
+			return r, err
+		}
+		d := Delivery{ID: deliveryID(e, b), Project: e.Project, Channel: e.Channel.Name, IDs: b.IDs, File: b.File, Socket: b.Socket,
+			Still: func() (bool, error) { return p.stillActive(e) }}
+		err = p.Deliver(ctx, d)
+		if errors.Is(err, ErrInactive) {
+			return finish(OutcomeInactive, nil)
+		}
+		if err != nil {
+			r.Outcome, r.Count = OutcomeUndeliver, len(b.IDs)
+			var warn bool
+			if uerr := p.update(e, func(cs *ChannelState) {
+				warn = cs.DeliveryError == ""
+				cs.DeliveryError = "the project's boss could not be reached"
+			}); uerr != nil {
+				return r, errors.Join(err, uerr)
+			}
+			if warn {
+				p.warn(e, "new messages could not be handed to the project's boss: they wait for the next check")
+			}
+			return r, err
+		}
+		delivered += len(b.IDs)
+		more := false
 		if err := p.update(e, func(cs *ChannelState) {
-			today := dayKey(p.now())
-			warn = cs.QuotaWarnedOn != today
-			cs.QuotaWarnedOn = today
+			cs.BatchDelivered(b.ID, p.now())
+			cs.DeliveryError = ""
+			more = len(cs.PendingIDs(e.SHA256, nil)) > 0
+			canToday = cs.CanDeliverToday(p.now())
 		}); err != nil {
-			return r, err
+			return finish(OutcomeDelivered, err)
 		}
-		if warn {
-			p.warn(e, "Claude's weekly limit is below 10%: new messages wait until it is back")
+		if !more {
+			return finish(OutcomeDelivered, nil)
 		}
-		return r, nil
 	}
-
-	if still, err := p.stillActive(e); !still || err != nil {
-		return inactive(r, err)
-	}
-	b, err := p.batch(e)
-	if err != nil {
-		return r, err
-	}
-	r.Count = len(b.IDs)
-	d := Delivery{ID: deliveryID(e, b), Project: e.Project, Channel: e.Channel.Name, IDs: b.IDs, File: b.File, Socket: b.Socket,
-		Still: func() (bool, error) { return p.stillActive(e) }}
-	err = p.Deliver(ctx, d)
-	if errors.Is(err, ErrInactive) {
-		return inactive(r, nil)
-	}
-	if err != nil {
-		r.Outcome = OutcomeUndeliver
-		var warn bool
-		if uerr := p.update(e, func(cs *ChannelState) {
-			warn = cs.DeliveryError == ""
-			cs.DeliveryError = "the project's boss could not be reached"
-		}); uerr != nil {
-			return r, errors.Join(err, uerr)
-		}
-		if warn {
-			p.warn(e, "new messages could not be handed to the project's boss: they wait for the next check")
-		}
-		return r, err
-	}
-	r.Outcome = OutcomeDelivered
-	return r, p.update(e, func(cs *ChannelState) {
-		cs.BatchDelivered(b.ID, p.now())
-		cs.DeliveryError = ""
-	})
 }
 
 // batch is e's open batch under its approval, or a new one of the IDs queued under it, its file written: a retry

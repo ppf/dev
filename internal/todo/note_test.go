@@ -61,6 +61,9 @@ func TestNotes(t *testing.T) {
 func TestNoteRefusals(t *testing.T) {
 	s := store(t)
 	now := time.Unix(1700000000, 0)
+	if MaxNote != 240 {
+		t.Errorf("MaxNote = %d, want 240 as the rule texts say", MaxNote)
+	}
 	long := strings.Repeat("é", MaxNote+1)
 	for name, n := range map[string]Note{
 		"unknown kind":     {Kind: "idea", Text: "x"},

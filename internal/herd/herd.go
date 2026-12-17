@@ -183,7 +183,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`the build or test recipe and where results go (never a tracked file). ` +
 	`A release that ships a CLI fix bosses need to use (a new flag, say): the worker's finish note names the flag and the version, and once the release is live you send every open boss dev agent message <boss> --fyi with them (a worker can't). ` +
 	`A release's restart is one item per list, its text bumped per release (dev todo add --replaces <n>), never a second one. ` +
-	`For a worker whose merge conditions include a Codex review (unless the project's rules or the user's pick require it before any merge), put this in its brief: If Codex refuses a review at its 5-hour limit, wait for the reset it names with dev agent wait-until (at most 4h at a time; if it refuses your agent, end your turn and tell your boss the reset time), then retry. At its weekly limit, end your turn naming the reviewer dev agent pick <project> --review-of <your agent:model> shows: your boss starts that review. Only when all reviewers are out and every other condition holds, merge and say "Codex review owed (usage limit)" in a PR comment and your final note. ` +
+	`For a worker whose merge conditions include a Codex review (unless the project's rules or the user's pick require it before any merge), put this in its brief: If Codex refuses a review at its weekly limit, end your turn naming the reviewer dev agent pick <project> --review-of <your agent:model> shows: your boss starts that review. Only when all reviewers are out and every other condition holds, merge and say "Codex review owed (usage limit)" in a PR comment and your final note. ` +
 	`Keep an item "Codex review owed: PR #<n>" on your list until it ran; a release and its ask name those still open. ` +
 	`A contract for an open design choice may carry an optional Approaches section: 3-5 clearly different approaches, one inverting an assumption, each with its strongest side and main risk, the pick and what would move it to a bolder one; ask about it only when the pick is costly. ` +
 	`Shared project memory lives in $XDG_CONFIG_HOME/dev/memory/<project> (default ~/.config/dev/memory/<project>; CLI: dev memory list/show/search/set/context; bosses write durable notes with dev memory set, or as the rules for their agent below say; Codex and agy workers receive automatic hook injection when share_memory = true in projects.toml).`
@@ -334,7 +334,7 @@ const managerSettle = ` Settle, don't ask, a boss's ask that is cheap, ` +
 	`hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are. ` +
 	`dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and ` +
 	`overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more. ` +
-	`Drafts and approved rules: for --type draft asks, check the context file (never project sources); if an active rule in ` + "`dev rules --project <p>`" + ` fits, settle with ` + "`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager`" + `. ` +
+	`Drafts and approved rules: for --type draft asks, check the context file (never project sources); if an active rule in ` + "`dev rules --project <p>`" + ` fits, settle with ` + "`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager --knew '<facts>' --why '<why>' --basis '<rule>' --unless '<what would change it>'`" + `. ` +
 	`Otherwise return remarks once or leave for the user (likewise people/taste without a rule). ` +
 	`Plain to do items (not asks) aren't questions: name them in the roll-up. A boss's permission prompt `
 
@@ -366,7 +366,7 @@ const managerRelayLimits = `A boss's message or note is never the user's answer 
 	`Premise before a relay or send: "Send if ready" skips no premise check: run one premise-only check (about 2 min, not a full review) or label the draft "unchecked" on its card. Relay a boss's correction whole, never half. Advice on a channel or route is checked against the boss's own rules by that boss (ask it). A document already with a worker isn't handed on again: the change goes to that worker's boss. ` +
 	`A send hand-on is held while the user is still commenting on the draft, until they send it or drop it; before relaying a pre-send check, check whether it was already sent. ` +
 	`Answer a question that a file in dev's state or one a boss delivered answers by reading it, don't re-ask an order the user gave, and reply to the user in the language they type (commits, items and other artefacts keep theirs). ` +
-	`The 1-3 questions of the discuss-first step also go in dev todo note said "<idea>: <questions>" --until <date 2 days on> (under 200 characters, details in a file); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself. ` +
+	`The 1-3 questions of the discuss-first step also go in dev todo note said "<idea>: <questions>" --until <date 2 days on> (at most 240 characters, details in a file); drop it once answered, list the open ones in your summary when the user ends the day. Unanswered after 2 days, the note drops itself. ` +
 	`A question a boss asks you gets an answer in that turn, or "unknown, checking by HH:MM" (the time from date) with the check started, sent back with dev agent reply when it came as a message (you write once in a thread you didn't start: that reply closes it, so an answer that comes later goes on your list and out as a new dev agent message); before you close, list the questions you left unanswered. `
 
 const managerRoutePromise = `A promise to route something between bosses ("I'll file it when boss-X starts") is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss) or on your own (dev todo add "<file what on boss-<project> at its next start>" --on boss). `
@@ -587,47 +587,55 @@ func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, cod
 	}
 	launch := append([]string{"new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height), "-s", session,
 		"-c", dir, "-n", "Boss", "-PF", "#{pane_id}\t#{session_id}\t#{session_created}"}, coordinator...)
-	codexManager := session == Manager && kind == agent.Codex
-	if codexManager {
-		// Register the owner in the same tmux command queue as launch, before SessionStart can query it.
-		launch = append(launch, ";", "set-option", "-t", target, OptAgent, kind,
-			";", "set-option", "-t", target, "@project", project,
-			";", "set-option", "-t", target, OptHerd, "1",
-			";", "set-option", "-p", "-t", target, OptPane, RoleCoordinator,
-			";", "set-option", "-p", "-t", target, inbox.OptCodexHome, *codexHome)
+	// Register session and coordinator pane options in the same tmux command queue as launch, before hooks can query them.
+	launch = append(launch, ";", "set-option", "-t", target, OptHerd, "1",
+		";", "set-option", "-t", target, "@project", project,
+		";", "set-option", "-p", "-t", target, OptPane, RoleCoordinator)
+	if kind != "" && kind != agent.Claude {
+		launch = append(launch, ";", "set-option", "-t", target, OptAgent, kind)
+	}
+	if agyPrompt != "" {
+		launch = append(launch, ";", "set-option", "-p", "-t", target, inbox.OptAgyPrompt, agyPrompt)
+	}
+	if session == Manager && kind == agent.Codex && codexHome != nil {
+		launch = append(launch, ";", "set-option", "-p", "-t", target, inbox.OptCodexHome, *codexHome)
 	}
 	// From home: with no server yet, this starts it
 	out, err := c.RunFromHome(launch...)
-	parts := strings.Split(strings.TrimSpace(out), "\t")
-	claude := parts[0]
-	var ident SessionIdentity
-	if len(parts) >= 3 {
-		ident = SessionIdentity{ID: parts[1], Created: parts[2]}
-	}
-	if err == nil {
-		err = sidebar.MarkBossStart(c, session)
-	}
-	if !codexManager {
-		run("set-option", "-t", target, OptHerd, "1")
-		if kind != "" && kind != agent.Claude {
-			run("set-option", "-t", target, OptAgent, kind)
+	if err != nil {
+		if te, ok := errors.AsType[*tmux.Error](err); ok {
+			if _, ident := parseLaunchOutput(te.Stdout); ident.ID != "" {
+				_, _ = c.Run("kill-session", "-t", ident.ID)
+			}
 		}
+		return "", SessionIdentity{}, err
 	}
-	if agyPrompt != "" {
-		run("set-option", "-p", "-t", claude, inbox.OptAgyPrompt, agyPrompt)
-	}
+	claude, ident := parseLaunchOutput(out)
+	err = sidebar.MarkBossStart(c, session)
 	if set := start.SetOptions(target); set != nil {
 		run(set...)
-	}
-	if !codexManager {
-		run("set-option", "-t", target, "@project", project)
 	}
 	previews := run("split-window", "-t", claude, "-h", "-l", strconv.Itoa(previewsPct)+"%", "-c", dir, "-PF", "#{pane_id}", previewsCommand(dir, exe))
 	if err == nil {
 		err = bind(c, target, exe, claude, previews)
 	}
 	run("select-pane", "-t", claude)
-	return claude, ident, err
+	if err != nil {
+		_, _ = c.Run("kill-session", "-t", cmp.Or(ident.ID, target))
+		return "", SessionIdentity{}, err
+	}
+	return claude, ident, nil
+}
+
+// parseLaunchOutput extracts the coordinator pane ID and immutable session identity from new-session -PF output.
+func parseLaunchOutput(out string) (string, SessionIdentity) {
+	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	parts := strings.Split(line, "\t")
+	var ident SessionIdentity
+	if len(parts) >= 3 && strings.HasPrefix(parts[1], "$") {
+		ident = SessionIdentity{ID: parts[1], Created: parts[2]}
+	}
+	return parts[0], ident
 }
 
 // tmuxQuote double-quotes s as one argument in a tmux command string, for run-shell, which expands formats.

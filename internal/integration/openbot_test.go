@@ -120,6 +120,7 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 		rows[4].Actor != "boss:boss-trial" {
 		t.Fatalf("unexpected journal provenance: %+v", rows)
 	}
+	pairedDevice := rows[3].Device.Label
 	rows, next = read("--after", "1", "--limit", "2")
 	if len(rows) != 2 || rows[0].Seq != 2 || next != 3 {
 		t.Fatalf("paged events: %+v, next %d", rows, next)
@@ -134,6 +135,9 @@ func TestOpenBotPrivateJournal(t *testing.T) {
 	user("todo", "answer", "--question", "Run checks?", "boss-trial", "2", "Wait")
 	boss("todo", "ask", "Pick now?", "--type", "other", "--option", "Now (Recommended)", "--option", "Later",
 		"--knew", "all checks passed", "--decided", "Checks are complete", "--basis", "agreed plan", "--unless", "new failure")
+	if err := serve.SetRates(filepath.Join(state, "dev", "serve"), pairedDevice, true); err != nil {
+		t.Fatal(err)
+	}
 	post("v1/overrule", `{"boss":"boss-trial","id":5,"text":"Pick now?","option":"Later","reason":"After the demo"}`)
 	rows, next = read("--after", "5")
 	if len(rows) != 4 || next != 9 || rows[0].Type != "ask_changed" || rows[0].Via != "page" ||

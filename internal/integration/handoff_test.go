@@ -269,6 +269,13 @@ func TestManagerHandOnGate(t *testing.T) {
 
 	// A boss sends as before, and --kind is the manager's
 	boss := []string{"TMUX_PANE=" + pane["boss-a"], "CLAUDECODE=1"}
+	if out, stderr, err := dev(boss, "read the brief\n", "agent", "prompt", "plain", "-"); err != nil {
+		t.Fatalf("❌ a prompt from stdin by -: %q %v %s", out, err, stderr)
+	}
+	waitFor(t, "the prompt from stdin in plain", func() bool {
+		b, err := os.ReadFile(filepath.Join(tmp, "plain.log"))
+		return err == nil && strings.HasSuffix(string(b), "read the brief\n")
+	})
 	if out, stderr, err := dev(boss, "", "agent", "message", "boss-b", "Is #150 merged?"); err != nil {
 		t.Fatalf("❌ a boss's message: %q %v %s", out, err, stderr)
 	}

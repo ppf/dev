@@ -85,10 +85,47 @@ func TestManagerSingleAgentGuard(t *testing.T) {
 	}
 }
 
+func TestWritePromptProjectBossAgy(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	p, err := writePrompt("boss-demo", agent.Agy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{
+		"You run on agy (Antigravity CLI)",
+		"re-inject them after compaction",
+		"Invoke all dev CLI commands with BypassSandbox:true immediately without trying in the sandbox first",
+		"tmux unix socket",
+		"EPERM",
+		"share_memory",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("boss-agy prompt missing %q", want)
+		}
+	}
+}
+
 func TestOpenManagerAgyNoClaudeDefaults(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	var modelSet, effortSet, agentSet string
+	recordOpts := func(args []string) {
+		for i := 0; i+1 < len(args); i++ {
+			switch args[i] {
+			case agent.OptModel:
+				modelSet = args[i+1]
+			case agent.OptEffort:
+				effortSet = args[i+1]
+			case OptAgent:
+				agentSet = args[i+1]
+			}
+		}
+	}
 	c := tmux.NewFake(func(args []string) (string, error) {
 		switch {
 		case args[0] == "has-session":
@@ -96,6 +133,7 @@ func TestOpenManagerAgyNoClaudeDefaults(t *testing.T) {
 		case args[0] == "start-server":
 			return "/bin/zsh\n", nil
 		case args[0] == "new-session":
+			recordOpts(args)
 			return "%1\n", nil
 		case args[0] == "split-window":
 			return "%2\n", nil
@@ -104,16 +142,7 @@ func TestOpenManagerAgyNoClaudeDefaults(t *testing.T) {
 		case args[0] == "display-message" && strings.Contains(strings.Join(args, " "), "#{session_id}"):
 			return "$1\n", nil
 		case args[0] == "set-option":
-			for i := 0; i+1 < len(args); i++ {
-				switch args[i] {
-				case agent.OptModel:
-					modelSet = args[i+1]
-				case agent.OptEffort:
-					effortSet = args[i+1]
-				case OptAgent:
-					agentSet = args[i+1]
-				}
-			}
+			recordOpts(args)
 			return "", nil
 		default:
 			return "", nil

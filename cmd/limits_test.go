@@ -143,3 +143,28 @@ func TestLimitsCommandWiring(t *testing.T) {
 		t.Errorf("limits = %q, %q, %v; want both agy pools read, the week low at 30%%", out, errOut, err)
 	}
 }
+
+func TestLimitsCommandBothWindowsDisabled(t *testing.T) {
+	state, bin := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("CODEX_HOME", t.TempDir())
+	t.Setenv("PATH", bin)
+	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
+	usage := fmt.Sprintf("Gemini Models\tWeekly Limit Remaining\t80%%\t%s\nGemini Models\tFive Hour Limit Remaining\t90%%\t%s\n"+
+		"Claude and GPT models\tWeekly Limit Remaining\tdisabled\t\nClaude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n", reset, reset)
+	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\n/bin/cat <<'EOF'\n"+usage+"EOF\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, errOut, err := execute(t, "", "limits")
+	if err != nil || errOut != "" || !strings.Contains(out, "5h no figure, disabled by agy") || !strings.Contains(out, "week no figure, disabled by agy") || strings.Contains(out, "agy usage's output can't be read") {
+		t.Errorf("limits = %q, stderr = %q, err = %v; want both windows disabled without error", out, errOut, err)
+	}
+	jsonOut, _, err := execute(t, "", "limits", "--json")
+	var pools []selector.PoolLimits
+	if err != nil || json.Unmarshal([]byte(jsonOut), &pools) != nil || len(pools) < 4 {
+		t.Fatalf("limits --json = %q, %v", jsonOut, err)
+	}
+	if cl := pools[3]; cl.Pool != "agy-claude" || cl.FiveHour.State != selector.LimitDisabled || cl.Week.State != selector.LimitDisabled || cl.Error != "" {
+		t.Errorf("agy-claude = %+v; want both windows disabled with no error", cl)
+	}
+}

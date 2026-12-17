@@ -18,6 +18,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
@@ -187,7 +188,7 @@ func codexWorkerRules(c *tmux.Client, warn io.Writer, dir, projectName string) (
 			break
 		}
 	}
-	text := skill.WorkerRules(false) + "\n\n" + inbox.CodexWorkerMemoryRule(projectName)
+	text := skill.WorkerRules(agent.Codex) + "\n\n" + inbox.CodexWorkerMemoryRule(projectName)
 	if own := cfg.Instructions; own != nil && strings.TrimSpace(*own) != "" {
 		text = *own + "\n\n" + text
 	}

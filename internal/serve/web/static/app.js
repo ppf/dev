@@ -876,7 +876,7 @@ function whoRows(x) {
 }
 
 // linkRow is a facts row for an item's link: a web one opens in a new tab
-const linkRow = link => ['Link', /^https?:/i.test(link) ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, link) : link];
+const linkRow = link => ['Link', /^https?:\/\//i.test(link) ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, link) : link];
 
 // itemRef links to the resolved open or finished batch item on list, else plain "#id".
 function itemRef(list, id, refKey = '', child = null, childDone = false, isUpdate = false) {
@@ -1143,12 +1143,14 @@ function doneSheet(boss, id, at, batchKey = '') {
   if (state.errors[k]) out.push(el('p', { class: 'err' }, state.errors[k]));
   const v = verdict(x, 'done', 'todo', managerRuns());
   if (v?.act === 'reopen' && overrulable(x)) {
-    const busy = !state.reachable || state.pending[k];
-    out.push(el('p', { class: 'own' }, 'Overrule with'), el('div', { class: 'opts' }, d.over.map(o => {
-      const c = option(o);
-      return el('button', { class: 'opt', type: 'button', disabled: busy, onclick: e => { e.currentTarget.disabled = true; overrule(list, it, o); } },
-        el('span', { class: 'body' }, c.label, c.detail && el('span', { class: 'det' }, c.detail)));
-    })), el('p', { class: 'hint' }, 'One tap: reopens #' + it.id + ' with this pick and tells ' + list.boss + '.'));
+    if (state.board?.may_rate) {
+      const busy = !state.reachable || state.pending[k];
+      out.push(el('p', { class: 'own' }, 'Overrule with'), el('div', { class: 'opts' }, d.over.map(o => {
+        const c = option(o);
+        return el('button', { class: 'opt', type: 'button', disabled: busy, onclick: e => { e.currentTarget.disabled = true; overrule(list, it, o); } },
+          el('span', { class: 'body' }, c.label, c.detail && el('span', { class: 'det' }, c.detail)));
+      })), el('p', { class: 'hint' }, 'One tap: reopens #' + it.id + ' with this pick and tells ' + list.boss + '.'));
+    }
   } else if (v?.act === 'reopen') {
     out.push(el('div', { class: 'acts' }, el('button', { class: 'btn', type: 'button', disabled: !state.reachable || state.pending[k],
       onclick: e => { e.currentTarget.disabled = true; reopen(list, it); } }, 'Reopen')), el('p', { class: 'hint' }, closedByOf(it) ? 'Reopen undoes ' + closedByOf(it) + "'s close: back in To do." : 'Reopen puts it back in To do, without its answer.'));

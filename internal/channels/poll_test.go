@@ -481,18 +481,46 @@ func TestPollRetrySendsTheSameBatch(t *testing.T) {
 		t.Fatal("state not restored")
 	}
 	r.driver.answers = []scriptAnswer{{ids: []string{"<m1@orlen.pl>", "<m2@orlen.pl>"}}}
-	r.run(true)
-	if len(r.delivered) != 2 || r.delivered[0].ID != r.delivered[1].ID || r.delivered[0].File != r.delivered[1].File ||
-		!reflect.DeepEqual(r.delivered[1].IDs, []string{"<m1@orlen.pl>"}) {
-		t.Fatalf("retry = %+v, want the same batch again", r.delivered)
+	res := r.run(true)
+	if res[0].Outcome != OutcomeDelivered || res[0].Count != 2 {
+		t.Fatalf("retry result = %+v, want delivered 2", res[0])
 	}
-	if cs := r.state(); cs.DailyUsed(r.now) != 1 || !cs.IsSeen("<m1@orlen.pl>") || !reflect.DeepEqual(cs.Queued[""], []string{"<m2@orlen.pl>"}) {
+	if len(r.delivered) != 3 || r.delivered[0].ID != r.delivered[1].ID || r.delivered[0].File != r.delivered[1].File ||
+		!reflect.DeepEqual(r.delivered[1].IDs, []string{"<m1@orlen.pl>"}) ||
+		r.delivered[2].ID == r.delivered[0].ID || !reflect.DeepEqual(r.delivered[2].IDs, []string{"<m2@orlen.pl>"}) {
+		t.Fatalf("retry = %+v, want same batch m1 then new batch m2 in the same poll", r.delivered)
+	}
+	if cs := r.state(); cs.DailyUsed(r.now) != 2 || !cs.IsSeen("<m1@orlen.pl>") || !cs.IsSeen("<m2@orlen.pl>") || cs.QueuedCount() != 0 {
 		t.Fatalf("state = %+v", cs)
 	}
-	r.driver.answers = []scriptAnswer{{}}
+}
+
+// Retrying an open batch at DailyLimit-1 delivers it and leaves newly queued IDs waiting for tomorrow.
+func TestPollRetryRespectsDailyLimitForNewIDs(t *testing.T) {
+	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
+	r.deliverer = func(Delivery) error { return errors.New("boss down") }
 	r.run(true)
-	if len(r.delivered) != 3 || r.delivered[2].ID == r.delivered[0].ID || !reflect.DeepEqual(r.delivered[2].IDs, []string{"<m2@orlen.pl>"}) {
-		t.Fatalf("next = %+v, want a new batch of m2", r.delivered)
+	if err := r.poller.State.Update(func(sf *StateFile) error {
+		cs := sf.Ensure("vitay", "orlen-mail")
+		cs.DailyDate, cs.DailyCount = dayKey(r.now), DailyLimit-1
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.deliverer = nil
+	r.driver.answers = []scriptAnswer{{ids: []string{"<m1@orlen.pl>", "<m2@orlen.pl>"}}}
+	res := r.run(true)
+	if res[0].Outcome != OutcomeDelivered || res[0].Count != 1 {
+		t.Fatalf("result = %+v, want delivered 1", res[0])
+	}
+	if len(r.delivered) != 1 || !reflect.DeepEqual(r.delivered[0].IDs, []string{"<m1@orlen.pl>"}) {
+		t.Fatalf("delivered = %+v, want only m1", r.delivered)
+	}
+	if cs := r.state(); cs.DailyUsed(r.now) != DailyLimit || !cs.IsSeen("<m1@orlen.pl>") || !reflect.DeepEqual(cs.Queued[""], []string{"<m2@orlen.pl>"}) {
+		t.Fatalf("state = %+v", cs)
+	}
+	if len(r.warnings) != 2 || !strings.Contains(r.warnings[1], "daily limit") {
+		t.Fatalf("warnings = %q, want delivery warning then daily limit warning", r.warnings)
 	}
 }
 

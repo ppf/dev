@@ -130,6 +130,15 @@ type RunningWorker struct {
 	State string `json:"state"`
 	Agent string `json:"agent"`
 	Task  string `json:"task,omitempty"`
+	// Model and Effort are what it was started with; "" when not given.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	// ActiveAt and StuckSince are moments in unix seconds (control.Agent), so the state doesn't change by the minute.
+	ActiveAt   int64 `json:"active_at,omitempty"`
+	StuckSince int64 `json:"stuck_since,omitempty"`
+	// StepsDone of Steps, as the worker reported them; Steps is 0 when it didn't.
+	StepsDone int `json:"steps_done,omitempty"`
+	Steps     int `json:"steps,omitempty"`
 }
 
 const (
@@ -306,6 +315,8 @@ type ManagerState struct {
 	TestMode bool `json:"test_mode,omitempty"`
 	// AnswersPrompts: the requesting device may answer permission prompts.
 	AnswersPrompts bool `json:"answers_prompts,omitempty"`
+	// MayRate: the requesting device may rate decisions/handoffs and overrule decisions.
+	MayRate bool `json:"may_rate,omitempty"`
 }
 
 // ClearCheck is why the manager can't be cleared now, none when it can, and its context share.
@@ -543,6 +554,7 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	for _, b := range bosses {
 		_, _ = fmt.Fprintf(h, "b:%s:%s:%s:%d|", b.Name, b.State, b.Label, b.WorkersWorking)
 		for _, w := range b.Workers {
+			w.ActiveAt = 0 // each tool call moves it: the page asks for it while it shows it
 			_, _ = fmt.Fprintf(h, "w:%#v|", w)
 		}
 		if b.Line != nil {

@@ -546,6 +546,24 @@ var ErrBossGone = errors.New("boss session ended before delivery")
 // KeptForNext is Fate.Waits when a note was placed in the receiver's pending queue for its next session.
 const KeptForNext = keptForNext
 
+// collectWaitText formats the receipt wording for a note waiting in the collect window d.
+func collectWaitText(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return "goes out soon"
+	case d == time.Minute:
+		return "goes out within a minute"
+	case d%time.Minute == 0:
+		return fmt.Sprintf("goes out within %d minutes", d/time.Minute)
+	case d == time.Second:
+		return "goes out within a second"
+	case d < time.Minute && d%time.Second == 0:
+		return fmt.Sprintf("goes out within %d seconds", d/time.Second)
+	default:
+		return "goes out within " + d.String()
+	}
+}
+
 // Place queues n in b's inbox and delivers it. An answer, a message, a channel, a triage or a work-done note is kept
 // for b's next session too, until this one got it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
@@ -631,9 +649,12 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 				errors.Is(err, ErrApprovalAlreadySent) || errors.Is(err, ErrApprovalTargetMismatch) {
 				return Fate{}, err
 			}
-			// An answer's sender tells the boss itself; a message sent again would come twice. A tracked Start whose
-			// pending write succeeded is accepted as pending so its request identity is preserved across inbox write failures.
-			return Fate{Queued: kept && ((n.DeliveryID == "" && (n.Kind == Message || n.Kind == Channel)) || (n.Kind == Start && n.DeliveryID != "")), Waits: keptForNext}, errors.Join(unread, err)
+			// A tracked Start whose pending write succeeded is accepted as pending, so its request identity survives an inbox
+			// write failure; any other note with a delivery ID isn't kept: its sender tries again
+			if !kept || (n.DeliveryID != "" && n.Kind != Start) {
+				return Fate{}, errors.Join(unread, err)
+			}
+			return Fate{Queued: true, Waits: keptForNext}, errors.Join(unread, err)
 		}
 	} else if gone, err := b.admit(c, func() error {
 		return b.Box.update(func(s *state) error {
@@ -660,19 +681,49 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 	}
 	collecting, err := b.flush(c, clk)
 	s, rerr := b.Box.locked()
-	if rerr != nil || slices.Contains(s.Notes, n) {
+	inHeld := s.Held != nil && slices.Contains(s.Held.Notes, n)
+	inFlight := s.InFlight != nil && slices.Contains(s.InFlight.Notes, n)
+	if rerr != nil || slices.Contains(s.Notes, n) || inHeld || inFlight {
 		switch {
 		case n.quiet():
 			f.Waits = "waits for its next turn"
 		case collecting && s.InFlight == nil && s.Held == nil:
-			f.Waits = "goes out within a minute"
+			f.Waits = collectWaitText(b.Box.collectWindow())
 		default:
 			f.Waits = "in its inbox, not read yet"
 		}
-	} else if err != nil && n.ApprovalID != "" && (s.InFlight == nil || !slices.Contains(s.InFlight.Notes, n)) {
-		// Delivery errored and the approval-gated note was dropped rather than left in Notes or InFlight:
-		// never claim "given to <boss>".
-		f.Uncertain = true
+	} else if f.Dropped == "" && n.ApprovalID != "" {
+		if b.socket != "" {
+			store, oerr := OpenHandoffs(b.socket)
+			if oerr != nil {
+				f.Uncertain = true
+				return f, errors.Join(unread, err, oerr)
+			}
+			sent, blockErr, ioErr := store.approvalDeliveryCheck(n.ApprovalID, b.Name, clk.Now)
+			if ioErr != nil {
+				f.Uncertain = true
+				return f, errors.Join(unread, err, ioErr)
+			}
+			if !sent {
+				if blockErr != nil {
+					return Fate{}, errors.Join(unread, err, blockErr)
+				}
+				var serr error
+				if n.HandoffID != "" {
+					var stopped bool
+					if stopped, serr = store.IsStopped(n.HandoffID); serr == nil && stopped {
+						return Fate{}, errors.Join(unread, err, ErrHandoffStopped)
+					}
+				}
+				f.Uncertain = true
+				return f, errors.Join(unread, err, serr)
+			}
+		}
+		if err != nil {
+			// Delivery errored and the approval-gated note was dropped rather than left in Notes, Held, or InFlight:
+			// never claim "given to <boss>".
+			f.Uncertain = true
+		}
 	}
 	return f, errors.Join(unread, err, rerr)
 }

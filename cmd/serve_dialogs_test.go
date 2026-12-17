@@ -520,7 +520,7 @@ func TestDialogListKeepsRecord(t *testing.T) {
 	dir, _ := agent.QuestionDetailDir()
 	for _, failing := range []string{"display-message", "capture-pane"} {
 		p.fails = map[string]error{failing: errors.New("boom")}
-		if dlgs, err := p.d.list(); err != nil || len(dlgs) > 0 {
+		if dlgs, err := p.d.list(); err == nil || len(dlgs) > 0 { // said, as nothing else was read
 			t.Errorf("%s: %+v %v", failing, dlgs, err)
 		}
 		next := q
