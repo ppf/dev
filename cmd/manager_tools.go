@@ -114,7 +114,7 @@ func closedManagerModels(raw []byte) ([]byte, error) {
 	slug := fmt.Sprintf("%q", herd.CodexManagerModel)
 	i := slices.IndexFunc(catalogue.Models, func(m map[string]json.RawMessage) bool { return string(m["slug"]) == slug })
 	if i < 0 {
-		return nil, fmt.Errorf("the installed Codex has no model %s, the only one the manager runs on", herd.CodexManagerModel)
+		return nil, fmt.Errorf("the installed Codex has no model %s, the only one the manager runs on; run the manager on Claude until a dev release names another", herd.CodexManagerModel)
 	}
 	model := catalogue.Models[i]
 	for key, value := range map[string]string{

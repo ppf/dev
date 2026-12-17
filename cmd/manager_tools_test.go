@@ -48,6 +48,18 @@ func TestManagerToolsClosed(t *testing.T) {
 	}
 }
 
+func TestClosedManagerModels(t *testing.T) {
+	other := `{"slug":"gpt-9","tool_mode":"code"}`
+	got, err := closedManagerModels([]byte("login noise\n" + `{"models":[` + other + `,{"slug":"` + herd.CodexManagerModel + `","tool_mode":"code","apply_patch_tool_type":"freeform","multi_agent_version":"v2","experimental_supported_tools":["x"],"supports_search_tool":true,"context_window":5}]}`))
+	want := `{"models":[{"apply_patch_tool_type":null,"context_window":5,"experimental_supported_tools":[],"multi_agent_version":null,"slug":"` + herd.CodexManagerModel + `","supports_search_tool":false,"tool_mode":null}]}`
+	if err != nil || string(got) != want {
+		t.Errorf("got %s %v", got, err)
+	}
+	if _, err := closedManagerModels([]byte(`{"models":[` + other + `]}`)); err == nil || !strings.Contains(err.Error(), "has no model "+herd.CodexManagerModel) {
+		t.Errorf("without the pinned model: %v", err)
+	}
+}
+
 // The installed Codex, signed in with a made-up account in a throwaway home, against the local stub.
 func TestManagerToolsInstalledCodex(t *testing.T) {
 	path := ""

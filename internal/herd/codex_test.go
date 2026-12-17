@@ -270,6 +270,9 @@ func TestCodexManagerArgsStartAndResume(t *testing.T) {
 					t.Errorf("%s command missing %q\ncmd=%s", tc.name, want, joined)
 				}
 			}
+			if _, err := coordinatorCmd(c, Manager, t.TempDir(), agent.Codex, &home, append(tc.args, "-m", "gpt-9")...); err == nil || !strings.Contains(err.Error(), "runs only on "+CodexManagerModel) {
+				t.Errorf("another model: %v", err)
+			}
 			if tc.name == "resume" && !strings.Contains(joined, tmux.ShellJoin("resume", "019a-thread")) {
 				t.Errorf("resume command missing resume args: %s", joined)
 			}
