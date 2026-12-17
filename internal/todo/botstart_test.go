@@ -61,10 +61,10 @@ func makeValidHistory(rec BotStartRecord) BotStartHistoryEntry {
 func TestBotStartHistoryAndDailyCount(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 
-	if got := BotStartLabel("Szef"); got != "start przez Szefa, niepotwierdzony przez dev" {
+	if got := BotStartLabel("Szef"); got != "start przez bota Szef, niepotwierdzony przez dev" {
 		t.Fatalf("BotStartLabel(Szef) = %q", got)
 	}
-	if got := BotStartLabel("Inny"); got != "start przez Inny, niepotwierdzony przez dev" {
+	if got := BotStartLabel("Inny"); got != "start przez bota Inny, niepotwierdzony przez dev" {
 		t.Fatalf("BotStartLabel(Inny) = %q", got)
 	}
 	if got := AddedByLabel(&Origin{Kind: "bot", Name: "Planista"}); got != "bot:Planista" {
@@ -115,7 +115,7 @@ func TestBotStartHistoryAndDailyCount(t *testing.T) {
 	if len(entries) != 5 {
 		t.Fatalf("entries = %d, want 5", len(entries))
 	}
-	if entries[0].Label != "start przez Szefa, niepotwierdzony przez dev" || entries[0].VerifiedByDev {
+	if entries[0].Label != "start przez bota Szef, niepotwierdzony przez dev" || entries[0].VerifiedByDev {
 		t.Errorf("unexpected entry[0]: %+v", entries[0])
 	}
 	if n, err := CountBotStartsDay(day1Late); err != nil || n != 5 {

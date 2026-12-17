@@ -57,9 +57,7 @@ func TestBotTodoStartOpenBoss(t *testing.T) {
 name = "dev"
 path = "`+tmp+`"
 bot_todo = true
-bot_todo_agents = ["Planista"]
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 `)
 	script := filepath.Join(tmp, "boss.sh")
 	writeFile(t, script, stubBoss)
@@ -215,7 +213,7 @@ bot_todo_start_agents = ["Szef"]
 	}
 	hist := string(histBytes)
 	for _, want := range []string{
-		`"label":"start przez Szefa, niepotwierdzony przez dev"`,
+		`"label":"start przez bota Szef, niepotwierdzony przez dev"`,
 		`"quote":"Zacznij pracę nad kartą dev #1"`,
 		`"added_by":"bot:Planista"`,
 		`"verified_by_dev":false`,
@@ -249,7 +247,6 @@ func TestBotTodoStartClosedBossAndNoReceiver(t *testing.T) {
 name = "dev"
 path = "`+tmp+`"
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 `)
 	}
 	writeCfg("manager_auto_start = false\n")
@@ -446,9 +443,7 @@ manager_auto_start = true
 name = "dev"
 path = "`+tmp+`"
 bot_todo = true
-bot_todo_agents = ["Planista"]
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 `)
 	tmuxOnlyBin := filepath.Join(tmp, "tmux-only-bin")
 	if err := os.MkdirAll(tmuxOnlyBin, 0o700); err != nil {

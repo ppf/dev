@@ -208,7 +208,7 @@ func TestAppendEventsAfterTruncatedFinalLine(t *testing.T) {
 		if _, err := ReadEvents(); err == nil || !strings.Contains(err.Error(), "line 2") {
 			t.Errorf("ReadEvents err = %v, want line 2", err)
 		}
-		if _, _, err := readEvents(map[string]bool{"boss-a": true}); err == nil || !strings.Contains(err.Error(), "line 2") {
+		if _, _, err := readEvents(func(list string) (bool, error) { return list == "boss-a", nil }); err == nil || !strings.Contains(err.Error(), "line 2") {
 			t.Errorf("readEvents(allowed) err = %v, want line 2", err)
 		}
 	})

@@ -13,6 +13,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/desktop"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -23,14 +24,22 @@ func cardsEnv(t *testing.T) (string, string) {
 	t.Setenv("TMUX_PANE", "")
 	t.Setenv("TMUX_TMPDIR", t.TempDir())
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	withConfig(t, `bot_todo_done_agents = ["Czyściciel"]
-bot_todo_read_agents = ["Reader"]
-`+botTodoConfig+`
+	withConfig(t, `[[project]]
+name = "scoped"
+path = "/tmp/scoped"
+bot_todo_history = true
+
 [[project]]
-name = "disabled"
-path = "/tmp/disabled"
-bot_todo_agents = ["disabled"]
+name = "closed"
+path = "/tmp/closed"
+bot_todo_history = true
+
+[[project]]
+name = "dev"
+path = "/tmp/dev"
 `)
+	old := botDesktopStates
+	t.Cleanup(func() { botDesktopStates = old })
 	socket, err := tmuxEnvSocket()
 	if err != nil {
 		t.Fatal(err)
@@ -84,20 +93,6 @@ func TestBotTodoCardsReader(t *testing.T) {
 	}
 }
 
-func TestBotTodoCardsReaderPermissions(t *testing.T) {
-	cardsEnv(t)
-	for _, args := range [][]string{
-		{"todo", "done", "1", "--list", "boss-scoped", "--text", "x", "--reason", "stale now"},
-		{"todo", "lists"},
-		{"triage", "list"},
-		{"todo", "add", "scoped", "Title", "--details", "details"},
-	} {
-		args = append(args, "--by", "Reader")
-		out, _, err := execute(t, "", append([]string{"bot"}, args...)...)
-		botErr(t, out, err, 3)
-	}
-}
-
 func TestBotTodoCardsNoServer(t *testing.T) {
 	socket, dir := cardsEnv(t)
 	s, err := todo.BotStore("scoped", socket)
@@ -147,6 +142,8 @@ func TestBotTodoCardsNoServer(t *testing.T) {
 	must(err)
 	outside := add(other, "outside scope", by, recent)
 	must(other.WithResult("hidden").Done([]int{outside.ID}, recent))
+	old := add(other, "outside, over a day ago", by, start)
+	must(other.WithResult("hidden").Done([]int{old.ID}, start))
 	before := todoChecksums(t, dir)
 	r := readCards(t, by, "--uid", open.UID, "--uid", done.UID, "--uid", removed.UID, "--uid", closed.UID, "--uid", finished.UID, "--uid", "missing")
 	if r.Truncated || r.TallySince != start.Unix() || len(r.Cards) != 6 {
@@ -168,13 +165,13 @@ func TestBotTodoCardsNoServer(t *testing.T) {
 	if c := r.Cards[2]; c.ClosedBy == nil || *c.ClosedBy != closer || c.DoneAt != start.Add(4*time.Minute).Unix() {
 		t.Errorf("closure %+v", c)
 	}
-	if got := readCards(t, by).Cards; len(got) != 5 {
+	if got := readCards(t, by, "--list", "boss-scoped").Cards; len(got) != 5 {
 		t.Errorf("scope: %+v", got)
 	}
 	if got := readCards(t, by, "--state", "done", "--since", "1", "--list", "boss-scoped").Cards; len(got) != 1 || got[0].UID != finished.UID {
 		t.Errorf("filters: %+v", got)
 	}
-	for _, tc := range []struct{ by, uid string }{{by, foreign.UID}, {by, outside.UID}, {closer.Name, closed.UID}, {closer.Name, open.UID}} {
+	for _, tc := range []struct{ by, uid string }{{by, foreign.UID}, {by, old.UID}, {closer.Name, closed.UID}, {closer.Name, open.UID}} {
 		got := readCards(t, tc.by, "--uid", tc.uid).Cards
 		if len(got) != 1 || got[0] != (todo.BotCard{UID: tc.uid, State: "unknown"}) {
 			t.Errorf("leaked card: %+v", got)
@@ -231,9 +228,9 @@ func TestBotTodoCardsLegacyAndErrors(t *testing.T) {
 
 func TestBotTodoCardsAccessAndFlags(t *testing.T) {
 	_, dir := cardsEnv(t)
-	for _, name := range []string{"unknown", "planista", "Planista ", " Czyściciel", "Czysciciel", "disabled"} {
+	for _, name := range []string{"", "a\nb", strings.Repeat("x", 41)} {
 		out, _, err := execute(t, "", "bot", "todo", "cards", "--by", name)
-		botErr(t, out, err, 3)
+		botErr(t, out, err, 2)
 	}
 	for _, args := range []string{"--state bad", "--since 0", "--since 2026-02-31", "--uid=", "--list manager", "extra"} {
 		out, _, err := execute(t, "", append([]string{"bot", "todo", "cards", "--by", "Planista"}, strings.Fields(args)...)...)
@@ -284,27 +281,27 @@ func TestBotTodoCardsScopeBeforeRead(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	checkError := func(by string) {
+	checkError := func() {
 		t.Helper()
-		out, _, err := execute(t, "", "bot", "todo", "cards", "--by", by)
+		out, _, err := execute(t, "", "bot", "todo", "cards", "--by", "Planista")
 		botErr(t, out, err, 1)
 	}
-	write(prefix+"dev.json", "{")
+	// What history would read of projects without it isn't opened
 	write("done/"+prefix+"dev.json", "{")
 	write("desktop-local_other.json", "{")
+	botDesktopStates = func([]string) (map[string]desktop.State, error) { return map[string]desktop.State{}, nil }
+	write("tally.jsonl", `{"boss":"boss-dev","kind":"bot-done","id":"broken"}`+"\n")
 	if got := readCards(t, "Planista", "--uid", "missing").Cards; len(got) != 1 || got[0].State != "unknown" {
 		t.Fatal(got)
 	}
-	checkError("Czyściciel")
-	write("tally.jsonl", `{"boss":"boss-dev","kind":"bot-done","id":"broken"}`+"\n")
-	if got := readCards(t, "Planista").Cards; len(got) != 0 {
-		t.Fatal(got)
-	}
 	write("tally.jsonl", `{"boss":"boss-scoped","kind":"bot-done","id":"broken"}`+"\n")
-	checkError("Planista")
+	checkError()
 	write("tally.jsonl", "")
 	write(prefix+"scoped.json", "{")
-	checkError("Planista")
+	checkError()
+	write(prefix+"scoped.json", "{}")
+	botDesktopStates = func([]string) (map[string]desktop.State, error) { return nil, errors.New("records unreadable") }
+	checkError()
 }
 
 func TestBotTodoCardsLegacyRenumber(t *testing.T) {

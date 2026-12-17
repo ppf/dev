@@ -69,17 +69,16 @@ func newBotTodoShowCmd() *cobra.Command {
 			if err != nil || id < 1 {
 				return botFailure(cmd, 2, fmt.Errorf("item number %q: want a positive number", args[1]))
 			}
-			by, err := validateBotBy(rawBy)
-			if err != nil {
+			if _, err := todo.CheckBotBy(rawBy); err != nil {
 				return botFailure(cmd, 2, err)
 			}
-			return runBotTodoShow(cmd, todoTmux(), args[0], id, by)
+			return runBotTodoShow(cmd, todoTmux(), args[0], id)
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_todo_start_agents (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's name, its signature (required)")
 	return cmd
 }
 
@@ -103,7 +102,7 @@ func newBotTodoStartCmd() *cobra.Command {
 			if err != nil || id < 1 {
 				return botFailure(cmd, 2, fmt.Errorf("item number %q: want a positive number", args[1]))
 			}
-			by, err := validateBotBy(rawBy)
+			by, err := todo.CheckBotBy(rawBy)
 			if err != nil {
 				return botFailure(cmd, 2, err)
 			}
@@ -126,7 +125,7 @@ func newBotTodoStartCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_todo_start_agents (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's name, its signature (required)")
 	cmd.Flags().StringVar(&rawHash, "hash", "", "64-hex content_hash from dev bot todo show (required)")
 	cmd.Flags().StringVar(&rawQuote, "quote", "", "verbatim user order (- reads stdin; required, max 1000 chars)")
 	cmd.Flags().StringVar(&requestID, "request-id", "", "stable request ID for idempotent retries (required)")
@@ -164,8 +163,8 @@ func validateBotStartQuote(cmd *cobra.Command, raw string) (string, error) {
 }
 
 // checkBotStartPolicy reads projects.toml once and enforces the global kill switch, project dev restriction + opt-in,
-// collision rules, and Szef-only allowlist.
-func checkBotStartPolicy(project, by string) (p config.Project, code string, exit int, err error) {
+// and collision rules.
+func checkBotStartPolicy(project string) (p config.Project, code string, exit int, err error) {
 	cfgPath, err := config.DefaultPath()
 	if err != nil {
 		return config.Project{}, "", 1, err
@@ -184,17 +183,14 @@ func checkBotStartPolicy(project, by string) (p config.Project, code string, exi
 	if !ok {
 		return config.Project{}, botErrForbiddenProject, 3, todo.ErrUnknownBotProject
 	}
-	if !p.BotTodoStart {
-		return config.Project{}, botErrForbiddenProject, 3, fmt.Errorf("bot_todo_start is off for project %q", p.Name)
-	}
-	if by != config.BotTodoStartOnlyAgent || !p.BotTodoStartAllowed(by) {
-		return config.Project{}, botErrForbiddenBot, 3, fmt.Errorf("agent %q is not allowed to start cards for project %q (only %s when listed in bot_todo_start_agents)", by, p.Name, config.BotTodoStartOnlyAgent)
+	if err := p.BotSwitchErr(config.BotTodoStart); err != nil {
+		return config.Project{}, botErrForbiddenProject, 3, err
 	}
 	return p, "", 0, nil
 }
 
-func botStartGate(cmd *cobra.Command, project, by string) (config.Project, error) {
-	p, code, exit, err := checkBotStartPolicy(project, by)
+func botStartGate(cmd *cobra.Command, project string) (config.Project, error) {
+	p, code, exit, err := checkBotStartPolicy(project)
 	if err != nil {
 		return config.Project{}, botFailureCode(cmd, exit, code, err)
 	}
@@ -353,8 +349,8 @@ func probeBotStartStoreAndReceiver(c *tmux.Client, project, boss, socket string)
 	return s, bossState, inbox.Manager, closed, false, fmt.Sprintf("%s is closed and no manager takes it (%v)", boss, rerr), nil
 }
 
-func runBotTodoShow(cmd *cobra.Command, c *tmux.Client, project string, id int, by string) error {
-	p, err := botStartGate(cmd, project, by)
+func runBotTodoShow(cmd *cobra.Command, c *tmux.Client, project string, id int) error {
+	p, err := botStartGate(cmd, project)
 	if err != nil {
 		return err
 	}
@@ -758,7 +754,7 @@ func collectExtraPendingNotices(st *todo.BotStartState, socket, skipRequestID st
 }
 
 func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int, by, contentHash, quote, requestID string) error {
-	p, err := botStartGate(cmd, project, by)
+	p, err := botStartGate(cmd, project)
 	if err != nil {
 		return err
 	}
@@ -781,7 +777,7 @@ func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int,
 
 	lockErr := startStore.WithLock(func(st *todo.BotStartState) error {
 		// Re-check policy under the state-wide lock.
-		if _, gateCode, gateExit, gerr := checkBotStartPolicy(project, by); gerr != nil {
+		if _, gateCode, gateExit, gerr := checkBotStartPolicy(project); gerr != nil {
 			outErr = botFailureCode(cmd, gateExit, gateCode, gerr)
 			return nil
 		}
@@ -865,7 +861,7 @@ func runBotTodoStart(cmd *cobra.Command, c *tmux.Client, project string, id int,
 				NowFunc:     botTodoStartNow,
 				ExpectedDay: expectedDay,
 				Revalidate: func(_ time.Time) error {
-					_, gateCode, _, gerr := checkBotStartPolicy(project, by)
+					_, gateCode, _, gerr := checkBotStartPolicy(project)
 					if gerr != nil {
 						if gateCode != "" {
 							return todo.StartRefusal{Code: gateCode, Err: gerr}

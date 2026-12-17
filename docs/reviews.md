@@ -107,4 +107,4 @@ Replaces the earlier proposal of a weekly bot review. The worker's whole text is
 - **Output:** `result.md`, `close.tsv` and `ask.tsv` of the run, and `checked.tsv` with the last check of each item, under `~/.local/state/dev/list-cleaner/<project>/`; the cost of the run in `result.md`.
 - **Done:** every item taken has a verdict with evidence, every closed one has its proof in `--result`, and there is at most one ask.
 
-The OpenBot bot Czyściciel, its settings and its rights stay as they are and are no part of this review. The user accepts that the dev boss's list, which it reads, can mention other projects, restricted ones too.
+Bots that close stale cards (`dev bot todo done`, `dev bot triage`) are no part of this review. What they may do is each project's `bot_todo_done` in `projects.toml`, off by default and the same for every bot. The user accepts that the dev boss's list, which any bot can read, can mention other projects, restricted ones too.

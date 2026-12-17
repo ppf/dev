@@ -142,6 +142,9 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			if !ok {
 				return errors.New("project " + args[0] + " not found")
 			}
+			if old := config.OldBotKeys(projects); len(old) > 0 {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ projects.toml: %s no longer work and keep bots' rights off: remove them and set the bot_todo… switches per project (README)\n", strings.Join(old, ", "))
+			}
 			dir, err := p.Dir()
 			if err != nil {
 				return err

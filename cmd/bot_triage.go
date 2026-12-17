@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
@@ -67,6 +68,31 @@ func triageStore(c *tmux.Client) (triage.Store, string, error) {
 	return s, socket, err
 }
 
+// errProjectUnread is a list whose project wasn't read, so it isn't known whether bots may touch it.
+var errProjectUnread = errors.New("project not known")
+
+// triageCardsErr is why a bot may not hand over or read cards, nil when bot_todo_done is on for the project of each
+// card's list. It looks each list up once.
+func triageCardsErr(cmd *cobra.Command, projects []config.Project) func([]triage.Card) error {
+	lists := map[string]error{}
+	return func(cards []triage.Card) error {
+		for _, c := range cards {
+			err, known := lists[c.List]
+			if !known {
+				project, perr := botListProject(cmd, c.List)
+				if err = botListErr(projects, c.List, project, config.BotTodoDone); perr != nil {
+					err = fmt.Errorf("%s: %w: %w", c.List, errProjectUnread, perr)
+				}
+				lists[c.List] = err
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+}
+
 func newBotTriageSendCmd() *cobra.Command {
 	var rawBy, requestID, input string
 	cmd := &cobra.Command{
@@ -77,7 +103,8 @@ why_uncertain; due and done_when may be "") as a pending batch, and put one shor
 next start's, when it is closed) naming the batch. The same --request-id again returns the same batch and delivers the
 note only if it wasn't, and none once the batch is answered or expired (dropped 14 days after get read its verdicts,
 its request id kept); other cards under it are refused. Prints batch_id, status, count, again, delivery (queued,
-pending: at the manager's next start, none, failed) and committed. --by must be in projects.toml's bot_todo_done_agents.
+pending: at the manager's next start, none, failed) and committed. Every card's list must be in a project with
+bot_todo_done = true in projects.toml (off by default); the list decides that, not the card's project field.
 ` + botCallerHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.NoArgs(cmd, args); err != nil {
@@ -86,7 +113,7 @@ pending: at the manager's next start, none, failed) and committed. --by must be 
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			by, err := botDoneAgent(cmd, rawBy)
+			by, projects, err := botTidier(cmd, rawBy)
 			if err != nil {
 				return err
 			}
@@ -104,13 +131,16 @@ pending: at the manager's next start, none, failed) and committed. --by must be 
 			if err != nil {
 				return botFailure(cmd, 2, err)
 			}
+			if err := triageCardsErr(cmd, projects)(cards); err != nil {
+				return botFailure(cmd, 3, err)
+			}
 			return runBotTriageSend(cmd, todoTmux(), by, requestID, cards)
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_todo_done_agents (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's name, its signature (required)")
 	cmd.Flags().StringVar(&requestID, "request-id", "", "the batch's id on the bot's side: a retry sends nothing twice (required)")
 	cmd.Flags().StringVar(&input, "input", "", "JSON array of cards, a file or - for stdin (required)")
 	return cmd
@@ -195,7 +225,8 @@ func newBotTriageGetCmd() *cobra.Command {
 		Use:   "get <batch-id> --by <agent>",
 		Short: "Print a triage batch as JSON: its cards, status (pending or answered) and verdicts; an answered one's are read",
 		Long: `Print a triage batch as JSON: its cards, status (pending or answered), verdicts and read_at. The first get of an
-answered batch marks its verdicts read: it is kept 14 days from then, never dropped unread.`,
+answered batch marks its verdicts read: it is kept 14 days from then, never dropped unread. Refused unless
+bot_todo_done is on for the project of every card in it.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)
@@ -203,14 +234,22 @@ answered batch marks its verdicts read: it is kept 14 days from then, never drop
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if _, err := botDoneAgent(cmd, rawBy); err != nil {
+			_, projects, err := botTidier(cmd, rawBy)
+			if err != nil {
 				return err
 			}
 			s, _, err := triageStore(todoTmux())
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
-			b, err := s.Collect(args[0], time.Now())
+			// Before Collect marks it read; a batch's cards never change
+			b, err := s.Get(args[0])
+			if err == nil {
+				if err := triageCardsErr(cmd, projects)(b.Cards); err != nil {
+					return botFailure(cmd, 3, fmt.Errorf("batch %s: %w", b.ID, err))
+				}
+				b, err = s.Collect(b.ID, time.Now())
+			}
 			switch {
 			case errors.Is(err, triage.ErrNoBatch):
 				return botFailure(cmd, 3, err)
@@ -223,7 +262,7 @@ answered batch marks its verdicts read: it is kept 14 days from then, never drop
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_todo_done_agents (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's name, its signature (required)")
 	return cmd
 }
 
@@ -231,7 +270,9 @@ func newBotTriageListCmd() *cobra.Command {
 	var rawBy string
 	cmd := &cobra.Command{
 		Use:   "list --by <agent>",
-		Short: "Print every triage batch kept as JSON, oldest first",
+		Short: "Print the triage batches kept as JSON, oldest first",
+		Long: `Print the triage batches kept as JSON, oldest first: those whose every card is in a project with bot_todo_done on.
+error beside batches says why some may be missing, when app sessions weren't read.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.NoArgs(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)
@@ -239,7 +280,8 @@ func newBotTriageListCmd() *cobra.Command {
 			return nil
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if _, err := botDoneAgent(cmd, rawBy); err != nil {
+			_, projects, err := botTidier(cmd, rawBy)
+			if err != nil {
 				return err
 			}
 			s, _, err := triageStore(todoTmux())
@@ -250,14 +292,24 @@ func newBotTriageListCmd() *cobra.Command {
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
+			batches, unread := []triage.Batch{}, ""
+			cardsErr := triageCardsErr(cmd, projects)
+			for _, b := range all {
+				if err := cardsErr(b.Cards); err == nil {
+					batches = append(batches, b)
+				} else if errors.Is(err, errProjectUnread) {
+					unread = "app sessions not read, so batches with cards of theirs may be missing"
+				}
+			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 				Batches []triage.Batch `json:"batches"`
-			}{append([]triage.Batch{}, all...)})
+				Error   string         `json:"error,omitempty"`
+			}{batches, unread})
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_todo_done_agents (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's name, its signature (required)")
 	return cmd
 }

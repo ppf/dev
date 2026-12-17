@@ -38,20 +38,34 @@ func (c BotCard) key() cardKey {
 	return cardKey{list: c.List, id: c.ID, hash: c.Hash}
 }
 
-// BotCards reads the tally first, then overlays finished and open cards. A reopen
-// or takeover can change the number, title and list while keeping the uid.
-func BotCards(socket, by string, allowed map[string]bool, now time.Time) ([]BotCard, int64, error) {
-	events, since, err := readEvents(allowed)
-	if err != nil {
-		return nil, 0, err
+// BotCards are by's cards as dev todo --all shows them, and the full history of the lists history takes (nil: none):
+// the tally, finished items that outlived their list, and desktop app lists. It reads the tally first, then overlays
+// finished and open cards. A reopen or takeover can change the number, title and list while keeping the uid.
+func BotCards(socket, by string, history func(list string) (bool, error), now time.Time) ([]BotCard, int64, error) {
+	var events []Event
+	var since int64
+	if history == nil {
+		history = func(string) (bool, error) { return false, nil }
+	} else {
+		var err error
+		if events, since, err = readEvents(history); err != nil {
+			return nil, 0, err
+		}
 	}
 	cards := tallyCards(events, by)
 	legacy := legacyAdds(cards)
-	lists, err := botLists(socket, true, allowed)
+	lists, err := botLists(socket, true)
 	if err != nil {
 		return nil, 0, err
 	}
 	for _, bl := range lists {
+		full, err := history(bl.Name)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !full && (bl.Kind == KindDesktop || bl.doneOnly) {
+			continue
+		}
 		l, err := bl.Store.readCardList(now)
 		if err != nil {
 			return nil, 0, err
@@ -82,7 +96,11 @@ func BotCards(socket, by string, allowed map[string]bool, now time.Time) ([]BotC
 			cards[k] = c
 		}
 		for _, it := range l.Finished {
-			put(it.Shown(), it.Created, it.DoneAt, "finished")
+			added := it.Created
+			if !full {
+				added = 0 // dev todo --all doesn't show it
+			}
+			put(it.Shown(), added, it.DoneAt, "finished")
 		}
 		for _, it := range l.Items {
 			put(it, cmp.Or(it.Created, it.Added), it.DoneAt, "list")

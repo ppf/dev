@@ -28,15 +28,14 @@ bot_todo = true
 name = "scoped"
 path = "/tmp/scoped"
 bot_todo = true
-bot_todo_agents = ["Planista"]
 
 [[project]]
 name = "closed"
 path = "/tmp/closed"
 
 [[project]]
-name = "empty_agents"
-path = "/tmp/empty_agents"
+name = "old_key"
+path = "/tmp/old_key"
 bot_todo = true
 bot_todo_agents = []
 
@@ -210,18 +209,11 @@ func TestBotTodoAddGuardsAndValidation(t *testing.T) {
 			args: []string{"bot", "todo", "add", "closed", "Title", "--by", "Planista", "--details", "Details"},
 		},
 		{
-			name: "agent not in bot_todo_agents allowlist",
+			name: "old bot_todo_agents keeps bot_todo off",
 			mark: "1",
 			code: 3,
-			want: `agent "OtherBot" is not allowed`,
-			args: []string{"bot", "todo", "add", "scoped", "Title", "--by", "OtherBot", "--details", "Details"},
-		},
-		{
-			name: "explicit empty bot_todo_agents denies all",
-			mark: "1",
-			code: 3,
-			want: `agent "Planista" is not allowed`,
-			args: []string{"bot", "todo", "add", "empty_agents", "Title", "--by", "Planista", "--details", "Details"},
+			want: "old key bot_todo_agents: remove it and set bot_todo = true",
+			args: []string{"bot", "todo", "add", "old_key", "Title", "--by", "Planista", "--details", "Details"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

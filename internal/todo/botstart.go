@@ -67,10 +67,7 @@ func TruncateRunes(s string, max int) string {
 
 // BotStartLabel returns the required audit label for a bot-initiated start.
 func BotStartLabel(by string) string {
-	if by == config.BotTodoStartOnlyAgent {
-		return "start przez Szefa, niepotwierdzony przez dev"
-	}
-	return fmt.Sprintf("start przez %s, niepotwierdzony przez dev", by)
+	return fmt.Sprintf("start przez bota %s, niepotwierdzony przez dev", by)
 }
 
 // AddedByLabel returns who added a card ("bot:<name>" / "<kind>:<name>" or "user/boss").
@@ -223,6 +220,12 @@ func isFinalizedDelivery(d string) bool {
 	return d == BotStartDeliveryQueued || d == BotStartDeliveryPending
 }
 
+// signedByBot reports whether stored by is a signature as CheckBotBy gives it, whichever bot's.
+func signedByBot(by string) bool {
+	clean, err := CheckBotBy(by)
+	return err == nil && clean == by
+}
+
 func validateBotStartRecord(key string, rec BotStartRecord) error {
 	if err := openbot.CheckRequestID(rec.RequestID); err != nil {
 		return fmt.Errorf("invalid request_id %q: %w", rec.RequestID, err)
@@ -239,8 +242,8 @@ func validateBotStartRecord(key string, rec BotStartRecord) error {
 	if rec.Project != "dev" || rec.Boss != "boss-dev" {
 		return fmt.Errorf("record %q has unexpected project/boss %q/%q", rec.RequestID, rec.Project, rec.Boss)
 	}
-	if rec.By != config.BotTodoStartOnlyAgent {
-		return fmt.Errorf("record %q has unexpected bot %q", rec.RequestID, rec.By)
+	if !signedByBot(rec.By) {
+		return fmt.Errorf("record %q has invalid bot signature %q", rec.RequestID, rec.By)
 	}
 	if rec.ID < 1 {
 		return fmt.Errorf("record %q has invalid card id %d", rec.RequestID, rec.ID)
@@ -294,7 +297,7 @@ func validateBotStartHistoryEntry(e BotStartHistoryEntry) error {
 	if !isValidSHA256Hex(e.ContentHash) {
 		return errors.New("invalid content_hash")
 	}
-	if e.StartedBy == nil || e.StartedBy.Kind != "bot" || e.StartedBy.Name != config.BotTodoStartOnlyAgent {
+	if e.StartedBy == nil || e.StartedBy.Kind != "bot" || !signedByBot(e.StartedBy.Name) {
 		return errors.New("invalid started_by")
 	}
 	if e.Via != ViaBot || e.VerifiedByDev {
