@@ -34,6 +34,7 @@ const ui = {
   boardLoaded: false,
   managerState: null,
   board: null,
+  boardDenied: false,
   dialogs: null, // null: not read yet
   dialogsDenied: false,
   dialogsSeq: 0, // the last list of prompts asked for
@@ -745,7 +746,8 @@ function clearView() {
       actions: [seen],
     };
   }
-  const reason = el('p', { class: 'err' }, s.reason.charAt(0).toUpperCase() + s.reason.slice(1));
+  const reasonText = String(s.reason || '');
+  const reason = reasonText && el('p', { class: 'err' }, reasonText.charAt(0).toUpperCase() + reasonText.slice(1));
   const gone = !ui.managerState.running;
   const left = text => p(gone ? 'The manager isn’t running any more. These files stay on your Mac.' : 'Left to do: ' + text);
   const again = button('Try again', openClear, false, gone);
@@ -2554,7 +2556,7 @@ function rowOf(key) {
 
 // takeNewCards returns the cards not shown before. Those a page opens with aren't news.
 function takeNewCards() {
-  if (!ui.board || !ui.dialogs) return [];
+  if ((!ui.board && !ui.boardDenied) || !ui.dialogs) return [];
   const known = ui.cardKeys;
   ui.cardKeys = new Set(cardNodes().map(c => c.dataset.key));
   if (known) return [...ui.cardKeys].filter(k => !known.has(k));
@@ -2860,18 +2862,20 @@ async function fetchBoardAndDialogs() {
     api('GET', '/v1/board'),
     api('GET', '/v1/manager/dialogs'),
   ]);
-  if (bRes.status === 401 || dRes.status === 401 || bRes.status === 403) {
+  if (bRes.status === 401 || dRes.status === 401) {
     ui.paired = false;
     ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
-    if (bRes.status === 403 && bRes.data?.error) {
-      byId('pair-err').textContent = bRes.data.error;
-      byId('pair-err').hidden = false;
-    }
     return;
   }
-  if (bRes.ok && bRes.data) ui.board = bRes.data;
   if (seq <= ui.dialogsRead) return;
-  if (dRes.ok || dRes.status === 403) ui.dialogsRead = seq;
+  if (bRes.ok || bRes.status === 403 || dRes.ok || dRes.status === 403) ui.dialogsRead = seq;
+  if (bRes.status === 403) {
+    ui.board = null;
+    ui.boardDenied = true;
+  } else if (bRes.ok && bRes.data) {
+    ui.board = bRes.data;
+    ui.boardDenied = false;
+  }
   if (dRes.status === 403) {
     ui.dialogs = [];
     ui.dialogsDenied = true;
@@ -4198,7 +4202,7 @@ async function submitPair(ev) {
   }
   byId('pair-code').value = '';
   ui.paired = true;
-  ui.dialogsDenied = ui.pairOpen = false; // a code without the scope brings the line back
+  ui.boardDenied = ui.dialogsDenied = ui.pairOpen = false; // a code without the scope brings the line back
   await refreshAll(true);
   fetchLimits(LIMITS_SOON_MS);
   connectSSE();
