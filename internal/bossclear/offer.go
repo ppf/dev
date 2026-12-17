@@ -111,7 +111,7 @@ func offer(c *tmux.Client, clk control.Clock, pane string) (err error) {
 	}
 	r, now := rows[i], clk.Now()
 	if r.Session == sidebar.Manager {
-		// An older dev's offer
+		// Before any other check: an older dev's offer whose stretch ended goes whatever the manager does now
 		if err := withdrawOffer(c, r, now); err != nil {
 			return err
 		}

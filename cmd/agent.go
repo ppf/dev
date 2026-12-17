@@ -308,7 +308,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			text := strings.Join(args[1:], " ")
 			noBrief := false
 			dash := len(args) == 2 && args[1] == "-"
-			if dash || len(args) == 1 && (!screenshot || cmd.InOrStdin() != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd()))) {
+			if dash || (len(args) == 1 && (!screenshot || cmd.InOrStdin() != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd())))) {
 				in, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
 					return err

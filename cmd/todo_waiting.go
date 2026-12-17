@@ -26,17 +26,16 @@ func printWaiting(out, stderr io.Writer, c *tmux.Client) error {
 	if err != nil {
 		return err
 	}
+	var lines, warnings []string
 	seen := map[string]int{}
 	for _, bl := range shown {
-		seen[bl.Boss] = len(waitingItems(bl))
-	}
-	var lines, warnings []string
-	n := 0
-	for _, bl := range shown {
-		for _, it := range waitingItems(bl) {
+		items := waitingItems(bl)
+		seen[bl.Boss] = len(items)
+		for _, it := range items {
 			lines = append(lines, waitingLine(bl, it, now))
 		}
 	}
+	n := 0
 	for _, bl := range all {
 		waiting := len(waitingItems(bl))
 		n += waiting
