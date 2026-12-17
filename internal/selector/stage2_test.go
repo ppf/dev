@@ -674,3 +674,85 @@ func TestStage2CarbonStaysFallbackInHardestPaceBalancing(t *testing.T) {
 		t.Errorf("hardest primaries exhausted pick = %v, want %v (rule=%q)", res.Pick, wantCarbon, res.Rule)
 	}
 }
+
+func TestAgentWeeklyEffort(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	reset := now.Add(time.Hour)
+	for _, tc := range []struct {
+		agent, author string
+		normal, low   Option
+	}{
+		{"codex", "claude", Option{"codex", "gpt-6.3-astra", "medium"}, Option{"codex", "gpt-6.3-astra", "low"}},
+		{"claude", "codex", Option{"claude", "opus", "medium"}, Option{"claude", "opus", "low"}},
+		{"agy", "claude", Option{"agy", "gemini-4-neon-medium", ""}, Option{"agy", "gemini-4-neon-low", ""}},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			for _, c := range []struct {
+				name  string
+				pct   float64
+				age   time.Duration
+				lower bool
+			}{
+				{"boundary", 10, 30 * time.Minute, true},
+				{"above", 11, 0, false},
+				{"fallback", 7, 0, true},
+				{"stale", 8, 31 * time.Minute, false},
+				{"unknown", 9, 0, false},
+			} {
+				t.Run(c.name, func(t *testing.T) {
+					pq := PoolQuota{Known: true, RemainingPct: c.pct, Week: freshWin(c.pct, reset, now.Add(-c.age), SourceCodex)}
+					if c.name == "unknown" {
+						pq.Week = nil
+					}
+					q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"claude": {Known: true}}}
+					q.Pools[Pool(tc.agent, tc.normal.Model)] = pq
+					agents := []string{tc.agent}
+					want := tc.normal
+					if c.lower {
+						want = tc.low
+					}
+					check := func(res Result, err error) {
+						t.Helper()
+						if err != nil || res.Start != want || res.Pick != want || strings.Contains(res.PickReason, "effort reduced") != c.lower {
+							t.Fatalf("pick %v start %v reason %q err %v, want %v", res.Pick, res.Start, res.PickReason, err, want)
+						}
+					}
+					check(Resolve(Request{Kind: Feature, Agents: agents, Quota: q, Now: now}))
+					review := ReviewRequest{Author: tc.author, Agents: agents, Quota: q, Now: now, MinRemainingPct: 5}
+					check(ResolveReviewer(review))
+					if c.name == "fallback" {
+						review.MinRemainingPct = 0
+						if _, err := ResolveReviewer(review); err == nil {
+							t.Fatal("skipped reviewer accepted")
+						}
+						res, err := Resolve(Request{Kind: Feature, Agents: agents, Quota: q, Now: now, Agent: tc.agent, Override: "manual"})
+						if err != nil || res.Start != tc.normal {
+							t.Fatalf("override: %v %v", res.Start, err)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestAgentLowerEffort(t *testing.T) {
+	for _, tc := range []struct{ before, after Option }{
+		{Option{"claude", "opus", "max"}, Option{"claude", "opus", "xhigh"}},
+		{Option{"codex", "gpt-6.3-astra", "xhigh"}, Option{"codex", "gpt-6.3-astra", "high"}},
+		{Option{"codex", "gpt-6.3-astra", "high"}, Option{"codex", "gpt-6.3-astra", "medium"}},
+		{Option{"claude", "sonnet", "low"}, Option{"claude", "sonnet", "low"}},
+		{Option{"agy", "gemini-4-carbon-high", ""}, Option{"agy", "gemini-4-carbon-medium", ""}},
+		{Option{"agy", "gemini-4-carbon-medium", ""}, Option{"agy", "gemini-4-carbon-low", ""}},
+		{Option{"agy", "gemini-4-hydrogen-low", ""}, Option{"agy", "gemini-4-hydrogen-low", ""}},
+		{Option{"agy", "gemini-custom-high", ""}, Option{"agy", "gemini-custom-high", ""}},
+	} {
+		if got := lowerEffort(tc.before, nil); got != tc.after {
+			t.Errorf("%v became %v, want %v", tc.before, got, tc.after)
+		}
+	}
+	pinned := Option{"agy", "gemini-4-neon-high", ""}
+	if got := lowerEffort(pinned, map[string][]string{"agy": {pinned.Model}}); got != pinned {
+		t.Errorf("pinned model became %v", got)
+	}
+}
