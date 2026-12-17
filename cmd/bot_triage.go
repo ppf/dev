@@ -69,13 +69,12 @@ func triageStore(c *tmux.Client) (triage.Store, string, error) {
 	return s, socket, err
 }
 
-// triageCardsErr is why a bot may not hand over or read cards, nil when bot_todo_done is on for the project of each
-// card's list: errBotAbsent first when any card is so, errStatesUnread among the others, for the caller to tell. It
-// looks each list up once.
-func triageCardsErr(projects []config.Project) func([]triage.Card) error {
+// triageCardsErr is why a bot may not hand over or read cards, both nil when bot_todo_done is on for the project of
+// each card's list: hidden for a card it may not see (errBotAbsent before errStatesUnread, whatever the order),
+// switchErr the first refusal naming a switch it has. It looks each list up once.
+func triageCardsErr(projects []config.Project) func([]triage.Card) (hidden, switchErr error) {
 	lists := map[string]error{}
-	return func(cards []triage.Card) error {
-		var first error
+	return func(cards []triage.Card) (hidden, switchErr error) {
 		for _, c := range cards {
 			err, known := lists[c.List]
 			if !known {
@@ -88,12 +87,16 @@ func triageCardsErr(projects []config.Project) func([]triage.Card) error {
 				}
 				lists[c.List] = err
 			}
-			if errors.Is(err, errBotAbsent) {
-				return err
+			switch {
+			case errors.Is(err, errBotAbsent) && !errors.Is(hidden, errBotAbsent):
+				hidden = err
+			case errors.Is(err, errStatesUnread):
+				hidden = cmp.Or(hidden, err)
+			case err != nil && !errors.Is(err, errBotAbsent):
+				switchErr = cmp.Or(switchErr, err)
 			}
-			first = cmp.Or(first, err)
 		}
-		return first
+		return hidden, switchErr
 	}
 }
 
@@ -135,8 +138,9 @@ bot_todo_done = true in projects.toml (off by default); the list decides that, n
 			if err != nil {
 				return botFailure(cmd, 2, err)
 			}
-			if err := triageCardsErr(projects)(cards); err != nil {
-				return botFailure(cmd, 3, err)
+			// The hint for a switch to set comes first: it tells nothing of the cards the bot may not see
+			if hidden, switchErr := triageCardsErr(projects)(cards); switchErr != nil || hidden != nil {
+				return botFailure(cmd, 3, cmp.Or(switchErr, hidden))
 			}
 			return runBotTriageSend(cmd, todoTmux(), by, requestID, cards)
 		},
@@ -251,11 +255,11 @@ absent.`,
 			// One with a card the bot may not see answers as an absent one; a refusal naming a switch it has is told
 			b, err := s.Get(args[0])
 			if err == nil {
-				switch err := triageCardsErr(projects)(b.Cards); {
-				case errors.Is(err, errBotAbsent) || errors.Is(err, errStatesUnread):
+				switch hidden, switchErr := triageCardsErr(projects)(b.Cards); {
+				case hidden != nil:
 					return botFailure(cmd, 3, fmt.Errorf("%w %q", triage.ErrNoBatch, args[0]))
-				case err != nil:
-					return botFailure(cmd, 3, fmt.Errorf("batch %s: %w", b.ID, err))
+				case switchErr != nil:
+					return botFailure(cmd, 3, fmt.Errorf("batch %s: %w", b.ID, switchErr))
 				}
 				b, err = s.Collect(b.ID, time.Now())
 			}
@@ -304,9 +308,9 @@ error beside batches says why some may be missing, when app sessions weren't rea
 			batches, unread := []triage.Batch{}, ""
 			cardsErr := triageCardsErr(projects)
 			for _, b := range all {
-				if err := cardsErr(b.Cards); err == nil {
+				if hidden, switchErr := cardsErr(b.Cards); hidden == nil && switchErr == nil {
 					batches = append(batches, b)
-				} else if errors.Is(err, errStatesUnread) {
+				} else if errors.Is(hidden, errStatesUnread) {
 					unread = "app sessions not read, so batches with their cards may be missing"
 				}
 			}

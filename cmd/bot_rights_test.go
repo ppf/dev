@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/desktop"
 	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/triage"
@@ -456,23 +457,19 @@ func mkdirs(t *testing.T, root string, dirs ...string) {
 // letter case. A deleted folder plainly inside a project is that project's.
 func TestBotFolderLookupFailsClosed(t *testing.T) {
 	config := "[[project]]\nname = 'dev'\npath = '@/work/dev'\n" + allSwitches +
-		"\n[[project]]\nname = 'vitay'\npath = '@/repos/vitay'\n[[project]]\nname = 'third'\npath = '@/work/dev/Third'\n" +
-		"[[project]]\nname = 'rel'\npath = 'rel'\n"
+		"\n[[project]]\nname = 'vitay'\npath = '@/repos/vitay'\n[[project]]\nname = 'third'\npath = '@/work/dev/Third'\n"
 	sessions := map[string]string{
 		"local_link": "@/work/dev/link/sub",
 		"local_dots": "@/work/dev/link/../gone",
 		"local_rel":  "work/dev/x",
 		"local_case": "@/work/dev/third/x",
 		"local_ok":   "@/work/dev/gone/x",
-		"local_cwd":  "@/work/dev/rel/x",
 	}
 	root := folderEnv(t, config, sessions)
 	mkdirs(t, root, "work/dev/Third", "repos/vitay")
 	if err := os.Symlink(filepath.Join(root, "repos/vitay"), filepath.Join(root, "work/dev/link")); err != nil {
 		t.Fatal(err)
 	}
-	t.Chdir(filepath.Join(root, "work/dev"))
-	mkdirs(t, root, "work/dev/rel")
 	bot := func(stdin string, args ...string) (string, error) {
 		out, _, err := execute(t, stdin, append(append([]string{"bot"}, args...), "--by", "Planner")...)
 		return out, err
@@ -504,7 +501,12 @@ func TestBotFolderLookupFailsClosed(t *testing.T) {
 	if out, err := bot("", "todo", "lists"); err != nil || strings.Contains(out, "local_ok") {
 		t.Errorf("lists with a twin project: %v %q", err, out)
 	}
-	// A project path that can't be read: no folder is certain
+	// A project path relative or not read: no folder is certain
+	t.Chdir(filepath.Join(root, "work/dev"))
+	withConfig(t, strings.ReplaceAll(config+"[[project]]\nname = 'rel'\npath = 'rel'\n", "@", root))
+	if out, err := bot("", "todo", "lists"); err != nil || strings.Contains(out, "local_ok") {
+		t.Errorf("lists with a relative path: %v %q", err, out)
+	}
 	withConfig(t, strings.ReplaceAll(config+"[[project]]\nname = 'home'\npath = '~/x'\n", "@", root))
 	t.Setenv("HOME", "")
 	if out, err := bot("", "todo", "lists"); err != nil || strings.Contains(out, "local_ok") {
@@ -596,23 +598,106 @@ func TestBotRefusalsNameNothingOff(t *testing.T) {
 		t.Errorf("done on boss-vitay with bot_todo on there: %q", got)
 	}
 
-	// A hidden card hides the batch whatever card comes first
+	// A hidden or unread card hides the batch whatever card comes first; send keeps the hint for the card it may see
 	withConfig(t, rightsConfig("bot_todo = true", "")+"[[project]]\nname = 'other'\npath = '/tmp/other'\nbot_todo_done = true\n")
-	cards, err := triage.ParseCards([]byte(triageInput("boss-dev", "boss-vitay")))
-	if err != nil {
-		t.Fatal(err)
+	hint := `bot_todo_done is off for project \"dev\"`
+	unread := func(ids []string) (map[string]desktop.State, error) { return nil, errors.New("unreadable") }
+	for i, lists := range [][]string{{"boss-dev", "boss-vitay"}, {"boss-vitay", "boss-dev"}, {"boss-dev", "local_vitay"}, {"local_vitay", "boss-dev"}} {
+		botDesktopStates = old
+		if strings.HasPrefix(lists[0], "local_") || strings.HasPrefix(lists[1], "local_") {
+			botDesktopStates = unread
+		}
+		cards, err := triage.ParseCards([]byte(triageInput(lists...)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _, err := ts.Send("mixed-"+strconv.Itoa(i), "Planner", cards, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, _, err := execute(t, "", "bot", "triage", "get", b.ID, "--by", "Planner")
+		if got := absent(out, b.ID); got != want || exitCode(err) != 3 {
+			t.Errorf("triage get of a batch on %v: %v %q, want as absent %q", lists, err, got, want)
+		}
+		out, _, err = execute(t, triageInput(lists...), "bot", "triage", "send", "--request-id", "m-"+strconv.Itoa(i), "--input", "-", "--by", "Planner")
+		if !strings.Contains(out, hint) || exitCode(err) != 3 {
+			t.Errorf("triage send of %v: %v %q, want the hint %s", lists, err, out, hint)
+		}
 	}
-	b, _, err := ts.Send("mixed", "Planner", cards, time.Now())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := absent(bot("", "triage", "get", b.ID), b.ID); got != want {
-		t.Errorf("triage get of a batch on boss-dev then boss-vitay: %q, want as absent %q", got, want)
-	}
+	botDesktopStates = old
 
 	// An old key holding back a project the bot has no switch in: cards doesn't name it
 	withConfig(t, rightsConfig(allSwitches, "bot_todo_agents = []"))
 	if r := readCards(t, "Planner"); hidden.MatchString(r.Error) {
 		t.Errorf("cards error: %q", r.Error)
+	}
+}
+
+// Folder → project fails closed on what it can't prove: per folder, and for every folder when a project path isn't
+// certain.
+func TestBotFoldersTable(t *testing.T) {
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := func(p string) string { return filepath.Join(root, p) }
+	mkdirs(t, root, "work/dev/Third", "work/dev/sub", "work/dev/caf\u00e9", "repos/vitay")
+	for link, to := range map[string]string{
+		"work/dev/live": r("repos/vitay"), "work/dev/dead": r("repos/gone"), "work/dev/loop": r("work/dev/loop"),
+		"alias": r("work/dev/sub"), "deadroot": r("nowhere"),
+	} {
+		if err := os.Symlink(to, r(link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := []config.Project{
+		{Name: "dev", Path: r("work/dev")}, {Name: "vitay", Path: r("repos/vitay")},
+		{Name: "third", Path: r("work/dev/Third")}, {Name: "cafe", Path: r("work/dev/caf\u00e9")},
+	}
+	for _, c := range []struct{ dir, want string }{
+		{r("work/dev/x"), "dev"},
+		{r("work/dev/gone/x"), "dev"},
+		{r("repos/vitay/x"), "vitay"},
+		{r("work/dev/live/x"), "vitay"},
+		{r("work/dev/Third/x"), "third"},
+		{r("work/dev/dead/sub"), ""},
+		{r("work/dev/dead"), ""},
+		{r("work/dev/loop/x"), ""},
+		{root + "/work/dev/../dev/x", ""},
+		{"work/dev/x", ""},
+		{r("work/dev/third/x"), ""},
+		{r("work/dev/cafe\u0301/x"), ""},
+		{r("elsewhere/x"), ""},
+		{"", ""},
+	} {
+		if got := botFolders(base)(c.dir); got != c.want {
+			t.Errorf("folder %q: %q, want %q", c.dir, got, c.want)
+		}
+	}
+	twin := botFolders(append(slices.Clone(base), config.Project{Name: "twin", Path: r("work/dev")}))
+	if got, other := twin(r("work/dev/x")), twin(r("repos/vitay/x")); got != "" || other != "vitay" {
+		t.Errorf("two projects on one folder: %q in it, %q elsewhere", got, other)
+	}
+	for _, c := range []struct{ name, path string }{
+		{"relative", "rel"},
+		{"dot", "./rel"},
+		{"dotdot", root + "/alias/../vitay"},
+		{"dotdot inside", root + "/work/../work/dev/sub"},
+		{"dangling link", r("deadroot/p")},
+		{"loop", r("work/dev/loop/p")},
+		{"home not read", "~/x"},
+		{"home dotdot", "~/../x"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.name == "home not read" {
+				t.Setenv("HOME", "")
+			}
+			find := botFolders(append(slices.Clone(base), config.Project{Name: "extra", Path: c.path}))
+			for _, dir := range []string{r("work/dev/x"), r("work/dev/vitay"), r("repos/vitay/x")} {
+				if got := find(dir); got != "" {
+					t.Errorf("project path %q, folder %q: %q, want none", c.path, dir, got)
+				}
+			}
+		})
 	}
 }

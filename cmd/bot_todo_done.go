@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/text/unicode/norm"
 
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/desktop"
@@ -204,43 +205,40 @@ func botListProject(projects []config.Project, list string) (string, error) {
 }
 
 // botFolders is the project of an app session's folder among projects, for a bot's rights: the deepest one it is in
-// by real path, "" when that isn't certain (a relative or .. path, one not resolved, a project in another letter case,
-// on the same folder, or with a relative or unresolved path; any folder when a project's path can't be read). A folder
-// since deleted is placed by its deepest ancestor still there.
+// by real path, "" when that isn't certain (a relative or .. path, a link that doesn't resolve, a project in another
+// letter case or Unicode form, or on the same folder; any folder when a project's path is relative, has .., or can't
+// be read or resolved). A folder since deleted is placed by its deepest ancestor still there.
 func botFolders(projects []config.Project) func(dir string) string {
-	type root struct {
-		name, dir string
-		sure      bool
-	}
+	type root struct{ name, dir, loose string }
 	var roots []root
 	for _, p := range projects {
 		dir, err := p.Dir()
+		if err == nil {
+			dir, err = realDir(dir)
+		}
 		if err != nil {
 			return func(string) string { return "" }
 		}
-		abs, aerr := filepath.Abs(dir) // a relative one is where this process runs: matched, but never sure
-		real, err := realDir(abs)
-		roots = append(roots, root{p.Name, cmp.Or(real, abs), aerr == nil && err == nil && filepath.IsAbs(dir)})
+		roots = append(roots, root{p.Name, dir, looseDir(dir)})
 	}
 	return func(dir string) string {
-		if !filepath.IsAbs(dir) || slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
-			return ""
-		}
 		dir, err := realDir(dir)
 		if err != nil {
 			return ""
 		}
-		in := func(r root, same func(a, b string) bool) bool {
-			return len(dir) >= len(r.dir) && same(dir[:len(r.dir)], r.dir) && (len(dir) == len(r.dir) || dir[len(r.dir)] == filepath.Separator)
+		loose := looseDir(dir)
+		in := func(dir, root string) bool {
+			rest, ok := strings.CutPrefix(dir, root)
+			return ok && (rest == "" || rest[0] == filepath.Separator)
 		}
 		var best root
 		sure := true
 		for _, r := range roots {
 			switch {
-			case !in(r, strings.EqualFold):
-			case len(r.dir) > len(best.dir):
-				best, sure = r, r.sure && in(r, func(a, b string) bool { return a == b })
-			case len(r.dir) == len(best.dir):
+			case !in(loose, r.loose):
+			case len(r.loose) > len(best.loose):
+				best, sure = r, in(dir, r.dir)
+			case len(r.loose) == len(best.loose):
 				sure = false
 			}
 		}
@@ -251,9 +249,17 @@ func botFolders(projects []config.Project) func(dir string) string {
 	}
 }
 
-// realDir is dir with its links resolved; the part of it that is gone is kept as written, below its deepest ancestor
-// still there.
+// looseDir is dir as a file system that ignores letter case and Unicode form may take it.
+func looseDir(dir string) string {
+	return strings.ToLower(strings.ToUpper(norm.NFC.String(dir)))
+}
+
+// realDir is absolute dir with its links resolved; the part of it that is gone is kept as written, below its deepest
+// ancestor still there. A relative or .. path, or a link on it that doesn't resolve, is an error.
 func realDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) || slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
+		return "", fmt.Errorf("folder %q is relative or has ..", dir)
+	}
 	dir = filepath.Clean(dir)
 	for tail := ""; ; {
 		real, err := filepath.EvalSymlinks(dir)
@@ -263,6 +269,10 @@ func realDir(dir string) (string, error) {
 		parent := filepath.Dir(dir)
 		if !errors.Is(err, fs.ErrNotExist) || parent == dir {
 			return "", err
+		}
+		// Gone only if nothing is there: a link left behind doesn't resolve
+		if _, lerr := os.Lstat(dir); !errors.Is(lerr, fs.ErrNotExist) {
+			return "", cmp.Or(lerr, err)
 		}
 		dir, tail = parent, filepath.Join(filepath.Base(dir), tail)
 	}
