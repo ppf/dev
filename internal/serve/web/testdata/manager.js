@@ -89,7 +89,7 @@ const ctx = {
   clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
   recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
   decisions: [], decisionRatePosts: [], decisionRateStatus: 200, overrulePosts: [], overruleStatus: 200,
-  bosses: [], answersPrompts: false, mayRate: true, replyPosts: [], onReply: null,
+  bosses: [], answersPrompts: false, mayRateAllowed: true, replyPosts: [], onReply: null,
   managerStateName: 'idle', queue: [], queueWaitReason: '', queueOnSend: false, queueSeq: 0, queueDeletes: [], queueClears: [],
   stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
@@ -107,7 +107,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, may_rate: ctx.mayRate || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '' });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, may_rate: ctx.mayRateAllowed || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '' });
     }
     if (p.startsWith('/v1/manager/queue/') && opts.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/v1/manager/queue/'.length));
@@ -3342,7 +3342,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     }];
 
     // Default may_rate=false hides rating and overrule controls on both handoffs and decisions
-    ctx.mayRate = false;
+    ctx.mayRateAllowed = false;
     await run('refreshAll(false)');
     let hRow = rowByKey('handoff:HR1');
     let dRow = rowByKey('decision:dev:77');
@@ -3355,7 +3355,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       textOf(dRow).includes('Do oceny') && !textOf(dRow).includes('Twoja odpowiedź'));
 
     // Granting may_rate=true updates rows in place (cardState includes mayRate)
-    ctx.mayRate = true;
+    ctx.mayRateAllowed = true;
     await run('refreshAll(false)');
     hRow = rowByKey('handoff:HR1');
     dRow = rowByKey('decision:dev:77');
@@ -3368,14 +3368,14 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     findAction(dRow, 'overrule').on.click();
     check('forms open while may_rate=true',
       !!findAction(rowByKey('handoff:HR1'), 'why-not-input') && !!findAction(rowByKey('decision:dev:77'), 'overrule-reason'));
-    ctx.mayRate = false;
+    ctx.mayRateAllowed = false;
     await run('refreshAll(false)');
     check('revoking may_rate=false hides buttons and closes open rating/overrule forms',
       !findAction(rowByKey('handoff:HR1'), 'rate-agree') && !findAction(rowByKey('handoff:HR1'), 'why-not-input') &&
       !findAction(rowByKey('decision:dev:77'), 'overrule') && !findAction(rowByKey('decision:dev:77'), 'overrule-reason'));
 
     // 403 on rateDecision, overruleDecision, rateHandoff preserves ui.paired and shows permission error in decisions banner
-    ctx.mayRate = true;
+    ctx.mayRateAllowed = true;
     await run('refreshAll(false)');
     ctx.decisionRateStatus = 403;
     await run("rateDecision('dev', 77, 'agree')");
