@@ -32,8 +32,8 @@ type Entry struct {
 	Override   string          `json:"override,omitempty"`
 	Skipped    []SkippedOption `json:"skipped,omitempty"`
 	QuotaNote  string          `json:"quota_note,omitempty"`
-	ResetAt   *time.Time      `json:"reset_at,omitempty"`
-	Item      int             `json:"item,omitempty"`
+	ResetAt    *time.Time      `json:"reset_at,omitempty"`
+	Item       int             `json:"item,omitempty"`
 	// Reused is a start that found the session running and started nothing
 	Reused bool `json:"reused,omitempty"`
 	// Delivered is a close's: its HEAD found in the default branch or an open or merged PR; false for --local and a

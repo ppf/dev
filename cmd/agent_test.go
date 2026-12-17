@@ -182,7 +182,7 @@ func TestRemovedAgentConfig(t *testing.T) {
 			if _, _, err := execute(t, "", "agent", "pick", "app", "--kind", "feature", "--no-quota"); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("pick app = %v, want %q", err, tt.want)
 			}
-			if out, _, err := execute(t, "", "agent", "pick", "other", "--kind", "feature", "--no-quota"); err != nil || !strings.HasPrefix(out, "feature: claude ") {
+			if out, _, err := execute(t, "", "agent", "pick", "other", "--kind", "feature", "--no-quota"); err != nil || !strings.HasPrefix(out, "feature (normal): claude ") {
 				t.Errorf("pick other = %q, %v, want a Claude pick", out, err)
 			}
 		})

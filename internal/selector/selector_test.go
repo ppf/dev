@@ -22,7 +22,6 @@ var (
 	codexAstraHigh = Option{"codex", "gpt-6.3-astra", "high"}
 	codexAstraLow  = Option{"codex", "gpt-6.3-astra", "low"}
 	agyNeonMed     = Option{"agy", "gemini-4-neon-medium", ""}
-	agyNeonLow     = Option{"agy", "gemini-4-neon-low", ""}
 	agyHydMed      = Option{"agy", "gemini-4-hydrogen-medium", ""}
 	agyHydLow      = Option{"agy", "gemini-4-hydrogen-low", ""}
 	agyCarbonMed   = Option{"agy", "gemini-4-carbon-medium", ""}

@@ -140,7 +140,7 @@ func TestManagerWakeLowQuotaFallbackAndOptOut(t *testing.T) {
 	d := newDevServer(t, "set -g @dev_notify off\n")
 	stubs := filepath.SplitList(d.path)[0]
 	// Compiled agy stub (so tmux pane_current_command is literally "agy") that answers `agy usage`
-	// and immediately draws agy's idle input box.
+	// and `agy models`, and immediately draws agy's idle input box.
 	agySrc := t.TempDir()
 	writeFile(t, filepath.Join(agySrc, "main.go"), `package main
 import (
@@ -152,6 +152,10 @@ import (
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "usage" {
 		fmt.Print("Gemini Models\nFive Hour Limit Remaining: 80%\nWeekly Limit Remaining: 85%\nClaude & GPT Models\nFive Hour Limit Remaining: 70%\nWeekly Limit Remaining: 75%\n")
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "models" {
+		fmt.Print("gemini-4-neon-medium\tGemini 4 Neon (Medium)\nclaude-opus-5-5-medium\tClaude Opus 5.5 (Medium)\n")
 		return
 	}
 	rule := strings.Repeat("─", 40)
