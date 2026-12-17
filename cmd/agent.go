@@ -691,7 +691,7 @@ Codex worker cap).
 ` + kindEffortHelp + `
 
 --review-of <author> [--change simple|normal|hard] starts a cross-model reviewer in place of --kind, the one dev agent pick
-shows for them unless the Codex worker cap, which only the start counts, is reached; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
+shows for them; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
 --effort high needs --override "<why>" (access, secrets, data loss).
 
 Each start and takeover writes a line to the selector log

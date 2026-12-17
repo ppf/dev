@@ -490,12 +490,7 @@ function matchingMessages(box, keep) {
       const mid = String(msg.messageId() || "").trim();
       let source = "";
       if (!mid) {
-        try {
-          source = String(msg.source() || "");
-        } catch (e) {
-          const code = Number(e && e.errorNumber);
-          if (code === -1728 || code === -600 || code === -609) throw e;
-        }
+        source = String(msg.source() || "");
       }
       out.push({mid: mid, recv: recv, source: source});
     } catch (e) {

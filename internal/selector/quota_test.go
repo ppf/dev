@@ -58,8 +58,8 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 		t.Errorf("week disabled: claude = %+v, err = %v; want the 5 hours' 100%%", cl, err)
 	}
 	_, cl, err = ParseAgyUsage(strings.NewReplacer(fiveHour, "disabled\t", "50%\t2026-12-13T11:34:00Z", "disabled\t").Replace(raw))
-	if err == nil || !strings.Contains(err.Error(), "agy-claude") || cl.Known {
-		t.Errorf("both disabled: claude = %+v, err = %v; want no figure and an error", cl, err)
+	if err != nil || cl.Known || cl.Source != SourceAgy || cl.FiveHour == nil || !cl.FiveHour.Disabled || cl.Week == nil || !cl.Week.Disabled {
+		t.Errorf("both disabled: claude = %+v, err = %v; want no error, Known=false, both windows disabled", cl, err)
 	}
 
 	for _, bad := range []struct{ old, new, pool string }{

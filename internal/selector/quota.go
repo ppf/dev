@@ -76,6 +76,10 @@ func (q PoolQuota) hasDisabledWindow() bool {
 	return q.FiveHour != nil && q.FiveHour.Disabled || q.Week != nil && q.Week.Disabled
 }
 
+func (q PoolQuota) allDisabled() bool {
+	return q.FiveHour != nil && q.FiveHour.Disabled && q.Week != nil && q.Week.Disabled
+}
+
 // QuotaSnapshot holds per-pool remaining quota data at FetchedAt.
 type QuotaSnapshot struct {
 	FetchedAt time.Time            `json:"fetched_at"`
@@ -313,7 +317,7 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 	gem, cl = gem.stamped(now), cl.stamped(now)
 	cached := map[string]PoolQuota{"agy-gemini": gem, "agy-claude": cl}
 	for pool, q := range cached {
-		if !q.Known {
+		if !q.Known && !q.allDisabled() {
 			old := last.Pools[pool]
 			old.Error = agyUnread
 			cached[pool] = old
@@ -337,7 +341,8 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 	}
 	// A display-only answer doesn't replace one picks still go by, which another dev may have got meanwhile.
 	completeForPicks := err == nil && !gem.hasDisabledWindow() && !cl.hasDisabledWindow()
-	if cachePath != "" && (completeForPicks || (gem.Known || cl.Known) && !readQuotaCache(cachePath).fresh(now, false, pools...)) {
+	anyRead := gem.Known || gem.allDisabled() || cl.Known || cl.allDisabled()
+	if cachePath != "" && (completeForPicks || anyRead && !readQuotaCache(cachePath).fresh(now, false, pools...)) {
 		_ = writeQuotaCache(cachePath, &QuotaSnapshot{FetchedAt: now, Pools: cached})
 	}
 	return err
@@ -376,7 +381,7 @@ func (q *QuotaSnapshot) fresh(now time.Time, windows bool, pools ...string) bool
 	}
 	for _, pool := range pools {
 		p := q.Pools[pool]
-		if !p.Known || windows && p.FiveHour == nil && p.Week == nil || !windows && p.hasDisabledWindow() {
+		if !p.Known && !(windows && p.allDisabled() && p.Error == "") || windows && p.FiveHour == nil && p.Week == nil || !windows && p.hasDisabledWindow() {
 			return false
 		}
 		if p.ResetAt != nil && !now.Before(*p.ResetAt) {
@@ -442,7 +447,8 @@ func writeState(path string, v any) error {
 }
 
 // ParseAgyUsage reads each pool's weekly and five-hour windows and the tightest of them; the caller stamps when.
-// A disabled window has no figure, and the pool goes by the other one. So it does with one that can't be read, an error.
+// A disabled window has no figure, and the pool goes by the other one (or Known false when both are disabled).
+// A window that can't be read is an error.
 func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 	const weekly, fiveHour = "Weekly Limit Remaining", "Five Hour Limit Remaining"
 	geminiWindows, claudeWindows := map[string]PoolQuota{}, map[string]PoolQuota{}
@@ -502,7 +508,7 @@ func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 	}
 
 	gemini, claude = shown(tightest(geminiWindows), geminiWindows), shown(tightest(claudeWindows), claudeWindows)
-	geminiRead, claudeRead := gemini.Known && len(geminiWindows) == 2, claude.Known && len(claudeWindows) == 2
+	geminiRead, claudeRead := len(geminiWindows) == 2, len(claudeWindows) == 2
 	switch {
 	case !geminiRead && !claudeRead:
 		err = errors.New("could not parse agy usage output: expected weekly and five-hour limits for both pools")

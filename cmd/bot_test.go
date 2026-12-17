@@ -12,6 +12,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -175,5 +176,24 @@ func TestOpenBotReadBeforeNamedList(t *testing.T) {
 	}
 	if out, code := read(live, 100); code != 0 || !strings.Contains(out, "Run checks?") || !strings.Contains(out, `"next_after":1`) {
 		t.Errorf("live boss with an earlier list: exit %d, %s", code, out)
+	}
+}
+
+func TestBotReadFailureAliasReturnsExit3(t *testing.T) {
+	cmd, out := &cobra.Command{}, &strings.Builder{}
+	cmd.SetOut(out)
+	err := botReadFailure(cmd, errors.Join(openbot.ErrAlias, errors.New("alias collision")))
+	if code := exitCode(err); code != 3 {
+		t.Fatalf("exitCode = %d, want 3 (err=%v)", code, err)
+	}
+	var body struct {
+		Error     string `json:"error"`
+		Committed *bool  `json:"committed"`
+	}
+	if jerr := json.Unmarshal([]byte(out.String()), &body); jerr != nil {
+		t.Fatalf("invalid json %q: %v", out.String(), jerr)
+	}
+	if body.Committed == nil || *body.Committed {
+		t.Fatalf("committed = %v, want false (stdout=%q)", body.Committed, out.String())
 	}
 }
