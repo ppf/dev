@@ -146,12 +146,19 @@ func (q *QuotaSnapshot) PoolStateAt(pool string, now time.Time) PoolState {
 		return st
 	}
 	st.Source = pq.Source
-	if pct, known := q.Remaining(pool, now); known {
-		st.RemainingPct = &pct
-		if pq.ResetAt != nil && !pq.ResetAt.IsZero() && pq.ResetAt.After(now) {
-			reset := *pq.ResetAt
-			st.ResetAt = &reset
-		}
+	pct, known := q.Remaining(pool, now)
+	if !known {
+		st.Unknown = true
+		return st
+	}
+	st.RemainingPct = &pct
+	if pq.ResetAt != nil && !pq.ResetAt.IsZero() && pq.ResetAt.After(now) {
+		reset := *pq.ResetAt
+		st.ResetAt = &reset
+	}
+	if pq.hit() {
+		st.Unknown = true
+		return st
 	}
 	fallbackAt := cmp.Or(pq.At, q.FetchedAt)
 	var bestHeadroom float64

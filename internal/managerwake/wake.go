@@ -383,27 +383,21 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model str
 				reasons = append(reasons, fmt.Sprintf("%s: %s", a, why))
 				continue
 			}
-			if healthyPool != "" {
-				// One agy pool is known depleted while the other is healthy: constrain the launch
-				// explicitly to a model in the healthy pool so agy cannot start on a depleted default.
-				if w.AgyModelForPool == nil {
-					anyQuotaLow = true
-					reasons = append(reasons, fmt.Sprintf("%s: %s (cannot pin %s model)", a, why, healthyPool))
-					continue
-				}
-				m, err := w.AgyModelForPool(ctx, healthyPool)
-				if err != nil || strings.TrimSpace(m) == "" || selector.Pool(agent.Agy, m) != healthyPool {
-					anyQuotaLow = true
-					if err != nil {
-						reasons = append(reasons, fmt.Sprintf("%s: %s (pin %s: %v)", a, why, healthyPool, err))
-					} else {
-						reasons = append(reasons, fmt.Sprintf("%s: %s (no %s model available)", a, why, healthyPool))
-					}
-					continue
-				}
-				return a, m, false, reasons
+			// Always pin an available Gemini model so agy cannot launch on a stored Claude default.
+			if w.AgyModelForPool == nil {
+				reasons = append(reasons, fmt.Sprintf("%s: cannot pin %s model", a, healthyPool))
+				continue
 			}
-			return a, "", false, reasons
+			m, err := w.AgyModelForPool(ctx, healthyPool)
+			if err != nil || strings.TrimSpace(m) == "" || selector.Pool(agent.Agy, m) != healthyPool {
+				if err != nil {
+					reasons = append(reasons, fmt.Sprintf("%s: pin %s: %v", a, healthyPool, err))
+				} else {
+					reasons = append(reasons, fmt.Sprintf("%s: no %s model available", a, healthyPool))
+				}
+				continue
+			}
+			return a, m, false, reasons
 		}
 		if depleted, why := AgentQuotaDepleted(a, limits, floor); depleted {
 			anyQuotaLow = true
@@ -417,19 +411,14 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model str
 
 // agyPoolStatus inspects agy's allowed Google quota pool (agy-gemini; agy-claude is disallowed):
 //   - agy-gemini known depleted -> ("", true, reason)
-//   - otherwise -> ("", false, "")
+//   - otherwise -> ("agy-gemini", false, "") so the caller always pins an available Gemini model
 func agyPoolStatus(limits map[string]selector.PoolLimits, floor float64) (healthyPool string, depleted bool, reason string) {
-	if len(limits) == 0 {
-		return "", false, ""
+	if gem, hasGem := limits["agy-gemini"]; hasGem {
+		if gemLow, gemWhy := poolDepleted(gem, floor); gemLow {
+			return "", true, fmt.Sprintf("agy-gemini (%s)", gemWhy)
+		}
 	}
-	gem, hasGem := limits["agy-gemini"]
-	if !hasGem {
-		return "", false, ""
-	}
-	if gemLow, gemWhy := poolDepleted(gem, floor); gemLow {
-		return "", true, fmt.Sprintf("agy-gemini (%s)", gemWhy)
-	}
-	return "", false, ""
+	return "agy-gemini", false, ""
 }
 
 // AgentQuotaDepleted reports whether agentKind's quota pool(s) are below floor or exhausted.

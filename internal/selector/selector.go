@@ -585,15 +585,45 @@ func Resolve(r Request) (Result, error) {
 	return resolve(r, true)
 }
 
+func isCarbonModel(o Option) bool {
+	return o.Agent == "agy" && strings.Contains(strings.ToLower(o.Model), "carbon")
+}
+
+func isFallbackOnly(o Option) bool {
+	return isCarbonModel(o)
+}
+
+func optionEligible(kind, change string, o Option) bool {
+	if o.Agent == "agy" && (Pool(o.Agent, o.Model) == "agy-claude" || ModelFamily(o) != "google") {
+		return false
+	}
+	if isCarbonModel(o) && kind != Hardest && change != Hard {
+		return false
+	}
+	return true
+}
+
 // applyChange scales a row's options for difficulty across all model families:
-//   - hardest: stays at its table tier
+//   - hardest: stays at its table tier (normalizing Codex entries to high effort)
 //   - simple: Claude opus->sonnet:medium / sonnet->sonnet:low / haiku->haiku, agy -> gemini-4-hydrogen-low, Codex -> low
 //   - normal: table defaults (for easy with explicit --change normal, Codex -> medium)
 //   - hard: Claude opus/sonnet->opus:high / haiku->sonnet:medium, agy neon->neon-high (+ gemini-4-carbon-medium fallback
 //     for feature/scoped-code) / hydrogen->hydrogen-high, Codex -> high
 func applyChange(kind, change string, opts []Option) []Option {
 	if kind == Hardest {
-		return slices.Clone(opts)
+		out := make([]Option, 0, len(opts))
+		for _, o := range opts {
+			if !optionEligible(kind, change, o) {
+				continue
+			}
+			if o.Agent == "codex" {
+				o.Effort = "high"
+			}
+			if !slices.Contains(out, o) {
+				out = append(out, o)
+			}
+		}
+		return out
 	}
 	out := make([]Option, 0, len(opts)+1)
 	appendUnique := func(o Option) {
@@ -602,6 +632,9 @@ func applyChange(kind, change string, opts []Option) []Option {
 		}
 	}
 	for _, o := range opts {
+		if !optionEligible(kind, change, o) {
+			continue
+		}
 		switch change {
 		case Simple:
 			switch o.Agent {
@@ -690,7 +723,7 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 	}
 	var opts []Option
 	for _, o := range row.Options {
-		if slices.Contains(allowed, o.Agent) && ModelAllowed(r.Models, o.Agent, o.Model) {
+		if slices.Contains(allowed, o.Agent) && ModelAllowed(r.Models, o.Agent, o.Model) && optionEligible(r.Kind, r.Change, o) {
 			opts = append(opts, o)
 		}
 	}
@@ -936,8 +969,19 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 	return skippedByIndex, nil
 }
 
+func optionTier(o Option) int {
+	if Pool(o.Agent, o.Model) == "opencode" {
+		return 2
+	}
+	if isFallbackOnly(o) {
+		return 1
+	}
+	return 0
+}
+
 // applyPaceBalancing reorders healthy options in place by linear pace headroom when the top healthy option
-// has a fresh meter. Stale or unknown meters never reorder the table (Rule 4), and the returned rule explains why.
+// has a fresh meter. Stale or unknown meters never reorder the table (Rule 4), fallback-only candidates
+// (Carbon) stay behind eligible primary candidates, and the returned rule explains why.
 func applyPaceBalancing(healthy []Option, poolStates map[string]PoolState, useQuota, fellBack bool, skipped []SkippedOption) string {
 	prefix := ""
 	if fellBack && len(skipped) > 0 {
@@ -946,7 +990,16 @@ func applyPaceBalancing(healthy []Option, poolStates map[string]PoolState, useQu
 	if !useQuota {
 		return prefix + "table order"
 	}
-	topPool := Pool(healthy[0].Agent, healthy[0].Model)
+	if isFallbackOnly(healthy[0]) && slices.ContainsFunc(healthy[1:], func(o Option) bool { return optionTier(o) == 0 }) {
+		slices.SortStableFunc(healthy, func(a, b Option) int {
+			return cmp.Compare(optionTier(a), optionTier(b))
+		})
+	}
+	top := healthy[0]
+	if isFallbackOnly(top) {
+		return prefix + "table order"
+	}
+	topPool := Pool(top.Agent, top.Model)
 	topState := poolStates[topPool]
 	if topPool == "opencode" || !topState.Fresh || topState.HeadroomPP == nil {
 		reason := "unknown"
@@ -960,6 +1013,9 @@ func applyPaceBalancing(healthy []Option, poolStates map[string]PoolState, useQu
 	var nonFreshNotes []string
 	seenNote := map[string]bool{}
 	for _, o := range healthy[1:] {
+		if isFallbackOnly(o) {
+			continue
+		}
 		p := Pool(o.Agent, o.Model)
 		if p == "" || p == "opencode" {
 			continue
@@ -984,13 +1040,24 @@ func applyPaceBalancing(healthy []Option, poolStates map[string]PoolState, useQu
 		return prefix + "table order" + noteSuffix
 	}
 
-	// Sort healthy stably: fresh non-opencode pools by headroom descending, then non-fresh non-opencode, then opencode.
+	// Sort healthy stably: fresh primary pools by headroom descending, then non-fresh primary,
+	// then fallback-only (Carbon), then opencode.
 	group := func(o Option) int {
 		p := Pool(o.Agent, o.Model)
 		if p == "opencode" {
-			return 2
+			return 4
 		}
+		fresh := false
 		if st := poolStates[p]; st.Fresh && st.HeadroomPP != nil {
+			fresh = true
+		}
+		if isFallbackOnly(o) {
+			if fresh {
+				return 2
+			}
+			return 3
+		}
+		if fresh {
 			return 0
 		}
 		return 1
@@ -1000,7 +1067,7 @@ func applyPaceBalancing(healthy []Option, poolStates map[string]PoolState, useQu
 		if ga != gb {
 			return cmp.Compare(ga, gb)
 		}
-		if ga == 0 {
+		if ga == 0 || ga == 2 {
 			ha := *poolStates[Pool(a.Agent, a.Model)].HeadroomPP
 			hb := *poolStates[Pool(b.Agent, b.Model)].HeadroomPP
 			return cmp.Compare(hb, ha)
@@ -1054,16 +1121,23 @@ func FormatPoolStates(pools []PoolState) string {
 }
 
 // orderFallback orders healthy alternatives when from is out of quota: falling back from Codex prefers Google
-// (agy-gemini) before Claude, OpenCode last, preserving row order within each pool.
+// (agy-gemini) before Claude, fallback-only options (Carbon) after primary options, OpenCode last, preserving row order within each pool.
 func orderFallback(from Option, healthy []Option) []Option {
 	if Pool(from.Agent, from.Model) != "codex" {
 		return healthy
 	}
 	out := slices.Clone(healthy)
 	slices.SortStableFunc(out, func(a, b Option) int {
-		return cmp.Compare(codexFallbackRank(Pool(a.Agent, a.Model)), codexFallbackRank(Pool(b.Agent, b.Model)))
+		return cmp.Compare(codexFallbackOptionRank(a), codexFallbackOptionRank(b))
 	})
 	return out
+}
+
+func codexFallbackOptionRank(o Option) int {
+	if isFallbackOnly(o) {
+		return 2
+	}
+	return codexFallbackRank(Pool(o.Agent, o.Model))
 }
 
 func codexFallbackRank(pool string) int {

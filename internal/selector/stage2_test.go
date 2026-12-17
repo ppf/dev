@@ -1,7 +1,9 @@
 package selector
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -362,5 +364,313 @@ func TestStage2DeterminismAndLogFields(t *testing.T) {
 	}
 	if decoded.Change != Normal || decoded.Area != "hooks" || decoded.Rule != first.Rule || decoded.PickReason != first.PickReason || len(decoded.Pools) != len(first.Pools) {
 		t.Errorf("decoded entry mismatch: got %+v", decoded)
+	}
+}
+
+func TestStage2CustomHardestCodexEffortAndCap(t *testing.T) {
+	tbl, err := ApplyOverrides(Table, map[string][]string{
+		Hardest: {"codex:gpt-6.3-astra", "claude:opus:high"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyOverrides: %v", err)
+	}
+	wantCodexHigh := Option{"codex", "gpt-6.3-astra", "high"}
+	wantOpusHigh := Option{"claude", "opus", "high"}
+
+	// Without saturated max_codex_high: configured Codex entry in hardest normalizes to high effort.
+	res, err := Resolve(Request{
+		Kind:     Hardest,
+		Agents:   []string{"codex"},
+		Table:    tbl,
+		CodexCap: &CodexCap{MaxWorkers: 3, MaxHigh: 1},
+	})
+	if err != nil {
+		t.Fatalf("custom hardest uncapped: %v", err)
+	}
+	if res.Pick != wantCodexHigh || res.Start != wantCodexHigh {
+		t.Errorf("custom hardest uncapped = pick:%v start:%v, want %v", res.Pick, res.Start, wantCodexHigh)
+	}
+
+	// With saturated max_codex_high: normalized Codex entry hits high cap and falls back to Claude.
+	res, err = Resolve(Request{
+		Kind:     Hardest,
+		Agents:   []string{"codex"},
+		Table:    tbl,
+		CodexCap: &CodexCap{MaxWorkers: 3, MaxHigh: 1, Workers: []string{"w1"}, HighWorkers: []string{"w1"}},
+	})
+	if err != nil {
+		t.Fatalf("custom hardest capped fallback: %v", err)
+	}
+	if res.Pick != wantOpusHigh || res.Start != wantOpusHigh {
+		t.Errorf("custom hardest capped = pick:%v start:%v, want %v", res.Pick, res.Start, wantOpusHigh)
+	}
+	if len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0].Reason, "codex high cap 1/1 reached") {
+		t.Errorf("custom hardest capped skipped = %+v, want codex high cap reason", res.Skipped)
+	}
+
+	// Single-option custom hardest row with saturated max_codex_high refuses cleanly.
+	codexOnly, err := ApplyOverrides(Table, map[string][]string{
+		Hardest: {"codex:gpt-6.3-astra"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyOverrides codexOnly: %v", err)
+	}
+	if _, err := Resolve(Request{
+		Kind:     Hardest,
+		Agents:   []string{"codex"},
+		Table:    codexOnly,
+		CodexCap: &CodexCap{MaxWorkers: 3, MaxHigh: 1, Workers: []string{"w1"}, HighWorkers: []string{"w1"}},
+	}); err == nil || !strings.Contains(err.Error(), "codex high cap 1/1 reached") {
+		t.Errorf("custom hardest codex-only capped err = %v, want codex high cap error", err)
+	}
+}
+
+func TestStage2UnknownQuotaDisplayOnlyWindowsNeverWinPace(t *testing.T) {
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	cachedAt := now.Add(-10 * time.Minute) // > quotaCacheTTL (5m) so live refresh runs, < paceFreshTTL (30m)
+	weekReset := now.Add(84 * time.Hour)   // 50% of 7d left
+
+	// 1. Failed agy live refresh with recent cached windows (95% remaining): agy-gemini is Unknown and must NOT win pace.
+	stateDir := t.TempDir()
+	if err := writeQuotaCache(filepath.Join(stateDir, quotaCacheFile), &QuotaSnapshot{
+		FetchedAt: cachedAt,
+		Pools: map[string]PoolQuota{
+			"agy-gemini": {
+				RemainingPct: 95, ResetAt: &weekReset, Known: true, At: cachedAt, Source: SourceAgy,
+				Week: freshWin(95, weekReset, cachedAt, SourceAgy),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("write agy cache: %v", err)
+	}
+	snapAgy, _ := ReadQuota(context.Background(), QuotaReader{
+		StateDir: stateDir,
+		Allowed:  []string{"agy"},
+		Now:      now,
+		RunAgy:   func(context.Context) ([]byte, error) { return nil, errors.New("agy unreachable") },
+	})
+	if st := snapAgy.PoolStateAt("agy-gemini", now); st.Fresh || !st.Unknown || st.HeadroomPP != nil {
+		t.Fatalf("failed-refresh agy PoolStateAt = %+v, want Unknown=true Fresh=false HeadroomPP=nil", st)
+	}
+	snapAgy.Pools["claude"] = PoolQuota{
+		RemainingPct: 40, ResetAt: &weekReset, Known: true, At: now, Source: SourceStatusline,
+		Week: freshWin(40, weekReset, now, SourceStatusline), // -10pp
+	}
+	snapAgy.Pools["codex"] = PoolQuota{
+		RemainingPct: 60, ResetAt: &weekReset, Known: true, At: now, Source: SourceCodex,
+		Week: freshWin(60, weekReset, now, SourceCodex), // +10pp
+	}
+	res, err := Resolve(Request{Kind: Feature, Agents: []string{"codex", "agy"}, Quota: snapAgy, Now: now})
+	if err != nil {
+		t.Fatalf("resolve with failed-refresh agy: %v", err)
+	}
+	if res.Pick != codexAstra {
+		t.Errorf("failed-refresh agy pick = %v, want %v (unknown agy must not win pace; rule=%q)", res.Pick, codexAstra, res.Rule)
+	}
+	if !strings.Contains(res.Rule, "agy-gemini meter unknown") {
+		t.Errorf("failed-refresh agy rule = %q, want agy-gemini meter unknown note", res.Rule)
+	}
+
+	// 2. Failed Codex live refresh with recent cached windows (95% remaining): codex is Unknown and must NOT win pace.
+	codexStateDir := t.TempDir()
+	codexHome := t.TempDir()
+	if err := writeQuotaCache(filepath.Join(codexStateDir, codexQuotaCacheFile), &QuotaSnapshot{
+		FetchedAt: cachedAt,
+		Pools: map[string]PoolQuota{
+			"codex": {
+				RemainingPct: 95, ResetAt: &weekReset, Known: true, At: cachedAt, Source: SourceCodex,
+				Week: freshWin(95, weekReset, cachedAt, SourceCodex),
+			},
+		},
+	}); err != nil {
+		t.Fatalf("write codex cache: %v", err)
+	}
+	snapCodex, _ := ReadQuota(context.Background(), QuotaReader{
+		StateDir:  codexStateDir,
+		CodexHome: codexHome,
+		Allowed:   []string{"codex"},
+		Now:       now,
+		RunCodex:  func(context.Context, string) ([]byte, error) { return nil, errors.New("codex unreachable") },
+	})
+	if st := snapCodex.PoolStateAt("codex", now); st.Fresh || !st.Unknown || st.HeadroomPP != nil {
+		t.Fatalf("failed-refresh codex PoolStateAt = %+v, want Unknown=true Fresh=false HeadroomPP=nil", st)
+	}
+	snapCodex.Pools["claude"] = PoolQuota{
+		RemainingPct: 40, ResetAt: &weekReset, Known: true, At: now, Source: SourceStatusline,
+		Week: freshWin(40, weekReset, now, SourceStatusline), // -10pp
+	}
+	snapCodex.Pools["agy-gemini"] = PoolQuota{
+		RemainingPct: 60, ResetAt: &weekReset, Known: true, At: now, Source: SourceAgy,
+		Week: freshWin(60, weekReset, now, SourceAgy), // +10pp
+	}
+	res, err = Resolve(Request{Kind: Feature, Agents: []string{"codex", "agy"}, Quota: snapCodex, Now: now})
+	if err != nil {
+		t.Fatalf("resolve with failed-refresh codex: %v", err)
+	}
+	wantNeon := Option{"agy", "gemini-4-neon-medium", ""}
+	if res.Pick != wantNeon {
+		t.Errorf("failed-refresh codex pick = %v, want %v (unknown codex must not win pace; rule=%q)", res.Pick, wantNeon, res.Rule)
+	}
+	if !strings.Contains(res.Rule, "codex meter unknown") {
+		t.Errorf("failed-refresh codex rule = %q, want codex meter unknown note", res.Rule)
+	}
+}
+
+func TestStage2ConfiguredLegacyRowsEnforceEligibility(t *testing.T) {
+	tbl, err := ApplyOverrides(Table, map[string][]string{
+		Feature: {"agy:claude-opus-5-5-medium", "agy:gemini-4-carbon-medium", "claude:opus:medium", "agy:gemini-4-neon-medium"},
+		Hardest: {"agy:claude-opus-5-5-medium", "claude:opus:high", "agy:gemini-4-carbon-medium"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyOverrides legacy: %v", err)
+	}
+	all := []string{"codex", "agy"}
+
+	// Feature normal: strips both agy-claude and Carbon.
+	res, err := Resolve(Request{Kind: Feature, Change: Normal, Agents: all, Table: tbl})
+	if err != nil {
+		t.Fatalf("legacy feature normal: %v", err)
+	}
+	wantNormal := []Option{{"claude", "opus", "medium"}, {"agy", "gemini-4-neon-medium", ""}}
+	if got := append([]Option{res.Pick}, res.Alternatives...); !slices.Equal(got, wantNormal) {
+		t.Errorf("legacy feature normal = %v, want %v", got, wantNormal)
+	}
+
+	// Feature simple: strips both agy-claude and Carbon.
+	res, err = Resolve(Request{Kind: Feature, Change: Simple, Agents: all, Table: tbl})
+	if err != nil {
+		t.Fatalf("legacy feature simple: %v", err)
+	}
+	wantSimple := []Option{{"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-low", ""}}
+	if got := append([]Option{res.Pick}, res.Alternatives...); !slices.Equal(got, wantSimple) {
+		t.Errorf("legacy feature simple = %v, want %v", got, wantSimple)
+	}
+
+	// Feature hard: strips agy-claude, allows Carbon as fallback behind primary options.
+	res, err = Resolve(Request{Kind: Feature, Change: Hard, Reason: "schema migration", Agents: all, Table: tbl})
+	if err != nil {
+		t.Fatalf("legacy feature hard: %v", err)
+	}
+	gotHard := append([]Option{res.Pick}, res.Alternatives...)
+	for _, o := range gotHard {
+		if Pool(o.Agent, o.Model) == "agy-claude" {
+			t.Errorf("legacy feature hard still contains agy-claude: %v", gotHard)
+		}
+	}
+	if !slices.Contains(gotHard, Option{"agy", "gemini-4-carbon-medium", ""}) {
+		t.Errorf("legacy feature hard missing allowed carbon fallback: %v", gotHard)
+	}
+
+	// Hardest: strips agy-claude, keeps Carbon.
+	res, err = Resolve(Request{Kind: Hardest, Agents: all, Table: tbl})
+	if err != nil {
+		t.Fatalf("legacy hardest: %v", err)
+	}
+	wantHardest := []Option{{"claude", "opus", "high"}, {"agy", "gemini-4-carbon-medium", ""}}
+	if got := append([]Option{res.Pick}, res.Alternatives...); !slices.Equal(got, wantHardest) {
+		t.Errorf("legacy hardest = %v, want %v", got, wantHardest)
+	}
+
+	// Row containing only removed agy-claude refuses cleanly.
+	onlyRemoved, err := ApplyOverrides(Table, map[string][]string{
+		Feature: {"agy:claude-opus-5-5-medium"},
+	})
+	if err != nil {
+		t.Fatalf("ApplyOverrides onlyRemoved: %v", err)
+	}
+	if _, err := Resolve(Request{Kind: Feature, Agents: all, Table: onlyRemoved}); err == nil {
+		t.Errorf("legacy row with only agy-claude succeeded, want error")
+	}
+}
+
+func TestStage2CarbonStaysFallbackInHardestPaceBalancing(t *testing.T) {
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	weekReset := now.Add(84 * time.Hour) // 50% of 7d left
+	both := []string{"codex", "agy"}
+
+	// 1. Primary candidates (Claude +10pp, Codex +20pp) are healthy, Carbon (agy-gemini) has +45pp:
+	//    pace balancing picks Codex over Claude, while keeping Carbon behind both primaries.
+	snapPrimaryHealthy := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"claude": {
+				RemainingPct: 60, ResetAt: &weekReset, Known: true, At: now, Source: SourceStatusline,
+				Week: freshWin(60, weekReset, now, SourceStatusline), // +10pp
+			},
+			"codex": {
+				RemainingPct: 70, ResetAt: &weekReset, Known: true, At: now, Source: SourceCodex,
+				Week: freshWin(70, weekReset, now, SourceCodex), // +20pp
+			},
+			"agy-gemini": {
+				RemainingPct: 95, ResetAt: &weekReset, Known: true, At: now, Source: SourceAgy,
+				Week: freshWin(95, weekReset, now, SourceAgy), // +45pp
+			},
+		},
+	}
+	res, err := Resolve(Request{Kind: Hardest, Agents: both, Quota: snapPrimaryHealthy, Now: now})
+	if err != nil {
+		t.Fatalf("hardest primary healthy: %v", err)
+	}
+	wantAstraHigh := Option{"codex", "gpt-6.3-astra", "high"}
+	wantCarbon := Option{"agy", "gemini-4-carbon-medium", ""}
+	if res.Pick != wantAstraHigh {
+		t.Errorf("hardest primary healthy pick = %v, want %v (rule=%q)", res.Pick, wantAstraHigh, res.Rule)
+	}
+	if len(res.Alternatives) == 0 || res.Alternatives[len(res.Alternatives)-1] != wantCarbon {
+		t.Errorf("hardest alternatives = %v, want carbon last", res.Alternatives)
+	}
+
+	// 2. Only one primary (Claude +10pp) is healthy (Codex skipped below floor), Carbon has +45pp:
+	//    still picks Claude, NOT Carbon.
+	snapOnePrimary := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"claude": {
+				RemainingPct: 60, ResetAt: &weekReset, Known: true, At: now, Source: SourceStatusline,
+				Week: freshWin(60, weekReset, now, SourceStatusline),
+			},
+			"codex": {
+				RemainingPct: 5, ResetAt: &weekReset, Known: true, At: now, Source: SourceCodex,
+				Week: freshWin(5, weekReset, now, SourceCodex),
+			},
+			"agy-gemini": {
+				RemainingPct: 95, ResetAt: &weekReset, Known: true, At: now, Source: SourceAgy,
+				Week: freshWin(95, weekReset, now, SourceAgy),
+			},
+		},
+	}
+	res, err = Resolve(Request{Kind: Hardest, Agents: both, Quota: snapOnePrimary, Now: now})
+	if err != nil {
+		t.Fatalf("hardest one primary healthy: %v", err)
+	}
+	wantOpusHigh := Option{"claude", "opus", "high"}
+	if res.Pick != wantOpusHigh {
+		t.Errorf("hardest one primary pick = %v, want %v (rule=%q)", res.Pick, wantOpusHigh, res.Rule)
+	}
+
+	// 3. All primary candidates (Claude and Codex) exhausted (<10%): falls back to Carbon.
+	snapPrimariesOut := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"claude": {
+				RemainingPct: 5, ResetAt: &weekReset, Known: true, At: now, Source: SourceStatusline,
+				Week: freshWin(5, weekReset, now, SourceStatusline),
+			},
+			"codex": {
+				RemainingPct: 5, ResetAt: &weekReset, Known: true, At: now, Source: SourceCodex,
+				Week: freshWin(5, weekReset, now, SourceCodex),
+			},
+			"agy-gemini": {
+				RemainingPct: 95, ResetAt: &weekReset, Known: true, At: now, Source: SourceAgy,
+				Week: freshWin(95, weekReset, now, SourceAgy),
+			},
+		},
+	}
+	res, err = Resolve(Request{Kind: Hardest, Agents: both, Quota: snapPrimariesOut, Now: now})
+	if err != nil {
+		t.Fatalf("hardest primaries exhausted: %v", err)
+	}
+	if res.Pick != wantCarbon {
+		t.Errorf("hardest primaries exhausted pick = %v, want %v (rule=%q)", res.Pick, wantCarbon, res.Rule)
 	}
 }
