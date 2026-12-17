@@ -534,7 +534,6 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	}
 	res.Change = change
 	res.Area = area
-	res.PickReason = formatPickReason(res)
 	if res.Override == "" && slices.ContainsFunc(res.Skipped, func(sk SkippedOption) bool { return sk.Option == res.Start }) {
 		resetInfo := "reset time unknown"
 		if pool, at, ok := earliestReset(res.Skipped, now); ok {
@@ -546,6 +545,7 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	if res.Start.Agent == "opencode" {
 		res.Note = "OpenCode has no effort setting: it reviews a " + change + " change at the model's own level"
 	}
+	res.finishPick(r.Quota, r.Models, now)
 	return res, nil
 }
 
@@ -582,7 +582,61 @@ func Resolve(r Request) (Result, error) {
 	if r.Change != Hard && r.Reason != "" {
 		return Result{}, errors.New("--reason goes with --kind and --change hard")
 	}
-	return resolve(r, true)
+	if r.Now.IsZero() {
+		r.Now = time.Now()
+	}
+	res, err := resolve(r, true)
+	if err == nil {
+		res.finishPick(r.Quota, r.Models, r.Now)
+	}
+	return res, err
+}
+
+func (res *Result) finishPick(q *QuotaSnapshot, models map[string][]string, now time.Time) {
+	if q != nil && res.Override == "" {
+		pq := q.Pools[Pool(res.Start.Agent, res.Start.Model)]
+		_, fresh, _ := windowHeadroom(pq.Week, week, cmp.Or(pq.At, q.FetchedAt), now)
+		if pq.Known && !pq.hit() && fresh && pq.Week.RemainingPct <= 10 {
+			res.reduceEffort(models, pq.Week.RemainingPct)
+		}
+	}
+	res.PickReason = formatPickReason(*res)
+}
+
+func (res *Result) reduceEffort(models map[string][]string, pct float64) {
+	before := res.Start
+	lower := lowerEffort(before, models)
+	if lower == before {
+		return
+	}
+	res.Start = lower
+	if res.Pick == before {
+		res.Pick = lower
+	}
+	res.QuotaNote = strings.Replace(res.QuotaNote, before.String(), lower.String(), 1)
+	res.Rule += fmt.Sprintf("; %g%% weekly remaining, effort reduced from %s to %s", pct, before, lower)
+}
+
+func lowerEffort(o Option, models map[string][]string) Option {
+	steps := map[string]string{"max": "xhigh", "xhigh": "high", "high": "medium", "medium": "low"}
+	switch o.Agent {
+	case "codex", "claude":
+		o.Effort = cmp.Or(steps[o.Effort], o.Effort)
+	case "agy":
+		i := strings.LastIndexByte(o.Model, '-')
+		if i < 0 {
+			return o
+		}
+		switch o.Model[:i] {
+		case "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen":
+			level := steps[o.Model[i+1:]]
+			model := o.Model[:i+1] + level
+			if level != "" && level != "xhigh" && ModelAllowed(models, o.Agent, model) {
+				o.Model = model
+			}
+		}
+	}
+	return o
 }
 
 func isCarbonModel(o Option) bool {
@@ -748,7 +802,6 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 		if r.Override != "" {
 			return Result{}, fmt.Errorf("--override goes with --agent, --model or --effort outside the %s row", r.Kind)
 		}
-		res.PickReason = formatPickReason(res)
 		return res, full
 	}
 	// Resolve omitted --agent / --effort-only model against the unfiltered row default (defaultPick) so flag parsing
@@ -777,7 +830,6 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 		// Another option as asked for comes before the fallback to another agent
 		if i := slices.IndexFunc(healthy, matches); i >= 0 {
 			res.Start, res.fellBack = healthy[i], true
-			res.PickReason = formatPickReason(res)
 			return res, nil
 		}
 	}
@@ -791,7 +843,6 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 			res.Start = opts[match]
 			res.fellBack = false
 			res.Rule = "explicit option in row"
-			res.PickReason = formatPickReason(res)
 			return res, nil
 		case r.Override != "":
 			res.Start = opts[match]
@@ -799,7 +850,6 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 			res.fellBack = false
 			res.Rule = "override: " + r.Override
 			res.QuotaNote = fmt.Sprintf("override keeps %s despite skip (%s)", res.Start, sk.Reason)
-			res.PickReason = formatPickReason(res)
 			return res, nil
 		case len(healthy) > 0:
 			ordered := orderFallback(opts[match], healthy)
@@ -807,13 +857,11 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 			res.fellBack = true
 			res.Rule = fmt.Sprintf("fallback: skipped %s", formatSkippedPools(skippedForFallback(opts[match], res.Skipped)))
 			res.QuotaNote = fmt.Sprintf("picked %s (skipped %s)", res.Start, formatSkippedPools(skippedForFallback(opts[match], res.Skipped)))
-			res.PickReason = formatPickReason(res)
 			return res, nil
 		default:
 			// All options in the row are skipped: keep applyQuotaSelection's fallback pick and note.
 			res.Start = res.Pick
 			res.fellBack = true
-			res.PickReason = formatPickReason(res)
 			return res, full
 		}
 	case r.Override == "":
@@ -853,7 +901,6 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 	res.Rule = "override: " + r.Override
 	// The row's skips didn't choose it
 	res.fellBack, res.QuotaNote = false, ""
-	res.PickReason = formatPickReason(res)
 	return res, nil
 }
 
