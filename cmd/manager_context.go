@@ -43,7 +43,29 @@ func managerReadyPath(launch string, invalidate bool) (string, error) {
 var errManagerInvalidation = errors.New("cannot invalidate manager readiness")
 var errManagerStale = errors.New("manager readiness may be stale")
 
+// confirmedManagerThread is the thread whose SessionStart completed for launch, "" for none.
+func confirmedManagerThread(launch string) (string, error) {
+	path, err := managerReadyPath(launch, false)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return strings.TrimSuffix(string(data), "\n"), err
+}
+
+// A thread the model opened starts with source "startup" too: only the launch's first one may.
+var errManagerSecond = errors.New("another Codex thread already is this manager")
+
 func managerGate(launch, event string, input []byte) (managerContext, error) {
+	if h := agent.ParseHook(input); event == "SessionStart" && h.Source == "startup" {
+		confirmed, err := confirmedManagerThread(launch)
+		if thread := agent.HookSession(input).ID; err == nil && confirmed != "" && thread != confirmed {
+			return managerContext{thread: thread}, errManagerSecond
+		}
+	}
 	path, err := managerReadyPath(launch, event == "SessionStart")
 	if err != nil {
 		if event == "SessionStart" {
@@ -73,7 +95,7 @@ func managerGate(launch, event string, input []byte) (managerContext, error) {
 func managerPane(c *tmux.Client, launch, pane, event string, input []byte) (managerContext, error) {
 	gate, gateErr := managerGate(launch, event, input)
 	paneErr := verifyManagerPane(c, launch, pane, input)
-	if gateErr != nil && event == "SessionStart" {
+	if gateErr != nil && event == "SessionStart" && !errors.Is(gateErr, errManagerSecond) {
 		if paneErr == nil {
 			paneErr = inbox.BlockManagerContext(c, pane)
 		}
@@ -154,7 +176,9 @@ func refuseManager(cmd *cobra.Command, event string, cause error) {
 		return
 	}
 	reason := "dev: manager context unverified. Check the coordinator pane."
-	if errors.Is(cause, errManagerStale) {
+	if errors.Is(cause, errManagerSecond) {
+		reason = "dev: the manager already runs in another thread of this Codex, which stays the manager. Go back to it, or use /clear instead of /new."
+	} else if errors.Is(cause, errManagerStale) {
 		reason = "dev: failed to invalidate manager readiness and confirm a pane block. Readiness may be stale. Do not retry or reconnect to this launch. Keep work stopped until confirmed teardown, a fresh verified launch and a successful SessionStart."
 	} else if event == "SessionStart" {
 		reason += inbox.ManagerReload

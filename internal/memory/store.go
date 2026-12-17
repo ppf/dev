@@ -350,6 +350,12 @@ func SetTopicWithOptions(root, scope string, t Topic, opts SetOptions, now time.
 	if t.Type != "" && !slices.Contains(validTypes, t.Type) {
 		return "", 0, fmt.Errorf("memory: invalid type %q (want one of %s)", t.Type, strings.Join(validTypes, ", "))
 	}
+	if err := CheckScopeContained(root, scope); err != nil {
+		return "", 0, err
+	}
+	if err := checkRegularFile(dir, t.File, true); err != nil {
+		return "", 0, err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", 0, fmt.Errorf("memory: create scope dir %s: %w", scope, err)
 	}
@@ -357,6 +363,12 @@ func SetTopicWithOptions(root, scope string, t Topic, opts SetOptions, now time.
 	targetPath := filepath.Join(dir, t.File)
 
 	err = withScopeLock(dir, func() error {
+		if err := CheckScopeContained(root, scope); err != nil {
+			return err
+		}
+		if err := checkRegularFile(dir, t.File, true); err != nil {
+			return err
+		}
 		if !opts.Replace {
 			if existing, rerr := readTopicFile(targetPath, id); rerr == nil {
 				if !opts.NameSet {
@@ -406,10 +418,19 @@ func RemoveTopic(root, scope, topic string) error {
 	}
 	file := id + ".md"
 	path := filepath.Join(dir, file)
-	if _, err := os.Stat(path); err != nil {
+	if err := CheckScopeContained(root, scope); err != nil {
+		return err
+	}
+	if err := checkRegularFile(dir, file, false); err != nil {
 		return err
 	}
 	return withScopeLock(dir, func() error {
+		if err := CheckScopeContained(root, scope); err != nil {
+			return err
+		}
+		if err := checkRegularFile(dir, file, true); err != nil {
+			return err
+		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -614,6 +635,9 @@ func writeYAMLField(b *strings.Builder, key, val string) {
 }
 
 func upsertIndexLocked(dir string, t Topic) (int, error) {
+	if err := checkRegularFile(dir, IndexFile, true); err != nil {
+		return 0, err
+	}
 	indexPath := filepath.Join(dir, IndexFile)
 	existing, err := os.ReadFile(indexPath)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -654,6 +678,9 @@ func upsertIndexLocked(dir string, t Topic) (int, error) {
 }
 
 func removeFromIndexLocked(dir, file string) error {
+	if err := checkRegularFile(dir, IndexFile, true); err != nil {
+		return err
+	}
 	indexPath := filepath.Join(dir, IndexFile)
 	data, err := os.ReadFile(indexPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -696,8 +723,11 @@ func withScopeLock(dir string, fn func() error) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	if err := checkRegularFile(dir, ".memory.lock", true); err != nil {
+		return err
+	}
 	lockPath := filepath.Join(dir, ".memory.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		return err
 	}
@@ -728,6 +758,30 @@ func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
 	if werr != nil || cerr != nil {
 		_ = os.Remove(tmpName)
 		return errors.Join(werr, cerr)
+	}
+	return nil
+}
+
+func checkRegularFile(dir, file string, allowMissing bool) error {
+	path := filepath.Join(dir, file)
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if allowMissing {
+			return nil
+		}
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("memory: stat %s: %w", file, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("memory: %s is a symlink, refusing redirected file", file)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("memory: %s is not a regular file", file)
+	}
+	if _, ok := safeSubpath(dir, path); !ok {
+		return fmt.Errorf("memory: %s escapes scope directory", file)
 	}
 	return nil
 }

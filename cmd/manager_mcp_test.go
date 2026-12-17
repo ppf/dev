@@ -33,8 +33,11 @@ func mcpCall(t *testing.T, reqs ...map[string]any) []map[string]any {
 		in.Write(b)
 		in.WriteByte('\n')
 	}
+	confirm := confirmManagerThread
+	confirmManagerThread = func(string) error { return nil }
+	defer func() { confirmManagerThread = confirm }()
 	var out bytes.Buffer
-	if err := serveManagerMCP(&in, &out); err != nil {
+	if err := serveManagerMCP(&in, &out, false); err != nil {
 		t.Fatalf("serveManagerMCP: %v", err)
 	}
 	var replies []map[string]any

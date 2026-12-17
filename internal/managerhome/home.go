@@ -61,6 +61,24 @@ func Check(recorded string) error {
 	return nil
 }
 
+// ModelsPath is the closed model catalogue dev writes into the profile before each start.
+func ModelsPath(home string) string { return filepath.Join(home, "dev-models.json") }
+
+func WriteModels(home string, data []byte) error {
+	f, err := os.CreateTemp(home, ".dev-models-")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(f.Name(), ModelsPath(home))
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	return nil
+}
+
 func checkRecorded(recorded string) error {
 	home, err := Path()
 	if err != nil {
@@ -168,6 +186,10 @@ func inspect(home string, prepare bool) error {
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink != 0 || entry.Name() == "auth.json" {
 			return fmt.Errorf("unexpected link or sign-in file %s", entry.Name())
+		}
+		// Codex loads it into its environment, PATH included
+		if strings.EqualFold(entry.Name(), ".env") {
+			return fmt.Errorf("unexpected environment file %s", entry.Name())
 		}
 		if entry.Name() == "rules" || strings.HasSuffix(entry.Name(), ".rules") {
 			return fmt.Errorf("unexpected execpolicy rules entry %s", entry.Name())

@@ -119,7 +119,7 @@ func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool)
 		aids := BatchApprovalIDs(bt)
 		var attempted bool
 		var transportErr error
-		blocked, sendErr := b.withBatchApprovals(bt, clk.Now(), func() (bool, error) {
+		blocked, sendErr := b.withBatchApprovals(bt, clk.Now, func() (bool, error) {
 			transportErr = socketSend(sock, bt.Message())
 			attempted = !errors.As(transportErr, new(socketNotSent))
 			return attempted, transportErr

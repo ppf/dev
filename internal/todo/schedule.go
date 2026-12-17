@@ -131,6 +131,9 @@ func (it *Item) normalizeSchedule() error {
 	if it.StartAt > 0 && it.Due > 0 && it.StartAt > it.Due {
 		return fmt.Errorf("start %s is after due %s", FormatStart(it.StartAt, nil), FormatDue(it.Due, nil))
 	}
+	if it.StartAt > 0 && it.Until > 0 && it.StartAt > it.Until {
+		return fmt.Errorf("start %s is after until %s", FormatStart(it.StartAt, nil), time.Unix(it.Until, 0).Format(UntilLayout))
+	}
 	return nil
 }
 

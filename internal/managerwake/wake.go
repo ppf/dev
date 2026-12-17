@@ -383,27 +383,21 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model str
 				reasons = append(reasons, fmt.Sprintf("%s: %s", a, why))
 				continue
 			}
-			if healthyPool != "" {
-				// One agy pool is known depleted while the other is healthy: constrain the launch
-				// explicitly to a model in the healthy pool so agy cannot start on a depleted default.
-				if w.AgyModelForPool == nil {
-					anyQuotaLow = true
-					reasons = append(reasons, fmt.Sprintf("%s: %s (cannot pin %s model)", a, why, healthyPool))
-					continue
-				}
-				m, err := w.AgyModelForPool(ctx, healthyPool)
-				if err != nil || strings.TrimSpace(m) == "" || selector.Pool(agent.Agy, m) != healthyPool {
-					anyQuotaLow = true
-					if err != nil {
-						reasons = append(reasons, fmt.Sprintf("%s: %s (pin %s: %v)", a, why, healthyPool, err))
-					} else {
-						reasons = append(reasons, fmt.Sprintf("%s: %s (no %s model available)", a, why, healthyPool))
-					}
-					continue
-				}
-				return a, m, false, reasons
+			// Always pin an available Gemini model so agy cannot launch on a stored Claude default.
+			if w.AgyModelForPool == nil {
+				reasons = append(reasons, fmt.Sprintf("%s: cannot pin %s model", a, healthyPool))
+				continue
 			}
-			return a, "", false, reasons
+			m, err := w.AgyModelForPool(ctx, healthyPool)
+			if err != nil || strings.TrimSpace(m) == "" || selector.Pool(agent.Agy, m) != healthyPool {
+				if err != nil {
+					reasons = append(reasons, fmt.Sprintf("%s: pin %s: %v", a, healthyPool, err))
+				} else {
+					reasons = append(reasons, fmt.Sprintf("%s: no %s model available", a, healthyPool))
+				}
+				continue
+			}
+			return a, m, false, reasons
 		}
 		if depleted, why := AgentQuotaDepleted(a, limits, floor); depleted {
 			anyQuotaLow = true
@@ -415,34 +409,16 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model str
 	return "", "", anyQuotaLow, reasons
 }
 
-// agyPoolStatus inspects agy's two quota pools (agy-gemini and agy-claude):
-//   - both known depleted -> ("", true, reason)
-//   - only one known depleted -> (otherHealthyPool, false, depletedReason) so the caller must pin a model in that pool
-//   - neither known depleted -> ("", false, "")
+// agyPoolStatus inspects agy's allowed Google quota pool (agy-gemini; agy-claude is disallowed):
+//   - agy-gemini known depleted -> ("", true, reason)
+//   - otherwise -> ("agy-gemini", false, "") so the caller always pins an available Gemini model
 func agyPoolStatus(limits map[string]selector.PoolLimits, floor float64) (healthyPool string, depleted bool, reason string) {
-	if len(limits) == 0 {
-		return "", false, ""
+	if gem, hasGem := limits["agy-gemini"]; hasGem {
+		if gemLow, gemWhy := poolDepleted(gem, floor); gemLow {
+			return "", true, fmt.Sprintf("agy-gemini (%s)", gemWhy)
+		}
 	}
-	gem, hasGem := limits["agy-gemini"]
-	cl, hasCl := limits["agy-claude"]
-	var gemLow, clLow bool
-	var gemWhy, clWhy string
-	if hasGem {
-		gemLow, gemWhy = poolDepleted(gem, floor)
-	}
-	if hasCl {
-		clLow, clWhy = poolDepleted(cl, floor)
-	}
-	switch {
-	case gemLow && clLow:
-		return "", true, fmt.Sprintf("agy-gemini (%s) and agy-claude (%s)", gemWhy, clWhy)
-	case clLow:
-		return "agy-gemini", false, fmt.Sprintf("agy-claude (%s)", clWhy)
-	case gemLow:
-		return "agy-claude", false, fmt.Sprintf("agy-gemini (%s)", gemWhy)
-	default:
-		return "", false, ""
-	}
+	return "agy-gemini", false, ""
 }
 
 // AgentQuotaDepleted reports whether agentKind's quota pool(s) are below floor or exhausted.
@@ -461,21 +437,8 @@ func AgentQuotaDepleted(agentKind string, limits map[string]selector.PoolLimits,
 			return poolDepleted(p, floor)
 		}
 	case agent.Agy:
-		gem, hasGem := limits["agy-gemini"]
-		cl, hasCl := limits["agy-claude"]
-		if !hasGem && !hasCl {
-			return false, ""
-		}
-		gemLow, gemWhy := poolDepleted(gem, floor)
-		clLow, clWhy := poolDepleted(cl, floor)
-		if hasGem && hasCl && gemLow && clLow {
-			return true, fmt.Sprintf("agy-gemini (%s) and agy-claude (%s)", gemWhy, clWhy)
-		}
-		if hasGem && !hasCl && gemLow {
-			return true, gemWhy
-		}
-		if hasCl && !hasGem && clLow {
-			return true, clWhy
+		if gem, ok := limits["agy-gemini"]; ok {
+			return poolDepleted(gem, floor)
 		}
 	}
 	return false, ""

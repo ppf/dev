@@ -164,7 +164,7 @@ func TestBossMessages(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("❌ no boss-c inbox: %v", err)
 	}
-	if bt, _, err := c.Box.TakeForSend(time.Now(), false); err != nil || len(bt.Notes) != 1 {
+	if bt, _, err := c.Box.TakeForSend(time.Now().Add(2*time.Minute), false); err != nil || len(bt.Notes) != 1 {
 		t.Fatalf("❌ batch on its way: %+v, %v", bt, err)
 	}
 	check(t, "message behind a batch", held("Second"), "m12 sent to boss-c (in its inbox, not read yet)\n")

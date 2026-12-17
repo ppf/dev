@@ -105,6 +105,15 @@ func TestErrorWrapping(t *testing.T) {
 		!strings.HasSuffix(err.Error(), ": can't find session: =nope:") {
 		t.Errorf("Error() = %q", err.Error())
 	}
+
+	c.run, _ = fake("%1\t$9\t100\n", "invalid option: @bad\n", exitErr)
+	_, err = c.Run("new-session", ";", "set-option", "@bad", "1")
+	if !errors.As(err, &tmuxErr) {
+		t.Fatalf("chained err = %T %v, want *Error", err, err)
+	}
+	if tmuxErr.Stdout != "%1\t$9\t100\n" {
+		t.Errorf("Stdout = %q, want %q", tmuxErr.Stdout, "%1\t$9\t100\n")
+	}
 }
 
 func TestIsNoServer(t *testing.T) {

@@ -34,9 +34,11 @@ const ui = {
   boardLoaded: false,
   managerState: null,
   board: null,
+  boardDenied: false,
   dialogs: null, // null: not read yet
   dialogsDenied: false,
   dialogsSeq: 0, // the last list of prompts asked for
+  boardRead: 0, // board snapshots up to this one are out of date
   dialogsRead: 0, // lists up to this one are out of date
   confirming: null, // { id, num }: the option asked about once more
   pendingReply: new Set(),
@@ -745,7 +747,8 @@ function clearView() {
       actions: [seen],
     };
   }
-  const reason = el('p', { class: 'err' }, s.reason.charAt(0).toUpperCase() + s.reason.slice(1));
+  const reasonText = String(s.reason || '');
+  const reason = reasonText && el('p', { class: 'err' }, reasonText.charAt(0).toUpperCase() + reasonText.slice(1));
   const gone = !ui.managerState.running;
   const left = text => p(gone ? 'The manager isn’t running any more. These files stay on your Mac.' : 'Left to do: ' + text);
   const again = button('Try again', openClear, false, gone);
@@ -1464,6 +1467,10 @@ function toggleOverruleForm(key) {
   renderDecisionsInbox();
 }
 
+function mayRate() {
+  return !!ui.managerState?.may_rate;
+}
+
 function isRateable(item) {
   return item.recordKind !== 'answer' || item.relayed;
 }
@@ -1536,7 +1543,8 @@ function renderDecisionHandoffRow(item) {
   const cs = item.cancelState;
   const verdict = item.rating?.verdict || '';
   const expanded = ui.expandedDecisions.has(item.key);
-  const showDisagreeForm = !!item.id && !item.falseStart && verdict !== 'disagree' && ui.disagreeOpen.has(item.id);
+  const canRate = mayRate();
+  const showDisagreeForm = canRate && !!item.id && !item.falseStart && verdict !== 'disagree' && ui.disagreeOpen.has(item.id);
 
   let statusTag = null;
   if (item.falseStart) {
@@ -1569,7 +1577,7 @@ function renderDecisionHandoffRow(item) {
     'aria-expanded': String(expanded),
     onclick: () => toggleDecisionDetails(item.key),
   }, expanded ? 'Ukryj szczegóły' : 'Szczegóły'));
-  if (item.id && !item.falseStart && verdict !== 'agree') {
+  if (canRate && item.id && !item.falseStart && verdict !== 'agree') {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small good',
@@ -1578,7 +1586,7 @@ function renderDecisionHandoffRow(item) {
       onclick: () => rateHandoff(item.id, 'agree'),
     }, rateBusy && ui.pendingRateVerdict[item.id] === 'agree' ? 'Zapisywanie…' : 'Zgadzam się'));
   }
-  if (item.id && !item.falseStart && verdict !== 'disagree') {
+  if (canRate && item.id && !item.falseStart && verdict !== 'disagree') {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small warn',
@@ -1798,7 +1806,8 @@ function renderDecisionRecordRow(item) {
   const verdict = item.rating?.verdict || '';
   const expanded = ui.expandedDecisions.has(item.key);
   const altOptions = item.options.filter(o => o?.label && o.label !== item.pick);
-  const canRate = isRateable(item);
+  const rateable = isRateable(item);
+  const canRate = rateable && mayRate();
   const missing = missingReasonFields(item);
   const canOverrule = canRate && item.overrulable && item.item > 0 && altOptions.length > 0;
   const showDisagreeForm = canRate && !item.overrule && ui.disagreeOpen.has(item.key);
@@ -1811,7 +1820,7 @@ function renderDecisionRecordRow(item) {
     statusTag = el('span', { class: 'tag ok' }, 'Zgadzam się');
   } else if (verdict === 'disagree') {
     statusTag = el('span', { class: 'tag hot' }, 'Nie zgadzam się');
-  } else if (!canRate) {
+  } else if (!rateable) {
     statusTag = el('span', { class: 'tag' }, 'Twoja odpowiedź');
   } else {
     statusTag = el('span', { class: 'tag act' }, 'Do oceny');
@@ -2005,7 +2014,7 @@ function renderDecisionRecordRow(item) {
     ? el('div', { class: 'decision-rating-note' }, savedWhyNotParts.join(' · '))
     : null;
 
-  const muted = !!item.overrule || verdict === 'agree' || verdict === 'disagree' || !canRate;
+  const muted = !!item.overrule || verdict === 'agree' || verdict === 'disagree' || !rateable;
   return el('article', {
     class: 'decision-row decision-row-r2' + (muted ? ' is-muted' : '') + (expanded ? ' is-expanded' : ''),
     'data-decision-key': item.key,
@@ -2184,7 +2193,7 @@ function renderDecisionsInbox() {
   const previous = previousCards(list);
   const rows = visible.map(item => {
     const id = item.kind === 'handoff' ? item.id : item.key;
-    const state = JSON.stringify([item.raw, ui.expandedDecisions.has(item.key), ui.disagreeOpen.has(id),
+    const state = JSON.stringify([item.raw, mayRate(), ui.expandedDecisions.has(item.key), ui.disagreeOpen.has(id),
       ui.overruleOpen.has(item.key), ui.pendingStop.has(id), ui.pendingRate.has(id),
       ui.pendingRateVerdict[id], ui.pendingOverrule.has(item.key)]);
     const old = previous.get(item.key);
@@ -2294,10 +2303,14 @@ async function rateDecision(project, seq, verdict = 'agree', whyNot = '', pick =
     if (cleanWhyNot) payload.why_not = cleanWhyNot;
     if (cleanPick) payload.pick = cleanPick;
     const res = await api('POST', '/v1/manager/decisions/rate', payload);
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       ui.paired = false;
       renderHeader();
       setSendBanner(res.data?.error || 'Session not authorized to rate decisions.');
+      return;
+    }
+    if (res.status === 403) {
+      setDecisionsBanner(res.data?.error || 'Session not authorized to rate decisions.');
       return;
     }
     if (!res.ok) {
@@ -2346,10 +2359,14 @@ async function overruleDecision(item, option, reason = '') {
       ...(cleanReason ? { reason: cleanReason } : {}),
     };
     const res = await api('POST', '/v1/overrule', payload);
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       ui.paired = false;
       renderHeader();
       setSendBanner(res.data?.error || 'Session not authorized to overrule decisions.');
+      return;
+    }
+    if (res.status === 403) {
+      setDecisionsBanner(res.data?.error || 'Session not authorized to overrule decisions.');
       return;
     }
     if (!res.ok) {
@@ -2396,10 +2413,14 @@ async function rateHandoff(id, verdict = 'agree', whyNot = '') {
     const payload = { id, verdict };
     if (cleanWhyNot) payload.why_not = cleanWhyNot;
     const res = await api('POST', '/v1/manager/handoffs/rate', payload);
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       ui.paired = false;
       renderHeader();
       setSendBanner(res.data?.error || 'Session not authorized to rate decisions.');
+      return;
+    }
+    if (res.status === 403) {
+      setDecisionsBanner(res.data?.error || 'Session not authorized to rate decisions.');
       return;
     }
     if (!res.ok) {
@@ -2554,7 +2575,7 @@ function rowOf(key) {
 
 // takeNewCards returns the cards not shown before. Those a page opens with aren't news.
 function takeNewCards() {
-  if (!ui.board || !ui.dialogs) return [];
+  if ((!ui.board && !ui.boardDenied) || !ui.dialogs) return [];
   const known = ui.cardKeys;
   ui.cardKeys = new Set(cardNodes().map(c => c.dataset.key));
   if (known) return [...ui.cardKeys].filter(k => !known.has(k));
@@ -2849,6 +2870,10 @@ async function fetchState() {
     if (ui.managerState && !could !== !can) {
       setInboxBanner(can ? 'Z tego urządzenia możesz teraz odpowiadać na prompty o uprawnienia.' : 'To urządzenie nie może już odpowiadać na prompty o uprawnienia.', can ? '' : 'warn');
     }
+    if (!res.data.may_rate) {
+      ui.disagreeOpen.clear();
+      ui.overruleOpen.clear();
+    }
     ui.managerState = res.data;
   }
   return res.ok;
@@ -2860,26 +2885,33 @@ async function fetchBoardAndDialogs() {
     api('GET', '/v1/board'),
     api('GET', '/v1/manager/dialogs'),
   ]);
-  if (bRes.status === 401 || dRes.status === 401 || bRes.status === 403) {
+  if (bRes.status === 401 || dRes.status === 401) {
     ui.paired = false;
+    ui.boardRead = Math.max(ui.boardRead, seq);
     ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
-    if (bRes.status === 403 && bRes.data?.error) {
-      byId('pair-err').textContent = bRes.data.error;
-      byId('pair-err').hidden = false;
+    return;
+  }
+  if (seq > ui.boardRead) {
+    if (bRes.status === 403) {
+      ui.boardRead = seq;
+      ui.board = null;
+      ui.boardDenied = true;
+    } else if (bRes.ok && bRes.data) {
+      ui.boardRead = seq;
+      ui.board = bRes.data;
+      ui.boardDenied = false;
     }
-    return;
   }
-  if (bRes.ok && bRes.data) ui.board = bRes.data;
-  if (seq <= ui.dialogsRead) return;
-  if (dRes.ok || dRes.status === 403) ui.dialogsRead = seq;
-  if (dRes.status === 403) {
-    ui.dialogs = [];
-    ui.dialogsDenied = true;
-    return;
-  }
-  if (dRes.ok && Array.isArray(dRes.data)) {
-    ui.dialogs = dRes.data;
-    ui.dialogsDenied = ui.pairOpen = false;
+  if (seq > ui.dialogsRead) {
+    if (dRes.status === 403) {
+      ui.dialogsRead = seq;
+      ui.dialogs = [];
+      ui.dialogsDenied = true;
+    } else if (dRes.ok && Array.isArray(dRes.data)) {
+      ui.dialogsRead = seq;
+      ui.dialogs = dRes.data;
+      ui.dialogsDenied = ui.pairOpen = false;
+    }
   }
 }
 
@@ -4198,7 +4230,7 @@ async function submitPair(ev) {
   }
   byId('pair-code').value = '';
   ui.paired = true;
-  ui.dialogsDenied = ui.pairOpen = false; // a code without the scope brings the line back
+  ui.boardDenied = ui.dialogsDenied = ui.pairOpen = false; // a code without the scope brings the line back
   await refreshAll(true);
   fetchLimits(LIMITS_SOON_MS);
   connectSSE();

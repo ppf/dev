@@ -204,6 +204,7 @@ func TestAskRules(t *testing.T) {
 	}
 	// Workers keep asking as text (their boss reads it); a boss's brief says dev todo ask, so the manager must not hand
 	// a boss the worker line.
+	devAgentsFull := DevAgents + "\n" + DevAgentsManager + "\n" + PanesAndMemory
 	for _, want := range []string{
 		"Every brief to a worker includes:\n\n> Never use AskUserQuestion: end your turn with the question as text.\n",
 		"A brief to a boss (the manager's) says instead",
@@ -258,8 +259,8 @@ func TestAskRules(t *testing.T) {
 		"(a go to send a text to a person waits first: see A saved draft, below)",
 		"After a pick to send a text to a person (not one to drop or revise it), or a work prompt from the manager that tells you to send one, neither you",
 	} {
-		if !strings.Contains(DevAgents, want) {
-			t.Errorf("dev-agents/SKILL.md: missing %q", want)
+		if !strings.Contains(devAgentsFull, want) {
+			t.Errorf("dev-agents skills: missing %q", want)
 		}
 	}
 	if strings.Contains(DevAgents, "Every brief includes:") {
@@ -297,9 +298,9 @@ func TestTodoNoteRule(t *testing.T) {
 func TestSettleRule(t *testing.T) {
 	for name, text := range byName {
 		for _, want := range []string{
-			"- **Settle, don't ask, what is cheap, reversible and inside what the user already agreed** (a picked contract, an earlier pick, a standing rule): take your recommended option, record it at once with `dev todo ask '<question?>' --type <local_check|work_order|other> --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' --knew '<facts>' --decided '<why>' --basis '<plan/rule>' --unless '<what would change it>'` (e.g. `--knew 'CI timed out once' --decided 're-run before debugging' --basis 'agreed CI retry' --unless 'second timeout'`; optional `--basis-ref <project>:<seq>`; written for the record, no client data beyond what the question needs; ticked, under Done as \"decided for you\" with Overrule), never only as a line in your pane, and report it in one line (a worker's question with one clear answer needs only the report above). Give `--type` on every ask, not only with the bot. Permission prompts and dialogs, and the manager's hand-on gate where there is one, stay as they are.",
+			"- **Settle, don't ask, what is cheap, reversible and inside what the user already agreed** (a picked contract, an earlier pick, a standing rule): take your recommended option, record it at once with `dev todo ask '<question?>' --type <local_check|work_order|other> --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' --knew '<facts>' --decided '<why>' --basis '<plan/rule>' --unless '<what would change it>'` (e.g. `--knew 'CI timed out once' --decided 're-run before debugging' --basis 'agreed CI retry' --unless 'second timeout'`; optional `--basis-ref <project>:<seq>`; written for the record, no client data beyond what the question needs; ticked, under Done as \"decided for you\" with Overrule), never only as chat text, and report it in one line (a worker's question with one clear answer needs only the report above). Give `--type` on every ask, not only with the bot. Permission prompts and dialogs, and the manager's hand-on gate where there is one, stay as they are.",
 			"  - **Settle:** rebuild a local dev server, which test key a demo container uses, a workspace or a single file for tests, add the missing test in this PR, order of agreed work.",
-			"  - **Ask:** a merge into someone else's repo, a force-push, a send to a person, drafts (`--type draft`, manager confirms by approved rule), people and preferences (`--type people` or `taste`), a settings or secrets change, new scope, real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask.",
+			"  - **Ask:** a merge into someone else's repo, a force-push, a send to a person, drafts (`--type draft`, in `dev boss` the manager may confirm by approved rule), people and preferences (`--type people` or `taste`), a settings or secrets change, new scope, real money or a large share of the usage limit, anything hard to undo. When unsure which side: ask.",
 			"- **Drafts, communication and preferences:** never use `--decided` or `--obvious` for `--type draft`, `people` or `taste`",
 			"load `dev agent skill draft-reply` for the full workflow",
 		} {
@@ -313,15 +314,17 @@ func TestSettleRule(t *testing.T) {
 			}
 		}
 	}
+	devAgentsWithManager := DevAgents + "\n" + DevAgentsManager
 	for _, want := range []string{
 		"- **Settle, don't ask, a boss's ask that is cheap, reversible and inside what the user already agreed,** on the Settle and Ask lines of [Boss inbox](#boss-inbox), when you see no trade-off the boss missed: `dev todo answer <boss> <n> \"<recommended option>\" --recommended --question \"<item text>\" --via manager --knew '<facts>' --why '<why>' --basis '<plan/rule>' --unless '<what would change it>'` (on `--obvious` asks too; e.g. `--knew 'tests green' --why 'matches contract order' --basis 'contract #12' --unless 'scope changed'`; optional `--basis-ref <project>:<seq>`; written for the record, no client data beyond what the question needs). Record your own decisions on your own list with `dev todo ask … --type … --decided … --knew … --basis … --unless …`.",
 		"Say each in your reply to the user in one line: `<boss> #<n>: took <option> over <other>; overrule on the board`.",
 		"dev refuses it with no single recommended option, once answered or changed, missing any reason field, and for a hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are.",
 		"The manager may settle an unmarked ask too, when it is on the Settle side above.",
+		"`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager --knew '<facts>' --why '<why>' --basis '<rule>' --unless '<what would change it>'`",
 		"`dev todo tally` counts per list over 7 days (`--days`) the asks answered by the user, settled by a boss and by you, and overruled (not `dev agent handoffs`, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more.",
 	} {
-		if !strings.Contains(DevAgents, want) {
-			t.Errorf("dev-agents/SKILL.md: missing %q", want)
+		if !strings.Contains(devAgentsWithManager, want) {
+			t.Errorf("dev-agents/dev-agents-manager: missing %q", want)
 		}
 	}
 }
@@ -374,8 +377,8 @@ func TestAnalysisRules(t *testing.T) {
 		}
 	}
 	// P9: the manager labels what it relays
-	if want := "A count, an amount of money or a send you relay reads `per boss-<project>` or `per <list> at HH:MM`, the time from `date` run in that turn"; !strings.Contains(DevAgents, want) {
-		t.Errorf("dev-agents/SKILL.md: missing %q", want)
+	if want := "A count, an amount of money or a send you relay reads `per boss-<project>` or `per <list> at HH:MM`, the time from `date` run in that turn"; !strings.Contains(DevAgentsManager, want) {
+		t.Errorf("dev-agents-manager.md: missing %q", want)
 	}
 }
 
@@ -405,9 +408,9 @@ func TestAdvisorRules(t *testing.T) {
 			}
 		}
 	}
-	_, para, ok := strings.Cut(DevAgents, "**Call your advisor sparingly.** (This overrides the boss's Advisor rule above.)")
+	_, para, ok := strings.Cut(DevAgentsManager, "**Call your advisor sparingly.** (This overrides the boss's Advisor rule above.)")
 	if !ok {
-		t.Fatal("dev-agents/SKILL.md: no manager advisor paragraph")
+		t.Fatal("dev-agents-manager.md: no manager advisor paragraph")
 	}
 	para, _, _ = strings.Cut(para, "\n\n")
 	for _, want := range []string{
@@ -432,22 +435,36 @@ func TestAdvisorRules(t *testing.T) {
 	}
 }
 
-func TestSplitManager(t *testing.T) {
-	if rest, manager := splitManager("a\n## B\nb\n"); rest != "a\n## B\nb\n" || manager != "" {
-		t.Errorf("no manager section = %q, %q, want the text whole and none", rest, manager)
-	}
-	rest, manager := splitManager("a\n## Manager\nm\n### Sub\ns\n## C\nc\n")
-	if want := "a\n## Manager\n" + managerPointer + "\n## C\nc\n"; rest != want {
-		t.Errorf("rest = %q, want %q", rest, want)
-	}
-	if want := "## Manager\nm\n### Sub\ns\n"; manager != want {
-		t.Errorf("manager = %q, want %q", manager, want)
-	}
-	if _, manager := splitManager("a\n## Manager\nm\n"); manager != "## Manager\nm\n" {
-		t.Errorf("last section = %q, want it once newline-ended", manager)
+func TestExtractedSubSkillsAndLimits(t *testing.T) {
+	const maxDevAgentsBytes = 95 * 1024
+	if len(DevAgents) >= maxDevAgentsBytes {
+		t.Errorf("dev-agents/SKILL.md is %d bytes, want < %d bytes", len(DevAgents), maxDevAgentsBytes)
 	}
 	if !strings.HasPrefix(printed["dev-agents"], "---\nname: dev-agents\n") || strings.Contains(printed["dev-agents"], "**You manage, the bosses work.**") {
-		t.Error("printed dev-agents: want its frontmatter and no manager section")
+		t.Error("printed dev-agents: want its frontmatter and no inline manager section")
+	}
+	for _, ptr := range []string{"`dev agent skill dev-agents-manager`", "`dev agent skill panes-and-memory`"} {
+		if !strings.Contains(DevAgents, ptr) {
+			t.Errorf("dev-agents/SKILL.md: missing sub-skill pointer %s", ptr)
+		}
+	}
+	mgr, err := Text("dev-agents-manager")
+	if err != nil || !strings.HasPrefix(mgr, "## Manager\n") || !strings.Contains(mgr, "**You manage, the bosses work.**") {
+		t.Errorf("Text(dev-agents-manager) = %.60q, %v", mgr, err)
+	}
+	pm, err := Text("panes-and-memory")
+	if err != nil {
+		t.Fatalf("Text(panes-and-memory): %v", err)
+	}
+	for _, want := range []string{"## Codex panes", "## agy panes", "## Shared memory and rules", "agy's lists take the option's digit alone", "dev memory set"} {
+		if !strings.Contains(pm, want) {
+			t.Errorf("panes-and-memory skill: missing %q", want)
+		}
+	}
+	for name, text := range byName {
+		if want := "When a worker hits `high context` (80%+) on the final 1–2 steps of an open PR (waiting for CI, addressing a trivial check, or merging), let it finish that PR cleanly instead of forcing a handover to a fresh worker."; !strings.Contains(text, want) {
+			t.Errorf("%s/SKILL.md: missing 80%% finish rule %q", name, want)
+		}
 	}
 }
 
@@ -459,6 +476,7 @@ func TestWorkerRules(t *testing.T) {
 	for _, want := range []string{
 		"Every brief to a worker also carries the network rule (the Preconditions paragraph below has the general form):\n\n> " + networkRule + "\n",
 		"Every brief to a Claude worker also carries the advisor rule (your own subagent prompts say \"Do not call the advisor.\"):\n\n> " + advisorRule + "\n",
+		"Every brief to a Claude worker also carries the subagent model rule:\n\n> " + claudeSubagentRule + "\n",
 		"\nA brief for work with reviews says: " + review + "\n",
 		"For important texts (request, agreement, date, document; not thanks/confirmations/live): check if we have it first, then load `dev agent skill second-reader` for a fresh Claude review before showing the user.",
 		"commit, push and open the PR unasked only when repo, push and PR targets are verified personal",
@@ -470,10 +488,58 @@ func TestWorkerRules(t *testing.T) {
 	if want := "still failing: run `dev agent wait-until +15m \"<why>\"` (if it refuses, a bounded background loop), end your turn there and re-probe on wake; never stop or ask"; !strings.Contains(networkRule, want) {
 		t.Errorf("a Claude's network rule changed: %s", networkRule)
 	}
-	other, claude := WorkerRules(false), WorkerRules(true)
-	if strings.Contains(other, "dvisor") || strings.Contains(other, "wait-until") ||
-		strings.Replace(strings.Replace(claude, advisorRule+"\n\n", "", 1), networkRule, networkRuleOther, 1) != other {
-		t.Errorf("only a Claude worker gets the advisor rule and the planned wait:\n%s", other)
+	for name, text := range byName {
+		for _, want := range []string{
+			"A small feature with a clear spec is `scoped-code`, so it goes to `sonnet` on Claude; `opus` is for the unclear or large ones.",
+			"Work `sonnet` fell short on before goes as `feature`:",
+			"agy `gemini-4-neon-medium`; agy `gemini-4-hydrogen-medium`",
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s/SKILL.md: missing %q", name, want)
+			}
+		}
+	}
+	other, claude, agy, codex := WorkerRules(""), WorkerRules("claude"), WorkerRules("agy"), WorkerRules("codex")
+	if strings.Contains(other, "dvisor") || strings.Contains(other, "wait-until") || strings.Contains(other, "invoke_subagent") || strings.Contains(other, "Agent tool") || strings.Contains(other, "spawn_agent") || strings.Contains(other, "fork_turns") ||
+		strings.Replace(strings.Replace(strings.Replace(claude, advisorRule+"\n\n", "", 1), claudeSubagentRule+"\n\n", "", 1), networkRule, networkRuleOther, 1) != other {
+		t.Errorf("only a Claude worker gets the advisor/subagent rules and the planned wait:\n%s", other)
+	}
+	if strings.Contains(claude, "invoke_subagent") || strings.Contains(claude, "200k tokens") || strings.Contains(claude, "spawn_agent") || strings.Contains(claude, "fork_turns") {
+		t.Errorf("Claude worker rules should not include agy or codex subagent rules:\n%s", claude)
+	}
+	for _, want := range []string{"do not call the advisor.", `Every subagent prompt you write says "Do not call the advisor."`, "Agent tool", "`model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "Never `fable` unless the project's rules name it.", "A review subagent runs on `opus`"} {
+		if !strings.Contains(claude, want) {
+			t.Errorf("Claude WorkerRules missing %q:\n%s", want, claude)
+		}
+	}
+	for _, gone := range []string{"call it before", "report done", "when stuck", "before you start"} {
+		if strings.Contains(claude, gone) {
+			t.Errorf("Claude WorkerRules still contains mandatory advisor trigger %q:\n%s", gone, claude)
+		}
+	}
+	if strings.Contains(agy, "dvisor") || strings.Contains(agy, "wait-until") || strings.Contains(agy, "Agent tool") || strings.Contains(agy, "spawn_agent") || strings.Contains(agy, "fork_turns") ||
+		strings.Replace(agy, agyRule+"\n\n", "", 1) != other {
+		t.Errorf("only an agy worker gets the agy rule:\n%s", agy)
+	}
+	for _, want := range []string{"`invoke_subagent`", "`Model` `flash`", "`flash_lite`", "`inherit`", "security or consent review", "hard bug", "200k tokens", "saved to a file first"} {
+		if !strings.Contains(agy, want) {
+			t.Errorf("agy WorkerRules missing %q:\n%s", want, agy)
+		}
+	}
+	if got, err := Text("worker-rules-agy"); err != nil || got != agy+"\n" {
+		t.Errorf("Text(worker-rules-agy) = %q, %v", got, err)
+	}
+	if strings.Contains(codex, "dvisor") || strings.Contains(codex, "wait-until") || strings.Contains(codex, "Agent tool") || strings.Contains(codex, "invoke_subagent") ||
+		strings.Replace(codex, codexRule+"\n\n", "", 1) != other {
+		t.Errorf("only a Codex worker gets the codex rule:\n%s", codex)
+	}
+	for _, want := range []string{"`spawn_agent`", "`fork_turns: \"none\"`", "parent conversation history", "overriding the per-role split in `AGENTS.md`", "AG8", "at most 2–3 combined subagents total per round", "grouping all applicable roles"} {
+		if !strings.Contains(codex, want) {
+			t.Errorf("Codex WorkerRules missing %q:\n%s", want, codex)
+		}
+	}
+	if got, err := Text("worker-rules-codex"); err != nil || got != codex+"\n" {
+		t.Errorf("Text(worker-rules-codex) = %q, %v", got, err)
 	}
 	for _, want := range []string{workerHead, networkRule, commitPRRule, secondReaderRule, "If your work has reviews: list the review findings you declined", backgroundRule} {
 		if strings.Count(claude, want) != 1 {
@@ -493,7 +559,20 @@ func TestWorkerRules(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Text(draft-reply): %v", err)
 	}
-	for _, want := range []string{"Only the user sends messages to other people.", "dev todo ask --type draft", "second-reader", "project's drafts place", "Stricter project rules win."} {
+	for _, want := range []string{
+		"Only the user sends messages to other people.",
+		"dev todo ask --type draft",
+		"second-reader",
+		"project's drafts place",
+		"Stricter project rules win.",
+		"OpenBot",
+		"custom question kind",
+		"--knew",
+		"--why",
+		"--basis",
+		"--unless",
+		"5 per day",
+	} {
 		if !strings.Contains(dr, want) {
 			t.Errorf("draft-reply skill: missing %q", want)
 		}

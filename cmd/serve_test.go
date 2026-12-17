@@ -334,8 +334,12 @@ func TestServeConfigGuard(t *testing.T) {
 		dir := t.TempDir()
 		h := serve.Handler(serveConfig(io.Discard, dir, tc.kind))
 		for _, path := range []string{"/v1/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule"} {
-			if got := do(h, path, `{}`, tc.host, nil).Code; got != http.StatusUnauthorized {
-				t.Errorf("%s%s unpaired: %d, want 401", tc.host, path, got)
+			want := http.StatusUnauthorized
+			if path == "/v1/overrule" && tc.kind == serve.LAN {
+				want = http.StatusForbidden
+			}
+			if got := do(h, path, `{}`, tc.host, nil).Code; got != want {
+				t.Errorf("%s%s unpaired: %d, want %d", tc.host, path, got, want)
 			}
 		}
 		code, err := serve.NewCode(dir, time.Now())
@@ -1001,7 +1005,7 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	}
 
 	// Loopback wants a session with the route's scope, and strips hand_on when it lacks the manager's.
-	_, srvLoop := newServer(serve.Loopback)
+	authLoop, srvLoop := newServer(serve.Loopback)
 	defer srvLoop.Close()
 	if code := getWith(t, srvLoop, "/v1/board", "", nil); code != http.StatusUnauthorized {
 		t.Errorf("loopback /v1/board without auth = %d, want 401", code)
@@ -1115,11 +1119,18 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 	if code := postRate("", mgrCookie, `{"id":"H1","verdict":"agree"}`, false); code != http.StatusForbidden {
 		t.Errorf("missing X-Dev-Page /v1/manager/handoffs/rate = %d, want 403", code)
 	}
+	if code := postRate("", mgrCookie, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusForbidden {
+		t.Errorf("manager-scoped cookie without rates right /v1/manager/handoffs/rate = %d, want 403", code)
+	}
+	mgrDevice := "dev-mgr (" + strings.TrimPrefix(srvLoop.URL, "http://") + ")"
+	if err := serve.SetRates(authLoop.Dir, mgrDevice, true); err != nil {
+		t.Fatalf("SetRates: %v", err)
+	}
 	if code := postRate("", mgrCookie, `{"id":"","verdict":"agree"}`, true); code != http.StatusBadRequest {
 		t.Errorf("empty id /v1/manager/handoffs/rate = %d, want 400", code)
 	}
 	if code := postRate("", mgrCookie, `{"id":"H1","verdict":"agree"}`, true); code != http.StatusOK {
-		t.Errorf("manager-scoped browser cookie /v1/manager/handoffs/rate = %d, want 200", code)
+		t.Errorf("rates-enabled browser cookie /v1/manager/handoffs/rate = %d, want 200", code)
 	}
 
 	// /v1/manager/handoffs/stop and /v1/manager/handoffs/policy require manager scope + X-Dev-Page: 1.
@@ -2002,4 +2013,123 @@ func TestManagerStateHandoffsPagination(t *testing.T) {
 	if len(all.RecentHandoffs) != 105 || all.HandoffsHasMore {
 		t.Fatalf("limit=all state: len=%d has_more=%v; want 105, false", len(all.RecentHandoffs), all.HandoffsHasMore)
 	}
+}
+
+func TestServeManagerStateTransientPaneErrors(t *testing.T) {
+	listsJSON := json.RawMessage(`[{"boss":"boss-a","items":[{"id":1,"text":"Pick?","status":"decide"}]}]`)
+	listsFn := func() (json.RawMessage, error) { return listsJSON, nil }
+	dialogsFn := func() ([]serve.LiveDialog, error) { return []serve.LiveDialog{{Session: "boss-a"}}, nil }
+
+	formatFields := func(fmtStr string, vals map[string]string) string {
+		var row []string
+		for _, f := range strings.Split(fmtStr, tmux.Sep) {
+			row = append(row, vals[f])
+		}
+		if len(row) > 0 && row[len(row)-1] == "" {
+			row = row[:len(row)-1]
+		}
+		return tmux.FormatRow(row...)
+	}
+
+	t.Run("pane_restart_race", func(t *testing.T) {
+		var displayCalled atomic.Bool
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "list-sessions":
+				return tmux.FormatRow("manager", "1") + tmux.FormatRow("boss-a", "1"), nil
+			case "list-panes":
+				fmtStr := args[len(args)-1]
+				return formatFields(fmtStr, map[string]string{
+					"#{session_name}":         "manager",
+					"#{session_id}":           "$1",
+					"#{pane_id}":              "%1",
+					"#{pane_current_command}": "claude",
+					"#{@agent_cmd}":           "claude",
+					"#{window_index}":         "1",
+					"#{@dev_herd}":            "1",
+				}) + formatFields(fmtStr, map[string]string{
+					"#{session_name}":         "boss-a",
+					"#{session_id}":           "$2",
+					"#{pane_id}":              "%2",
+					"#{pane_current_command}": "claude",
+					"#{@agent_cmd}":           "claude",
+					"#{window_index}":         "1",
+					"#{@dev_herd}":            "1",
+					"#{@agent_state}":         "idle",
+				}), nil
+			case "display-message":
+				if slices.Contains(args, "%1") {
+					displayCalled.Store(true)
+					return "", errors.New("can't find pane: %1")
+				}
+				return tmux.FormatRow("/tmp/tmux-1/default"), nil
+			}
+			return "", nil
+		})
+		st, err := managerStateFn(c, listsFn, dialogsFn)()
+		if err != nil {
+			t.Fatalf("managerStateFn returned error on pane restart race: %v", err)
+		}
+		if !displayCalled.Load() {
+			t.Fatal("expected readManagerPane to query %1")
+		}
+		if st.Running || st.State != "offline" {
+			t.Fatalf("state = running:%v state:%q, want running:false state:offline", st.Running, st.State)
+		}
+		if st.OpenQuestions != 1 || st.UrgentDialogs != 1 || st.ActiveBosses != 1 {
+			t.Fatalf("collections lost: questions=%d dialogs=%d bosses=%d, want 1, 1, 1", st.OpenQuestions, st.UrgentDialogs, st.ActiveBosses)
+		}
+	})
+
+	t.Run("codex_starting_before_coordinator", func(t *testing.T) {
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "list-sessions":
+				return tmux.FormatRow("manager", "1") + tmux.FormatRow("boss-a", "1"), nil
+			case "list-panes":
+				fmtStr := args[len(args)-1]
+				return formatFields(fmtStr, map[string]string{
+					"#{session_name}":         "manager",
+					"#{session_id}":           "$1",
+					"#{pane_id}":              "%1",
+					"#{pane_current_command}": "codex",
+					"#{window_index}":         "1",
+					"#{@dev_herd}":            "1",
+					"#{@dev_boss_agent}":      "codex",
+				}) + formatFields(fmtStr, map[string]string{
+					"#{session_name}":         "boss-a",
+					"#{session_id}":           "$2",
+					"#{pane_id}":              "%2",
+					"#{pane_current_command}": "claude",
+					"#{@agent_cmd}":           "claude",
+					"#{window_index}":         "1",
+					"#{@dev_herd}":            "1",
+					"#{@agent_state}":         "idle",
+				}), nil
+			case "display-message":
+				if slices.Contains(args, "%1") {
+					return formatFields(args[len(args)-1], map[string]string{
+						"#{@dev_boss_agent}": "codex",
+						"#{@dev_boss_pane}":  "",
+					}), nil
+				}
+				return tmux.FormatRow("/tmp/tmux-1/default"), nil
+			}
+			return "", nil
+		})
+		// readManagerPane itself still reports the startup error so queue delivery stays gated.
+		if _, err := readManagerPane(c, control.Agent{Pane: "%1", Label: "Codex"}); err == nil {
+			t.Fatal("readManagerPane succeeded without coordinator role, want error")
+		}
+		st, err := managerStateFn(c, listsFn, dialogsFn)()
+		if err != nil {
+			t.Fatalf("managerStateFn returned error during Codex startup: %v", err)
+		}
+		if !st.Running || st.Agent != agent.Codex || st.State != "starting" {
+			t.Fatalf("state = running:%v agent:%q state:%q, want running:true agent:codex state:starting", st.Running, st.Agent, st.State)
+		}
+		if st.OpenQuestions != 1 || st.UrgentDialogs != 1 || st.ActiveBosses != 1 {
+			t.Fatalf("collections lost: questions=%d dialogs=%d bosses=%d, want 1, 1, 1", st.OpenQuestions, st.UrgentDialogs, st.ActiveBosses)
+		}
+	})
 }

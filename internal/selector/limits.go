@@ -153,21 +153,44 @@ func readClaudeLimits(path string) (map[string]accountWindows, error) {
 	return all, nil
 }
 
-// readClaudePool is the Claude pool: known to picks only while a limit hit counts (ClaudeQuota), with the windows its
-// status lines gave.
+// readClaudePool is the Claude pool: a recent rate_limit hit in selector.jsonl counts as 0% out;
+// otherwise, active windows from claude-limits.json (written by dev statusline) supply the tightest
+// remaining percentage so picks enforce min_remaining_pct and (when fresh) pace balancing.
 func readClaudePool(stateDir string, now time.Time) PoolQuota {
 	all, err := readClaudeLimits(filepath.Join(stateDir, claudeLimitsFile))
 	w := all[claudeAccount()]
 	q := ClaudeQuota(stateDir, now).showing(PoolQuota{FiveHour: w.FiveHour, Week: w.Week})
+	if !q.Known {
+		if tight := tightestActiveWindow(w.FiveHour, w.Week, now); tight != nil {
+			q.RemainingPct = tight.RemainingPct
+			q.ResetAt = tight.ResetAt
+			q.At = tight.At
+			q.Source = tight.Source
+			q.Known = true
+		}
+	}
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		q.Error = "dev's record of the status line can't be read"
 	}
 	return q
 }
 
+func tightestActiveWindow(fiveHour, weekly *Window, now time.Time) *Window {
+	var best *Window
+	for _, w := range []*Window{weekly, fiveHour} {
+		if w == nil || w.Disabled || w.ResetAt == nil || !now.Before(*w.ResetAt) {
+			continue
+		}
+		if best == nil || w.RemainingPct < best.RemainingPct {
+			best = w
+		}
+	}
+	return best
+}
+
 const (
 	LimitOK      = "ok"
-	LimitLow     = "low"     // below min_remaining_pct; picks skip such a pool, but for Claude
+	LimitLow     = "low"     // below min_remaining_pct; picks skip such a pool
 	LimitOut     = "out"     // nothing left
 	LimitReset   = "reset"   // its reset passed and no source gave a figure since
 	LimitUnknown = "unknown" // no source gave one, or only one of a window not running, too long ago

@@ -8,9 +8,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -59,7 +61,16 @@ func checkManagerHooks(c *tmux.Client, dir, codexHome string) error {
 			cmd.Env = append(cmd.Env, strings.TrimSuffix(line, "\n"))
 		}
 	}
-	return managerInventory(ctx, cancel, cmd, dir, codexHome)
+	if err := managerInventory(ctx, cancel, cmd, dir, codexHome); err != nil {
+		return err
+	}
+	_, err = checkManagerTools(func(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+		launch := "cd " + tmux.ShellJoin(dir) + ` && exec env -i "PATH=$PATH" ` + tmux.ShellJoin(slices.Concat(env, []string{"codex"}, args)...)
+		login := exec.CommandContext(ctx, shell, "-l", "-i", "-c", launch)
+		login.Env = cmd.Env
+		return login
+	})
+	return err
 }
 
 // Launch and hooks run in the manager directory. Child commands can run elsewhere.
@@ -302,6 +313,23 @@ type managerConfigWidening struct {
 	Features                      map[string]any      `toml:"features" json:"features"`
 }
 
+// managerConfigKeys are the only top-level keys config.toml may hold: what dev writes, what Codex records about the
+// user's own choices, and settings checkWideningFields limits.
+var managerConfigKeys = []string{
+	"approval_policy", "approvals_reviewer", "check_for_update_on_startup", "cli_auth_credentials_store", "features", "hooks",
+	"model", "model_reasoning_effort", "model_reasoning_summary", "model_verbosity", "notice", "personality",
+	"plan_mode_reasoning_effort", "projects", "sandbox_mode", "service_tier", "shell_environment_policy", "tui", "web_search",
+}
+
+func checkConfigKeys[V any](cfg map[string]V, source string) error {
+	for _, key := range slices.Sorted(maps.Keys(cfg)) {
+		if !slices.Contains(managerConfigKeys, key) {
+			return fmt.Errorf("Codex manager profile (%s): setting %q is not allowed; remove it", source, key)
+		}
+	}
+	return nil
+}
+
 func checkManagerConfigRead(raw []byte, home string) error {
 	var r struct {
 		Config managerConfigWidening `json:"config"`
@@ -357,6 +385,9 @@ func checkManagerConfigRead(raw []byte, home string) error {
 			return fmt.Errorf("cannot verify Codex manager config layer %s: %w", layer.Name.File, err)
 		}
 		if err := checkWideningFields(lc, layer.Name.File, true); err != nil {
+			return err
+		}
+		if err := checkConfigKeys(layer.Config, layer.Name.File); err != nil {
 			return err
 		}
 	}
@@ -515,7 +546,14 @@ func checkConfigFileWidening(path string) error {
 	if _, err := toml.Decode(string(raw), &cfg); err != nil {
 		return fmt.Errorf("Codex manager profile: parse %s: %w", path, err)
 	}
-	return checkWideningFields(cfg, path, true)
+	if err := checkWideningFields(cfg, path, true); err != nil {
+		return err
+	}
+	var keys map[string]any
+	if _, err := toml.Decode(string(raw), &keys); err != nil {
+		return fmt.Errorf("Codex manager profile: parse %s: %w", path, err)
+	}
+	return checkConfigKeys(keys, path)
 }
 
 func rejectRulesEntries(dir string) error {

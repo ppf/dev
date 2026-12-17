@@ -275,7 +275,7 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 			return "", false, listErr
 		}
 		var data []byte
-		blocked, merr := b.withBatchApprovals(bt, time.Now(), func() (bool, error) {
+		blocked, merr := b.withBatchApprovals(bt, time.Now, func() (bool, error) {
 			var jerr error
 			data, jerr = json.Marshal(v)
 			return jerr == nil, jerr

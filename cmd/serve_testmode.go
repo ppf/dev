@@ -547,6 +547,7 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		AnswersGuard:     serve.TestGuard,
 		ManagerSendGuard: serve.TestGuard,
 		ManagerRateGuard: serve.TestGuard,
+		MayRate:          func(*http.Request) bool { return true },
 		Pair:             serve.TestPairRefused(),
 		Page:             web.Handler(),
 	}

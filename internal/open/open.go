@@ -335,6 +335,7 @@ func bareCommand(kind, project, session, dir string, worker bool, rules string, 
 		}
 		args = append(args, memory...)
 		if worker {
+			args = append(args, "-c", "agents.default_subagent_reasoning_effort=low")
 			dirs, err := worktree.GitDirs(dir)
 			if err != nil {
 				return "", err
@@ -375,6 +376,9 @@ func bareCommand(kind, project, session, dir string, worker bool, rules string, 
 		argv, err := ptywrap.ClosingArgv(agent.ClaudeArgv(session, exe, start.Args(false)...)...)
 		if err != nil {
 			return "", err
+		}
+		if worker {
+			return "CLAUDE_CODE_SUBAGENT_MODEL=sonnet " + tmux.ShellJoin(argv...), nil
 		}
 		return tmux.ShellJoin(argv...), nil
 	default:

@@ -25,23 +25,42 @@ import (
 
 var (
 	verifyLiveCodexManagerMCP = defaultVerifyLiveCodexManagerMCP
+	confirmManagerThread      = confirmLiveManagerThread
 	managerMCPNow             = time.Now
 	managerMCPTmux            = tmux.New
 )
 
 func newManagerMCPCmd() *cobra.Command {
-	return &cobra.Command{
+	var toolsOnly bool
+	cmd := &cobra.Command{
 		Use:    "mcp",
 		Short:  "MCP server on stdin and stdout with typed dev tools for the Codex manager",
 		Args:   cobra.NoArgs,
 		Hidden: true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if err := verifyLiveCodexManagerMCP(); err != nil {
-				return fmt.Errorf("dev manager mcp: %w", err)
+			if !toolsOnly {
+				if err := verifyLiveCodexManagerMCP(); err != nil {
+					return fmt.Errorf("dev manager mcp: %w", err)
+				}
 			}
-			return serveManagerMCP(cmd.InOrStdin(), cmd.OutOrStdout())
+			return serveManagerMCP(cmd.InOrStdin(), cmd.OutOrStdout(), toolsOnly)
 		},
 	}
+	cmd.Flags().BoolVar(&toolsOnly, "tools-only", false, "only list the tools, refuse every call (for the start check)")
+	return cmd
+}
+
+// confirmLiveManagerThread refuses a call from any thread but the one whose SessionStart completed for this launch: a
+// subagent or a second thread runs under the same Codex process, so the process checks can't tell it apart.
+func confirmLiveManagerThread(thread string) error {
+	confirmed, err := confirmedManagerThread(os.Getenv(agent.CodexManagerEnv))
+	if err != nil {
+		return err
+	}
+	if thread == "" || thread != confirmed {
+		return fmt.Errorf("refused: Codex thread %q is not the manager's own", thread)
+	}
+	return nil
 }
 
 func defaultVerifyLiveCodexManagerMCP() error {
@@ -148,7 +167,7 @@ type managerMCPTool struct {
 	call        func(raw json.RawMessage) (string, error)
 }
 
-func serveManagerMCP(in io.Reader, out io.Writer) error {
+func serveManagerMCP(in io.Reader, out io.Writer, toolsOnly bool) error {
 	tools := managerMCPTools()
 	byName := make(map[string]managerMCPTool, len(tools))
 	for _, t := range tools {
@@ -170,7 +189,7 @@ func serveManagerMCP(in io.Reader, out io.Writer) error {
 			continue
 		}
 		res := map[string]any{"jsonrpc": "2.0", "id": req.ID}
-		if result, err := answerManagerMCP(req.Method, req.Params, tools, byName); err != nil {
+		if result, err := answerManagerMCP(req.Method, req.Params, tools, byName, toolsOnly); err != nil {
 			res["error"] = map[string]any{"code": -32601, "message": err.Error()}
 		} else {
 			res["result"] = result
@@ -181,7 +200,7 @@ func serveManagerMCP(in io.Reader, out io.Writer) error {
 	}
 }
 
-func answerManagerMCP(method string, params json.RawMessage, tools []managerMCPTool, byName map[string]managerMCPTool) (any, error) {
+func answerManagerMCP(method string, params json.RawMessage, tools []managerMCPTool, byName map[string]managerMCPTool, toolsOnly bool) (any, error) {
 	switch method {
 	case "initialize":
 		var p struct {
@@ -198,11 +217,16 @@ func answerManagerMCP(method string, params json.RawMessage, tools []managerMCPT
 	case "ping":
 		return map[string]any{}, nil
 	case "tools/list":
-		if err := verifyLiveCodexManagerMCP(); err != nil {
-			return nil, err
+		if !toolsOnly {
+			if err := verifyLiveCodexManagerMCP(); err != nil {
+				return nil, err
+			}
 		}
 		return map[string]any{"tools": tools}, nil
 	case "tools/call":
+		if toolsOnly {
+			return nil, errors.New("this server only lists its tools")
+		}
 		text, err := callManagerMCPTool(params, byName)
 		if err != nil {
 			text = err.Error()
@@ -219,8 +243,14 @@ func callManagerMCPTool(params json.RawMessage, byName map[string]managerMCPTool
 	var call struct {
 		Name string          `json:"name"`
 		Args json.RawMessage `json:"arguments"`
+		Meta struct {
+			Thread string `json:"threadId"`
+		} `json:"_meta"`
 	}
 	if err := json.Unmarshal(params, &call); err != nil {
+		return "", err
+	}
+	if err := confirmManagerThread(call.Meta.Thread); err != nil {
 		return "", err
 	}
 	t, ok := byName[call.Name]
@@ -486,7 +516,7 @@ func mutuallyExclusiveGlobalScope(vals map[string]json.RawMessage) error {
 	return nil
 }
 
-var allowedSkills = []string{"dev-agents", "dev-agents-manager", "desktop-boss", "second-reader", "draft-reply", "worker-rules", "worker-rules-claude"}
+var allowedSkills = []string{"dev-agents", "dev-agents-manager", "panes-and-memory", "desktop-boss", "second-reader", "draft-reply", "worker-rules", "worker-rules-claude"}
 
 func managerMCPTools() []managerMCPTool {
 	fJSON := mcpField{name: "json", kind: "b", target: "--json", desc: "JSON output"}

@@ -780,4 +780,26 @@ function Application() {
 			t.Fatalf("status = %q (err=%v), want %q", StatusOfError(err), err, StatusMailClosed)
 		}
 	})
+
+	t.Run("non--1728 source() errors are rethrown instead of mislabeled unsupported_message_id", func(t *testing.T) {
+		for _, tc := range []struct {
+			name       string
+			code       int
+			msg        string
+			wantStatus string
+		}{
+			{"apple event timeout -1712", -1712, "AppleEvent timed out.", StatusError},
+			{"permission denied -1743", -1743, "Not authorized to send Apple events.", StatusPermDenied},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				fixture := siiFixtureJS(`mockBox("INBOX", [
+  { sender: () => "jan@orlen.pl", messageId: () => "", dateReceived: at, source: () => { const e = new Error(` + strconv.Quote(tc.msg) + `); e.errorNumber = ` + strconv.Itoa(tc.code) + `; throw e; } }
+])`)
+				_, err := runJXA(t, fixture, baseCh, 4242)
+				if StatusOfError(err) != tc.wantStatus {
+					t.Fatalf("status = %q (err=%v), want %q", StatusOfError(err), err, tc.wantStatus)
+				}
+			})
+		}
+	})
 }

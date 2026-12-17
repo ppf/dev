@@ -403,7 +403,7 @@ func (r needRow) right(now time.Time, named bool) (text, colour string) {
 		colour, check = r.Tone().Colour(), false
 	}
 	if r.Overdue {
-		add(r.Age(now))
+		add(sidebar.OverdueAge(r.Deadline(), now))
 	}
 	if check {
 		add("⚠ " + r.Check.Short(now))

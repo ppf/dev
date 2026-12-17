@@ -20,13 +20,14 @@ import (
 	"time"
 )
 
-// DefaultMinRemainingPct is the default low-quota threshold. Any positive Codex balance remains eligible.
+// DefaultMinRemainingPct is the default low-quota floor across all tracked pools.
 const DefaultMinRemainingPct = 10
 
 const (
 	quotaCacheFile      = "quota-cache.json"
 	codexQuotaCacheFile = "codex-quota-cache.json"
 	quotaCacheTTL       = 5 * time.Minute
+	paceFreshTTL        = 30 * time.Minute
 	claudeRateWindow    = 15 * time.Minute
 	codexRateCooldown   = 15 * time.Minute
 	// openCodeRateCooldown: an OpenCode limit hit names no reset (a burst, or the month's allowance used up)
@@ -75,6 +76,10 @@ func (q PoolQuota) hasDisabledWindow() bool {
 	return q.FiveHour != nil && q.FiveHour.Disabled || q.Week != nil && q.Week.Disabled
 }
 
+func (q PoolQuota) allDisabled() bool {
+	return q.FiveHour != nil && q.FiveHour.Disabled && q.Week != nil && q.Week.Disabled
+}
+
 // QuotaSnapshot holds per-pool remaining quota data at FetchedAt.
 type QuotaSnapshot struct {
 	FetchedAt time.Time            `json:"fetched_at"`
@@ -114,6 +119,95 @@ func (q *QuotaSnapshot) Remaining(pool string, now time.Time) (float64, bool) {
 		return 100, true
 	}
 	return pq.RemainingPct, true
+}
+
+// PoolState summarizes one quota pool's state at pick time for display and selector.jsonl logging.
+type PoolState struct {
+	Pool         string     `json:"pool"`
+	RemainingPct *float64   `json:"remaining_pct,omitempty"`
+	ResetAt      *time.Time `json:"reset_at,omitempty"`
+	HeadroomPP   *float64   `json:"headroom_pp,omitempty"`
+	Fresh        bool       `json:"fresh,omitempty"`
+	Stale        bool       `json:"stale,omitempty"`
+	Unknown      bool       `json:"unknown,omitempty"`
+	Skipped      bool       `json:"skipped,omitempty"`
+	Source       string     `json:"source,omitempty"`
+}
+
+// PoolStateAt evaluates pool's remaining quota and linear pace headroom at now.
+// When both 5h and weekly windows are fresh, the tighter (smaller) headroom governs;
+// when one is missing (e.g. Claude 5h not_reported or Codex 5h unknown), the available window is used.
+// Stale or missing windows mark Stale or Unknown so pace balancing does not reorder on unreliable data.
+func (q *QuotaSnapshot) PoolStateAt(pool string, now time.Time) PoolState {
+	st := PoolState{Pool: pool}
+	if q == nil || pool == "" || len(q.Pools) == 0 {
+		st.Unknown = true
+		return st
+	}
+	pq, ok := q.Pools[pool]
+	if !ok {
+		st.Unknown = true
+		return st
+	}
+	st.Source = pq.Source
+	pct, known := q.Remaining(pool, now)
+	if !known {
+		st.Unknown = true
+		return st
+	}
+	st.RemainingPct = &pct
+	if pq.ResetAt != nil && !pq.ResetAt.IsZero() && pq.ResetAt.After(now) {
+		reset := *pq.ResetAt
+		st.ResetAt = &reset
+	}
+	if pq.hit() {
+		st.Unknown = true
+		return st
+	}
+	fallbackAt := cmp.Or(pq.At, q.FetchedAt)
+	var bestHeadroom float64
+	var hasFresh, hasStale bool
+	for _, wl := range []struct {
+		w      *Window
+		length time.Duration
+	}{
+		{pq.FiveHour, fiveHours},
+		{pq.Week, week},
+	} {
+		h, fresh, stale := windowHeadroom(wl.w, wl.length, fallbackAt, now)
+		if fresh {
+			if !hasFresh || h < bestHeadroom {
+				bestHeadroom = h
+			}
+			hasFresh = true
+		} else if stale {
+			hasStale = true
+		}
+	}
+	switch {
+	case hasFresh:
+		st.Fresh = true
+		st.HeadroomPP = &bestHeadroom
+	case hasStale:
+		st.Stale = true
+	default:
+		st.Unknown = true
+	}
+	return st
+}
+
+func windowHeadroom(w *Window, length time.Duration, fallbackAt, now time.Time) (headroom float64, fresh, stale bool) {
+	if w == nil || w.Disabled || w.ResetAt == nil || !now.Before(*w.ResetAt) {
+		return 0, false, false
+	}
+	at := cmp.Or(w.At, fallbackAt)
+	if at.IsZero() || now.Sub(at) > paceFreshTTL || now.Sub(at) < -time.Minute {
+		return 0, false, true
+	}
+	timeLeft := w.ResetAt.Sub(now)
+	timeLeftPct := min(max(float64(timeLeft)/float64(length)*100, 0), 100)
+	h := math.Round((w.RemainingPct-timeLeftPct)*10) / 10
+	return h, true, false
 }
 
 // QuotaReader customizes how ReadQuota fetches local/CLI quota sources (primarily for tests).
@@ -223,7 +317,7 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 	gem, cl = gem.stamped(now), cl.stamped(now)
 	cached := map[string]PoolQuota{"agy-gemini": gem, "agy-claude": cl}
 	for pool, q := range cached {
-		if !q.Known {
+		if !q.Known && !q.allDisabled() {
 			old := last.Pools[pool]
 			old.Error = agyUnread
 			cached[pool] = old
@@ -247,7 +341,8 @@ func readAgyPools(ctx context.Context, r QuotaReader, now time.Time, snap *Quota
 	}
 	// A display-only answer doesn't replace one picks still go by, which another dev may have got meanwhile.
 	completeForPicks := err == nil && !gem.hasDisabledWindow() && !cl.hasDisabledWindow()
-	if cachePath != "" && (completeForPicks || (gem.Known || cl.Known) && !readQuotaCache(cachePath).fresh(now, false, pools...)) {
+	anyRead := gem.Known || gem.allDisabled() || cl.Known || cl.allDisabled()
+	if cachePath != "" && (completeForPicks || anyRead && !readQuotaCache(cachePath).fresh(now, false, pools...)) {
 		_ = writeQuotaCache(cachePath, &QuotaSnapshot{FetchedAt: now, Pools: cached})
 	}
 	return err
@@ -286,7 +381,7 @@ func (q *QuotaSnapshot) fresh(now time.Time, windows bool, pools ...string) bool
 	}
 	for _, pool := range pools {
 		p := q.Pools[pool]
-		if !p.Known || windows && p.FiveHour == nil && p.Week == nil || !windows && p.hasDisabledWindow() {
+		if !p.Known && !(windows && p.allDisabled() && p.Error == "") || windows && p.FiveHour == nil && p.Week == nil || !windows && p.hasDisabledWindow() {
 			return false
 		}
 		if p.ResetAt != nil && !now.Before(*p.ResetAt) {
@@ -352,7 +447,8 @@ func writeState(path string, v any) error {
 }
 
 // ParseAgyUsage reads each pool's weekly and five-hour windows and the tightest of them; the caller stamps when.
-// A disabled window has no figure, and the pool goes by the other one. So it does with one that can't be read, an error.
+// A disabled window has no figure, and the pool goes by the other one (or Known false when both are disabled).
+// A window that can't be read is an error.
 func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 	const weekly, fiveHour = "Weekly Limit Remaining", "Five Hour Limit Remaining"
 	geminiWindows, claudeWindows := map[string]PoolQuota{}, map[string]PoolQuota{}
@@ -412,7 +508,7 @@ func ParseAgyUsage(raw string) (gemini, claude PoolQuota, err error) {
 	}
 
 	gemini, claude = shown(tightest(geminiWindows), geminiWindows), shown(tightest(claudeWindows), claudeWindows)
-	geminiRead, claudeRead := gemini.Known && len(geminiWindows) == 2, claude.Known && len(claudeWindows) == 2
+	geminiRead, claudeRead := len(geminiWindows) == 2, len(claudeWindows) == 2
 	switch {
 	case !geminiRead && !claudeRead:
 		err = errors.New("could not parse agy usage output: expected weekly and five-hour limits for both pools")

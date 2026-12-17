@@ -59,7 +59,11 @@ func TestAgentCommand(t *testing.T) {
 		{"effort alone", false, agent.Start{Effort: "low"}, []string{"claude", "--effort", "low", "--remote-control=dev-x"}},
 	} {
 		got, err := agentCommand("claude", "dev", "dev-x", "", tt.worker, "", tt.start)
-		if want := "export DEV_AGENT= && DEV_AGENT=claude " + tmux.ShellJoin(append([]string{exe, "pty-wrap", "--close-on-exit", "--"}, tt.want...)...); err != nil || got != want {
+		subagentEnv := ""
+		if tt.worker {
+			subagentEnv = "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "
+		}
+		if want := "export DEV_AGENT= && DEV_AGENT=claude " + subagentEnv + tmux.ShellJoin(append([]string{exe, "pty-wrap", "--close-on-exit", "--"}, tt.want...)...); err != nil || got != want {
 			t.Errorf("%s: claude = %q, %v; want %q", tt.name, got, err, want)
 		}
 	}
@@ -74,7 +78,7 @@ func TestAgentCommand(t *testing.T) {
 	}
 	codex := "export DEV_AGENT= && DEV_AGENT=codex codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
 	memory := " " + tmux.ShellJoin(mem...)
-	workerMemory := " " + tmux.ShellJoin(workerMem...)
+	workerMemory := " " + tmux.ShellJoin(workerMem...) + " '-c' 'agents.default_subagent_reasoning_effort=low'"
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, false, "", agent.Start{}); got != codex+memory {
 		t.Errorf("codex = %q, want it with the marker and memory server alone", got)
 	}

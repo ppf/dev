@@ -1,0 +1,106 @@
+package cmd
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/herd"
+)
+
+func TestManagerToolsClosed(t *testing.T) {
+	dev := make([]string, 0, 36)
+	for _, tool := range managerMCPTools() {
+		dev = append(dev, `{"type":"function","name":"`+tool.Name+`"}`)
+	}
+	server := `{"type":"namespace","name":"mcp__dev_manager","tools":[` + strings.Join(dev, ",") + `]}`
+	request := func(tools, items string) string {
+		return `{"model":"` + herd.CodexManagerModel + `","input":[{"type":"additional_tools","tools":[` + tools + `]}` + items + `]}`
+	}
+	for _, tc := range []struct{ name, body, want string }{
+		{"closed", request(server+`,{"type":"function","name":"request_user_input","namespace":"x"}`, ""), "request_user_input"},
+		{"only dev's", request(server, `,{"type":"message"}`), ""},
+		{"imagegen", request(server+`,{"type":"namespace","name":"image_gen","tools":[{"name":"imagegen"}]}`, ""), "image_gen.imagegen"},
+		{"subagent", request(server+`,{"type":"namespace","name":"collaboration","tools":[{"name":"spawn_agent"}]}`, ""), "collaboration.spawn_agent"},
+		{"patch", request(server+`,{"type":"custom","name":"apply_patch"}`, ""), "apply_patch"},
+		{"nameless", request(server+`,{"type":"web_search"}`, ""), "web_search"},
+		{"new kind of item", request(server, `,{"type":"tool_bundle"}`), "input item tool_bundle"},
+		{"no dev tools", request(`{"type":"namespace","name":"functions","tools":[{"name":"read_mcp_resource"}]}`, ""), "doesn't offer"},
+		{"unreadable", "{", "cannot read"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &modelStub{asked: make(chan struct{}), offered: map[string]bool{}}
+			s.record(strings.NewReader(tc.body))
+			if err := s.check(); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The installed Codex, signed in with a made-up account in a throwaway home, against the local stub.
+func TestManagerToolsInstalledCodex(t *testing.T) {
+	path := ""
+	for _, dir := range strings.Split(os.Getenv("PATH"), ":") {
+		if dir != cmdTestTrapBin && path == "" {
+			path, _ = exec.LookPath(dir + "/codex")
+		}
+	}
+	if path == "" {
+		t.Skip("no Codex installed")
+	}
+	codex := func(extra ...string) managerCodex {
+		return func(ctx context.Context, dir string, env []string, args ...string) *exec.Cmd {
+			if args[0] != "debug" {
+				args = slices.Concat(extra, args)
+			}
+			cmd := exec.CommandContext(ctx, path, args...)
+			cmd.Dir, cmd.Env = dir, append([]string{"PATH=/usr/bin:/bin"}, env...)
+			return cmd
+		}
+	}
+	if _, err := checkManagerTools(codex()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := checkManagerTools(codex("--enable", "current_time_reminder")); err == nil || !strings.Contains(err.Error(), "doesn't allow") {
+		t.Errorf("a new tool passed: %v", err)
+	}
+}
+
+func TestManagerThread(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv(agent.CodexManagerEnv, "launch")
+	if err := os.Mkdir(state+"/dev", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := confirmLiveManagerThread(""); err == nil {
+		t.Error("no thread passed before any start")
+	}
+	start := func(thread, source string) error {
+		g, err := managerGate("launch", "SessionStart", []byte(`{"hook_event_name":"SessionStart","source":"`+source+`","session_id":"`+thread+`"}`))
+		if err == nil {
+			_, err = g.ready.WriteString(thread + "\n")
+			_ = g.ready.Close()
+		}
+		return err
+	}
+	if err := start("main", "startup"); err != nil {
+		t.Fatal(err)
+	}
+	if err := start("second", "startup"); err == nil {
+		t.Error("a second thread took the manager over")
+	}
+	for thread, ok := range map[string]bool{"main": true, "second": false, "child": false, "": false} {
+		if err := confirmLiveManagerThread(thread); (err == nil) != ok {
+			t.Errorf("thread %q: %v", thread, err)
+		}
+	}
+	if err := start("cleared", "clear"); err != nil || confirmLiveManagerThread("cleared") != nil || confirmLiveManagerThread("main") == nil {
+		t.Errorf("/clear: %v", err)
+	}
+}

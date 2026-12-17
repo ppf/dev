@@ -63,7 +63,7 @@ const CodexManagerPrompt = managerRole +
 	managerDecisionScope + `Pass a "may be cleared" note to the user. Never clear a boss yourself. Decide the order and timing of your asks, ` + managerDecisionRecord + managerNews +
 	`Any message or reply to a boss requires its own confirmed hand-on card (--kind work --approval <id>); summarise answers from what the user said here or from another boss's answer, quoting it. ` +
 	cardOpening + cardQuestions + cardAnswer + cardReminder + managerSettleCore +
-	`Drafts and approved rules: for --type draft asks, check the item details with todo_show (never project sources or arbitrary files); if an active rule in rules_list fits and the item itself has all facts needed, settle with todo_answer_recommended (rule: <id>); otherwise leave for the user (likewise people/taste without a rule). ` +
+	`Drafts and approved rules: for --type draft asks, check the item details with todo_show (never project sources or arbitrary files); if an active rule in rules_list fits and the item itself has all facts needed, settle with todo_answer_recommended (rule: <id>, knew: "<facts>", why: "<why>", basis: "<rule>", unless: "<what would change it>"); otherwise leave for the user (likewise people/taste without a rule). ` +
 	managerSettleEnd +
 	`or dialog is for the user to answer on the /manager page or in the session via dev goto <session> (or the goto tool). Never answer it yourself. ` +
 	managerRestrictions + `. Only the project boss closes workers. ` + managerBotLimits + `. ` + managerRelayCore +
@@ -78,9 +78,21 @@ var codexManagerEnvVars = []string{
 	agent.VersionEnv, "TZ", agent.ProofEnv, "DEV_NO_SERVE", "DEV_MANAGER_AUTO_START",
 }
 
-// codexManagerArgs returns Codex CLI switches for the shell-less MCP-only manager (passed on start and every resume).
-func codexManagerArgs(exe string) ([]string, error) {
+// CodexManagerModel is the only model the Codex manager runs on: dev closes and checks its tool list.
+const CodexManagerModel = "gpt-6.3-astra"
+
+// CodexManagerArgs returns Codex CLI switches for the shell-less MCP-only manager (passed on start and every resume),
+// with its closed model catalogue at models and mcpArgs after "dev manager mcp".
+func CodexManagerArgs(exe, models string, mcpArgs ...string) ([]string, error) {
 	cmdVal, err := agent.TOMLValue(exe)
+	if err != nil {
+		return nil, err
+	}
+	argsVal, err := agent.TOMLValue(append([]string{"manager", "mcp"}, mcpArgs...))
+	if err != nil {
+		return nil, err
+	}
+	modelsVal, err := agent.TOMLValue(models)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +105,7 @@ func codexManagerArgs(exe string) ([]string, error) {
 		envVals[i] = v
 	}
 	mcpCfg := "mcp_servers." + CodexManagerMCPServer + "={command=" + cmdVal +
-		`,args=["manager","mcp"],default_tools_approval_mode="approve",env_vars=[` + strings.Join(envVals, ",") + "]}"
+		`,args=` + argsVal + `,default_tools_approval_mode="approve",env_vars=[` + strings.Join(envVals, ",") + "]}"
 	return []string{
 		"--sandbox", "read-only",
 		"--disable", "shell_tool",
@@ -104,7 +116,14 @@ func codexManagerArgs(exe string) ([]string, error) {
 		"--disable", "tui_workspace",
 		"--disable", "apps",
 		"--disable", "plugins",
-		"-c", `approval_policy="on-request"`,
+		"--disable", "image_generation",
+		"-c", "agents.enabled=false",
+		// A server of that name, though disabled, keeps the TUI's own thread tools (create_thread, fork_thread) out
+		"-c", `mcp_servers.codex_tui={command="/usr/bin/false",enabled=false}`,
+		// The catalogue takes apply_patch and code mode off the model: no switch does
+		"-c", "model_catalog_json=" + modelsVal,
+		"-c", `model="` + CodexManagerModel + `"`,
+		"-c", `approval_policy="never"`,
 		"-c", `web_search="disabled"`,
 		"-c", mcpCfg,
 		"-c", "shell_environment_policy.set." + agent.MarkerEnv + "=" + agent.Codex,
