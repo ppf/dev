@@ -60,12 +60,16 @@ const (
 		"read or check; keep `inherit` only for a security or consent review, or a hard bug. " +
 		"Compact after exploring, when the context passes about 200k tokens, with the plan and findings saved to a file first."
 
+	codexRule = "For `spawn_agent`, always pass `fork_turns: \"none\"` (never copy full parent conversation history into subagents). " +
+		"Group minor specialist review roles (AG8) into at most 2–3 combined subagents per round instead of spawning 6+ separate subagents."
+
 	backgroundRule = "Before your last message, stop every background command or subagent you no longer need: while one runs, " +
 		"your boss is not told that you finished."
 )
 
 // WorkerRules is the start text of a worker: for a Claude the advisor and subagent model rules too and a network rule
-// that plans a wait; for an agy worker the subagent model and compaction rule.
+// that plans a wait; for an agy worker the subagent model and compaction rule; for a Codex worker the spawn_agent
+// fork_turns and review fan-out rule.
 func WorkerRules(agentKind string) string {
 	network := networkRuleOther
 	if agentKind == "claude" {
@@ -77,6 +81,8 @@ func WorkerRules(agentKind string) string {
 		rules = append(rules, advisorRule, claudeSubagentRule)
 	case "agy":
 		rules = append(rules, agyRule)
+	case "codex":
+		rules = append(rules, codexRule)
 	}
 	return strings.Join(append(rules, "If your work has reviews: "+reviewRule, backgroundRule), "\n\n")
 }
