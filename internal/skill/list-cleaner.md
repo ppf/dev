@@ -13,8 +13,9 @@ One text for every project. You are a short Claude session in one project: you r
 
 1. Read the list once, whole: `dev todo --boss boss-<project> --json` (or the file your brief names). Open items are those with `done` false. Judge an item by its `text`, `details`, `context`, `link` and state together, never by its title.
 2. `~/.local/state/dev/list-cleaner/<project>/checked.tsv` says what was checked when. Missing: this is the first run, take every open item. Otherwise take an item when
-   - it isn't in the file, or its `added` differs (`added` moves with every change of the item),
-   - its `pr_state` differs, or
+   - it isn't in the file, or its `added` differs (`added` moves when an item is replaced or reopened, not when it is started),
+   - its `pr_state` differs,
+   - its last verdict there is a `close` (the boss left it open), or
    - it was last checked 28 days ago or more.
 3. At most 40 a week, in that order, the longest unchecked first. Say in the report how many wait for the next run. The first run has no such limit.
 
@@ -36,8 +37,8 @@ Before `merge` or `keep`, look through the whole list for an open item about the
 
 - The user's own items (`assignee.kind` is `you`), also when the thing they ask for has become impossible.
 - Asks (an item with `options`).
-- Items waiting on a person (`waiting_for`).
-- Items someone works on now, and what another open item still needs.
+- Items waiting on a person (`waiting_for`) or on an open ask (`waits_on`).
+- Items someone works on now (`started`, `doing`, or a worker as assignee; a started item no longer shows whose it was), and what another open item still needs.
 
 With proof that such an item is over, its verdict is `ask`, with the proof.
 
@@ -69,7 +70,7 @@ Two kinds look finished and aren't: **a standing decision or order** that others
 Write in the user's language (a mixed list: the one most items use). All of it goes under `~/.local/state/dev/list-cleaner/<project>/` (or the folder your brief names):
 
 - **`<YYYY-MM-DD>/result.md`**: the time and commit you read, counts per verdict, then `ask`, `merge` and `keep, not worth it` items one line each (what the user would decide), then a table of every item checked: number, title, verdict, evidence, worth it. An item whose source you couldn't read is `keep`, with the gap named. Write "item #N" and "PR #N", never a bare number sign.
-- **`<YYYY-MM-DD>/close.tsv`**: only the `close` items, one line each, no header, three columns with a tab between: the number, the item's `text` exactly as read, and the result line. The result line stays on the ticked item: one line of at most 300 characters that says what was done or why it is over, and the source that proves it. No tab or line break inside a column.
+- **`<YYYY-MM-DD>/close.tsv`**: only the `close` items, one line each, no header, three columns with a tab between: the number, the item's `text` exactly as read, and the result line. The result line stays on the ticked item: one line of at most 300 characters that says what was done or why it is over, and the source that proves it. No tab or line break inside a column, and no single quote in the result line.
 - **`checked.tsv`**: one line per open item, no header: number, `added`, `pr_state` (`-` for none), the date of the check, the verdict. Replace the lines of the items you checked, keep the others, drop those no longer open.
 
 Before you end: every item you took is in the table once, every `close` row is in `close.tsv` and the other way round, no result line is over 300 characters, and none of the items that never close is in it. Then end your turn with the counts and the two paths.
@@ -77,11 +78,11 @@ Before you end: every item you took is in the table once, every `close` row is i
 ## For the boss who started it
 
 1. Read `result.md` and `close.tsv`. Read the list again: an item is closed only when it is still open, its `text` equals the one in `close.tsv`, its `added` the one in `checked.tsv`, and nobody started it meanwhile. Otherwise leave it for the next run.
-2. Open the named source of each one. It shows what the line says: `dev todo done <n> --result '<the result line>'`, one item a call. It doesn't: leave the item open, it counts as a mistake.
-3. One ask for all the rest, with `--type taste` (it stays the user's) and `result.md` as `--context`: the `ask` and `merge` items and the `not worth it` ones, each with its number and a few words. An ask of an earlier run still open: `--replaces` it. Nothing there: no ask.
-4. Act on the pick: on a merge move what is still open into item N first (`dev todo add --replaces <N> --details '…'`), then tick the merged one with `--result 'merged into item #N'`.
+2. Open the named source of each one. Do this check yourself, also when it takes several calls. It shows what the line says: `dev todo done <n> --result '<the result line>'`, one item a call. It doesn't: leave the item open, it counts as a mistake.
+3. One ask for all the rest: the `ask` and `merge` items and the `not worth it` ones, each with its number and a few words in `--details`, `result.md` as `--context`, `--type taste` (the manager leaves it to the user), the run's date in the question, and two options: close and merge all listed, or keep all; the user can name others in their own words. Nothing to ask: no ask. An ask of an earlier run still open: `--replaces` it, and carry over its items that are still open.
+4. On the pick, read the list again first and act only on items that still pass the check in step 1 (an item carried over: unchanged since the ask). A merge also needs item N still open: `dev todo add --replaces <N> --details '…'` replaces N's details, so give its whole current text plus the part that moves (at most 4000 characters), read N back, then tick the merged one with `--result 'merged into item #N'`.
 5. A mistake (a wrong `close`, an item reopened, "still needed" as the answer) goes at once into the project's memory topic `list-cleaner`: the number, what was wrong, what proof it needed. Keep what the topic already says.
-6. Add the session's cost (`cost_usd` in `dev agent get <worker> --json`) as the last line of `result.md`, and close the worker.
+6. Add the session's cost (`cost_usd` in `dev agent get <worker> --json`) as the last line of `result.md` (none shown: "cost unknown"), and close the worker.
 
 The same kind of mistake in two projects, or twice in one: the Thursday session analysis proposes a change of this text.
 

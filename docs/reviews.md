@@ -15,7 +15,7 @@ The rules of the recurring reviews of how `dev` is used and built, for the manag
 
 **Action gates**
 - Report only. No repository edit, rule change, memory change or ticked item before the user's pick. One exception, by the user's decision of 2026-12-17: in [section 6](#6-stale-cards-and-old-decisions) a boss closes the sure items of its own list and notes mistakes in its project's memory topic `list-cleaner`.
-- Never prompt, message, close or clear a session for a review. Sessions still running are read as they are, and the report states the cut-off time.
+- Never prompt, message, close or clear a session for a review. Section 6 is the exception: the manager hands it to each boss, and the boss starts and closes its own worker. Sessions still running are read as they are, and the report states the cut-off time.
 - A review grants no new permission and changes no gate. If it needs one, that is a separate question to the user.
 - A source that can't be read is skipped and named as a gap, unless a section says the review stops. No workaround.
 
@@ -23,7 +23,7 @@ The rules of the recurring reviews of how `dev` is used and built, for the manag
 - No model reads raw transcripts: only the digest script does, and it redacts key-shaped strings and mail addresses. If it reports one left, fix the redaction first and read nothing before. From raw files a model gets only counts, timestamps and fixed type values that local commands produce, never text.
 - Session digests hold client data: their readers are Claude only. Digests stay in the session's scratch directory and are not copied anywhere shared.
 - No client names, person names, mail text or keys in a report, ask or card. Client-project sessions go by neutral labels; the mapping stays local.
-- A project marked as restricted: of its memory, from any source including the save log, only file names and dates reach an eligible Claude reader, and that project's boss checks the content. Its memory, files and session content go to no other provider; the one accepted exception is what the dev boss's list says about it to the bot named in [section 6](#6-stale-cards-and-old-decisions).
+- A project marked as restricted: of its memory, from any source including the save log, only file names and dates reach an eligible Claude reader, and that project's boss checks the content; the worker of section 6, inside that project, reads it too. Its memory, files and session content go to no other provider; the one accepted exception is what the dev boss's list says about it to the bot named in [section 6](#6-stale-cards-and-old-decisions).
 
 **Quota and agents**
 - All reviews share the same subscription limits; moving a review to another agent saves nothing by itself.
@@ -102,7 +102,7 @@ Replaces the earlier proposal of a weekly bot review. The worker's whole text is
 - **Sources:** the project's list with details, its code, PRs, rules and memory, and its own additions in the memory topic `list-cleaner`.
 - **Scope:** the first run takes the whole list. After that items that changed, have a new PR state or were last checked 4 weeks ago, at most 40 a project. A list with no open item is skipped.
 - **Who:** Claude only, in every project. The manager hands the run to each project's boss together with the session analysis; the boss starts one short worker, which only reads and reports. The manager checks its own list itself. A project's data stays in that project's run.
-- **Closing:** the boss checks that each item is unchanged and its proof holds, then ticks the sure ones with the proof in `--result`. Never closed this way: the user's items, asks, items waiting on a person. They go with the doubtful ones and the merges in one ask for the user.
+- **Closing:** the boss checks that each item is unchanged and its proof holds, then ticks the sure ones with the proof in `--result`. Never closed this way: the user's items, asks, items waiting on a person or an open ask, items someone works on. They go with the doubtful ones and the merges in one ask for the user.
 - **Mistakes:** a wrong close, a reopened item or "still needed" as an answer goes at once into that memory topic. The same kind in two projects, or twice in one: the session analysis proposes a change of the text.
 - **Output:** `result.md` and `close.tsv` of the run, and `checked.tsv` with the last check of each item, under `~/.local/state/dev/list-cleaner/<project>/`; the cost of the run in `result.md`.
 - **Done:** every item taken has a verdict with evidence, every closed one has its proof in `--result`, and there is at most one ask.
