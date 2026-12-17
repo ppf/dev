@@ -1151,17 +1151,27 @@ func TestNeedsQuiet(t *testing.T) {
 // An overdue item or ask reaches its TO DO row as overdue.
 func TestNeedItemsOverdue(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
+	merged := &sidebar.Check{Kind: sidebar.CheckMerged, PR: 418, Since: now.Unix() - 2400}
 	items := needItems([]todo.Shown{
 		{ID: 1, Text: "mail", Until: now.Unix() - 7200, Overdue: true, Status: sidebar.StatusYours, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
 		{ID: 2, Text: "ask?", Options: []string{"Yes", "No"}, Until: now.Unix() - 7200, Overdue: true, Status: sidebar.StatusDecide, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
+		{ID: 3, Text: "cert", Due: now.Unix() - 7200, Overdue: true, Status: sidebar.StatusYours, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
+		{ID: 4, Text: "pr", Due: now.Unix() - 7200, Overdue: true, Check: merged, Status: sidebar.StatusYours, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
 	})
 	rows := sidebar.NeedRows(nil, []sidebar.NeedList{{Boss: "boss-a", Items: items}}, "")
-	if len(rows) != 2 {
+	if len(rows) != 4 {
 		t.Fatalf("rows: %+v", rows)
 	}
 	for _, r := range rows {
-		if r.Age(now) != "overdue 2h" {
-			t.Errorf("#%d age %q", r.ID, r.Age(now))
+		want := "overdue 2h"
+		if r.ID == 4 {
+			want = "overdue 2h · #418 merged 40m"
+			if got, _ := (needRow{NeedRow: r}).right(now, false); got != "overdue 2h · ⚠ #418 merged 40m" {
+				t.Errorf("#4 right = %q, want single check", got)
+			}
+		}
+		if r.Age(now) != want {
+			t.Errorf("#%d age %q, want %q", r.ID, r.Age(now), want)
 		}
 	}
 }

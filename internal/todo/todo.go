@@ -2591,10 +2591,12 @@ func (it Shown) line(now time.Time) string {
 			b.WriteString(" (due " + FormatDue(it.Due, now.Location()) + ")")
 		}
 	}
-	if it.Overdue && (it.Due == 0 || now.Unix() < it.Due) {
-		b.WriteString(" ⚠ overdue (until " + time.Unix(it.Until, 0).Format(UntilLayout) + "; open until ticked, answered or given a new --until)")
-	} else if it.Until != 0 {
-		b.WriteString(" (until " + time.Unix(it.Until, 0).Format(UntilLayout) + ")")
+	if it.Until != 0 {
+		if it.Overdue && now.Unix() >= it.Until {
+			b.WriteString(" ⚠ overdue (until " + time.Unix(it.Until, 0).Format(UntilLayout) + "; open until ticked, answered or given a new --until)")
+		} else {
+			b.WriteString(" (until " + time.Unix(it.Until, 0).Format(UntilLayout) + ")")
+		}
 	}
 	if len(it.Options) > 0 {
 		b.WriteString(" (asked, options: " + strings.Join(it.Options, " · ") + ")")
