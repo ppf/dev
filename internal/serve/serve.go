@@ -335,14 +335,8 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allowHandOn := cfg.HasManagerScope != nil && cfg.HasManagerScope(r)
-	if !allowHandOn && bytes.Contains(b.Lists, []byte(`"hand_on"`)) {
-		if stripped, ok := stripHandOnFromLists(b.Lists); ok {
-			b.Lists = stripped
-			if body, merr := json.Marshal(b); merr == nil {
-				sum := sha256.Sum256(body)
-				etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
-			}
-		}
+	if !allowHandOn {
+		b, etag = stripBoard(b, etag)
 	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
@@ -354,6 +348,22 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		Generated int64 `json:"generated"`
 		board
 	}{cfg.Now().Unix(), b})
+}
+
+func stripBoard(b board, etag string) (board, string) {
+	if !bytes.Contains(b.Lists, []byte(`"hand_on"`)) {
+		return b, etag
+	}
+	stripped, ok := stripHandOnFromLists(b.Lists)
+	if !ok {
+		return b, etag
+	}
+	b.Lists = stripped
+	if body, err := json.Marshal(b); err == nil {
+		sum := sha256.Sum256(body)
+		etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	}
+	return b, etag
 }
 
 func stripHandOnFromLists(raw json.RawMessage) (json.RawMessage, bool) {

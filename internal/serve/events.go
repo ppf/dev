@@ -20,31 +20,47 @@ var (
 // writeWait bounds each write on a stream, in place of the server's WriteTimeout, which would end it.
 const writeWait = 10 * time.Second
 
-// watch shares one read among the open streams, made only while one is open; each stream gets its tag when it changes.
-type watch struct {
-	read    func(was string) string // was: the tag before, "" at the start
+// watch shares one read among the open streams, made only while one is open; each stream gets its value when it changes.
+type watch[T comparable] struct {
+	read    func(was T) T // was: the value before, zero at the start
 	mu      sync.Mutex
-	subs    map[chan string]struct{}
+	subs    map[chan T]struct{}
 	running bool
-	cur     string
+	seeded  chan struct{}
+	cur     T
 }
 
-func newWatch(read func(was string) string) *watch {
-	return &watch{read: read, subs: map[chan string]struct{}{}}
+func newWatch[T comparable](read func(was T) T) *watch[T] {
+	return &watch[T]{read: read, subs: map[chan T]struct{}{}}
 }
 
-// subscribe gives a stream the current tag now, then each change; the func ends it.
-func (w *watch) subscribe() (<-chan string, func()) {
-	ch := make(chan string, 1)
+// subscribe gives a stream the current value now, then each change; the func ends it.
+func (w *watch[T]) subscribe() (<-chan T, func()) {
+	ch := make(chan T, 1)
 	w.mu.Lock()
-	if !w.running {
-		w.running = true
-		// Unlocked: a slow read mustn't hold up the other streams
+	for {
+		if !w.running {
+			w.running = true
+			seeded := make(chan struct{})
+			w.seeded = seeded
+			// Unlocked: a slow read mustn't hold up the other streams
+			w.mu.Unlock()
+			var zero T
+			cur := w.read(zero)
+			w.mu.Lock()
+			w.publish(cur)
+			w.seeded = nil
+			close(seeded)
+			go w.run()
+			break
+		}
+		if w.seeded == nil {
+			break
+		}
+		seeded := w.seeded
 		w.mu.Unlock()
-		cur := w.read("")
+		<-seeded
 		w.mu.Lock()
-		w.publish(cur)
-		go w.run()
 	}
 	w.subs[ch] = struct{}{}
 	ch <- w.cur
@@ -56,8 +72,8 @@ func (w *watch) subscribe() (<-chan string, func()) {
 	}
 }
 
-// publish makes cur the current tag and gives it to each stream; w.mu is held.
-func (w *watch) publish(cur string) {
+// publish makes cur the current value and gives it to each stream; w.mu is held.
+func (w *watch[T]) publish(cur T) {
 	w.cur = cur
 	for ch := range w.subs {
 		select { // only the latest counts
@@ -68,13 +84,15 @@ func (w *watch) publish(cur string) {
 	}
 }
 
-func (w *watch) run() {
+func (w *watch[T]) run() {
 	t := time.NewTicker(checkEvery)
 	defer t.Stop()
 	for range t.C {
 		w.mu.Lock()
 		if len(w.subs) == 0 {
 			w.running = false
+			var zero T
+			w.cur = zero
 			w.mu.Unlock()
 			return
 		}
@@ -89,13 +107,22 @@ func (w *watch) run() {
 	}
 }
 
-// boardTag is the board's ETag, "" when it can't be read: logged once, when it was readable before (was).
-func (cfg Config) boardTag(was string) string {
-	_, tag, err := cfg.read()
-	if err != nil && was != "" {
-		log.Printf("dev serve: %v", err)
+type boardTags struct {
+	full     string
+	stripped string
+}
+
+// boardTag returns the full and non-manager (stripped) board ETags, zero when unreadable (logged once).
+func (cfg Config) boardTag(was boardTags) boardTags {
+	b, full, err := cfg.read()
+	if err != nil {
+		if was.full != "" {
+			log.Printf("dev serve: %v", err)
+		}
+		return boardTags{}
 	}
-	return tag
+	_, stripped := stripBoard(b, full)
+	return boardTags{full: full, stripped: stripped}
 }
 
 // events is GET /v1/events, a server-sent event stream: "board" with the board's ETag at once and on each change,
@@ -115,11 +142,18 @@ func (cfg Config) events() http.Handler {
 			}
 			return rc.Flush() == nil
 		}
+		allowHandOn := cfg.HasManagerScope != nil && cfg.HasManagerScope(r)
+		pickBoard := func(tags boardTags) string {
+			if allowHandOn {
+				return tags.full
+			}
+			return tags.stripped
+		}
 		board, done := boards.subscribe()
 		defer done()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
-		lastBoard := <-board
+		lastBoard := pickBoard(<-board)
 		if !send("board", lastBoard) { // before the manager state, which may take long to build
 			return
 		}
@@ -132,7 +166,7 @@ func (cfg Config) events() http.Handler {
 		}
 		beat := time.NewTicker(beatEvery)
 		defer beat.Stop()
-		var lastManager string
+		var lastManager, lastSent string
 		right := func() string {
 			if cfg.mayAnswer(r) {
 				return "+answers"
@@ -140,29 +174,48 @@ func (cfg Config) events() http.Handler {
 			return ""
 		}
 		lastRight := right()
+		sendManager := func(tag, ans string) bool {
+			if tag == "" {
+				return true
+			}
+			data := tag + ans
+			if data == lastSent {
+				return true
+			}
+			if !send("manager", data) {
+				return false
+			}
+			lastSent = data
+			return true
+		}
 		for {
 			select {
 			case <-r.Context().Done():
 				return
-			case tag := <-board:
+			case tags := <-board:
+				tag := pickBoard(tags)
 				if tag != lastBoard && !send("board", tag) {
 					return
 				}
 				lastBoard = tag
 			case tag := <-manager:
-				if tag != "" && tag != lastManager && !send("manager", tag+lastRight) {
-					return
+				if tag != "" {
+					lastManager = tag
+					now := right()
+					lastRight = now
+					if !sendManager(tag, now) {
+						return
+					}
 				}
-				lastManager = tag
 			case <-beat.C:
 				if !cfg.paired(r) || !send("ping", "") {
 					return
 				}
-				if now := right(); now != lastRight && lastManager != "" {
-					if !send("manager", lastManager+now) {
+				if now := right(); now != lastRight {
+					lastRight = now
+					if !sendManager(lastManager, now) {
 						return
 					}
-					lastRight = now
 				}
 			}
 		}
