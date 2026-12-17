@@ -309,7 +309,7 @@ function setView(nextView) {
 
   const toggle = byId('board-toggle');
   toggle.setAttribute('aria-pressed', String(showBoard));
-  toggle.textContent = showBoard ? 'Chat' : 'Board';
+  toggle.textContent = showBoard ? 'Czat' : 'Tablica';
   byId('nav-view-chat').classList.toggle('is-active', !showBoard);
   byId('nav-view-board').classList.toggle('is-active', showBoard);
   closeMobileDrawer({ restoreScroll: !showBoard && !wasBoard });

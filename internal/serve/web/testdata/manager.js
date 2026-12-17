@@ -1295,12 +1295,18 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     scrollAt(500);
     els['msg-input'].value = 'half a thought';
     els['nav-view-board'].on.click();
+    check('both entries to the board have one name, the way back another', /id="nav-view-board"[^>]*>Tablica</.test(html) && /id="board-toggle"[^>]*>Tablica</.test(html) && els['board-toggle'].textContent === 'Czat');
+    check('no link leaves the page for the board', !/href="\/"/.test(html) && els['board-frame'].src === '/?embed=1');
     check('the board takes its place', shell.contains('inbox-drawer') && !shell.contains('inbox-open') && els.inbox.inert);
     run(`openInbox(byId('sidebar-open'))`);
     check('over the board it opens as a drawer', shell.contains('inbox-open') && !els.inbox.inert && els.inbox.attrs.role === 'dialog' && els.scrim.hidden === false);
     els['nav-view-chat'].on.click();
     check('back in the chat: the column, the place and the draft', !shell.contains('inbox-drawer') && !shell.contains('inbox-open') && els.scrim.hidden === true &&
       lane.scrollTop === 500 && els['msg-input'].value === 'half a thought');
+    els['board-toggle'].on.click();
+    check('the header’s entry opens the same board', els['board-pane'].hidden === false && els['board-frame'].src === '/?embed=1');
+    els['board-toggle'].on.click();
+    check('and leads back to the same place and draft', els['board-pane'].hidden === true && els['board-toggle'].textContent === 'Tablica' && lane.scrollTop === 500 && els['msg-input'].value === 'half a thought');
     els['msg-input'].value = '';
     ctx.wideMatch = false;
     run('syncPanels()');
