@@ -58,12 +58,12 @@ func printWaiting(out, stderr io.Writer, c *tmux.Client) error {
 	return err
 }
 
-// waitingItems are bl's open items that wait on the user: their own, not handed to the boss by a start, and those on a
-// worker that needs them. No test items (Quiet).
+// waitingItems are bl's open items that wait on the user: their own (one they asked to start only once nobody took it
+// up) and those on a worker that needs them. No test items (Quiet).
 func waitingItems(bl bossList) []todo.Shown {
 	var items []todo.Shown
 	for _, it := range bl.Items {
-		if !it.Done && !it.Quiet && (it.Assignee.Kind == sidebar.AssigneeYou || it.Status == todo.StatusBlocked) {
+		if !it.Done && !it.Quiet && (it.Assignee.Kind == sidebar.AssigneeYou || it.NeedsYou) {
 			items = append(items, it)
 		}
 	}
@@ -85,6 +85,8 @@ func waitingLine(bl bossList, it todo.Shown, now time.Time) string {
 	switch {
 	case it.Status == todo.StatusBlocked:
 		tags = append(tags, "worker "+it.StatusOn+" czeka na Ciebie")
+	case it.StartLate:
+		tags = append(tags, "start nieodebrany")
 	case len(it.Options) > 0:
 		tags = append(tags, "decyzja")
 	case it.Doing != nil:

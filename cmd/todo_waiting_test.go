@@ -2,14 +2,18 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -66,14 +70,14 @@ func TestTodoWaiting(t *testing.T) {
 	if lines := strings.Count(got, "\n- "); lines != n {
 		t.Errorf("%d lines for %d items on the lists", lines, n)
 	}
-	for _, args := range []string{"todo --waiting", waiting + " --json"} {
+	for _, args := range []string{"todo --waiting", waiting + " --json", waiting + " --disk"} {
 		if _, _, err := execute(t, "", strings.Fields(args)...); err == nil || !strings.Contains(err.Error(), "--waiting goes with --all") {
 			t.Errorf("%s = %v, want a refusal", args, err)
 		}
 	}
 }
 
-// An unread list, unread workers and asks hidden from the manager never read as nothing waits.
+// An unread list and asks hidden from the manager never read as nothing waits.
 func TestTodoWaitingIncomplete(t *testing.T) {
 	socket := botDoneEnv(t, nil, nil)
 	t.Setenv(agent.OpenBotMarkerEnv, "")
@@ -98,8 +102,53 @@ func TestTodoWaitingIncomplete(t *testing.T) {
 	if got := run(t, "", "todo", "--all", "--waiting"); strings.Contains(got, nothingWaits) || !strings.HasPrefix(got, "⚠ boss-x: nie odczytano listy (") {
 		t.Errorf("an unread list = %q", got)
 	}
-	if !workersUnread(bossList{List: todo.List{Items: []todo.Shown{{ID: 1, On: "w"}}}}) {
-		t.Error("an item with no status isn't reported")
+}
+
+// Workers that couldn't be read never read as nothing waits.
+func TestTodoWaitingWorkersUnread(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("TMUX_PANE", "")
+	const socket = "/tmp/tmux-1/default"
+	withFakeTodoTmux(t, func(args []string) (string, error) {
+		switch args[0] {
+		case "list-sessions":
+			return tmux.FormatRow("boss-live", "1"), nil
+		case "display-message":
+			return tmux.FormatRow(socket, "boss-live", "1", "$1", "1700000000"), nil
+		}
+		return "", errors.New("boom")
+	})
+	s, err := todo.BotStore("live", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addItem(t, s, todo.Item{Text: "On a worker", On: "w"})
+	if got, want := run(t, "", "todo", "--all", "--waiting"), "⚠ boss-live: nie odczytano stanu workerów, któryś może czekać na Ciebie\n"; got != want {
+		t.Errorf("unread workers = %q, want %q", got, want)
+	}
+}
+
+// A start counts only once nobody took it up; a worker in a dialog does, one at work doesn't.
+func TestWaitingItems(t *testing.T) {
+	started := &todo.Started{To: "boss-a"}
+	on := func(name string) *todo.Session { return &todo.Session{ID: name, Name: name} }
+	l := todo.List{Items: []todo.Shown{
+		{ID: 1, Text: "Mine"},
+		{ID: 2, Text: "Starting", Started: started},
+		{ID: 3, Text: "Late", Started: started, StartLate: true},
+		{ID: 4, Text: "Asks", On: "w1", Session: on("w1")},
+		{ID: 5, Text: "Works", On: "w2", Session: on("w2")},
+	}}
+	l.SetStatus(todo.Owner{Name: "boss-a", Workers: []sidebar.Session{
+		{Name: "w1", Agent: agent.Claude, State: agent.Waiting, Deciding: true},
+		{Name: "w2", Agent: agent.Claude, State: agent.Working},
+	}})
+	var ids []int
+	for _, it := range waitingItems(bossList{Boss: "boss-a", List: l}) {
+		ids = append(ids, it.ID)
+	}
+	if !slices.Equal(ids, []int{1, 3, 4}) {
+		t.Errorf("waiting %v, want 1, 3 and 4", ids)
 	}
 }
 
@@ -110,6 +159,7 @@ func TestWaitingLine(t *testing.T) {
 		want string
 	}{
 		{todo.Shown{ID: 1, Text: "Fix", Status: todo.StatusBlocked, StatusOn: "app-fix"}, "- boss-a #1: Fix (worker app-fix czeka na Ciebie)"},
+		{todo.Shown{ID: 4, Text: "Go", StartLate: true}, "- boss-a #4: Go (start nieodebrany)"},
 		{todo.Shown{ID: 2, Text: "Pay", Overdue: true}, "- boss-a #2: Pay (po terminie)"},
 		{todo.Shown{ID: 3, Text: "Test", Doing: &todo.Doing{}}, "- boss-a #3: Test (robisz to)"},
 	} {

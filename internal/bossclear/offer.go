@@ -728,8 +728,7 @@ const Withdrawn = "withdrawn by dev: the manager worked on"
 // withdrawOffer withdraws dev's open offer on the manager's list (r its coordinator) once the idle stretch it was put
 // in ended: the manager's state changed since (@agent_since), or its session is newer than the offer; not while the
 // manager has it up in its dialog or the user's pick on it waits to be relayed, nor while a clear runs (its end answers
-// it: settleOffer), nor after one that failed and left the manager its conversation. The next stretch may offer
-// anew, with its own numbers.
+// it: settleOffer), nor after one that failed and left the manager its conversation.
 func withdrawOffer(c *tmux.Client, r offerRow, now time.Time) error {
 	if held, err := inbox.ClearHeld(c, r.Pane); held || err != nil {
 		return err

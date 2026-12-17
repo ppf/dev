@@ -46,11 +46,12 @@ which ticks it and tells the boss. dev todo note keeps the boss's decisions, wha
 dev todo take-over takes over an earlier boss's list for this project, of any kind (tmux, desktop app).
 --all prints every dev boss's list on this tmux server. If the server isn't running, --all and --boss <boss-name>
 read saved lists and show bosses as closed. --disk skips tmux entirely. File reads report source "disk" in JSON.
---all --waiting prints, in Polish, only the open items that wait on the user, closed bosses' too, one line each, or that none does.`,
+--all --waiting prints, in Polish, only the open items that wait on the user, closed bosses' too, one line each, or that none does; desktop app
+lists and open dialogs are not in it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if waiting && (!all || asJSON) {
-				return errors.New("--waiting goes with --all, without --json")
+			if waiting && (!all || asJSON || forceDisk) {
+				return errors.New("--waiting goes with --all, without --json or --disk (which reads no worker)")
 			}
 			if all {
 				if boss != "" {
