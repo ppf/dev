@@ -37,12 +37,11 @@ const (
 
 // Limits of a batch and its fields, in characters.
 const (
-	MaxCards     = 50
-	maxRequestID = 80
-	maxShort     = 200  // project, list, created_at, due
-	maxTitle     = 300  // as todo.MaxResult
-	maxLong      = 1000 // done_when, why_uncertain
-	maxNote      = 300
+	MaxCards = 50
+	maxShort = 200  // project, list, created_at, due
+	maxTitle = 300  // as todo.MaxResult
+	maxLong  = 1000 // done_when, why_uncertain
+	maxNote  = 300
 	// keptFor is how long an answered batch stays once the bot read its verdicts.
 	keptFor = 14 * 24 * time.Hour
 )
@@ -270,17 +269,7 @@ func (s Store) Answer(id string, verdicts []Verdict, now time.Time) (b Batch, er
 
 // CheckRequestID refuses an empty or over-long request id, or one with other than letters, digits and ._:-.
 func CheckRequestID(id string) error {
-	switch {
-	case id == "":
-		return errors.New("--request-id is required")
-	case len(id) > maxRequestID:
-		return fmt.Errorf("--request-id is %d characters, at most %d", len(id), maxRequestID)
-	case strings.ContainsFunc(id, func(r rune) bool {
-		return !(r < utf8.RuneSelf && (unicode.IsLetter(r) || unicode.IsDigit(r) || strings.ContainsRune("._:-", r)))
-	}):
-		return fmt.Errorf("--request-id %q: only letters, digits and . _ : -", id)
-	}
-	return nil
+	return openbot.CheckRequestID(id)
 }
 
 // CheckCards refuses no cards, more than MaxCards, a card twice (by list and number), or a card with a field missing,

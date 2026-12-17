@@ -27,6 +27,7 @@ const (
 // never running; DoneAt when, unix seconds; DoneBy who ticked it (Item.DoneBy).
 type Finished struct {
 	UID            string   `json:"uid,omitempty"`
+	Gen            string   `json:"gen,omitempty"`
 	Created        int64    `json:"-"`
 	ID             int      `json:"id"`
 	Text           string   `json:"text"`
@@ -68,7 +69,7 @@ func Reopenable(boss string, own bool, closedBy *Origin, doneAt int64, now time.
 
 // Shown is f as the boards show a ticked card: in Done, its assignee as stored.
 func (f Finished) Shown() Shown {
-	return Shown{UID: f.UID, ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, ViaChannel: f.ViaChannel, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
+	return Shown{UID: f.UID, Gen: f.Gen, ID: f.ID, Text: f.Text, Link: f.Link, Answer: f.Answer, ViaChannel: f.ViaChannel, Options: f.Options, On: f.On, Quiet: f.Quiet, Done: true,
 		Context: f.Context, Details: f.Details, Result: f.Result, DoneBy: f.DoneBy, Decided: f.Decided,
 		Key: f.Key, From: f.From, FromKey: f.FromKey, UpdatedFrom: f.UpdatedFrom, UpdatedFromKey: f.UpdatedFromKey, UpdatedAt: f.UpdatedAt, Origin: f.Origin.clone(), ClosedBy: f.ClosedBy.clone(),
 		Priority: f.Priority, StartAt: f.StartAt, Due: f.Due,
@@ -89,6 +90,11 @@ func (s Store) readDone(aside bool) ([]Item, error) {
 
 func (s Store) loadDone(aside, strict bool) ([]Item, error) {
 	path := s.donePath()
+	if s.strictBoss {
+		if err := checkExactRegularFile(path); err != nil {
+			return nil, err
+		}
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, ignoreMissing(err)
@@ -157,7 +163,7 @@ func finished(items []Item, now time.Time) []Item {
 
 // sameItem reports a and b one item ticked once.
 func sameItem(a, b Item) bool {
-	return a.UID == b.UID && a.ID == b.ID && a.Added == b.Added && a.Done == b.Done && a.Text == b.Text
+	return a.UID == b.UID && a.Gen == b.Gen && a.ID == b.ID && a.Added == b.Added && a.Done == b.Done && a.Text == b.Text
 }
 
 // resetItems keeps ticks still on display and records open bot cards lost to Set or Clear.
@@ -179,7 +185,7 @@ func shownFinished(items []Item, boss string) []Finished {
 	out := make([]Finished, 0, len(items))
 	for _, it := range items {
 		by := o.stored(Shown{On: it.On, Session: it.Session}, Own(it.On, it.Session, boss)).Assignee
-		out = append(out, Finished{UID: it.UID, Created: cmp.Or(it.Created, it.Added), ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due})
+		out = append(out, Finished{UID: it.UID, Gen: it.Gen, Created: cmp.Or(it.Created, it.Added), ID: it.ID, Text: it.Text, Link: it.Link, Answer: it.Answer, ViaChannel: it.ViaChannel, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, On: it.On, Assignee: by, DoneAt: it.Done, Quiet: it.Quiet, Decided: it.Decided, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due})
 	}
 	return out
 }

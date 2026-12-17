@@ -922,3 +922,163 @@ path = "/tmp/a"
 		}
 	}
 }
+
+func TestBotTodoStartConfig(t *testing.T) {
+	// Missing file defaults to off.
+	if on, err := BotTodoStartEnabled(filepath.Join(t.TempDir(), "missing.toml")); err != nil || on {
+		t.Fatalf("missing file: (%v, %v), want (false, nil)", on, err)
+	}
+
+	// bot_all and bot_todo do not enable bot_todo_start.
+	pDefault := write(t, "projects.toml", `
+bot_all = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo = true
+`)
+	if on, err := BotTodoStartEnabled(pDefault); err != nil || on {
+		t.Fatalf("default enabled: (%v, %v), want (false, nil)", on, err)
+	}
+	projects, err := Load(pDefault, nil)
+	if err != nil || len(projects) != 1 || projects[0].BotTodoStart || projects[0].BotTodoStartAllowed("Szef") {
+		t.Fatalf("default project: %+v, %v", projects, err)
+	}
+
+	// Valid opt-in for project "dev" and bot "Szef".
+	pValid := write(t, "projects.toml", `
+bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+bot_todo_start_agents = ["Szef"]
+`)
+	if on, err := BotTodoStartEnabled(pValid); err != nil || !on {
+		t.Fatalf("enabled: (%v, %v), want (true, nil)", on, err)
+	}
+	projects, err = Load(pValid, nil)
+	if err != nil || len(projects) != 1 {
+		t.Fatalf("Load valid: %+v, %v", projects, err)
+	}
+	if !projects[0].BotTodoStartAllowed("Szef") {
+		t.Error("expected Szef allowed")
+	}
+	for _, other := range []string{"Planista", "szef", "", "  "} {
+		if projects[0].BotTodoStartAllowed(other) {
+			t.Errorf("expected %q disallowed", other)
+		}
+	}
+
+	// Fail closed: bot_todo_start = true without non-empty bot_todo_start_agents is rejected.
+	pEmptyAgents := write(t, "projects.toml", `
+bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+`)
+	if _, err := Load(pEmptyAgents, nil); err == nil || !strings.Contains(err.Error(), "non-empty bot_todo_start_agents") {
+		t.Errorf("missing bot_todo_start_agents: got %v", err)
+	}
+
+	// Project other than dev rejected when bot_todo_start = true.
+	pOther := write(t, "projects.toml", `
+bot_todo_start_enabled = true
+[[project]]
+name = "other"
+path = "/tmp/other"
+bot_todo_start = true
+bot_todo_start_agents = ["Szef"]
+`)
+	if _, err := Load(pOther, nil); err == nil || !strings.Contains(err.Error(), `only allowed on project "dev"`) {
+		t.Errorf("non-dev bot_todo_start: got %v", err)
+	}
+
+	// Empty or control-char agent entries rejected.
+	for _, bad := range []string{`[""]`, `["Szef\n"]`} {
+		pBad := write(t, "projects.toml", "[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_todo_start = true\nbot_todo_start_agents = "+bad+"\n")
+		if _, err := Load(pBad, nil); err == nil {
+			t.Errorf("bad bot_todo_start_agents %s accepted", bad)
+		}
+	}
+
+	// Misplaced bot_todo_start_enabled under [[project]] or [selector] rejected in both BotTodoStartEnabled and Load.
+	for _, body := range []string{
+		"[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_todo_start_enabled = true\n",
+		"[selector]\nbot_todo_start_enabled = true\n",
+	} {
+		pm := write(t, "projects.toml", body)
+		if _, err := BotTodoStartEnabled(pm); err == nil || !strings.Contains(err.Error(), "misplaced") {
+			t.Errorf("misplaced BotTodoStartEnabled(%q): %v", body, err)
+		}
+		if _, err := Load(pm, nil); err == nil || !strings.Contains(err.Error(), "misplaced") {
+			t.Errorf("misplaced Load(%q): %v", body, err)
+		}
+	}
+
+	// Finding 2: only Szef passes regardless of bot_todo_start_agents; atomic LoadBotTodoStartPolicy loads both together.
+	pExtraAgents := write(t, "projects.toml", `
+bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+bot_todo_start_agents = ["Szef", "Planista"]
+`)
+	pol, err := LoadBotTodoStartPolicy(pExtraAgents)
+	if err != nil || !pol.Enabled || len(pol.Projects) != 1 {
+		t.Fatalf("LoadBotTodoStartPolicy: %+v, %v", pol, err)
+	}
+	if !pol.Projects[0].BotTodoStartAllowed("Szef") {
+		t.Error("expected Szef allowed when listed")
+	}
+	if pol.Projects[0].BotTodoStartAllowed("Planista") {
+		t.Error("Finding 2: Planista must be refused even when listed in bot_todo_start_agents")
+	}
+	pNoSzef := write(t, "projects.toml", `
+bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+bot_todo_start_agents = ["Planista"]
+`)
+	polNoSzef, err := LoadBotTodoStartPolicy(pNoSzef)
+	if err != nil || len(polNoSzef.Projects) != 1 {
+		t.Fatalf("LoadBotTodoStartPolicy(no Szef): %+v, %v", polNoSzef, err)
+	}
+	if polNoSzef.Projects[0].BotTodoStartAllowed("Szef") || polNoSzef.Projects[0].BotTodoStartAllowed("Planista") {
+		t.Error("neither Szef nor Planista should pass when Szef is absent from bot_todo_start_agents")
+	}
+
+	// Finding 3: case-colliding project names refused when either uses bot_todo or bot_todo_start (even with OpenBot off).
+	for _, cfgBody := range []string{
+		`bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+bot_todo_start_agents = ["Szef"]
+[[project]]
+name = "DEV"
+path = "/tmp/DEV"
+`,
+		`[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo = true
+[[project]]
+name = "DEV"
+path = "/tmp/DEV"
+`,
+	} {
+		pc := write(t, "projects.toml", cfgBody)
+		if _, err := Load(pc, nil); err == nil || !strings.Contains(err.Error(), `differ only by case`) {
+			t.Errorf("case collision accepted in Load:\n%s\nerr=%v", cfgBody, err)
+		}
+		if _, err := LoadBotTodoStartPolicy(pc); err == nil || !strings.Contains(err.Error(), `differ only by case`) {
+			t.Errorf("case collision accepted in LoadBotTodoStartPolicy:\n%s\nerr=%v", cfgBody, err)
+		}
+	}
+}

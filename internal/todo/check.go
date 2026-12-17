@@ -1,6 +1,7 @@
 package todo
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -84,21 +85,44 @@ func (s Store) checksPath() string {
 	return filepath.Join(filepath.Dir(s.path), "checks", filepath.Base(s.path))
 }
 
-// readChecks treats invalid JSON as an empty cache. Outside disk-only reads it also drops the bad file.
+// readChecks treats invalid JSON as an empty cache unless s.strictChecks is set (which fails closed without
+// deleting the file). Outside disk-only and strict reads it also drops the bad file.
 func (s Store) readChecks() (map[string]fact, error) {
+	path := s.checksPath()
+	if s.strictBoss {
+		if err := checkExactRegularFile(path); err != nil {
+			return nil, err
+		}
+	}
 	facts := map[string]fact{}
-	data, err := os.ReadFile(s.checksPath())
+	data, err := os.ReadFile(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
 		return facts, nil
 	case err != nil:
 		return nil, err
 	}
-	if json.Unmarshal(data, &facts) != nil {
+	if s.strictChecks {
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
+			return nil, fmt.Errorf("todo checks %s: %w", path, cmp.Or(err, errors.New("expected JSON object, got null")))
+		}
+		for k, v := range raw {
+			var f fact
+			if trimmed := bytes.TrimSpace(v); len(trimmed) == 0 || trimmed[0] != '{' {
+				return nil, fmt.Errorf("todo checks %s: entry %q must be a JSON object", path, k)
+			} else if err := json.Unmarshal(trimmed, &f); err != nil {
+				return nil, fmt.Errorf("todo checks %s: entry %q: %w", path, k, err)
+			}
+			facts[k] = f
+		}
+		return facts, nil
+	}
+	if err := json.Unmarshal(data, &facts); err != nil {
 		if s.diskOnly {
 			return map[string]fact{}, nil
 		}
-		return map[string]fact{}, ignoreMissing(os.Remove(s.checksPath()))
+		return map[string]fact{}, ignoreMissing(os.Remove(path))
 	}
 	return facts, nil
 }

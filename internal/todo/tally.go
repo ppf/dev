@@ -29,23 +29,25 @@ const (
 	TallyBotDone         = "bot-done"         // an item with non-nil Origin was ticked done
 	TallyBotClosed       = "bot-closed"       // a bot ticked an item (dev bot todo done); Origin is the bot, Reason why
 	TallyBotRemoved      = "bot-removed"      // Set or Clear dropped an open bot item
+	TallyBotStarted      = "bot-started"      // a bot started an existing item (dev bot todo start); Origin is the starting bot
 )
 
 // Event is one line of the tally log: when (unix seconds), whose list, the item's number and text hash, what happened
 // (Of: for an overrule, the kind of the decision overruled).
 type Event struct {
-	UID     string  `json:"uid,omitempty"`
-	DoneBy  string  `json:"done_by,omitempty"`
-	Result  string  `json:"result,omitempty"`
-	At      int64   `json:"at"`
-	Boss    string  `json:"boss"`
-	ID      int     `json:"id"`
-	Hash    string  `json:"hash"`
-	Kind    string  `json:"kind"`
-	Of      string  `json:"of,omitempty"`
-	Channel string  `json:"channel,omitempty"`
-	Origin  *Origin `json:"origin,omitempty"`
-	Reason  string  `json:"reason,omitempty"`
+	UID       string  `json:"uid,omitempty"`
+	DoneBy    string  `json:"done_by,omitempty"`
+	Result    string  `json:"result,omitempty"`
+	At        int64   `json:"at"`
+	Boss      string  `json:"boss"`
+	ID        int     `json:"id"`
+	Hash      string  `json:"hash"`
+	Kind      string  `json:"kind"`
+	Of        string  `json:"of,omitempty"`
+	Channel   string  `json:"channel,omitempty"`
+	Origin    *Origin `json:"origin,omitempty"`
+	Reason    string  `json:"reason,omitempty"`
+	RequestID string  `json:"request_id,omitempty"`
 }
 
 // tallyPath is the append-only log of every list's events, beside the lists.
@@ -70,7 +72,7 @@ func TextHash(text string) string {
 }
 
 func (f *file) noteBoss(boss string, it Item, kind, of string, now time.Time) {
-	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone && kind != TallyBotClosed && kind != TallyBotRemoved {
+	if it.Quiet && kind != TallyBotAdded && kind != TallyBotDone && kind != TallyBotClosed && kind != TallyBotRemoved && kind != TallyBotStarted {
 		return
 	}
 	e := Event{At: now.Unix(), Boss: boss, ID: it.ID, UID: it.UID, Hash: TextHash(it.Text), Kind: kind, Of: of, Channel: it.ViaChannel, Origin: it.Origin.clone()}
@@ -80,7 +82,18 @@ func (f *file) noteBoss(boss string, it Item, kind, of string, now time.Time) {
 	if kind == TallyBotClosed {
 		e.Origin, e.Reason = it.ClosedBy.clone(), it.Result
 	}
+	if kind == TallyBotStarted && it.Started != nil && it.Started.Via == ViaBot {
+		e.Origin = &Origin{Kind: "bot", Name: it.Started.By}
+		e.RequestID = it.Started.RequestID
+	}
 	f.events = append(f.events, e)
+}
+
+// RecordBotStarted appends a single TallyBotStarted event to tally.jsonl after a bot start commits.
+func (s Store) RecordBotStarted(it Item, now time.Time) error {
+	var f file
+	f.note(s, it, TallyBotStarted, "", now)
+	return appendEvents(f.events)
 }
 
 // appendEvents appends events to the tally log, one line each, in one write.
@@ -113,6 +126,55 @@ func appendEvents(events []Event) error {
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return errors.Join(err, f.Close())
+	}
+	// Deduplicate TallyBotStarted events by RequestID under the tally flock so crash retries never double-log.
+	needDedupe := slices.ContainsFunc(events, func(e Event) bool {
+		return e.Kind == TallyBotStarted && e.RequestID != ""
+	})
+	if needDedupe {
+		seen := map[string]bool{}
+		if _, err := f.Seek(0, 0); err != nil {
+			return errors.Join(err, f.Close())
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for sc.Scan() {
+			line := bytes.TrimSpace(sc.Bytes())
+			if len(line) == 0 {
+				continue
+			}
+			var existing struct {
+				Kind      string `json:"kind"`
+				RequestID string `json:"request_id"`
+			}
+			if json.Unmarshal(line, &existing) == nil && existing.Kind == TallyBotStarted && existing.RequestID != "" {
+				seen[existing.RequestID] = true
+			}
+		}
+		if err := sc.Err(); err != nil {
+			return errors.Join(err, f.Close())
+		}
+		buf.Reset()
+		buf.WriteByte('\n')
+		kept := 0
+		for _, e := range events {
+			if e.Kind == TallyBotStarted && e.RequestID != "" {
+				if seen[e.RequestID] {
+					continue
+				}
+				seen[e.RequestID] = true
+			}
+			line, err := json.Marshal(e)
+			if err != nil {
+				return errors.Join(err, f.Close())
+			}
+			buf.Write(line)
+			buf.WriteByte('\n')
+			kept++
+		}
+		if kept == 0 {
+			return f.Close()
+		}
 	}
 	info, err := f.Stat()
 	if err != nil {

@@ -22,16 +22,16 @@ const maxBotByRunes = 40
 func newBotTodoCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "todo",
-		Short: "Add, track, list or close To Do items as a bot",
-		Long:  "Add a parked To Do item, track your cards by uid, or list and close unneeded items. " + botCallerHelp,
+		Short: "Add, track, list, read, start or close To Do items as a bot",
+		Long:  "Add a parked To Do item, track your cards by uid, read or start a To Do card, or list and close unneeded items. " + botCallerHelp,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return botFailure(cmd, 2, errors.New("use dev bot todo add, cards, done or lists"))
+			return botFailure(cmd, 2, errors.New("use dev bot todo add, cards, done, lists, show or start"))
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.AddCommand(newBotTodoAddCmd(), newBotTodoCardsCmd(), newBotTodoDoneCmd(), newBotTodoListsCmd())
+	cmd.AddCommand(newBotTodoAddCmd(), newBotTodoCardsCmd(), newBotTodoDoneCmd(), newBotTodoListsCmd(), newBotTodoShowCmd(), newBotTodoStartCmd())
 	return cmd
 }
 

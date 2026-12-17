@@ -401,20 +401,95 @@ func resolveBoss(c *tmux.Client, session, kind string) (control.Agent, error) {
 
 // askStarts takes over for boss session each open item's start sent to the manager while it was closed and sends it
 // the start note: its SessionStart reminder takes no turn and nothing else prompts a detached boss.
-// Starts a boss got itself are skipped: it may already have a worker on them.
+// Starts a boss got itself are skipped: it may already have a worker on them, except bot starts whose delivery ledger
+// for session shows the note was never enqueued (e.g. crash after Handed).
 func askStarts(c *tmux.Client, session string, warn io.Writer) error {
 	s, err := todo.ForPane(c, tmux.SessionTarget(session))
 	if err != nil {
 		return err
 	}
-	l, err := s.Read(time.Now())
+	now := time.Now()
+	l, err := s.Read(now)
 	if err != nil {
 		return err
 	}
 	var to inbox.Boss
+	var sock string
 	var errs []error
 	for _, it := range l.Items {
-		if it.Done || it.Started == nil || it.Started.To != inbox.Manager {
+		if it.Done || it.Started == nil {
+			continue
+		}
+		hasBot := it.Started.HasBotMetadata()
+		isBot := it.Started.ValidBotMetadata()
+		if hasBot && !isBot {
+			errs = append(errs, fmt.Errorf("#%d: damaged bot start provenance; refusing handoff", it.ID))
+			continue
+		}
+		if !isBot && it.Started.To != inbox.Manager {
+			continue
+		}
+		if isBot && it.Started.To != inbox.Manager && it.Started.To != session {
+			continue
+		}
+		if isBot {
+			if sock == "" {
+				if sock, err = inbox.Socket(c); err != nil {
+					return err
+				}
+			}
+			deliveryID := "bot-start:" + it.Started.RequestID
+			if it.Started.To == session {
+				taken, terr := inbox.Taken(sock, session, deliveryID)
+				if terr != nil {
+					errs = append(errs, fmt.Errorf("#%d: %w", it.ID, terr))
+					continue
+				}
+				if taken {
+					continue
+				}
+			}
+			if berr := verifyFinalizedBotStart(sock, session, it); berr != nil {
+				errs = append(errs, fmt.Errorf("#%d: %w", it.ID, berr))
+				continue
+			}
+			if to.Name == "" {
+				if to, err = inbox.Recipient(c, session); err != nil {
+					return err
+				}
+			}
+			strictStore := s.WithStrictBoss().WithStrictChecks()
+			sh, perr := placed(c, strictStore, session, it.ID, false, now, warn)
+			if perr != nil {
+				errs = append(errs, fmt.Errorf("#%d: %w", it.ID, perr))
+				continue
+			}
+			if !botStartCardStillMatches(it, sh) {
+				continue
+			}
+			note := inbox.Started(session, sh, false)
+			note.DeliveryID = deliveryID
+			verify := func() (bool, error) {
+				return strictStore.VerifyBotStartCard(it.ID, it.UID, it.Gen, it.Started.ContentHash, it.Started.CardAdded, it.Started.RequestID, now)
+			}
+			f, _, derr := inbox.DeliverOnce(sock, session, to.Box.Session(), deliveryID, func() (inbox.Fate, error) {
+				return to.PlaceIf(c, control.RealClock, note, verify)
+			})
+			if errors.Is(derr, inbox.ErrSuperseded) {
+				continue
+			}
+			if !f.Queued {
+				errs = append(errs, fmt.Errorf("#%d: %w", it.ID, derr))
+				continue
+			}
+			if it.Started.To == inbox.Manager {
+				if _, herr := strictStore.Handed(it.ID, it.Started.At, inbox.Manager, session, now); herr != nil {
+					errs = append(errs, fmt.Errorf("#%d: %w", it.ID, herr))
+				}
+			}
+			if derr != nil && warn != nil {
+				fmt.Fprintf(warn, "⚠ dev boss: #%d queued in %s's inbox, delivered when it next rests: %v\n", it.ID, session, derr)
+			}
 			continue
 		}
 		if to.Name == "" {
@@ -422,28 +497,75 @@ func askStarts(c *tmux.Client, session string, warn io.Writer) error {
 				return err
 			}
 		}
-		// Claimed first: an overlapping call, or an item set under the same number since, sends nothing
-		moved, err := s.Handed(it.ID, it.Started.At, inbox.Manager, session, time.Now())
+		// Claimed first for ordinary starts: an overlapping call, or an item set under the same number since, sends nothing
+		moved, err := s.Handed(it.ID, it.Started.At, inbox.Manager, session, now)
 		if !moved {
 			if err != nil {
 				errs = append(errs, fmt.Errorf("#%d: %w", it.ID, err))
 			}
 			continue
 		}
-		sh, err := placed(c, s, session, it.ID, false, time.Now(), warn)
+		sh, err := placed(c, s, session, it.ID, false, now, warn)
+		if err == nil && (sh.Started == nil || sh.Started.At != it.Started.At || sh.Started.To != session || sh.Text != it.Text) {
+			// Card was replaced or changed between Handed and placed; do not send a stale or misattributed note.
+			continue
+		}
 		queued := false
 		if err == nil {
-			queued, err = to.Send(c, control.RealClock, inbox.Started(session, sh, false))
+			note := inbox.Started(session, sh, false)
+			queued, err = to.Send(c, control.RealClock, note)
 		}
 		switch {
 		case !queued:
-			_, uerr := s.Handed(it.ID, it.Started.At, session, inbox.Manager, time.Now())
+			_, uerr := s.Handed(it.ID, it.Started.At, session, inbox.Manager, now)
 			errs = append(errs, fmt.Errorf("#%d: %w", it.ID, errors.Join(err, uerr)))
-		case err != nil:
+		case err != nil && warn != nil:
 			fmt.Fprintf(warn, "⚠ dev boss: #%d queued in %s's inbox, delivered when it next rests: %v\n", it.ID, session, err)
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func verifyFinalizedBotStart(socket, session string, it todo.Shown) error {
+	startStore, err := todo.OpenBotStarts()
+	if err != nil {
+		return err
+	}
+	var rec todo.BotStartRecord
+	var ok bool
+	if err := startStore.WithReadLock(func(st *todo.BotStartState) error {
+		rec, ok = st.Get(it.Started.RequestID)
+		return nil
+	}); err != nil {
+		return err
+	}
+	if !ok || !rec.Committed || (rec.Delivery != todo.BotStartDeliveryQueued && rec.Delivery != todo.BotStartDeliveryPending) {
+		return fmt.Errorf("bot start %q is not finalized; skipping startup delivery until replay", it.Started.RequestID)
+	}
+	if rec.Socket != socket || rec.Boss != session || rec.ID != it.ID || !recordMatchesCard(rec, it.UID, it.Gen) ||
+		(rec.ContentHash != "" && it.Started.ContentHash != "" && rec.ContentHash != it.Started.ContentHash) {
+		return fmt.Errorf("bot start %q does not match stored record; skipping startup delivery", it.Started.RequestID)
+	}
+	return nil
+}
+
+func botStartCardStillMatches(orig, fresh todo.Shown) bool {
+	if fresh.Done || fresh.Started == nil || orig.Started == nil {
+		return false
+	}
+	if fresh.ID != orig.ID || fresh.UID != orig.UID || fresh.Gen != orig.Gen {
+		return false
+	}
+	if fresh.Started.Via != todo.ViaBot || fresh.Started.RequestID != orig.Started.RequestID || fresh.Started.At != orig.Started.At {
+		return false
+	}
+	if orig.Started.CardAdded != 0 && fresh.Added != orig.Started.CardAdded {
+		return false
+	}
+	if orig.Started.ContentHash != "" && fresh.ContentHash() != orig.Started.ContentHash {
+		return false
+	}
+	return true
 }
 
 // checkManagerStart verifies prerequisites for starting the manager with kind (e.g. agy hooks).

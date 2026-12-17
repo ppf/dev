@@ -119,6 +119,7 @@ type Session struct {
 // Answer is what the user answered (dev todo answer), set as it ticks.
 type Item struct {
 	UID            string      `json:"uid,omitempty"` // permanent identity assigned only by AddBot
+	Gen            string      `json:"gen,omitempty"` // stable per-card identity for non-UID items (survives Replace/Finished, never Set)
 	ID             int         `json:"id"`
 	Text           string      `json:"text"`
 	On             string      `json:"on,omitempty"`      // who does it, when not the user: a worker's name or a person
@@ -244,11 +245,74 @@ func (d *Doing) Progress() *progress.Progress {
 	return &progress.Progress{Done: d.Done, Now: d.Text, Next: d.Next, Count: d.Count, Of: d.Of, At: d.At}
 }
 
-// Started is when the user asked to start an item, unix seconds, and To, the boss that note went to.
+// Started is when the user (or a bot via dev bot todo start) asked to start an item, unix seconds, and To, the boss that note went to.
 type Started struct {
-	At int64  `json:"at"`
-	To string `json:"to"`
+	At          int64  `json:"at"`
+	To          string `json:"to"`
+	By          string `json:"by,omitempty"`
+	Via         string `json:"via,omitempty"`
+	Quote       string `json:"quote,omitempty"`
+	RequestID   string `json:"request_id,omitempty"`
+	ContentHash string `json:"content_hash,omitempty"`
+	CardAdded   int64  `json:"card_added,omitempty"`
 }
+
+// HasBotMetadata reports whether s carries any bot-start provenance field (complete or partial).
+func (s *Started) HasBotMetadata() bool {
+	return s != nil && (s.Via != "" || s.By != "" || s.Quote != "" || s.RequestID != "" || s.ContentHash != "" || s.CardAdded != 0)
+}
+
+// ValidBotMetadata reports whether s carries complete bot-start provenance.
+func (s *Started) ValidBotMetadata() bool {
+	return s != nil && s.Via == ViaBot && s.RequestID != "" && s.By != "" && s.ContentHash != ""
+}
+
+// BotStartMeta holds bot provenance attached to Started on a bot-initiated start.
+type BotStartMeta struct {
+	By        string
+	Quote     string
+	RequestID string
+}
+
+// ErrDayRolledOver is returned by Store.StartWith when the local calendar day changes while waiting for the list lock.
+var ErrDayRolledOver = errors.New("calendar day changed while waiting for list lock")
+
+// StartCheck holds preconditions checked atomically under the list lock by Store.StartWith.
+type StartCheck struct {
+	Text        string
+	ContentHash string
+	Bot         *BotStartMeta
+	AssignGen   string
+	Now         func() (time.Time, error)
+	ExpectedDay string
+	Revalidate  func(now time.Time) error
+	EvalOwner   func(now time.Time) (Owner, error)
+}
+
+// Machine-readable refusal codes returned by Store.StartWith in StartRefusal.Code.
+const (
+	StartErrNotFound       = "not_found"
+	StartErrDone           = "done"
+	StartErrIsAsk          = "is_ask"
+	StartErrIsHandOn       = "is_hand_on"
+	StartErrContentChanged = "content_changed"
+	StartErrAlreadyStarted = "already_started"
+	StartErrNotStartable   = "not_startable"
+)
+
+// StartRefusal is a Refused start error carrying a machine-readable failure code.
+type StartRefusal struct {
+	Code string
+	Err  error
+}
+
+func (e StartRefusal) Error() string {
+	if e.Err == nil {
+		return e.Code
+	}
+	return e.Err.Error()
+}
+func (e StartRefusal) Unwrap() error { return Refused{e.Err} }
 
 // StartLate is how long a start may go without a --replaces before boards say it wasn't picked up.
 const StartLate = 10 * time.Minute
@@ -303,6 +367,7 @@ type List struct {
 // last replaced (0: an older dev's); Check why it may be out of date. A Session the board doesn't list any more is gone.
 type Shown struct {
 	UID        string         `json:"uid,omitempty"`
+	Gen        string         `json:"gen,omitempty"`
 	ID         int            `json:"id"`
 	Text       string         `json:"text"`
 	On         string         `json:"on,omitempty"`
@@ -447,6 +512,8 @@ var ErrNotBoss = errors.New("not a boss session (dev boss): the to do list is it
 type Store struct {
 	path, boss, socket                     string
 	diskOnly                               bool // file reads without a server lookup never repair caches or take locks
+	strictBoss                             bool // reject symlinked, case-mismatched, or foreign-boss list/done/check files
+	strictChecks                           bool // fail closed on unreadable/corrupt check caches instead of dropping them
 	trial                                  bool
 	details, askResult                     bool
 	listFlag                               string
@@ -466,6 +533,51 @@ type Store struct {
 func (s Store) WithRulesStore(rs *rules.Store) Store {
 	s.rulesStore = rs
 	return s
+}
+
+// WithStrictBoss is s refusing any symlinked, case-mismatched, or foreign-boss list/done/check file.
+func (s Store) WithStrictBoss() Store {
+	s.strictBoss = true
+	return s
+}
+
+// WithStrictChecks is s failing closed on unreadable or corrupt PR check caches without deleting them.
+func (s Store) WithStrictChecks() Store {
+	s.strictChecks = true
+	return s
+}
+
+// NewCardGen returns a random 16-hex-character identity token for non-UID cards.
+func NewCardGen() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+// checkExactRegularFile verifies that if path exists, it is a regular file (not a symlink) whose exact
+// directory entry name matches filepath.Base(path) byte-for-byte.
+func checkExactRegularFile(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("todo %s: refusing non-regular or symlinked file", path)
+	}
+	want := filepath.Base(path)
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if e.Name() == want {
+			return nil
+		}
+	}
+	return fmt.Errorf("todo %s: file name does not match requested case %q", path, want)
 }
 
 // Trial is s with its changes tried, not written: their refusals, nothing else.
@@ -524,6 +636,9 @@ func (s Store) ByUser() Store {
 
 // Boss is the name of the boss session whose list it is, when known.
 func (s Store) Boss() string { return s.boss }
+
+// Socket is the tmux socket path s was opened for, if known.
+func (s Store) Socket() string { return s.socket }
 
 var unsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
@@ -1046,7 +1161,7 @@ func (s Store) readList(now time.Time, strictDone bool) (List, error) {
 			it.PartOf = partner(f.Items, it.ID)
 		}
 		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due}
-		sh.UID = it.UID
+		sh.UID, sh.Gen = it.UID, it.Gen
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
 		}
@@ -1371,6 +1486,7 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			return err
 		}
 		it.Key = old.Key
+		it.Gen = cmp.Or(old.Gen, it.Gen)
 		// --from on --replaces records UpdatedFrom/UpdatedFromKey/UpdatedAt while keeping original From/FromKey
 		if it.From != 0 {
 			updKey, err := f.bindFrom(id, it.From)
@@ -1461,6 +1577,14 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 	})
 }
 
+// clearStaleBotStart clears an untaken bot start marker when an in-place edit changes the card's content hash.
+func clearStaleBotStart(items []Item, i int, prevHash string) {
+	p := &items[i]
+	if p.Started != nil && p.Started.Via == ViaBot && p.Doing == nil && ContentHash(resolveItemPartOf(items, *p)) != prevHash {
+		p.Started = nil
+	}
+}
+
 // SetContext gives open item id, while it reads text, context, its times kept: it is the same question still.
 func (s Store) SetContext(id int, text string, context []string, now time.Time) error {
 	if err := CheckContext(context); err != nil {
@@ -1471,7 +1595,9 @@ func (s Store) SetContext(id int, text string, context []string, now time.Time) 
 		if i < 0 {
 			return fmt.Errorf("no open item %d reading %q", id, text)
 		}
+		prevHash := ContentHash(resolveItemPartOf(f.Items, f.Items[i]))
 		f.Items[i].Context = context
+		clearStaleBotStart(f.Items, i, prevHash)
 		return nil
 	})
 }
@@ -1567,44 +1693,252 @@ func (s Store) DoneText(id int, text string, now time.Time) error {
 	}))
 }
 
+// BotStartEligibility is the single eligibility check shared by `dev bot todo show` and `dev bot todo start`.
+// Returns ("", nil) when sh is eligible to start at now under owner evidence o; otherwise returns a StartErr* code and error.
+func BotStartEligibility(sh Shown, o Owner, now time.Time) (string, error) {
+	id := sh.ID
+	switch {
+	case sh.Done:
+		return StartErrDone, fmt.Errorf("item %d is already done", id)
+	case sh.HandOn != nil:
+		return StartErrIsHandOn, fmt.Errorf("item %d is a hand-on card: only the user approves it", id)
+	case len(sh.Options) > 0 || sh.ClearOffer:
+		return StartErrIsAsk, fmt.Errorf("item %d is a question or consent card: only the user answers it", id)
+	case sh.WaitsOn != nil:
+		return StartErrNotStartable, fmt.Errorf("item %d waits on open question #%d", id, sh.WaitsOn.ID)
+	case !o.Closed && o.Unread:
+		return StartErrNotStartable, fmt.Errorf("item %d: sessions not read", id)
+	case o.Closed && sh.Session != nil:
+		if o.Unread {
+			return StartErrNotStartable, fmt.Errorf("item %d: sessions not read", id)
+		}
+		for _, s := range o.Live {
+			if (sh.Session.ID != "" && (s.ID == sh.Session.ID || s.Name == sh.Session.ID)) || (sh.Session.Name != "" && s.Name == sh.Session.Name) {
+				return StartErrNotStartable, fmt.Errorf("item %d is on live worker %s", id, cmp.Or(s.Name, sh.Session.Name))
+			}
+		}
+	}
+	base := sh
+	base.Started = nil
+	base.StartLate = false
+	basePlace := o.place(base)
+	if basePlace.Column != sidebar.ColumnTodo {
+		return StartErrNotStartable, fmt.Errorf("item %d is %s, not To do: only a To do card starts", id, basePlace.where())
+	}
+	if sh.Started != nil && now.Sub(time.Unix(sh.Started.At, 0)) < StartLate {
+		return StartErrAlreadyStarted, fmt.Errorf("item %d: already sent to %s %s ago", id, sh.Started.To, wait.Span(now.Sub(time.Unix(sh.Started.At, 0))))
+	}
+	return "", nil
+}
+
+// VerifyBotStartCard checks under the list lock that open item id still matches the original bot-started card identity,
+// content hash, Added timestamp, and RequestID.
+func (s Store) VerifyBotStartCard(id int, uid, gen, contentHash string, cardAdded int64, requestID string, now time.Time) (bool, error) {
+	var ok bool
+	err := s.locked(func() error {
+		f, err := s.read()
+		if err != nil {
+			return err
+		}
+		if err := s.refuseMoved(f); err != nil {
+			return err
+		}
+		f.prune(now, s.boss)
+		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 })
+		if i < 0 {
+			return nil
+		}
+		it := f.Items[i]
+		if it.Started == nil || it.Started.Via != ViaBot || it.Started.RequestID != requestID {
+			return nil
+		}
+		if uid != "" {
+			if it.UID != uid {
+				return nil
+			}
+		} else if gen != "" {
+			if it.Gen != gen {
+				return nil
+			}
+		}
+		if cardAdded != 0 && it.Added != cardAdded {
+			return nil
+		}
+		if contentHash != "" && ContentHash(resolveItemPartOf(f.Items, it)) != contentHash {
+			return nil
+		}
+		ok = true
+		return nil
+	})
+	return ok, err
+}
+
+func (s Store) shownFromFile(f file, it Item, facts map[string]fact, now time.Time) Shown {
+	resolved := resolveItemPartOf(f.Items, it)
+	sh := Shown{
+		UID: resolved.UID, Gen: resolved.Gen, ID: resolved.ID, Text: resolved.Text,
+		On: resolved.On, Session: resolved.Session, Link: resolved.Link, Done: resolved.Done != 0,
+		Until: resolved.Until, Options: resolved.Options, Context: resolved.Context,
+		Details: resolved.Details, Result: resolved.Result, DoneBy: resolved.DoneBy,
+		Answer: resolved.Answer, ViaChannel: resolved.ViaChannel, Added: resolved.Added,
+		Created: resolved.Created, DoneAt: resolved.Done, DoneOn: resolved.DoneOn,
+		Ends: resolved.Ends, Started: resolved.Started, Quiet: resolved.Quiet,
+		NoDetails: resolved.NoDetails, Doing: resolved.Doing, Progress: resolved.Doing.Progress(),
+		PartOf: resolved.PartOf, Key: resolved.Key, From: resolved.From, FromKey: resolved.FromKey,
+		UpdatedFrom: resolved.UpdatedFrom, UpdatedFromKey: resolved.UpdatedFromKey,
+		UpdatedAt: resolved.UpdatedAt, For: resolved.For, Obvious: resolved.Obvious,
+		Decided: resolved.Decided, HandOn: resolved.HandOn, ClearOffer: resolved.ClearOffer,
+		Type: resolved.Type, Origin: resolved.Origin.clone(), ClosedBy: resolved.ClosedBy.clone(),
+		Priority: resolved.Priority, StartAt: resolved.StartAt, Due: resolved.Due,
+	}
+	if a := f.askFor(resolved.ID); resolved.Done == 0 && len(resolved.Options) == 0 && a != nil {
+		sh.WaitsOn = &WaitsOn{ID: a.ID, Text: a.Text, Options: a.Options, HandOn: a.HandOn}
+	}
+	if !sh.Done {
+		boss := cmp.Or(s.boss, f.Boss)
+		sh.Overdue = resolved.overdue(boss, now)
+		sh.Check = check(resolved, facts[resolved.key()], boss, now)
+		sh.PRState = prState(resolved, facts[resolved.key()])
+		sh.StartLate = resolved.Started != nil && now.Sub(time.Unix(resolved.Started.At, 0)) >= StartLate
+	}
+	return sh
+}
+
 // Start marks open item sh.ID started, its note going to to, only while it is as sh was read (text, Added, on, session,
 // doing), and no start under StartLate old waits. sh is the item as read and placed (SetStatus): only a To do card
 // starts, not an ask. A late start is sent again, wherever it sits. A start ends doing. prev is the item before it.
 func (s Store) Start(sh Shown, text, to string, now time.Time) (it, prev Item, err error) {
+	return s.StartWith(sh, StartCheck{Text: text}, to, now)
+}
+
+// StartWith is Start with configurable preconditions (text for user starts, or ContentHash + bot provenance for bot starts),
+// checked atomically under the list file lock.
+func (s Store) StartWith(sh Shown, chk StartCheck, to string, now time.Time) (it, prev Item, err error) {
 	id := sh.ID
-	err = s.update(now, refusing(func(f *file) error {
+	nowFn := chk.Now
+	if nowFn == nil {
+		nowFn = func() (time.Time, error) { return now, nil }
+	}
+	err = s.updateAt(nowFn, func(f *file, commitNow time.Time) error {
+		if chk.Bot != nil {
+			if chk.ExpectedDay != "" && commitNow.Format("2006-01-02") != chk.ExpectedDay {
+				return ErrDayRolledOver
+			}
+			if chk.Revalidate != nil {
+				if err := chk.Revalidate(commitNow); err != nil {
+					return err
+				}
+			}
+		}
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 })
 		if i < 0 {
-			return fmt.Errorf("no open item %d", id)
+			if chk.Bot != nil {
+				if slices.ContainsFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done != 0 }) {
+					return StartRefusal{Code: StartErrDone, Err: fmt.Errorf("item %d is already done", id)}
+				}
+				if done, derr := s.loadDone(false, s.strictBoss); derr != nil {
+					return derr
+				} else if slices.ContainsFunc(done, func(d Item) bool { return d.ID == id }) {
+					return StartRefusal{Code: StartErrDone, Err: fmt.Errorf("item %d is already done", id)}
+				}
+				return StartRefusal{Code: StartErrNotFound, Err: fmt.Errorf("no open item %d", id)}
+			}
+			return Refused{fmt.Errorf("no open item %d", id)}
 		}
 		p := &f.Items[i]
-		switch {
-		case p.Text != text:
-			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, text)
-		case p.Started != nil && now.Sub(time.Unix(p.Started.At, 0)) < StartLate:
-			return fmt.Errorf("item %d: already sent to %s %s ago", id, p.Started.To, wait.Span(now.Sub(time.Unix(p.Started.At, 0))))
-		case p.Added != sh.Added || p.On != sh.On || !sameSession(p.Session, sh.Session) || (p.Doing != nil) != (sh.Doing != nil):
-			return fmt.Errorf("item %d changed while it was read: look at the list again", id)
-		case len(p.Options) > 0:
-			return fmt.Errorf("item %d is a question: answer it with dev todo answer", id)
-		case p.Started == nil && sh.Column != sidebar.ColumnTodo:
-			return fmt.Errorf("item %d is %s, not To do: only a To do card starts", id, sh.where())
+		if chk.Bot != nil {
+			switch {
+			case p.HandOn != nil:
+				return StartRefusal{Code: StartErrIsHandOn, Err: fmt.Errorf("item %d is a hand-on card: only the user approves it", id)}
+			case len(p.Options) > 0 || p.ClearOffer:
+				return StartRefusal{Code: StartErrIsAsk, Err: fmt.Errorf("item %d is a question or consent card: only the user answers it", id)}
+			case chk.ContentHash == "" || ContentHash(resolveItemPartOf(f.Items, *p)) != chk.ContentHash:
+				return StartRefusal{Code: StartErrContentChanged, Err: fmt.Errorf("item %d content changed since it was read: run dev bot todo show again", id)}
+			case p.Added != sh.Added || p.On != sh.On || !sameSession(p.Session, sh.Session):
+				return StartRefusal{Code: StartErrContentChanged, Err: fmt.Errorf("item %d changed while it was read: run dev bot todo show again", id)}
+			}
+			facts, ferr := s.readChecks()
+			if ferr != nil {
+				return ferr
+			}
+			freshSh := s.shownFromFile(*f, *p, facts, commitNow)
+			if chk.EvalOwner != nil {
+				o, oerr := chk.EvalOwner(commitNow)
+				if oerr != nil {
+					return oerr
+				}
+				freshSh.Status, freshSh.StatusOn = o.Status(freshSh)
+				freshSh.Placement = o.place(freshSh)
+				if code, eerr := BotStartEligibility(freshSh, o, commitNow); eerr != nil {
+					return StartRefusal{Code: code, Err: eerr}
+				}
+			} else {
+				switch {
+				case freshSh.WaitsOn != nil:
+					return StartRefusal{Code: StartErrNotStartable, Err: fmt.Errorf("item %d waits on open question #%d", id, freshSh.WaitsOn.ID)}
+				case freshSh.Check != nil && freshSh.Check.Event():
+					return StartRefusal{Code: StartErrNotStartable, Err: fmt.Errorf("item %d moved to Review: only a To do card starts", id)}
+				case p.Started != nil && commitNow.Sub(time.Unix(p.Started.At, 0)) < StartLate:
+					return StartRefusal{Code: StartErrAlreadyStarted, Err: fmt.Errorf("item %d: already sent to %s %s ago", id, p.Started.To, wait.Span(commitNow.Sub(time.Unix(p.Started.At, 0))))}
+				case (p.Doing != nil) != (sh.Doing != nil):
+					return StartRefusal{Code: StartErrNotStartable, Err: fmt.Errorf("item %d is now in progress: look at the list again", id)}
+				case p.Started == nil && sh.Column != sidebar.ColumnTodo:
+					return StartRefusal{Code: StartErrNotStartable, Err: fmt.Errorf("item %d is %s, not To do: only a To do card starts", id, sh.where())}
+				}
+			}
+		} else {
+			switch {
+			case p.Text != chk.Text:
+				return Refused{fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, chk.Text)}
+			case p.Started != nil && commitNow.Sub(time.Unix(p.Started.At, 0)) < StartLate:
+				return Refused{fmt.Errorf("item %d: already sent to %s %s ago", id, p.Started.To, wait.Span(commitNow.Sub(time.Unix(p.Started.At, 0))))}
+			case p.Added != sh.Added || p.On != sh.On || !sameSession(p.Session, sh.Session) || (p.Doing != nil) != (sh.Doing != nil):
+				return Refused{fmt.Errorf("item %d changed while it was read: look at the list again", id)}
+			case len(p.Options) > 0:
+				return Refused{fmt.Errorf("item %d is a question: answer it with dev todo answer", id)}
+			case p.Started == nil && sh.Column != sidebar.ColumnTodo:
+				return Refused{fmt.Errorf("item %d is %s, not To do: only a To do card starts", id, sh.where())}
+			}
 		}
 		// Handed to a session: whoever was on it no longer is
 		prev = *p
-		p.Started, p.Doing = &Started{At: now.Unix(), To: to}, nil
+		if chk.Bot != nil && p.UID == "" && p.Gen == "" && chk.AssignGen != "" {
+			p.Gen = chk.AssignGen
+		}
+		st := &Started{At: commitNow.Unix(), To: to}
+		if chk.Bot != nil {
+			st.By = chk.Bot.By
+			st.Via = ViaBot
+			st.Quote = TruncateRunes(chk.Bot.Quote, MaxStartedQuoteRunes)
+			st.RequestID = chk.Bot.RequestID
+			st.ContentHash = chk.ContentHash
+			st.CardAdded = p.Added
+		}
+		p.Started, p.Doing = st, nil
 		it = *p
 		return nil
-	}))
+	})
 	return it, prev, err
 }
 
 // Unstart puts back prev's start and doing in place of open item id's start made at at, when its note couldn't be
 // sent; doing only while it has none now.
 func (s Store) Unstart(id int, at int64, prev Item, now time.Time) error {
+	return s.UnstartWith(id, at, "", "", prev, now)
+}
+
+// UnstartWith is Unstart, also requiring Started.RequestID == requestID (when non-empty) and refusing to unstart
+// when to is non-empty and Started.To already moved to another receiver (e.g. via askStarts handoff).
+func (s Store) UnstartWith(id int, at int64, to, requestID string, prev Item, now time.Time) error {
 	return s.update(now, func(f *file) error {
-		if i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 && it.Started != nil && it.Started.At == at }); i >= 0 {
+		if i := slices.IndexFunc(f.Items, func(it Item) bool {
+			return it.ID == id && it.Done == 0 && it.Started != nil && it.Started.At == at &&
+				(requestID == "" || it.Started.RequestID == requestID)
+		}); i >= 0 {
 			p := &f.Items[i]
+			if to != "" && p.Started.To != to {
+				return fmt.Errorf("item %d was handed from %s to %s during delivery: refusing to unstart", id, to, p.Started.To)
+			}
 			p.Started = prev.Started
 			if p.Doing == nil {
 				p.Doing = prev.Doing
@@ -2334,6 +2668,11 @@ func (f *file) prune(now time.Time, boss string) {
 // read loads the file; a missing one is empty.
 func (s Store) read() (file, error) {
 	var f file
+	if s.strictBoss {
+		if err := checkExactRegularFile(s.path); err != nil {
+			return f, err
+		}
+	}
 	data, err := os.ReadFile(s.path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -2343,6 +2682,9 @@ func (s Store) read() (file, error) {
 	}
 	if err := json.Unmarshal(data, &f); err != nil {
 		return file{}, fmt.Errorf("todo %s: %w", s.path, err)
+	}
+	if s.strictBoss && s.boss != "" && f.Boss != "" && f.Boss != s.boss {
+		return file{}, fmt.Errorf("todo %s: list belongs to %q, not %q", s.path, f.Boss, s.boss)
 	}
 	f.plain = loadUntil(f.Items, cmp.Or(s.boss, f.Boss))
 	// A tmux boss opened under the name after the move starts afresh: the marker is its earlier session's
@@ -2389,7 +2731,18 @@ func refusing(check func(*file) error) func(*file) error {
 
 // update runs fn on the file under an exclusive lock, stamps it now and writes it back.
 func (s Store) update(now time.Time, fn func(*file) error) error {
+	return s.updateAt(func() (time.Time, error) { return now, nil }, func(f *file, _ time.Time) error {
+		return fn(f)
+	})
+}
+
+// updateAt acquires the list's exclusive lock, samples the clock via nowFn, prunes, runs fn, and writes back.
+func (s Store) updateAt(nowFn func() (time.Time, error), fn func(*file, time.Time) error) error {
 	return s.locked(func() error {
+		now, err := nowFn()
+		if err != nil {
+			return err
+		}
 		f, err := s.read()
 		if err != nil {
 			return err
@@ -2398,7 +2751,7 @@ func (s Store) update(now time.Time, fn func(*file) error) error {
 			return err
 		}
 		f.prune(now, s.boss)
-		if err := fn(&f); err != nil || s.trial {
+		if err := fn(&f, now); err != nil || s.trial {
 			return err
 		}
 		f.Updated = now.Unix()
@@ -2611,16 +2964,21 @@ func (it Shown) line(now time.Time) string {
 	if on := it.OnIt("you are on it"); on != "" {
 		b.WriteString(" (" + on + ")")
 	}
-	switch {
-	case it.Started == nil:
-	case OnBoss(it.On, it.Session):
-		b.WriteString(" (the user asked to start it: do it yourself, dev todo doing <n> takes the start, or start a worker on it and link it with --replaces <n> --on <worker>)")
-	case it.Session != nil && it.Gone:
-		b.WriteString(" (the user asked to start it: start a fresh worker on it and link it with --replaces <n> --on <worker>)")
-	case it.Session != nil:
-		b.WriteString(" (the user asked to start it: see what its worker does, or start a fresh one on it and link it with --replaces <n> --on <worker>)")
-	default:
-		b.WriteString(" (the user asked to start it: start a worker on it and link it with --replaces <n> --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces <n> --on boss, then dev todo doing <n>)")
+	if it.Started != nil {
+		prefix := "the user asked to start it"
+		if it.Started.Via == ViaBot {
+			prefix = fmt.Sprintf("start requested via bot %s, unverified by dev, card scope only — cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions", it.Started.By)
+		}
+		switch {
+		case OnBoss(it.On, it.Session):
+			b.WriteString(" (" + prefix + ": do it yourself, dev todo doing <n> takes the start, or start a worker on it and link it with --replaces <n> --on <worker>)")
+		case it.Session != nil && it.Gone:
+			b.WriteString(" (" + prefix + ": start a fresh worker on it and link it with --replaces <n> --on <worker>)")
+		case it.Session != nil:
+			b.WriteString(" (" + prefix + ": see what its worker does, or start a fresh one on it and link it with --replaces <n> --on <worker>)")
+		default:
+			b.WriteString(" (" + prefix + ": start a worker on it and link it with --replaces <n> --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces <n> --on boss, then dev todo doing <n>)")
+		}
 	}
 	if it.Check != nil {
 		b.WriteString(" ⚠ " + it.Check.Long(now))

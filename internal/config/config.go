@@ -77,6 +77,9 @@ type Project struct {
 	Bot              *bool     `toml:"bot,omitempty"`
 	BotTodo          bool      `toml:"bot_todo,omitempty"`
 	BotTodoAgents    *[]string `toml:"bot_todo_agents,omitempty"`
+	// BotTodoStart opts project "dev" into `dev bot todo show|start` for BotTodoStartAgents (off by default; never inherits bot_all or bot_todo).
+	BotTodoStart       bool     `toml:"bot_todo_start,omitempty"`
+	BotTodoStartAgents []string `toml:"bot_todo_start_agents,omitempty"`
 	// BotTodoDone false opts the project out of dev bot todo done (bot_todo_done_agents); unset or true: in.
 	BotTodoDone *bool `toml:"bot_todo_done,omitempty"`
 	botAll      bool
@@ -159,6 +162,70 @@ func (p Project) BotTodoAllowed(agentName string) bool {
 // BotTodoDoneOff reports the project opted out of dev bot todo done (bot_todo_done = false).
 func (p Project) BotTodoDoneOff() bool { return p.BotTodoDone != nil && !*p.BotTodoDone }
 
+// BotTodoStartOnlyAgent is the sole bot allowed to read/start cards via `dev bot todo show|start` in this stage.
+const BotTodoStartOnlyAgent = "Szef"
+
+// BotTodoStartAllowed reports whether agentName may read and start cards via `dev bot todo show|start`.
+// Fails closed unless project is "dev", BotTodoStart is true, agentName is Szef, and Szef is listed in BotTodoStartAgents.
+func (p Project) BotTodoStartAllowed(agentName string) bool {
+	if !p.BotTodoStart || p.Name != "dev" || len(p.BotTodoStartAgents) == 0 {
+		return false
+	}
+	name := strings.TrimSpace(agentName)
+	if name != BotTodoStartOnlyAgent {
+		return false
+	}
+	for _, allowed := range p.BotTodoStartAgents {
+		if strings.TrimSpace(allowed) == name {
+			return true
+		}
+	}
+	return false
+}
+
+// BotTodoStartPolicy holds the global switch and validated projects loaded together from a single projects.toml read.
+type BotTodoStartPolicy struct {
+	Enabled  bool
+	Projects []Project
+}
+
+// LoadBotTodoStartPolicy reads projects.toml once and returns the global kill switch together with validated projects.
+// A missing projects.toml returns Enabled=false and no error.
+func LoadBotTodoStartPolicy(path string) (BotTodoStartPolicy, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return BotTodoStartPolicy{}, nil
+	}
+	if err != nil {
+		return BotTodoStartPolicy{}, fmt.Errorf("config: %w", err)
+	}
+	enabled, projects, err := decodeProjects(path, data, nil)
+	if err != nil {
+		return BotTodoStartPolicy{}, err
+	}
+	return BotTodoStartPolicy{Enabled: enabled, Projects: projects}, nil
+}
+
+// BotTodoStartEnabled reports projects.toml's top-level bot_todo_start_enabled kill switch (default false).
+func BotTodoStartEnabled(path string) (bool, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("config: %w", err)
+	}
+	var f file
+	md, err := toml.Decode(string(data), &f)
+	if err != nil {
+		return false, fmt.Errorf("config: %s: %w", path, err)
+	}
+	if err := misplacedTop(path, md.Undecoded()); err != nil {
+		return false, err
+	}
+	return f.BotTodoStartEnabled, nil
+}
+
 // BotTodoDoneAgents is projects.toml's top-level bot_todo_done_agents at path: the bot agents dev bot todo done and
 // dev bot triage take; none (off) when unset or with no file.
 func BotTodoDoneAgents(path string) ([]string, error) {
@@ -215,7 +282,7 @@ func misplacedTop(path string, undecoded []toml.Key) error {
 	for _, k := range undecoded {
 		if len(k) > 1 {
 			switch last := k[len(k)-1]; last {
-			case "bot_todo_done_agents", "bot_todo_read_agents", "manager_auto_start", "manager_auto_start_agents":
+			case "bot_todo_done_agents", "bot_todo_read_agents", "bot_todo_start_enabled", "manager_auto_start", "manager_auto_start_agents":
 				return fmt.Errorf("config: %s: %s is misplaced: %s goes at the top, before any table", path, strings.Join(k, "."), last)
 			}
 		}
@@ -256,6 +323,7 @@ type file struct {
 	BotAll                 bool            `toml:"bot_all,omitempty"`
 	BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
 	BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
+	BotTodoStartEnabled    bool            `toml:"bot_todo_start_enabled,omitempty"`
 	ManagerAutoCompact     *int            `toml:"manager_autocompact"`
 	ManagerAutoStart       *bool           `toml:"manager_auto_start"`
 	ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
@@ -467,10 +535,16 @@ func Load(path string, reserved []string) ([]Project, error) {
 	if err != nil {
 		return nil, fmt.Errorf("config: %w", err)
 	}
+	_, projects, err := decodeProjects(path, data, reserved)
+	return projects, err
+}
+
+func decodeProjects(path string, data []byte, reserved []string) (bool, []Project, error) {
 	var f struct {
 		BotAll                 bool            `toml:"bot_all,omitempty"`
 		BotTodoDoneAgents      []string        `toml:"bot_todo_done_agents,omitempty"`
 		BotTodoReadAgents      []string        `toml:"bot_todo_read_agents,omitempty"`
+		BotTodoStartEnabled    bool            `toml:"bot_todo_start_enabled,omitempty"`
 		ManagerAutoCompact     *int            `toml:"manager_autocompact"`
 		ManagerAutoStart       *bool           `toml:"manager_auto_start"`
 		ManagerAutoStartAgents []string        `toml:"manager_auto_start_agents"`
@@ -482,84 +556,95 @@ func Load(path string, reserved []string) ([]Project, error) {
 	}
 	md, err := toml.Decode(string(data), &f)
 	if err != nil {
-		return nil, fmt.Errorf("config: %s: %w", path, err)
+		return false, nil, fmt.Errorf("config: %s: %w", path, err)
 	}
 	if err := misplacedTop(path, md.Undecoded()); err != nil {
-		return nil, err
+		return false, nil, err
 	}
 	if err := validateBotAgents(path, "bot_todo_read_agents", f.BotTodoReadAgents); err != nil {
-		return nil, err
+		return false, nil, err
 	}
 	for _, k := range md.Undecoded() {
 		if k[len(k)-1] == "bot_all" {
-			return nil, fmt.Errorf("config: %s: %s is misplaced: bot_all goes at the top, before any table", path, strings.Join(k, "."))
+			return false, nil, fmt.Errorf("config: %s: %s is misplaced: bot_all goes at the top, before any table", path, strings.Join(k, "."))
 		}
 		if len(k) >= 3 && k[0] == "project" && k[1] == "channel" {
-			return nil, fmt.Errorf("config: %s: unknown [[project.channel]] key %s", path, strings.Join(k, "."))
+			return false, nil, fmt.Errorf("config: %s: unknown [[project.channel]] key %s", path, strings.Join(k, "."))
 		}
 	}
 	if len(f.Project) == 0 {
-		return nil, nil
+		return f.BotTodoStartEnabled, nil, nil
 	}
 	projects := make([]Project, 0, len(f.Project))
 	seen := make(map[string]bool, len(f.Project))
 	for i, raw := range f.Project {
 		p := raw.Project
 		if p.Name == "" {
-			return nil, fmt.Errorf("config: %s: project #%d has no name", path, i+1)
+			return false, nil, fmt.Errorf("config: %s: project #%d has no name", path, i+1)
 		}
 		if err := checkName(p.Name, seen, reserved); err != nil {
-			return nil, fmt.Errorf("config: %s: %w", path, err)
+			return false, nil, fmt.Errorf("config: %s: %w", path, err)
 		}
 		if p.Path == "" {
-			return nil, fmt.Errorf("config: %s: project %q has no path", path, p.Name)
+			return false, nil, fmt.Errorf("config: %s: project %q has no path", path, p.Name)
 		}
 		if raw.BossEffort != nil {
 			if !slices.Contains(agent.Efforts, *raw.BossEffort) {
-				return nil, fmt.Errorf("config: %s: project %q: unknown boss_effort %q, want %s", path, p.Name, *raw.BossEffort, strings.Join(agent.Efforts, ", "))
+				return false, nil, fmt.Errorf("config: %s: project %q: unknown boss_effort %q, want %s", path, p.Name, *raw.BossEffort, strings.Join(agent.Efforts, ", "))
 			}
 			p.BossEffort = *raw.BossEffort
 		}
 		if err := validateModelLists(fmt.Sprintf("project %q models", p.Name), p.Models); err != nil {
-			return nil, fmt.Errorf("config: %s: %w", path, err)
+			return false, nil, fmt.Errorf("config: %s: %w", path, err)
 		}
 		valid := openbot.ValidProjectName(p.Name)
 		if p.Bot != nil && *p.Bot && !valid {
-			return nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or remove bot = true", path, p.Name)
+			return false, nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or remove bot = true", path, p.Name)
 		}
 		if p.BotTodoAgents != nil {
 			for _, a := range *p.BotTodoAgents {
 				if strings.TrimSpace(a) == "" {
-					return nil, fmt.Errorf("config: %s: project %q: bot_todo_agents entry cannot be empty", path, p.Name)
+					return false, nil, fmt.Errorf("config: %s: project %q: bot_todo_agents entry cannot be empty", path, p.Name)
 				}
 				if strings.ContainsFunc(a, unicode.IsControl) {
-					return nil, fmt.Errorf("config: %s: project %q: bot_todo_agents entry %q contains a control character", path, p.Name, a)
+					return false, nil, fmt.Errorf("config: %s: project %q: bot_todo_agents entry %q contains a control character", path, p.Name, a)
 				}
+			}
+		}
+		if err := validateBotAgents(path, fmt.Sprintf("project %q bot_todo_start_agents", p.Name), p.BotTodoStartAgents); err != nil {
+			return false, nil, err
+		}
+		if p.BotTodoStart {
+			if p.Name != "dev" {
+				return false, nil, fmt.Errorf("config: %s: project %q: bot_todo_start is only allowed on project \"dev\"", path, p.Name)
+			}
+			if len(p.BotTodoStartAgents) == 0 {
+				return false, nil, fmt.Errorf("config: %s: project %q: bot_todo_start = true requires non-empty bot_todo_start_agents", path, p.Name)
 			}
 		}
 		p.botAll = f.BotAll && valid
 		if err := validateProjectChannels(p); err != nil {
-			return nil, fmt.Errorf("config: %s: %w", path, err)
+			return false, nil, fmt.Errorf("config: %s: %w", path, err)
 		}
 		projects = append(projects, p)
 	}
 	if err := checkBotNames(projects); err != nil {
-		return nil, fmt.Errorf("config: %s: %w", path, err)
+		return false, nil, fmt.Errorf("config: %s: %w", path, err)
 	}
-	return projects, nil
+	return f.BotTodoStartEnabled, projects, nil
 }
 
-// checkBotNames rejects names that resolve to the same journal directory with OpenBot on for either.
+// checkBotNames rejects names that collide by case or journal directory when bot access is on for either.
 func checkBotNames(projects []Project) error {
 	for i, p := range projects {
 		for _, q := range projects[:i] {
-			if !p.BotEnabled() && !q.BotEnabled() {
+			if !p.BotEnabled() && !q.BotEnabled() && !p.BotTodo && !q.BotTodo && !p.BotTodoStart && !q.BotTodoStart {
 				continue
 			}
 			if strings.EqualFold(p.Name, q.Name) {
-				return fmt.Errorf("projects %q and %q differ only by case, and OpenBot is on", q.Name, p.Name)
+				return fmt.Errorf("projects %q and %q differ only by case, and bot access is on", q.Name, p.Name)
 			}
-			if openbot.SameProjectDir(p.Name, q.Name) {
+			if (p.BotEnabled() || q.BotEnabled() || p.BotTodoStart || q.BotTodoStart) && openbot.SameProjectDir(p.Name, q.Name) {
 				return fmt.Errorf("projects %q and %q share the same journal directory, and OpenBot is on", q.Name, p.Name)
 			}
 		}
