@@ -519,3 +519,94 @@ func TestEventsAnswersRightAcrossBlankManager(t *testing.T) {
 		t.Fatalf("after recovery = %q %v, want m2+answers", got, ok)
 	}
 }
+
+func TestEventsBoardMayRateETagAndToggle(t *testing.T) {
+	fast(t, 20*time.Millisecond, 50*time.Millisecond)
+	curLists := `[{"boss":"boss-a","items":[{"id":1,"text":"Approve?","status":"decide","hand_on":{"id":"H1","summary":"secret"}}]}]`
+	var mayRate atomic.Bool
+	now := time.Unix(1700000000, 0)
+	h := Handler(Config{
+		Version:         "v1",
+		Now:             func() time.Time { return now },
+		Guard:           noGuard,
+		Pair:            http.NotFoundHandler(),
+		HasManagerScope: func(r *http.Request) bool { return r.Header.Get("X-Manager") == "1" },
+		MayRate:         func(r *http.Request) bool { return r.Header.Get("X-Rate") == "1" || mayRate.Load() },
+		Lists:           func() (json.RawMessage, error) { return json.RawMessage(curLists), nil },
+	})
+	srv := server(t, h)
+
+	boardETag := func(manager, rate bool) string {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/v1/board", nil)
+		if manager {
+			req.Header.Set("X-Manager", "1")
+		}
+		if rate {
+			req.Header.Set("X-Rate", "1")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("/v1/board manager=%v rate=%v: %d", manager, rate, rec.Code)
+		}
+		return rec.Header().Get("ETag")
+	}
+	openBoard := func(manager, rate bool) *stream {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/v1/events?manager=0", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager {
+			req.Header.Set("X-Manager", "1")
+		}
+		if rate {
+			req.Header.Set("X-Rate", "1")
+		}
+		return openReq(t, req)
+	}
+
+	mgrNoRate := boardETag(true, false)
+	mgrRate := boardETag(true, true)
+	plainNoRate := boardETag(false, false)
+	plainRate := boardETag(false, true)
+	if len(map[string]struct{}{mgrNoRate: {}, mgrRate: {}, plainNoRate: {}, plainRate: {}}) != 4 {
+		t.Fatalf("expected 4 distinct ETags, got mgr=(%q,%q) plain=(%q,%q)", mgrNoRate, mgrRate, plainNoRate, plainRate)
+	}
+
+	// Initial board SSE event matches permission-aware /v1/board ETag for both manager and non-manager streams.
+	sMgrRate := openBoard(true, true)
+	if got, ok := sMgrRate.next("board", time.Second); !ok || got != mgrRate {
+		t.Fatalf("manager+rate SSE board tag = %q %v, want %q", got, ok, mgrRate)
+	}
+	sPlainRate := openBoard(false, true)
+	if got, ok := sPlainRate.next("board", time.Second); !ok || got != plainRate {
+		t.Fatalf("plain+rate SSE board tag = %q %v, want %q", got, ok, plainRate)
+	}
+
+	// Dynamic rates grant and revocation emit board SSE events to ?manager=0 subscribers without board mutations.
+	sMgrToggle := openBoard(true, false)
+	sPlainToggle := openBoard(false, false)
+	if got, ok := sMgrToggle.next("board", time.Second); !ok || got != mgrNoRate {
+		t.Fatalf("initial mgr toggle board tag = %q %v, want %q", got, ok, mgrNoRate)
+	}
+	if got, ok := sPlainToggle.next("board", time.Second); !ok || got != plainNoRate {
+		t.Fatalf("initial plain toggle board tag = %q %v, want %q", got, ok, plainNoRate)
+	}
+
+	mayRate.Store(true)
+	if got, ok := sMgrToggle.next("board", time.Second); !ok || got != mgrRate {
+		t.Fatalf("after rates grant mgr board tag = %q %v, want %q", got, ok, mgrRate)
+	}
+	if got, ok := sPlainToggle.next("board", time.Second); !ok || got != plainRate {
+		t.Fatalf("after rates grant plain board tag = %q %v, want %q", got, ok, plainRate)
+	}
+
+	mayRate.Store(false)
+	if got, ok := sMgrToggle.next("board", time.Second); !ok || got != mgrNoRate {
+		t.Fatalf("after rates revoke mgr board tag = %q %v, want %q", got, ok, mgrNoRate)
+	}
+	if got, ok := sPlainToggle.next("board", time.Second); !ok || got != plainNoRate {
+		t.Fatalf("after rates revoke plain board tag = %q %v, want %q", got, ok, plainNoRate)
+	}
+}

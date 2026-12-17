@@ -343,11 +343,7 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		b, etag = stripBoard(b, etag)
 	}
 	if cfg.mayRate(r) {
-		b.MayRate = true
-		if body, err := json.Marshal(b); err == nil {
-			sum := sha256.Sum256(body)
-			etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
-		}
+		b, etag = withMayRate(b, etag)
 	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
@@ -359,6 +355,15 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		Generated int64 `json:"generated"`
 		board
 	}{cfg.Now().Unix(), b})
+}
+
+func withMayRate(b board, etag string) (board, string) {
+	b.MayRate = true
+	if body, err := json.Marshal(b); err == nil {
+		sum := sha256.Sum256(body)
+		etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	}
+	return b, etag
 }
 
 func stripBoard(b board, etag string) (board, string) {

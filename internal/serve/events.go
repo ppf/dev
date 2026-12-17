@@ -108,11 +108,13 @@ func (w *watch[T]) run() {
 }
 
 type boardTags struct {
-	full     string
-	stripped string
+	full         string
+	fullRate     string
+	stripped     string
+	strippedRate string
 }
 
-// boardTag returns the full and non-manager (stripped) board ETags, zero when unreadable (logged once).
+// boardTag returns the permission-variant board ETags (manager/stripped x may_rate), zero when unreadable (logged once).
 func (cfg Config) boardTag(was boardTags) boardTags {
 	b, full, err := cfg.read()
 	if err != nil {
@@ -121,8 +123,13 @@ func (cfg Config) boardTag(was boardTags) boardTags {
 		}
 		return boardTags{}
 	}
-	_, stripped := stripBoard(b, full)
-	return boardTags{full: full, stripped: stripped}
+	_, fullRate := withMayRate(b, full)
+	strippedBoard, stripped := stripBoard(b, full)
+	strippedRate := fullRate
+	if stripped != full {
+		_, strippedRate = withMayRate(strippedBoard, stripped)
+	}
+	return boardTags{full: full, fullRate: fullRate, stripped: stripped, strippedRate: strippedRate}
 }
 
 // events is GET /v1/events, a server-sent event stream: "board" with the board's ETag at once and on each change,
@@ -143,9 +150,15 @@ func (cfg Config) events() http.Handler {
 			return rc.Flush() == nil
 		}
 		allowHandOn := cfg.HasManagerScope != nil && cfg.HasManagerScope(r)
-		pickBoard := func(tags boardTags) string {
+		pickBoard := func(tags boardTags, mayRate bool) string {
 			if allowHandOn {
+				if mayRate {
+					return tags.fullRate
+				}
 				return tags.full
+			}
+			if mayRate {
+				return tags.strippedRate
 			}
 			return tags.stripped
 		}
@@ -153,9 +166,22 @@ func (cfg Config) events() http.Handler {
 		defer done()
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("Cache-Control", "no-cache")
-		lastBoard := pickBoard(<-board)
+		lastTags := <-board
+		initMayRate := cfg.mayRate(r)
+		lastBoard := pickBoard(lastTags, initMayRate)
 		if !send("board", lastBoard) { // before the manager state, which may take long to build
 			return
+		}
+		sendBoard := func(tags boardTags, mayRate bool) bool {
+			tag := pickBoard(tags, mayRate)
+			if tag == lastBoard {
+				return true
+			}
+			if !send("board", tag) {
+				return false
+			}
+			lastBoard = tag
+			return true
 		}
 		var manager <-chan string
 		// Opt-out: manager pages, also ones loaded before the parameter existed, ask for plain /v1/events
@@ -167,17 +193,17 @@ func (cfg Config) events() http.Handler {
 		beat := time.NewTicker(beatEvery)
 		defer beat.Stop()
 		var lastManager, lastSent string
-		right := func() string {
+		right := func(mayRate bool) string {
 			var s string
 			if cfg.mayAnswer(r) {
 				s += "+answers"
 			}
-			if cfg.mayRate(r) {
+			if mayRate {
 				s += "+rates"
 			}
 			return s
 		}
-		lastRight := right()
+		lastRight := right(initMayRate)
 		sendManager := func(tag, ans string) bool {
 			if tag == "" {
 				return true
@@ -197,15 +223,14 @@ func (cfg Config) events() http.Handler {
 			case <-r.Context().Done():
 				return
 			case tags := <-board:
-				tag := pickBoard(tags)
-				if tag != lastBoard && !send("board", tag) {
+				lastTags = tags
+				if !sendBoard(lastTags, cfg.mayRate(r)) {
 					return
 				}
-				lastBoard = tag
 			case tag := <-manager:
 				if tag != "" {
 					lastManager = tag
-					now := right()
+					now := right(cfg.mayRate(r))
 					lastRight = now
 					if !sendManager(tag, now) {
 						return
@@ -215,7 +240,11 @@ func (cfg Config) events() http.Handler {
 				if !cfg.paired(r) || !send("ping", "") {
 					return
 				}
-				if now := right(); now != lastRight {
+				nowMayRate := cfg.mayRate(r)
+				if !sendBoard(lastTags, nowMayRate) {
+					return
+				}
+				if now := right(nowMayRate); now != lastRight {
 					lastRight = now
 					if !sendManager(lastManager, now) {
 						return
