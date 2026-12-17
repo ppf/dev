@@ -992,6 +992,10 @@ agy = ["gemini-4-hydrogen"]
 		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
 		t.Errorf("pick over 3/3 cap = %q, %v; want what start would take", out, err)
 	}
+	if out, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--change", "hard"); err != nil || !strings.HasPrefix(out, "review-of:anthropic (hard): agy gemini-4-neon-high ") ||
+		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
+		t.Errorf("pick --review-of over 3/3 cap = %q, %v; want agy gemini-4-neon-high with codex cap note", out, err)
+	}
 	// Start without --kind over 3/3 cap refuses and names running workers.
 	if _, _, err := execute(t, "", "agent", "start", "pilot", "w4", "--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "medium"); err == nil ||
 		!strings.Contains(err.Error(), "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {

@@ -98,7 +98,7 @@ func readBot(cmd *cobra.Command, c *tmux.Client, project string, after uint64, l
 	now := time.Now()
 	page, err := s.BotRead(after, limit, now)
 	if p.BotEnabled() && !page.Empty && (page.Enabled || err != nil) &&
-		!errors.Is(err, openbot.ErrSource) && !errors.Is(err, todo.ErrBotDisabled) && !errors.As(err, new(todo.BotConfigError)) {
+		!errors.Is(err, openbot.ErrSource) && !errors.Is(err, openbot.ErrAlias) && !errors.Is(err, todo.ErrBotDisabled) && !errors.As(err, new(todo.BotConfigError)) {
 		messages, queueErr := inbox.OpenMessages(socket)
 		if queueErr == nil {
 			queueErr = messages.RecoverBotDelivery(project, now, func() (inbox.Boss, error) { return inbox.Recipient(c, s.Boss()) })
@@ -141,7 +141,7 @@ func botList(c *tmux.Client, project, socket string, enabled bool) (todo.Store, 
 
 func botReadFailure(cmd *cobra.Command, err error) error {
 	if errors.Is(err, todo.ErrUnknownBotProject) || errors.Is(err, todo.ErrBotDisabled) || errors.Is(err, openbot.ErrSource) ||
-		errors.Is(err, openbot.ErrNoSource) || errors.Is(err, todo.ErrNotBoss) {
+		errors.Is(err, openbot.ErrNoSource) || errors.Is(err, openbot.ErrAlias) || errors.Is(err, todo.ErrNotBoss) {
 		return botFailure(cmd, 3, err)
 	}
 	return botFailure(cmd, 1, err)
