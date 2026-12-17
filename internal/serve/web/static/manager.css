@@ -996,7 +996,8 @@ body.lb-open, body.drawer-open {
 .inbox .brief-box { max-height: none; font-family: var(--f-ui); } /* the whole text: the user approves what they see */
 .effect { margin: 0; font-size: 13.5px; line-height: 1.5; }
 .effect b { display: block; font-weight: 600; }
-.receipt { margin: 0 4px 12px; font-size: 13.5px; color: var(--ok); }
+.receipt { margin: 10px 16px; font-size: 13.5px; color: var(--ok); overflow-wrap: anywhere; }
+#inbox-banner { margin: 10px 12px; }
 .inbox-none { padding: 24px 4px; }
 .inbox-none p { margin: 0; }
 .inbox-none p + p { margin-top: 4px; color: var(--meta); font-size: 13.5px; }
