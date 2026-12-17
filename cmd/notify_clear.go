@@ -29,12 +29,16 @@ func clearNotifications(ctx context.Context, c *tmux.Client) error {
 	if err != nil {
 		return err
 	}
+	panes, err := serverPanes(c)
+	if err != nil {
+		return err
+	}
 	var errs []error
 	for _, s := range sent {
 		if ctx.Err() != nil {
 			break
 		}
-		over, err := noticeOver(c, s)
+		over, err := noticeOver(c, panes, s)
 		if over && err == nil {
 			err = clearNotice(ctx, c, s)
 		}
@@ -51,23 +55,35 @@ func clearNotice(ctx context.Context, c *tmux.Client, s notify.Sent) error {
 	if err != nil || !slices.Contains(now, s) {
 		return err
 	}
-	if over, err := noticeOver(c, s); !over || err != nil {
+	panes, err := serverPanes(c)
+	if err != nil {
+		return err
+	}
+	if over, err := noticeOver(c, panes, s); !over || err != nil {
 		return err
 	}
 	return notify.Remove(ctx, s.Group)
 }
 
-// noticeOver reports s's matter over; one of another running tmux server never is, as its state isn't c's to read.
-func noticeOver(c *tmux.Client, s notify.Sent) (bool, error) {
+type serverPane struct {
+	Server string `tmux:"pid"`
+	ID     string `tmux:"pane_id"`
+}
+
+// serverPanes are the panes of c's server, none when it doesn't run.
+func serverPanes(c *tmux.Client) ([]serverPane, error) {
+	panes, err := tmux.Query[serverPane](c, "list-panes", "-a")
+	if tmux.IsNoServer(err) {
+		return nil, nil
+	}
+	return panes, err
+}
+
+// noticeOver reports s's matter over, panes being serverPanes; one of another running tmux server never is, as its
+// state isn't c's to read.
+func noticeOver(c *tmux.Client, panes []serverPane, s notify.Sent) (bool, error) {
 	if s.Server == "" {
 		return true, nil // A real server always gives its pid: a test sent it
-	}
-	panes, err := tmux.Query[struct {
-		Server string `tmux:"pid"`
-		ID     string `tmux:"pane_id"`
-	}](c, "list-panes", "-a")
-	if err != nil && !tmux.IsNoServer(err) {
-		return false, err
 	}
 	own := len(panes) > 0 && panes[0].Server == s.Server
 	if !own && !serverGone(s.Server) {

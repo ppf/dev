@@ -1105,7 +1105,8 @@ func NoticeOpen(c *tmux.Client, pane string, failed bool) (bool, error) {
 	}
 	deciding, codex := agent.Deciding(trusted, st.WaitingFor), agent.CodexCommand(st.Command)
 	if codex || !deciding && agent.ClaudeCommand(st.Command) {
-		return dialogShown(c, pane, deciding, codex)
+		open, err := dialogShown(c, pane, deciding, codex)
+		return open || err != nil, err
 	}
 	return deciding, nil
 }

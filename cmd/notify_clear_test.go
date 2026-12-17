@@ -22,6 +22,7 @@ type clearRig struct {
 	dir     string
 	panes   []map[string]string
 	tmuxErr error
+	paneErr error // of each read of one pane
 }
 
 const ownPID = "77777777" // above macOS's and Linux's highest pid
@@ -88,6 +89,12 @@ func (r *clearRig) clear() ([]string, error) {
 	err := clearNotifications(r.t.Context(), tmux.NewFake(func(args []string) (string, error) {
 		if r.tmuxErr != nil {
 			return "", r.tmuxErr
+		}
+		if args[0] == "display-message" && r.paneErr != nil {
+			return "", r.paneErr
+		}
+		if _, err := os.Stat(filepath.Join(r.dir, "asks")); err == nil {
+			r.panes[0]["@agent_state"], r.panes[0]["@agent_waiting_for"] = "waiting", "permission_prompt"
 		}
 		var out string
 		for _, p := range r.panes {
@@ -181,6 +188,11 @@ func TestClearNotifications(t *testing.T) {
 		r.list("boss-dev", ask(1, at-60, true))
 		r.script("exit 1")
 		r.want(true)
+		r.script("")
+		r.write("shown", shownRow(own+"%1", "Needs input", at))
+		r.paneErr = errors.New("boom")
+		r.want(true)
+		r.paneErr = nil
 		r.write("shown", "dev-"+ownPID+"-%9 no table\n")
 		r.script("")
 		r.want(false)
@@ -197,6 +209,27 @@ func TestClearNotifications(t *testing.T) {
 		r.write("newer", shownRow(own+"%1", "Needs approval", at+60))
 		r.script(`[ "$2" = ALL ] || cp newer shown`)
 		r.want(false)
+	})
+
+	t.Run("a new decision meanwhile", func(t *testing.T) {
+		r := newClearRig(t)
+		r.panes = []map[string]string{clearPane("%1", "working", "")}
+		r.write("shown", shownRow(own+"%1", "Needs approval", at))
+		r.script(`[ "$2" = ALL ] || : > asks`)
+		r.want(false)
+	})
+
+	t.Run("whose list", func(t *testing.T) {
+		r := newClearRig(t)
+		r.panes = []map[string]string{clearPane("%1", "idle", "")}
+		r.write("shown", shownRow(own+"card-boss-dev-1", "Needs your answer", at))
+		r.list("x-boss-dev", ask(1, at-60, true))
+		r.want(false) // a longer name
+		r.list("boss-dev", ask(1, at-60, true))
+		r.write("state/dev/todo/tmp_work-boss-dev.json", `{"boss":"boss-dev","items":[`+ask(1, at-60, false)+`]}`)
+		r.want(false) // open on another server's
+		r.write("state/dev/todo/tmp_work-boss-dev.json", `{"boss":"boss-dev","moved_to":"boss-new","items":[]}`)
+		r.want(false) // taken over
 	})
 }
 

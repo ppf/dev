@@ -51,13 +51,35 @@ printf '%s\tx\t%s\tx\t%s\n' "$8" "$4" "$(date -u '+%Y-%m-%d %H:%M:%S +0000')" >>
 		panes[name] = r.session(t, name, "", false)
 		r.notifyRig.state(t, panes[name], "waiting", permission, "")
 	}
-	rows(5)
+	const failure = `{"hook_event_name":"StopFailure","error":"boom"}`
+	for _, name := range []string{"failed", "resumed"} {
+		panes[name] = r.session(t, name, "", false)
+		r.notifyRig.state(t, panes[name], "idle", failure, "")
+	}
+	rows(7)
 	poll()
 
 	r.must("", "todo", "answer", "manager", "1", "Yes")
 	r.notifyRig.state(t, panes["decided"], "working", promptSubmit, "")
+	r.notifyRig.state(t, panes["resumed"], "working", promptSubmit, "")
+	r.notifyRig.state(t, panes["resumed"], "idle", `{"hook_event_name":"Stop"}`, "")
 	r.s.T("kill-session", "-t", "=closed:")
-	poll("dev-"+pid+"-card-manager-1", "dev-"+pid+"-"+panes["decided"], "dev-"+pid+"-"+panes["closed"])
+	poll("dev-"+pid+"-card-manager-1", "dev-"+pid+"-"+panes["decided"], "dev-"+pid+"-"+panes["closed"], "dev-"+pid+"-"+panes["resumed"])
+}
+
+// The dev these tests build takes no notifier outside a temporary directory, as the user's is.
+func TestBuiltDevNotifier(t *testing.T) {
+	r := newNotifyRig(t, newServer(t, ""))
+	pane := r.session(t, "app", "", false)
+	bin := t.TempDir()
+	linkTmux(t, bin)
+	if err := os.Symlink("/bin/sh", filepath.Join(bin, "terminal-notifier")); err != nil {
+		t.Fatal(err)
+	}
+	out := r.state(t, pane, "idle", `{"hook_event_name":"StopFailure","error":"boom"}`, bin)
+	if !strings.Contains(out, "terminal-notifier not in PATH") {
+		t.Errorf("❌ dev state = %q; want the notifier refused", out)
+	}
 }
 
 func sortedLines(path string) []string {

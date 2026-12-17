@@ -566,4 +566,14 @@ func TestNoticeOpen(t *testing.T) {
 	if open, err := NoticeOpen(boom, "%3", false); !open || err == nil {
 		t.Errorf("tmux failing = %v, %v; want open and the error", open, err)
 	}
+	r := newWatchRig(t, []watchPane{makeWatchPane("app-w", "$2", "%3", "", "", agent.Working, "", since, "")})
+	noScreen := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "capture-pane" {
+			return "", errors.New("boom")
+		}
+		return r.client.Run(args...)
+	})
+	if open, err := NoticeOpen(noScreen, "%3", false); !open || err == nil {
+		t.Errorf("the screen failing = %v, %v; want open and the error", open, err)
+	}
 }

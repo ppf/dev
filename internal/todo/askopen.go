@@ -29,6 +29,9 @@ func AskOpen(boss string, id int, sent, now time.Time) (open, known bool, err er
 		if f.Boss != "" && f.Boss != boss {
 			continue // a longer name ending alike
 		}
+		if f.MovedTo != "" {
+			return false, false, nil // taken over: its asks may be open there, under other numbers
+		}
 		l, err := s.Read(now)
 		if err != nil {
 			return false, false, err
