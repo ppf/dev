@@ -570,7 +570,14 @@ func TestApproveProposalLateAppendFailures(t *testing.T) {
 		origDirSync := appendDirSyncFn
 		t.Cleanup(func() { appendDirSyncFn = origDirSync })
 		injected := errors.New("injected dir fsync error")
-		appendDirSyncFn = func(int) error { return injected }
+		var calls int
+		appendDirSyncFn = func(fd int) error {
+			calls++
+			if calls == 1 {
+				return injected
+			}
+			return origDirSync(fd)
+		}
 
 		*now = now.Add(time.Minute)
 		if _, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli"); !errors.Is(err, injected) {
@@ -634,7 +641,14 @@ func TestApproveProposalLateAppendFailures(t *testing.T) {
 		origFileSync := appendFileSyncFn
 		t.Cleanup(func() { appendFileSyncFn = origFileSync })
 		injected := errors.New("injected file sync error")
-		appendFileSyncFn = func(*os.File) error { return injected }
+		var calls int
+		appendFileSyncFn = func(f *os.File) error {
+			calls++
+			if calls == 1 {
+				return injected
+			}
+			return origFileSync(f)
+		}
 
 		*now = now.Add(time.Minute)
 		if _, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli"); !errors.Is(err, injected) {
@@ -689,7 +703,14 @@ func TestApproveKindLateAppendFailures(t *testing.T) {
 		origDirSync := appendDirSyncFn
 		t.Cleanup(func() { appendDirSyncFn = origDirSync })
 		injected := errors.New("injected dir fsync error")
-		appendDirSyncFn = func(int) error { return injected }
+		var calls int
+		appendDirSyncFn = func(fd int) error {
+			calls++
+			if calls == 1 {
+				return injected
+			}
+			return origDirSync(fd)
+		}
 
 		*now = now.Add(time.Minute)
 		if _, err := store.ApproveKind("ci_retry", prop.KindSHA256, "cli"); !errors.Is(err, injected) {
@@ -748,4 +769,147 @@ func TestApproveKindLateAppendFailures(t *testing.T) {
 			t.Fatalf("first rule file missing: %v", err)
 		}
 	})
+}
+
+func TestPostTruncateSyncFailurePreservesFiles(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, initialErr, postSyncErr error)
+	}{
+		{
+			name: "post-truncate file sync failure",
+			setup: func(t *testing.T, initialErr, postSyncErr error) {
+				origDirSync := appendDirSyncFn
+				origFileSync := appendFileSyncFn
+				t.Cleanup(func() {
+					appendDirSyncFn = origDirSync
+					appendFileSyncFn = origFileSync
+				})
+				var dirCalls, fileCalls int
+				appendDirSyncFn = func(fd int) error {
+					dirCalls++
+					if dirCalls == 1 {
+						return initialErr
+					}
+					return origDirSync(fd)
+				}
+				appendFileSyncFn = func(f *os.File) error {
+					fileCalls++
+					if fileCalls == 2 {
+						return postSyncErr
+					}
+					return origFileSync(f)
+				}
+			},
+		},
+		{
+			name: "post-truncate dir sync failure",
+			setup: func(t *testing.T, initialErr, postSyncErr error) {
+				origDirSync := appendDirSyncFn
+				t.Cleanup(func() { appendDirSyncFn = origDirSync })
+				var dirCalls int
+				appendDirSyncFn = func(fd int) error {
+					dirCalls++
+					switch dirCalls {
+					case 1:
+						return initialErr
+					case 2:
+						return postSyncErr
+					default:
+						return origDirSync(fd)
+					}
+				}
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name+"/tracked append returns logClean=false", func(t *testing.T) {
+			store, _ := newClockStore(t)
+			injectedInitial := errors.New("injected initial dir sync error")
+			injectedPost := errors.New("injected post-truncate sync error")
+			tc.setup(t, injectedInitial, injectedPost)
+
+			var (
+				logClean  bool
+				appendErr error
+			)
+			err := store.withWriteLock(func(dirFD int, base string) error {
+				logClean, appendErr = appendJSONLineTrackedAt(dirFD, base, map[string]string{"k": "v"})
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("withWriteLock: %v", err)
+			}
+			if logClean {
+				t.Fatal("appendJSONLineTrackedAt returned logClean=true on post-truncate sync failure, want false")
+			}
+			if !errors.Is(appendErr, injectedInitial) || !errors.Is(appendErr, injectedPost) {
+				t.Fatalf("appendJSONLineTrackedAt err = %v, want both %v and %v", appendErr, injectedInitial, injectedPost)
+			}
+		})
+
+		t.Run(tc.name+"/ApproveProposal preserves rule file", func(t *testing.T) {
+			store, now := newClockStore(t)
+			v1 := validRuleText("work_order", "Merge after review", "Oryginalny zakres reguły.")
+			v2 := validRuleText("work_order", "Merge after review", "Zawężony zakres reguły po poprawce.")
+			rulePath := writeRuleFile(t, store.Dir, "alpha", "1.md", v1)
+			if _, err := store.Approve("alpha", 1, SHA256Hex([]byte(v1)), "cli"); err != nil {
+				t.Fatalf("Approve v1: %v", err)
+			}
+			*now = now.Add(time.Minute)
+			prop, err := store.ProposeRevision(RevisionProposal{
+				Scope:        "alpha",
+				Number:       1,
+				Direction:    DirectionNarrow,
+				ProposedText: v2,
+				DecisionRef:  "alpha:42",
+				WhyNot:       "Za szeroki zakres",
+			})
+			if err != nil {
+				t.Fatalf("ProposeRevision: %v", err)
+			}
+
+			injectedInitial := errors.New("injected initial dir sync error")
+			injectedPost := errors.New("injected post-truncate sync error")
+			tc.setup(t, injectedInitial, injectedPost)
+
+			*now = now.Add(time.Minute)
+			_, err = store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli")
+			if !errors.Is(err, injectedInitial) || !errors.Is(err, injectedPost) {
+				t.Fatalf("ApproveProposal err = %v, want both %v and %v", err, injectedInitial, injectedPost)
+			}
+			got, err := os.ReadFile(rulePath)
+			if err != nil || string(got) != v2 {
+				t.Fatalf("rule file = %q, %v; want v2 preserved when truncate durability is uncertain", string(got), err)
+			}
+		})
+
+		t.Run(tc.name+"/ApproveKind preserves kind and rule files", func(t *testing.T) {
+			store, now := newClockStore(t)
+			proposed := validKindText("ci_retry", "alpha", "Ponowienie CI", "Tylko timeouty CI.")
+			prop, err := store.ProposeKind(kindProposal(proposed))
+			if err != nil {
+				t.Fatalf("ProposeKind: %v", err)
+			}
+
+			injectedInitial := errors.New("injected initial dir sync error")
+			injectedPost := errors.New("injected post-truncate sync error")
+			tc.setup(t, injectedInitial, injectedPost)
+
+			*now = now.Add(time.Minute)
+			_, err = store.ApproveKind("ci_retry", prop.KindSHA256, "cli")
+			if !errors.Is(err, injectedInitial) || !errors.Is(err, injectedPost) {
+				t.Fatalf("ApproveKind err = %v, want both %v and %v", err, injectedInitial, injectedPost)
+			}
+			kindPath := filepath.Join(store.KindsDir(), "ci_retry.md")
+			rulePath := filepath.Join(store.Dir, "alpha", "10.md")
+			if got, err := os.ReadFile(kindPath); err != nil || string(got) != prop.KindText {
+				t.Fatalf("kind file = %q, %v; want preserved on disk", string(got), err)
+			}
+			if got, err := os.ReadFile(rulePath); err != nil || string(got) != prop.RuleText {
+				t.Fatalf("rule file = %q, %v; want preserved on disk", string(got), err)
+			}
+		})
+	}
 }

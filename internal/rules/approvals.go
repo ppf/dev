@@ -1154,7 +1154,7 @@ func appendJSONLineAt(dirFD int, base string, rec any) error {
 
 // appendJSONLineTrackedAt appends rec as a single JSON line to base inside dirFD under the caller's write lock.
 // If a failure happens after writing starts, it tries to truncate the log back to its prior size.
-// The returned bool is true only when the log is known to be unmodified (pre-write failure or successful truncate),
+// The returned bool is true only when the log is known to be unmodified (pre-write failure or durably synced truncate),
 // so callers that staged .md files know whether rolling those files back is safe.
 func appendJSONLineTrackedAt(dirFD int, base string, rec any) (bool, error) {
 	line, err := json.Marshal(rec)
@@ -1197,13 +1197,20 @@ func appendJSONLineTrackedAt(dirFD int, base string, rec any) (bool, error) {
 			return true, errors.Join(werr, cerr)
 		}
 		truncErr := appendTruncateFn(f, priorSize)
+		var syncErr error
 		if truncErr == nil {
-			_ = appendFileSyncFn(f)
-			_ = appendDirSyncFn(dirFD)
+			if err := appendFileSyncFn(f); err != nil {
+				syncErr = fmt.Errorf("rollback log sync: %w", err)
+			} else if err := appendDirSyncFn(dirFD); err != nil {
+				syncErr = fmt.Errorf("rollback log dir sync: %w", err)
+			}
 		}
 		cerr := appendCloseFn(f)
 		if truncErr != nil {
 			return false, errors.Join(werr, fmt.Errorf("rollback log truncate: %w", truncErr), cerr)
+		}
+		if syncErr != nil {
+			return false, errors.Join(werr, syncErr, cerr)
 		}
 		return true, errors.Join(werr, cerr)
 	}
