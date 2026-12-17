@@ -99,12 +99,12 @@ The manager hands the run to the dev boss with the period: from the previous rep
 Replaces the earlier proposal of a weekly bot review. The worker's whole text is `dev agent skill list-cleaner` ([source](../internal/skill/list-cleaner.md)), the same for every project; this section only says how it fits the other reviews.
 
 - **Checks:** which open items of a project's list are done, outdated or part of another item, each with proof from a source: code, a PR that was read, a release, a log, the live state. A title, a link to a merged PR or a version that has passed is no proof.
-- **Sources:** the project's list with details, its code, PRs, rules and memory, and its own additions in the memory topic `list-cleaner`.
-- **Scope:** the first run takes the whole list. After that items that changed, have a new PR state or were last checked 4 weeks ago, at most 40 a project. A list with no open item is skipped.
+- **Sources:** the project's list with details, its code, PRs, rules and memory, and its own additions in the memory topic `list-cleaner`. An item about another project stays open, named by number only and not looked up.
+- **Scope:** the first run takes the whole list. After that items that changed, have a new PR state or were last checked 4 weeks ago, the longest unchecked first, at most 40 a project. A list with no open item is skipped.
 - **Who:** Claude only, in every project. The manager hands the run to each project's boss together with the session analysis; the boss starts one short worker, which only reads and reports. The manager checks its own list itself. A project's data stays in that project's run.
-- **Closing:** the boss checks that each item is unchanged and its proof holds, then ticks the sure ones with the proof in `--result`. Never closed this way: the user's items, asks, items waiting on a person or an open ask, items someone works on. They go with the doubtful ones and the merges in one ask for the user.
+- **Closing:** the boss checks that the proof holds and, right before each tick, that the item is unchanged, then ticks the sure ones with the proof in `--result`. Never closed this way: the user's items, asks, items waiting on a person or an open ask, items someone works on. They go with the doubtful ones and the merges in one ask for the user; its answer covers only what that run proposed.
 - **Mistakes:** a wrong close, a reopened item or "still needed" as an answer goes at once into that memory topic. The same kind in two projects, or twice in one: the session analysis proposes a change of the text.
-- **Output:** `result.md` and `close.tsv` of the run, and `checked.tsv` with the last check of each item, under `~/.local/state/dev/list-cleaner/<project>/`; the cost of the run in `result.md`.
+- **Output:** `result.md`, `close.tsv` and `ask.tsv` of the run, and `checked.tsv` with the last check of each item, under `~/.local/state/dev/list-cleaner/<project>/`; the cost of the run in `result.md`.
 - **Done:** every item taken has a verdict with evidence, every closed one has its proof in `--result`, and there is at most one ask.
 
 The OpenBot bot Czyściciel, its settings and its rights stay as they are and are no part of this review. The user accepts that the dev boss's list, which it reads, can mention other projects, restricted ones too.
