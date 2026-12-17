@@ -107,7 +107,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '' });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '' });
     }
     if (p.startsWith('/v1/manager/queue/') && opts.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/v1/manager/queue/'.length));
@@ -631,14 +631,20 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   ctx.clearError = undefined;
   ctx.lists = [];
 
+  // /v1/board 403 does not unpair a valid --scope manager,dialogs device.
   ctx.boardDenied = true;
   await run('refreshAll(false)');
-  check('a board refusal says why on the pair card', els['pair-card'].hidden === false && els['pair-err'].hidden === false && els['pair-err'].textContent === 'lacks board');
+  check('a board 403 keeps the manager paired', els['pair-card'].hidden === true && els['line'].textContent !== 'Pairing required' && run('ui.boardDenied') === true);
+  ctx.boardDenied = false;
+
+  ctx.stateForbidden = true;
+  await run('refreshAll(false)');
+  check('a manager state 403 says why on the pair card', els['pair-card'].hidden === false && els['pair-err'].hidden === false && els['pair-err'].textContent === 'lacks manager');
   check('unpaired, the limits are hidden', els.limits.hidden === true);
-  check('a board refusal is on the line', els['line'].textContent === 'Pairing required');
+  check('a manager state 403 is on the line', els['line'].textContent === 'Pairing required');
   ctx.streams.at(-1).onerror();
   check('unpaired, a refused stream leaves the line', els['line'].textContent === 'Pairing required');
-  ctx.boardDenied = false;
+  ctx.stateForbidden = false;
   await run('refreshAll(false)');
   run('connectSSE()');
   ctx.streams.at(-1).onerror();

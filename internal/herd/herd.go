@@ -334,7 +334,7 @@ const managerSettle = ` Settle, don't ask, a boss's ask that is cheap, ` +
 	`hand-on card; permission prompts and dialogs, and the hand-on gate, stay as they are. ` +
 	`dev todo tally counts per list over 7 days (--days) the asks answered by the user, settled by a boss and by you, and ` +
 	`overruled (not dev agent handoffs, the hand-on tally): a boss that settles much and is overruled much is the signal to ask more. ` +
-	`Drafts and approved rules: for --type draft asks, check the context file (never project sources); if an active rule in ` + "`dev rules --project <p>`" + ` fits, settle with ` + "`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager`" + `. ` +
+	`Drafts and approved rules: for --type draft asks, check the context file (never project sources); if an active rule in ` + "`dev rules --project <p>`" + ` fits, settle with ` + "`dev todo answer <boss> <n> \"<pick>\" --recommended --rule <id> --question \"<text>\" --via manager --knew '<facts>' --why '<why>' --basis '<rule>' --unless '<what would change it>'`" + `. ` +
 	`Otherwise return remarks once or leave for the user (likewise people/taste without a rule). ` +
 	`Plain to do items (not asks) aren't questions: name them in the roll-up. A boss's permission prompt `
 
@@ -587,47 +587,55 @@ func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, cod
 	}
 	launch := append([]string{"new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height), "-s", session,
 		"-c", dir, "-n", "Boss", "-PF", "#{pane_id}\t#{session_id}\t#{session_created}"}, coordinator...)
-	codexManager := session == Manager && kind == agent.Codex
-	if codexManager {
-		// Register the owner in the same tmux command queue as launch, before SessionStart can query it.
-		launch = append(launch, ";", "set-option", "-t", target, OptAgent, kind,
-			";", "set-option", "-t", target, "@project", project,
-			";", "set-option", "-t", target, OptHerd, "1",
-			";", "set-option", "-p", "-t", target, OptPane, RoleCoordinator,
-			";", "set-option", "-p", "-t", target, inbox.OptCodexHome, *codexHome)
+	// Register session and coordinator pane options in the same tmux command queue as launch, before hooks can query them.
+	launch = append(launch, ";", "set-option", "-t", target, OptHerd, "1",
+		";", "set-option", "-t", target, "@project", project,
+		";", "set-option", "-p", "-t", target, OptPane, RoleCoordinator)
+	if kind != "" && kind != agent.Claude {
+		launch = append(launch, ";", "set-option", "-t", target, OptAgent, kind)
+	}
+	if agyPrompt != "" {
+		launch = append(launch, ";", "set-option", "-p", "-t", target, inbox.OptAgyPrompt, agyPrompt)
+	}
+	if session == Manager && kind == agent.Codex && codexHome != nil {
+		launch = append(launch, ";", "set-option", "-p", "-t", target, inbox.OptCodexHome, *codexHome)
 	}
 	// From home: with no server yet, this starts it
 	out, err := c.RunFromHome(launch...)
-	parts := strings.Split(strings.TrimSpace(out), "\t")
-	claude := parts[0]
-	var ident SessionIdentity
-	if len(parts) >= 3 {
-		ident = SessionIdentity{ID: parts[1], Created: parts[2]}
-	}
-	if err == nil {
-		err = sidebar.MarkBossStart(c, session)
-	}
-	if !codexManager {
-		run("set-option", "-t", target, OptHerd, "1")
-		if kind != "" && kind != agent.Claude {
-			run("set-option", "-t", target, OptAgent, kind)
+	if err != nil {
+		if te, ok := errors.AsType[*tmux.Error](err); ok {
+			if _, ident := parseLaunchOutput(te.Stdout); ident.ID != "" {
+				_, _ = c.Run("kill-session", "-t", ident.ID)
+			}
 		}
+		return "", SessionIdentity{}, err
 	}
-	if agyPrompt != "" {
-		run("set-option", "-p", "-t", claude, inbox.OptAgyPrompt, agyPrompt)
-	}
+	claude, ident := parseLaunchOutput(out)
+	err = sidebar.MarkBossStart(c, session)
 	if set := start.SetOptions(target); set != nil {
 		run(set...)
-	}
-	if !codexManager {
-		run("set-option", "-t", target, "@project", project)
 	}
 	previews := run("split-window", "-t", claude, "-h", "-l", strconv.Itoa(previewsPct)+"%", "-c", dir, "-PF", "#{pane_id}", previewsCommand(dir, exe))
 	if err == nil {
 		err = bind(c, target, exe, claude, previews)
 	}
 	run("select-pane", "-t", claude)
-	return claude, ident, err
+	if err != nil {
+		_, _ = c.Run("kill-session", "-t", cmp.Or(ident.ID, target))
+		return "", SessionIdentity{}, err
+	}
+	return claude, ident, nil
+}
+
+// parseLaunchOutput extracts the coordinator pane ID and immutable session identity from new-session -PF output.
+func parseLaunchOutput(out string) (string, SessionIdentity) {
+	line, _, _ := strings.Cut(strings.TrimSpace(out), "\n")
+	parts := strings.Split(line, "\t")
+	var ident SessionIdentity
+	if len(parts) >= 3 && strings.HasPrefix(parts[1], "$") {
+		ident = SessionIdentity{ID: parts[1], Created: parts[2]}
+	}
+	return parts[0], ident
 }
 
 // tmuxQuote double-quotes s as one argument in a tmux command string, for run-shell, which expands formats.

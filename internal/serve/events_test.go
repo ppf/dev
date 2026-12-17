@@ -35,7 +35,16 @@ var client = &http.Client{Transport: &http.Transport{ResponseHeaderTimeout: 5 * 
 
 func openPath(t *testing.T, fullURL string) *stream {
 	t.Helper()
-	res, err := client.Get(fullURL)
+	req, err := http.NewRequest(http.MethodGet, fullURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return openReq(t, req)
+}
+
+func openReq(t *testing.T, req *http.Request) *stream {
+	t.Helper()
+	res, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,7 +344,7 @@ func TestEventsSlowManager(t *testing.T) {
 	}
 }
 
-// A stream that joins during the first read gets that read's tag.
+// A stream that joins during the first read waits for that read's tag and never gets an empty initial value.
 func TestWatchJoinDuringFirstRead(t *testing.T) {
 	fast(t, 10*time.Millisecond, time.Second)
 	reading, finish := make(chan struct{}, 1), make(chan struct{})
@@ -353,24 +362,160 @@ func TestWatchJoinDuringFirstRead(t *testing.T) {
 		close(firstLeft)
 	}()
 	<-reading
-	ch, leave := w.subscribe()
-	if got := <-ch; got != "" {
-		t.Errorf("before the read ended: %q, want none", got)
+	joined := make(chan struct {
+		ch    <-chan string
+		leave func()
+	}, 1)
+	go func() {
+		ch, leave := w.subscribe()
+		joined <- struct {
+			ch    <-chan string
+			leave func()
+		}{ch, leave}
+	}()
+	select {
+	case <-joined:
+		t.Fatal("second subscriber returned before initial read completed")
+	case <-time.After(30 * time.Millisecond):
 	}
 	close(finish)
+	sub := <-joined
 	select {
-	case got := <-ch:
+	case got := <-sub.ch:
 		if got != "m1" {
-			t.Errorf("after the read: %q, want m1", got)
+			t.Errorf("initial tag after seed: %q, want m1", got)
 		}
 	case <-time.After(5 * time.Second):
 		t.Error("the joined stream never got the first read's tag")
 	}
 	<-firstLeft
-	leave()
+	sub.leave()
 	for running := true; running; time.Sleep(checkEvery) { // run reads checkEvery, which the cleanup resets
 		w.mu.Lock()
 		running = w.running
 		w.mu.Unlock()
+	}
+}
+
+func TestEventsStrippedBoardETag(t *testing.T) {
+	fast(t, 20*time.Millisecond, 100*time.Millisecond)
+	var mu sync.Mutex
+	curLists := `[{"boss":"boss-a","items":[{"id":1,"text":"Approve?","status":"decide","options":["Yes"],"hand_on":{"target_boss":"boss-b","brief":"secret"}}]}]`
+	h := Handler(Config{
+		Version: "v1",
+		Now:     func() time.Time { return time.Unix(1700000000, 0) },
+		Guard:   noGuard,
+		Pair:    http.NotFoundHandler(),
+		HasManagerScope: func(r *http.Request) bool {
+			return r.Header.Get("X-Manager") == "1"
+		},
+		Lists: func() (json.RawMessage, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return json.RawMessage(curLists), nil
+		},
+	})
+	srv := server(t, h)
+
+	openWithHeader := func(manager bool) *stream {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/v1/events?manager=0", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if manager {
+			req.Header.Set("X-Manager", "1")
+		}
+		return openReq(t, req)
+	}
+	boardETag := func(manager bool) string {
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1/v1/board", nil)
+		if manager {
+			req.Header.Set("X-Manager", "1")
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("/v1/board manager=%v: %d", manager, rec.Code)
+		}
+		return rec.Header().Get("ETag")
+	}
+
+	mgrETag := boardETag(true)
+	plainETag := boardETag(false)
+	if mgrETag == "" || plainETag == "" || mgrETag == plainETag {
+		t.Fatalf("expected distinct ETags: manager=%q plain=%q", mgrETag, plainETag)
+	}
+
+	mgrStream := openWithHeader(true)
+	plainStream := openWithHeader(false)
+	if got, ok := mgrStream.next("board", time.Second); !ok || got != mgrETag {
+		t.Fatalf("manager SSE board tag = %q %v, want %q", got, ok, mgrETag)
+	}
+	if got, ok := plainStream.next("board", time.Second); !ok || got != plainETag {
+		t.Fatalf("non-manager SSE board tag = %q %v, want %q", got, ok, plainETag)
+	}
+
+	// Mutating only hand_on notifies manager streams without emitting a redundant event to non-manager streams.
+	mu.Lock()
+	curLists = strings.Replace(curLists, "secret", "secret-2", 1)
+	mu.Unlock()
+	nextMgrETag := boardETag(true)
+	if got, ok := mgrStream.next("board", time.Second); !ok || got != nextMgrETag {
+		t.Fatalf("manager SSE after hand_on change = %q %v, want %q", got, ok, nextMgrETag)
+	}
+	if got, ok := plainStream.next("board", 100*time.Millisecond); ok {
+		t.Fatalf("non-manager SSE emitted redundant board event %q on hand_on-only change", got)
+	}
+
+	// Mutating visible item text updates both streams with their respective ETags.
+	mu.Lock()
+	curLists = strings.Replace(curLists, "Approve?", "Approve now?", 1)
+	mu.Unlock()
+	finalMgrETag := boardETag(true)
+	finalPlainETag := boardETag(false)
+	if got, ok := mgrStream.next("board", time.Second); !ok || got != finalMgrETag {
+		t.Fatalf("manager SSE after text change = %q %v, want %q", got, ok, finalMgrETag)
+	}
+	if got, ok := plainStream.next("board", time.Second); !ok || got != finalPlainETag {
+		t.Fatalf("non-manager SSE after text change = %q %v, want %q", got, ok, finalPlainETag)
+	}
+}
+
+func TestEventsAnswersRightAcrossBlankManager(t *testing.T) {
+	fast(t, 20*time.Millisecond, 50*time.Millisecond)
+	var may atomic.Bool
+	var version atomic.Value
+	version.Store("m1")
+	srv := server(t, Handler(Config{
+		Now:   time.Now,
+		Guard: noGuard,
+		Pair:  http.NotFoundHandler(),
+		Lists: func() (json.RawMessage, error) { return json.RawMessage(lists), nil },
+		ManagerState: func() (ManagerState, error) {
+			return ManagerState{StreamVersion: version.Load().(string)}, nil
+		},
+		MayAnswerDialogs: func(*http.Request) bool { return may.Load() },
+	}))
+	s := open(t, srv.URL)
+	if got, ok := s.next("manager", time.Second); !ok || got != "m1" {
+		t.Fatalf("initial manager = %q %v, want m1", got, ok)
+	}
+	// Transient blank manager version while answers right flips on.
+	version.Store("")
+	time.Sleep(40 * time.Millisecond)
+	may.Store(true)
+	if got, ok := s.next("manager", time.Second); !ok || got != "m1+answers" {
+		t.Fatalf("right flip during blank manager = %q %v, want m1+answers", got, ok)
+	}
+	// Recovery to the same version must not emit a stale event without +answers.
+	version.Store("m1")
+	if got, ok := s.next("manager", 120*time.Millisecond); ok {
+		t.Fatalf("unexpected manager event on recovery: %q", got)
+	}
+	// Subsequent version update carries +answers.
+	version.Store("m2")
+	if got, ok := s.next("manager", time.Second); !ok || got != "m2+answers" {
+		t.Fatalf("after recovery = %q %v, want m2+answers", got, ok)
 	}
 }

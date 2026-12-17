@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -154,38 +154,41 @@ func TestRecordClaudeLimitsBrokenFile(t *testing.T) {
 	}
 }
 
-// Picks go by a Claude limit hit, never by what its windows say.
-func TestClaudeWindowsLeavePicks(t *testing.T) {
+// Active Claude windows from claude-limits.json below min_remaining_pct enforce the pool floor in picks.
+func TestClaudeWindowsEnforceFloor(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	agents := []string{"codex", "agy"}
-	picks := func(dir string) []any {
+	read := func(dir string) *QuotaSnapshot {
 		snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Now: now,
 			RunAgy: func(context.Context) ([]byte, error) {
-				return []byte("Gemini Models\tWeekly Limit Remaining\t3%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t96%\t2026-12-07T13:05:55Z\n" +
+				return []byte("Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t96%\t2026-12-07T13:05:55Z\n" +
 					"Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-13T11:34:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"), nil
 			},
 			RunCodex: func(context.Context, string) ([]byte, error) {
-				return []byte(`{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":` + itoa(now.Add(time.Hour).Unix()) + `}}}`), nil
+				return []byte(`{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":` + itoa(now.Add(100*time.Hour).Unix()) + `}}}`), nil
 			}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var all []any
-		for _, kind := range Kinds() {
-			res, err := Resolve(Request{Kind: kind, Agents: agents, Quota: snap, Now: now})
-			all = append(all, res, err)
-		}
-		res, err := ResolveReviewer(ReviewRequest{Author: "codex", Agents: agents, Quota: snap, Now: now})
-		return append(all, res, err, NextFallback("codex", []string{"claude", "codex", "agy"}, nil, snap, 0, now))
+		return snap
 	}
 	dir := t.TempDir()
-	if err := RecordClaudeLimits(dir, claudeStatus(97, now.Add(time.Hour), 100, now.Add(50*time.Hour)), now); err != nil {
+	// Record Claude at 8% weekly remaining (below 10% floor), even 2 hours stale.
+	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 92, now.Add(10*time.Hour)), now.Add(-2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	wantLimit(t, "Claude's week", cachedLimits(t, dir, now)["claude"].Week, LimitOut, 0, now)
-	if with, without := picks(dir), picks(t.TempDir()); !reflect.DeepEqual(with, without) {
-		t.Errorf("with Claude's windows low:\n%+v\nwithout them:\n%+v", with, without)
+	wantLimit(t, "Claude's week", cachedLimits(t, dir, now)["claude"].Week, LimitLow, 8, now.Add(-2*time.Hour))
+	snap := read(dir)
+	res, err := Resolve(Request{Kind: Feature, Agents: agents, Quota: snap, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Pick.Agent == "claude" {
+		t.Fatalf("feature picked claude %v despite 8%% weekly remaining; want fallback", res.Pick)
+	}
+	if !slices.ContainsFunc(res.Skipped, func(sk SkippedOption) bool { return sk.Pool == "claude" }) {
+		t.Fatalf("expected claude to be skipped, got skipped=%+v", res.Skipped)
 	}
 }
 

@@ -207,7 +207,7 @@ func newManagerWaker(c *tmux.Client, warn io.Writer, timeout time.Duration, wait
 	}, nil
 }
 
-// pickAgyManagerModel selects an available agy model belonging to pool ("agy-gemini" or "agy-claude")
+// pickAgyManagerModel selects an available agy model belonging to pool ("agy-gemini")
 // from `agy models`, preferring coordinator-grade models first.
 func pickAgyManagerModel(ctx context.Context, pool string, timeout time.Duration) (string, error) {
 	t := min(cmp.Or(timeout, 15*time.Second), 15*time.Second)
@@ -225,6 +225,9 @@ func pickAgyManagerModel(ctx context.Context, pool string, timeout time.Duration
 }
 
 func selectAgyModelForPool(models []string, pool string) (string, error) {
+	if pool != "agy-gemini" {
+		return "", fmt.Errorf("agy pool %s is not allowed (only agy-gemini)", pool)
+	}
 	var matching []string
 	for _, m := range models {
 		if selector.Pool(agent.Agy, m) == pool {
@@ -234,13 +237,7 @@ func selectAgyModelForPool(models []string, pool string) (string, error) {
 	if len(matching) == 0 {
 		return "", fmt.Errorf("no agy model found for pool %s", pool)
 	}
-	var preferred []string
-	switch pool {
-	case "agy-claude":
-		preferred = []string{"claude-opus-5-5-medium", "claude-opus-5-5-high"}
-	case "agy-gemini":
-		preferred = []string{"gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-hydrogen-high"}
-	}
+	preferred := []string{"gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-hydrogen-high"}
 	for _, want := range preferred {
 		if slices.Contains(matching, want) {
 			return want, nil

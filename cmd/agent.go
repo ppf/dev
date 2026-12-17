@@ -645,7 +645,7 @@ func checkModelName(m string) error {
 
 func newAgentStartCmd() *cobra.Command {
 	var asJSON, noQuota bool
-	var agentCmd, boss, from, kind, reviewOf, change, reason, override string
+	var agentCmd, boss, from, kind, reviewOf, change, reason, area, override string
 	var item int
 	var start agent.Start
 	var timeout time.Duration
@@ -726,10 +726,10 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if cmd.Flags().Changed("review-of") && reviewOf == "" {
 				return errors.New("--review-of needs the code's author: claude, codex, gemini or agent:model")
 			}
-			if kind == "" && reviewOf == "" && (cmd.Flags().Changed("change") || cmd.Flags().Changed("reason")) {
-				return errors.New("--change needs --kind or --review-of, --reason needs --kind")
+			if kind == "" && reviewOf == "" && (cmd.Flags().Changed("change") || cmd.Flags().Changed("reason") || cmd.Flags().Changed("area")) {
+				return errors.New("--change and --area need --kind or --review-of, --reason needs --kind")
 			}
-			pick := startPick{kind: kind, reviewOf: reviewOf, change: change, reason: reason, override: override, noQuota: noQuota}
+			pick := startPick{kind: kind, reviewOf: reviewOf, change: change, reason: reason, area: area, override: override, noQuota: noQuota}
 			if cmd.Flags().Changed("agent") {
 				pick.agent = agentCmd
 			}
@@ -915,7 +915,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	cmd.Flags().StringVar(&from, "from", "", "worker whose worktree and branch a fresh session takes over (closes the worker, keeps its work)")
 	addKindFlag(cmd, &kind)
 	cmd.Flags().StringVar(&reviewOf, "review-of", "", "start a cross-model reviewer, in place of --kind, for code by <claude|codex|gemini|agent:model>")
-	addChangeFlags(cmd, &change, &reason)
+	addChangeFlags(cmd, &change, &reason, &area)
 	cmd.MarkFlagsMutuallyExclusive("kind", "review-of")
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind or --review-of picks an agent")
 	cmd.Flags().StringVar(&override, "override", "", "with --kind or --review-of, why the start leaves the row (logged)")

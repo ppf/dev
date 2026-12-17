@@ -876,7 +876,7 @@ function whoRows(x) {
 }
 
 // linkRow is a facts row for an item's link: a web one opens in a new tab
-const linkRow = link => ['Link', /^https?:/i.test(link) ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, link) : link];
+const linkRow = link => ['Link', /^https?:\/\//i.test(link) ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, link) : link];
 
 // itemRef links to the resolved open or finished batch item on list, else plain "#id".
 function itemRef(list, id, refKey = '', child = null, childDone = false, isUpdate = false) {

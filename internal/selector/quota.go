@@ -20,13 +20,14 @@ import (
 	"time"
 )
 
-// DefaultMinRemainingPct is the default low-quota threshold. Any positive Codex balance remains eligible.
+// DefaultMinRemainingPct is the default low-quota floor across all tracked pools.
 const DefaultMinRemainingPct = 10
 
 const (
 	quotaCacheFile      = "quota-cache.json"
 	codexQuotaCacheFile = "codex-quota-cache.json"
 	quotaCacheTTL       = 5 * time.Minute
+	paceFreshTTL        = 30 * time.Minute
 	claudeRateWindow    = 15 * time.Minute
 	codexRateCooldown   = 15 * time.Minute
 	// openCodeRateCooldown: an OpenCode limit hit names no reset (a burst, or the month's allowance used up)
@@ -114,6 +115,95 @@ func (q *QuotaSnapshot) Remaining(pool string, now time.Time) (float64, bool) {
 		return 100, true
 	}
 	return pq.RemainingPct, true
+}
+
+// PoolState summarizes one quota pool's state at pick time for display and selector.jsonl logging.
+type PoolState struct {
+	Pool         string     `json:"pool"`
+	RemainingPct *float64   `json:"remaining_pct,omitempty"`
+	ResetAt      *time.Time `json:"reset_at,omitempty"`
+	HeadroomPP   *float64   `json:"headroom_pp,omitempty"`
+	Fresh        bool       `json:"fresh,omitempty"`
+	Stale        bool       `json:"stale,omitempty"`
+	Unknown      bool       `json:"unknown,omitempty"`
+	Skipped      bool       `json:"skipped,omitempty"`
+	Source       string     `json:"source,omitempty"`
+}
+
+// PoolStateAt evaluates pool's remaining quota and linear pace headroom at now.
+// When both 5h and weekly windows are fresh, the tighter (smaller) headroom governs;
+// when one is missing (e.g. Claude 5h not_reported or Codex 5h unknown), the available window is used.
+// Stale or missing windows mark Stale or Unknown so pace balancing does not reorder on unreliable data.
+func (q *QuotaSnapshot) PoolStateAt(pool string, now time.Time) PoolState {
+	st := PoolState{Pool: pool}
+	if q == nil || pool == "" || len(q.Pools) == 0 {
+		st.Unknown = true
+		return st
+	}
+	pq, ok := q.Pools[pool]
+	if !ok {
+		st.Unknown = true
+		return st
+	}
+	st.Source = pq.Source
+	pct, known := q.Remaining(pool, now)
+	if !known {
+		st.Unknown = true
+		return st
+	}
+	st.RemainingPct = &pct
+	if pq.ResetAt != nil && !pq.ResetAt.IsZero() && pq.ResetAt.After(now) {
+		reset := *pq.ResetAt
+		st.ResetAt = &reset
+	}
+	if pq.hit() {
+		st.Unknown = true
+		return st
+	}
+	fallbackAt := cmp.Or(pq.At, q.FetchedAt)
+	var bestHeadroom float64
+	var hasFresh, hasStale bool
+	for _, wl := range []struct {
+		w      *Window
+		length time.Duration
+	}{
+		{pq.FiveHour, fiveHours},
+		{pq.Week, week},
+	} {
+		h, fresh, stale := windowHeadroom(wl.w, wl.length, fallbackAt, now)
+		if fresh {
+			if !hasFresh || h < bestHeadroom {
+				bestHeadroom = h
+			}
+			hasFresh = true
+		} else if stale {
+			hasStale = true
+		}
+	}
+	switch {
+	case hasFresh:
+		st.Fresh = true
+		st.HeadroomPP = &bestHeadroom
+	case hasStale:
+		st.Stale = true
+	default:
+		st.Unknown = true
+	}
+	return st
+}
+
+func windowHeadroom(w *Window, length time.Duration, fallbackAt, now time.Time) (headroom float64, fresh, stale bool) {
+	if w == nil || w.Disabled || w.ResetAt == nil || !now.Before(*w.ResetAt) {
+		return 0, false, false
+	}
+	at := cmp.Or(w.At, fallbackAt)
+	if at.IsZero() || now.Sub(at) > paceFreshTTL || now.Sub(at) < -time.Minute {
+		return 0, false, true
+	}
+	timeLeft := w.ResetAt.Sub(now)
+	timeLeftPct := min(max(float64(timeLeft)/float64(length)*100, 0), 100)
+	h := math.Round((w.RemainingPct-timeLeftPct)*10) / 10
+	return h, true, false
 }
 
 // QuotaReader customizes how ReadQuota fetches local/CLI quota sources (primarily for tests).
