@@ -303,6 +303,9 @@ func TestObserveProgress(t *testing.T) {
 	if got, _ := o.round(0, w); got != "[dev boss inbox] 1 worker update(s):\n- w high context: 85% used" {
 		t.Errorf("context in the stretch = %q", got)
 	}
+	if sights := []sight{w}; len(o.s.observe(o.now, map[string]bool{"w": true}, sights)) == 0 || sights[0].stuckFrom != o.now.Add(-StuckWorking).Unix() {
+		t.Errorf("stuckFrom = %d, want its last progress", sights[0].stuckFrom)
+	}
 	if got, holding2 := o.round(time.Minute, w); got != "" || len(holding2) != 1 || holding2[0] != "w stuck: no progress for 26m" || len(holding) != 1 {
 		t.Errorf("same stretch = %q, holding %q then %q; want no repeat, its minutes current", got, holding, holding2)
 	}
