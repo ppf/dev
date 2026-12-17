@@ -118,6 +118,8 @@ echo "$STUB_PID 1 codex"
 		t.Fatalf("missing hooks: %v", err)
 	}
 	writeTestFile(t, filepath.Join(home, "inventory"), "["+fixtureStartHook+fixtureTurnHooks+"]")
+	tools := filepath.Join(home, "tools")
+	writeTestFile(t, tools, fixtureToolRequest("", ""))
 	for _, problem := range []string{"locked", "unavailable", "signed out", "file"} {
 		t.Run(problem, func(t *testing.T) {
 			path := filepath.Join(home, "account")
@@ -165,6 +167,19 @@ echo "$STUB_PID 1 codex"
 			t.Errorf("profile scripts: %v", err)
 		}
 		writeTestFile(t, policy, `{"inherit":null,"ignore_default_excludes":null,"exclude":null,"set":null,"include_only":null,"filters":null,"experimental_use_profile":null}`)
+	})
+	t.Run("extra tool", func(t *testing.T) {
+		writeTestFile(t, tools, fixtureToolRequest(`,{"type":"namespace","name":"image_gen","tools":[{"name":"imagegen"}]}`, ""))
+		defer writeTestFile(t, tools, fixtureToolRequest("", ""))
+		if err := start(); err == nil || !strings.Contains(err.Error(), "doesn't allow: image_gen.imagegen;") {
+			t.Fatalf("extra tool: %v", err)
+		}
+		if _, err := c.Run("has-session", "-t", "=manager"); err == nil {
+			t.Error("manager session opened")
+		}
+		if _, err := os.Stat(filepath.Join(home, "argv")); !os.IsNotExist(err) {
+			t.Error("Codex ran")
+		}
 	})
 	t.Run("removed startup hook before exec", func(t *testing.T) {
 		_, verified, err := prepareManager(cmd, c, agent.Codex)

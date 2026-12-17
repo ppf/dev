@@ -54,7 +54,7 @@ func TestPrepare(t *testing.T) {
 }
 
 func TestRefuseChanges(t *testing.T) {
-	for _, name := range []string{"permissions", "link", "linked file", "config.toml", "hooks.json", "sessions", "auth.json", "project"} {
+	for _, name := range []string{"permissions", "link", "linked file", "config.toml", "hooks.json", "sessions", "auth.json", ".env", ".ENV", "project"} {
 		t.Run(name, func(t *testing.T) {
 			state := stateDir(t)
 			home := filepath.Join(state, "dev", "codex-manager")

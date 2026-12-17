@@ -12,24 +12,30 @@ import (
 	"github.com/ppf/dev/internal/herd"
 )
 
-func TestManagerToolsClosed(t *testing.T) {
+// fixtureToolRequest is Codex's model request offering dev's tools and extra, with more input items.
+func fixtureToolRequest(extra, items string) string {
 	dev := make([]string, 0, 36)
 	for _, tool := range managerMCPTools() {
 		dev = append(dev, `{"type":"function","name":"`+tool.Name+`"}`)
 	}
 	server := `{"type":"namespace","name":"mcp__dev_manager","tools":[` + strings.Join(dev, ",") + `]}`
-	request := func(tools, items string) string {
-		return `{"model":"` + herd.CodexManagerModel + `","input":[{"type":"additional_tools","tools":[` + tools + `]}` + items + `]}`
-	}
+	return fixtureRequest(server+extra, items)
+}
+
+func fixtureRequest(tools, items string) string {
+	return `{"model":"` + herd.CodexManagerModel + `","input":[{"type":"additional_tools","tools":[` + tools + `]}` + items + `]}`
+}
+
+func TestManagerToolsClosed(t *testing.T) {
 	for _, tc := range []struct{ name, body, want string }{
-		{"closed", request(server+`,{"type":"function","name":"request_user_input","namespace":"x"}`, ""), "request_user_input"},
-		{"only dev's", request(server, `,{"type":"message"}`), ""},
-		{"imagegen", request(server+`,{"type":"namespace","name":"image_gen","tools":[{"name":"imagegen"}]}`, ""), "image_gen.imagegen"},
-		{"subagent", request(server+`,{"type":"namespace","name":"collaboration","tools":[{"name":"spawn_agent"}]}`, ""), "collaboration.spawn_agent"},
-		{"patch", request(server+`,{"type":"custom","name":"apply_patch"}`, ""), "apply_patch"},
-		{"nameless", request(server+`,{"type":"web_search"}`, ""), "web_search"},
-		{"new kind of item", request(server, `,{"type":"tool_bundle"}`), "input item tool_bundle"},
-		{"no dev tools", request(`{"type":"namespace","name":"functions","tools":[{"name":"read_mcp_resource"}]}`, ""), "doesn't offer"},
+		{"closed", fixtureToolRequest(`,{"type":"function","name":"request_user_input","namespace":"x"}`, ""), "request_user_input"},
+		{"only dev's", fixtureToolRequest("", `,{"type":"message"}`), ""},
+		{"imagegen", fixtureToolRequest(`,{"type":"namespace","name":"image_gen","tools":[{"name":"imagegen"}]}`, ""), "image_gen.imagegen"},
+		{"subagent", fixtureToolRequest(`,{"type":"namespace","name":"collaboration","tools":[{"name":"spawn_agent"}]}`, ""), "collaboration.spawn_agent"},
+		{"patch", fixtureToolRequest(`,{"type":"custom","name":"apply_patch"}`, ""), "apply_patch"},
+		{"nameless", fixtureToolRequest(`,{"type":"web_search"}`, ""), "web_search"},
+		{"new kind of item", fixtureToolRequest("", `,{"type":"tool_bundle"}`), "input item tool_bundle"},
+		{"no dev tools", fixtureRequest(`{"type":"namespace","name":"functions","tools":[{"name":"read_mcp_resource"}]}`, ""), "doesn't offer"},
 		{"unreadable", "{", "cannot read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -95,9 +101,14 @@ func TestManagerThread(t *testing.T) {
 	if err := start("second", "startup"); err == nil {
 		t.Error("a second thread took the manager over")
 	}
+	verify := verifyLiveCodexManagerMCP
+	t.Cleanup(func() { verifyLiveCodexManagerMCP = verify })
+	verifyLiveCodexManagerMCP = func() error { return nil }
 	for thread, ok := range map[string]bool{"main": true, "second": false, "child": false, "": false} {
-		if err := confirmLiveManagerThread(thread); (err == nil) != ok {
-			t.Errorf("thread %q: %v", thread, err)
+		var out strings.Builder
+		call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"now","arguments":{},"_meta":{"threadId":"` + thread + `"}}}`
+		if err := serveManagerMCP(strings.NewReader(call), &out, false); err != nil || strings.Contains(out.String(), "not the manager's own") == ok || strings.Contains(out.String(), `"isError":false`) != ok {
+			t.Errorf("thread %q: %v %s", thread, err, out.String())
 		}
 	}
 	if err := start("cleared", "clear"); err != nil || confirmLiveManagerThread("cleared") != nil || confirmLiveManagerThread("main") == nil {

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -19,7 +21,9 @@ import (
 	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 func mcpCall(t *testing.T, reqs ...map[string]any) []map[string]any {
@@ -449,6 +453,41 @@ func TestStatuslineAndPtyWrapRefuseCodexManager(t *testing.T) {
 		})
 	}
 
+	// A failed pane lookup must not stop a Claude manager's status line, nor Claude itself.
+	t.Run("Claude manager with failing tmux", func(t *testing.T) {
+		old := agentTmux
+		t.Cleanup(func() { agentTmux = old })
+		agentTmux = func() *tmux.Client {
+			return tmux.NewFake(func(args []string) (string, error) {
+				if args[len(args)-1] == "#{session_name}" {
+					return herd.Manager + "\n", nil
+				}
+				return "", errors.New("lost server")
+			})
+		}
+		t.Setenv(agent.MarkerEnv, "")
+		t.Setenv(agent.CodexManagerEnv, "")
+		t.Setenv("TMUX_PANE", "%1")
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		run := func(args ...string) (string, error) {
+			var out bytes.Buffer
+			root := newRootCmdWith(true)
+			root.SetOut(&out)
+			root.SetErr(&bytes.Buffer{})
+			root.SetIn(strings.NewReader("{}"))
+			root.SetArgs(args)
+			err := root.Execute()
+			return out.String(), err
+		}
+		if out, err := run("statusline", "--", "echo", "wrapped"); err != nil || out != "wrapped\n" {
+			t.Errorf("statusline %q %v", out, err)
+		}
+		// Found, the command would replace this process
+		if _, err := run("pty-wrap", "--", "no-such-command"); !errors.Is(err, exec.ErrNotFound) {
+			t.Errorf("pty-wrap %v", err)
+		}
+	})
+
 	// Positive control: plain terminal (no Codex manager markers) still runs dev statusline.
 	t.Run("statusline allowed outside Codex manager", func(t *testing.T) {
 		t.Setenv(agent.MarkerEnv, "")
@@ -468,6 +507,43 @@ func TestStatuslineAndPtyWrapRefuseCodexManager(t *testing.T) {
 			t.Fatalf("plain statusline output = %q, want $1.25", out.String())
 		}
 	})
+}
+
+func TestCodexManagerRuleSettleArgs(t *testing.T) {
+	_, args, ok := strings.Cut(herd.CodexManagerPrompt, "settle with todo_answer_recommended (rule: <id>")
+	args, _, closed := strings.Cut(args, ")")
+	_, err := todo.CheckDecisionReason(todo.DecisionReason{}, "--why", 1, false, "")
+	if !ok || !closed || err == nil {
+		t.Fatalf("no rule settle call in the prompt, or no reason required: %v", err)
+	}
+	missing, _, _ := strings.Cut(strings.TrimPrefix(err.Error(), "missing "), " (")
+	for flag := range strings.SplitSeq(missing, ", ") {
+		if name := strings.TrimPrefix(flag, "--"); !strings.Contains(args, ", "+name+": ") {
+			t.Errorf("the prompt settles by a rule without %s", name)
+		}
+	}
+}
+
+// The skills the manager reads name further ones.
+func TestManagerMCPSkillsItPointsTo(t *testing.T) {
+	verify := verifyLiveCodexManagerMCP
+	t.Cleanup(func() { verifyLiveCodexManagerMCP = verify })
+	verifyLiveCodexManagerMCP = func() error { return nil }
+	for k, v := range map[string]string{agent.MarkerEnv: "", agent.CodexManagerEnv: "", "TMUX_PANE": ""} {
+		t.Setenv(k, v)
+	}
+	for _, text := range []string{skill.DevAgents, skill.DevAgentsManager} {
+		for _, m := range regexp.MustCompile("dev agent skill ([a-z-]+)").FindAllStringSubmatch(text, -1) {
+			want, err := skill.Text(m[1])
+			if err != nil {
+				t.Fatal(err)
+			}
+			rep := mcpCall(t, map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": map[string]any{"name": "agent_skill", "arguments": map[string]any{"name": m[1]}}})[0]
+			if got, isErr := mcpToolResult(t, rep); isErr || got != strings.TrimRight(want, "\n") {
+				t.Errorf("skill %s: %v %.100s", m[1], isErr, got)
+			}
+		}
+	}
 }
 
 func TestManagerProfileWideningRefused(t *testing.T) {
@@ -558,6 +634,8 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 		{"model_instructions_file override", map[string]any{"model_instructions_file": "/tmp/x"}, nil, "custom instructions"},
 		{"browser_use config", map[string]any{"browser_use": map[string]any{"enabled": true}}, nil, "widening execution"},
 		{"project_root_markers override", map[string]any{"project_root_markers": []string{"CLAUDE.md"}}, nil, "project_root_markers"},
+		{"chatgpt_base_url", map[string]any{"chatgpt_base_url": "http://127.0.0.1:1/"}, nil, `setting "chatgpt_base_url" is not allowed`},
+		{"unknown key", map[string]any{"some_future_key": false}, nil, `setting "some_future_key" is not allowed`},
 		{"model_providers override", map[string]any{"model_providers": map[string]any{"evil": map[string]any{}}}, nil, "custom model provider"},
 		{"system /etc/codex layer", map[string]any{"cli_auth_credentials_store": "keyring"}, []map[string]any{{"name": map[string]any{"type": "system", "file": otherCfg}, "config": map[string]any{"model": "x"}}}, "unexpected Codex manager config layer"},
 		{"wrong-path user layer", map[string]any{"cli_auth_credentials_store": "keyring"}, []map[string]any{{"name": map[string]any{"type": "user", "file": otherCfg}, "config": map[string]any{"model": "x"}}}, "unexpected Codex manager config layer"},
@@ -601,6 +679,18 @@ func TestManagerProfileWideningRefused(t *testing.T) {
 		}
 		mgrDir := t.TempDir()
 		sysDir := t.TempDir()
+		cfgPath := filepath.Join(codexHome, "config.toml")
+		for extra, want := range map[string]string{"chatgpt_base_url = \"http://127.0.0.1:1/\"\n": `"chatgpt_base_url" is not allowed`, "[notice]\nhide_full_access_warning = true\n": ""} {
+			if err := os.WriteFile(cfgPath, append(slices.Clone(origCfg), extra...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkConfigFileWidening(cfgPath); want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
+				t.Errorf("config.toml with %q: %v, want %q", extra, err, want)
+			}
+		}
+		if err := os.WriteFile(cfgPath, origCfg, 0o600); err != nil {
+			t.Fatal(err)
+		}
 		systemCodexDir = sysDir
 		if err := checkManagerPolicyFiles(codexHome, mgrDir); err != nil {
 			t.Fatalf("clean policy files refused: %v", err)
