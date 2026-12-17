@@ -447,24 +447,30 @@ func TestMaskAcrossLines(t *testing.T) {
 	if text, _ := f.Lines("rule from Jan\n  Testowy here\nnext"); text != "rule from […]\n here\nnext" {
 		t.Errorf("Lines = %q", text)
 	}
-	got, err := f.MaskJSON(map[string]any{"details": "first\nJan Testowy asked", "n": 1797533700, "list": []string{"Jan\tTestowy"}})
-	if want := `{"details":"first\n[…] asked","list":["[…]"],"n":1797533700}`; err != nil || got != want {
+	got, err := f.MaskJSON(map[string]any{"details": "first\nJan Testowy asked", "n": 1797533700, "list": []string{"Jan\tTestowy"}, "Jan Testowy": uint64(1) << 60})
+	if want := `{"[…]":1152921504606846976,"details":"first\n[…] asked","list":["[…]"],"n":1797533700}`; err != nil || got != want {
 		t.Errorf("MaskJSON = %s, %v; want %s", got, err, want)
 	}
 	if !f.Blocks(`a quote: it:\nJan Testowy wants`) {
 		t.Error("a name after an escaped line break isn't blocked")
 	}
-	g, err := NewFilter([]string{"acme-shop"}, []string{`A\ B`, `x[ -]y`})
+	g, err := NewFilter([]string{"acme-shop"}, []string{`A\ B`, `x[ -]y`, `[[:digit:] ]z`, `[] ]q`})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if text, n := g.Lines("one\nthe acme-\nshop list\nlast"); text != "one\n\n\nlast" || n != 2 {
+		t.Errorf("Lines = %q, %d; want both lines of the wrapped name gone", text, n)
+	}
+	if _, err := NewFilter([]string{"-"}, nil); err == nil {
+		t.Error("a name of separators only was accepted")
 	}
 	for _, s := range []string{"acme_shop.md", "the Acme shop", "acmeshop"} {
 		if !g.Restricted(s) {
 			t.Errorf("%q isn't restricted", s)
 		}
 	}
-	if g.Mask("a b, x y, x-y") != "[…], […], […]" {
-		t.Errorf("Mask = %q", g.Mask("a b, x y, x-y"))
+	if g.Mask("a b, x y, x-y, 1z, ]q") != "[…], […], […], […], […]" {
+		t.Errorf("Mask = %q", g.Mask("a b, x y, x-y, 1z, ]q"))
 	}
 }
 

@@ -3,6 +3,7 @@
 package oversight
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -36,8 +37,8 @@ func NewFilter(restricted, deny []string) (Filter, error) {
 	var f Filter
 	var names []string
 	for _, n := range restricted {
-		if n = strings.TrimSpace(n); n != "" {
-			names = append(names, strings.Join(strings.FieldsFunc(regexp.QuoteMeta(n), func(r rune) bool { return strings.ContainsRune("-_ ", r) }), `[-_./\s]*`))
+		if parts := strings.FieldsFunc(regexp.QuoteMeta(n), func(r rune) bool { return strings.ContainsRune("-_ ", r) }); len(parts) > 0 {
+			names = append(names, strings.Join(parts, `[-_./\s]*`))
 		}
 	}
 	if len(names) == 0 {
@@ -58,27 +59,19 @@ func NewFilter(restricted, deny []string) (Filter, error) {
 	return f, nil
 }
 
+// class is a regular expression's character class, with the named classes and the first bracket it may hold.
+const class = `\[\^?\]?(?:\[:\^?\w+:\]|\\.|[^\]\\])*\]`
+
+var spaceOrAtom = regexp.MustCompile(`(?s)\\.|` + class + `| `)
+
 // anySpace is pattern with each plain space matching any run of white space; one in a class or after a backslash stays.
 func anySpace(pattern string) string {
-	var b strings.Builder
-	class, escaped := false, false
-	for _, r := range pattern {
-		switch {
-		case escaped:
-			escaped = false
-		case r == '\\':
-			escaped = true
-		case r == '[':
-			class = true
-		case r == ']':
-			class = false
-		case r == ' ' && !class:
-			b.WriteString(`(?:\s+)`)
-			continue
+	return spaceOrAtom.ReplaceAllStringFunc(pattern, func(atom string) string {
+		if atom == " " {
+			return `(?:\s+)`
 		}
-		b.WriteRune(r)
-	}
-	return b.String()
+		return atom
+	})
 }
 
 // Restricted reports whether text must not reach a model.
@@ -124,7 +117,9 @@ func (f Filter) MaskJSON(v any) (string, error) {
 		return "", err
 	}
 	var plain any
-	if err := json.Unmarshal(data, &plain); err != nil {
+	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
+	if err := d.Decode(&plain); err != nil {
 		return "", err
 	}
 	var mask func(v any) any
@@ -137,9 +132,11 @@ func (f Filter) MaskJSON(v any) (string, error) {
 				v[i] = mask(v[i])
 			}
 		case map[string]any:
-			for key := range v {
-				v[key] = mask(v[key])
+			out := make(map[string]any, len(v))
+			for key, value := range v {
+				out[f.Mask(key)] = mask(value)
 			}
+			return out
 		}
 		return v
 	}
@@ -187,10 +184,18 @@ var (
 // many there were. A private key goes whole, up to its end marker or the text's.
 func (f Filter) Lines(text string) (string, int) {
 	lines, masked := strings.Split(text, "\n"), strings.Split(f.Mask(text), "\n")
+	// A restricted name can wrap over a line break: every line it touches goes
+	wrapped := make([]bool, len(lines))
+	for _, m := range f.restricted.FindAllStringIndex(text, -1) {
+		first := strings.Count(text[:m[0]], "\n")
+		for i := range strings.Count(text[m[0]:m[1]], "\n") + 1 {
+			wrapped[first+i] = true
+		}
+	}
 	dropped, inKey := 0, false
 	for i, l := range lines {
 		begin := keyBegin.FindAllStringIndex(l, -1)
-		blocked := inKey || begin != nil || f.Restricted(l) || f.Restricted(masked[i])
+		blocked := inKey || wrapped[i] || begin != nil || f.Restricted(l) || f.Restricted(masked[i])
 		if begin != nil {
 			inKey = !keyEnd.MatchString(l[begin[len(begin)-1][1]:])
 		} else if keyEnd.MatchString(l) {
