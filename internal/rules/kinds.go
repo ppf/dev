@@ -710,14 +710,19 @@ func (s *Store) ApproveKind(name, expectedSHA256, via string) (KindRecord, error
 				}
 			}
 
-			if err := writeKindFileSafeCreate(s.Dir, name, []byte(kp.KindText)); err != nil {
+			kindRB, err := writeKindFileSafeCreate(s.Dir, name, []byte(kp.KindText))
+			if err != nil {
 				return err
 			}
-			if err := writeRuleFileSafeCreate(s.Dir, kp.RuleScope, kp.RuleNumber, []byte(kp.RuleText)); err != nil {
+			ruleRB, err := writeRuleFileSafeCreate(s.Dir, kp.RuleScope, kp.RuleNumber, []byte(kp.RuleText))
+			if err != nil {
+				if rbErr := kindRB.rollback(); rbErr != nil {
+					return fmt.Errorf("write first rule file: %w (rollback failed: %w)", err, rbErr)
+				}
 				return err
 			}
 
-			rec = KindRecord{
+			record := KindRecord{
 				At:     s.now(),
 				Action: KindActionApprove,
 				Kind:   name,
@@ -725,9 +730,13 @@ func (s *Store) ApproveKind(name, expectedSHA256, via string) (KindRecord, error
 				Text:   kp.KindText,
 				Via:    via,
 			}
-			if err := appendJSONLineAt(dirFD, kindApprovalsFileName, rec); err != nil {
-				return err
+			if err := appendJSONLineAt(dirFD, kindApprovalsFileName, record); err != nil {
+				if rbErr := errors.Join(ruleRB.rollback(), kindRB.rollback()); rbErr != nil {
+					return fmt.Errorf("append kind approval record: %w (rollback failed: %w)", err, rbErr)
+				}
+				return fmt.Errorf("append kind approval record: %w", err)
 			}
+			rec = record
 			return removeKindProposalAt(dirFD, name)
 		}
 
