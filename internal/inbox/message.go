@@ -539,6 +539,24 @@ func (f Fate) Despite(boss string) string {
 	return "given to " + boss
 }
 
+// collectWaitText formats the receipt wording for a note waiting in the collect window d.
+func collectWaitText(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return "goes out soon"
+	case d == time.Minute:
+		return "goes out within a minute"
+	case d%time.Minute == 0:
+		return fmt.Sprintf("goes out within %d minutes", d/time.Minute)
+	case d == time.Second:
+		return "goes out within a second"
+	case d < time.Minute && d%time.Second == 0:
+		return fmt.Sprintf("goes out within %d seconds", d/time.Second)
+	default:
+		return "goes out within " + d.String()
+	}
+}
+
 // Place queues n in b's inbox and delivers it. An answer, a message, a channel, a triage or a work-done note is kept
 // for b's next session too, until this one got it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
@@ -656,7 +674,7 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 		case n.quiet():
 			f.Waits = "waits for its next turn"
 		case collecting && s.InFlight == nil && s.Held == nil:
-			f.Waits = "goes out within a minute"
+			f.Waits = collectWaitText(b.Box.collectWindow())
 		default:
 			f.Waits = "in its inbox, not read yet"
 		}

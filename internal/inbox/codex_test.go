@@ -475,3 +475,63 @@ func TestCodexStopDedupWithInFlightBatch(t *testing.T) {
 		t.Fatalf("TakeAwake with Claude socket flight = %+v, %v; want w5", bt.Notes, err)
 	}
 }
+
+// If a Codex batch b1 is in flight and its acknowledgment never arrives, a new distinct urgent note
+// (Failed, Asks, approval-gated order) in s.Notes still delivers immediately via Stop or paste while
+// keeping b1 in flight and deduped (never re-delivering b1).
+func TestCodexInFlightAllowsDistinctUrgentNotes(t *testing.T) {
+	c := bossTmux(t, "1")
+	b, ok, err := Self(c, "%1")
+	if !ok || err != nil {
+		t.Fatalf("Self = %v, %v", ok, err)
+	}
+	now := time.Now()
+	if _, err := b.Box.Add(Note{Worker: "w1", Kind: Failed, Text: "initial failure", Key: "f1"}, now); err != nil {
+		t.Fatal(err)
+	}
+	q, paste, err := b.Box.TakeForCodex(now, false)
+	if err != nil || paste || !strings.HasPrefix(q.Text, codexMark("b1")) {
+		t.Fatalf("TakeForCodex = %+v, paste=%v, err=%v", q, paste, err)
+	}
+
+	// Non-urgent note still waits while b1 is unacknowledged.
+	if _, err := b.Box.Add(note("w2", "PR merged"), now); err != nil {
+		t.Fatal(err)
+	}
+	if out, busy, err := BossHookFor(c, "%1", agent.Codex, []byte(`{"hook_event_name":"Stop"}`), noHint); err != nil || busy || out != "" {
+		t.Fatalf("Stop with only non-urgent note = (%q, busy=%v, err=%v), want empty/idle", out, busy, err)
+	}
+
+	// New distinct Failed note arrives while b1 is still unacknowledged: Stop delivers it immediately without duplicating b1.
+	if _, err := b.Box.Add(Note{Worker: "w3", Kind: Failed, Text: "deploy broke", Key: "f3"}, now); err != nil {
+		t.Fatal(err)
+	}
+	out, busy, err := BossHookFor(c, "%1", agent.Codex, []byte(`{"hook_event_name":"Stop"}`), noHint)
+	if err != nil || !busy || !strings.Contains(out, "w3 failed: deploy broke") || strings.Contains(out, "initial failure") {
+		t.Fatalf("Stop with urgent Failed while b1 unacked = (%q, busy=%v, err=%v), want w3 without b1", out, busy, err)
+	}
+
+	// New distinct Asks note arrives while b1 is still unacknowledged: TakeForPaste delivers it immediately without duplicating b1.
+	if _, err := b.Box.Add(Note{Worker: "w4", Kind: Asks, Text: "ship now?", Key: "a4"}, now); err != nil {
+		t.Fatal(err)
+	}
+	bt, err := b.Box.TakeForPaste(now.Add(pasteGap), false)
+	if err != nil || len(bt.Notes) != 1 || bt.Notes[0].Key != "a4" {
+		t.Fatalf("TakeForPaste with urgent Asks while b1 unacked = %+v, %v; want [a4]", bt.Notes, err)
+	}
+
+	// New distinct approval-gated order arrives while b1 is still unacknowledged: TakeAwake delivers it immediately.
+	if _, err := b.Box.Add(Note{Worker: Manager, Kind: Message, Text: "approved deploy", Key: "m5", ApprovalID: "appr-5"}, now); err != nil {
+		t.Fatal(err)
+	}
+	bt, err = b.Box.TakeAwake()
+	if err != nil || len(bt.Notes) != 1 || bt.Notes[0].ApprovalID != "appr-5" {
+		t.Fatalf("TakeAwake with approval-gated order while b1 unacked = %+v, %v; want [appr-5]", bt.Notes, err)
+	}
+
+	// b1 remained in flight untouched throughout, never duplicated or dropped.
+	st, err := b.Box.locked()
+	if err != nil || st.InFlight == nil || st.InFlight.ID != "b1" || len(st.InFlight.Notes) != 1 || st.InFlight.Notes[0].Key != "f1" {
+		t.Fatalf("InFlight after urgent bypasses = %+v, %v; want b1 intact", st.InFlight, err)
+	}
+}

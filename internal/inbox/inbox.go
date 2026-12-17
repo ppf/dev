@@ -1494,12 +1494,17 @@ func (s *state) take() Batch {
 
 func (s state) codexInFlight() bool { return s.InFlight != nil && s.InFlight.Text != "" }
 
+func (s state) hasUrgent(manager bool) bool {
+	return slices.ContainsFunc(s.Notes, func(n Note) bool { return !n.quiet() && n.urgentFor(manager) })
+}
+
 // TakeAwake is Take on a coordinator's Stop: nothing when only quiet notes wait, so they don't keep it going,
-// or while a Codex batch is already in flight (its UserPromptSubmit delivers waiting notes in the same turn).
+// or while a Codex batch is already in flight unless a new urgent note waits in Notes (non-urgent notes wait for
+// the in-flight batch's UserPromptSubmit so they go in the same turn).
 func (b Box) TakeAwake() (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		if s.codexInFlight() {
+		if s.codexInFlight() && !s.hasUrgent(b.manager) {
 			return nil
 		}
 		if s.awake() {
@@ -1564,15 +1569,23 @@ func (b Box) Due(now time.Time, _ bool) (bool, error) {
 	return s.InFlight != nil && s.InFlight.Resend || s.due(now, b.manager), err
 }
 
+func collectWindowFor(manager bool) time.Duration {
+	if manager {
+		return managerCollectWindow
+	}
+	return collectWindow
+}
+
+func (b Box) collectWindow() time.Duration {
+	return collectWindowFor(b.manager)
+}
+
 func (s *state) due(now time.Time, manager bool) bool {
 	if len(s.Notes) >= maxNotes && s.awake() {
 		// A full inbox goes before the cap drops any
 		return true
 	}
-	window := collectWindow
-	if manager {
-		window = managerCollectWindow
-	}
+	window := collectWindowFor(manager)
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
 		return !n.quiet() && (n.urgentFor(manager) || now.Sub(time.Unix(n.At, 0)) >= window)
 	})
@@ -1583,12 +1596,12 @@ func (s *state) due(now time.Time, manager bool) bool {
 const pasteGap = 10 * time.Second
 
 // TakeForPaste is Take, but at most once per pasteGap and only when due (Due); it records now as the last
-// paste. Put the batch back with Restore if the paste fails. It waits while a Codex batch is in flight; one with a
-// pending note is in flight until got, and waits while another is.
+// paste. Put the batch back with Restore if the paste fails. While a Codex batch is in flight it waits unless
+// a new urgent note waits in Notes; one with a pending note is in flight until got, and waits while another is.
 func (b Box) TakeForPaste(now time.Time, _ bool) (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		if s.Held != nil || s.codexInFlight() || !s.due(now, b.manager) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
+		if s.Held != nil || (s.codexInFlight() && !s.hasUrgent(b.manager)) || !s.due(now, b.manager) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
 			return nil
 		}
 		pending := slices.ContainsFunc(s.Notes, sure)

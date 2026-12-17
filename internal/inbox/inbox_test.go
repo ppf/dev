@@ -1455,3 +1455,46 @@ func TestCollectWindowTwoMinutesAndHoldFalse(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectWaitTextAndDefaultReceipt(t *testing.T) {
+	cases := []struct {
+		d    time.Duration
+		want string
+	}{
+		{0, "goes out soon"},
+		{time.Second, "goes out within a second"},
+		{30 * time.Second, "goes out within 30 seconds"},
+		{time.Minute, "goes out within a minute"},
+		{90 * time.Second, "goes out within 1m30s"},
+		{2 * time.Minute, "goes out within 2 minutes"},
+		{10 * time.Minute, "goes out within 10 minutes"},
+	}
+	for _, tc := range cases {
+		if got := collectWaitText(tc.d); got != tc.want {
+			t.Errorf("collectWaitText(%s) = %q, want %q", tc.d, got, tc.want)
+		}
+	}
+
+	// End-to-end receipt on a resting boss with the default 2-minute collectWindow.
+	r := newSureRig(t, agent.Claude)
+	clk := control.Clock{Now: func() time.Time { return r.now }, Sleep: func(time.Duration) {}}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "display-message" {
+			format := args[len(args)-1]
+			switch {
+			case strings.Contains(format, "@dev_resume_at"):
+				return tmux.FormatRow("", "0", "", "", "", "", "", "", "", "1"), nil
+			case strings.Contains(format, "@agent_state"):
+				return tmux.FormatRow("claude", "idle", "claude", "1", "", "1700000000", "", ""), nil
+			}
+		}
+		return r.c.Run(args...)
+	})
+	f, err := r.boss.Place(c, clk, note("w1", "PR merged"))
+	if err != nil {
+		t.Fatalf("Place: %v", err)
+	}
+	if !f.Queued || f.Waits != "goes out within 2 minutes" {
+		t.Fatalf("default collect receipt: Fate = %+v, want Queued=true Waits=%q", f, "goes out within 2 minutes")
+	}
+}
