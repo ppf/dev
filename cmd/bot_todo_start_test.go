@@ -337,6 +337,15 @@ bot_todo_start = true
 	out, _, err = execute(t, "", "bot", "todo", "start", "dev", strconv.Itoa(id), "--by", "Szef", "--hash", fakeHash, "--quote", "Zacznij #1", "--request-id", "r1")
 	decodeBotErrCode(t, out, err, 3, botErrDisabled)
 
+	// The switch on, but not the project's: refused, named
+	withConfig(t, "bot_todo_start_enabled = true\n[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot_todo = true\n")
+	for _, args := range [][]string{{"show", "dev", strconv.Itoa(id), "--by", "Szef"}, {"start", "dev", strconv.Itoa(id), "--by", "Szef", "--hash", fakeHash, "--quote", "go", "--request-id", "r0"}} {
+		out, _, err := execute(t, "", append([]string{"bot", "todo"}, args...)...)
+		if got := decodeBotErrCode(t, out, err, 3, botErrForbiddenProject); !strings.Contains(got, `bot_todo_start is off for project "dev"`) {
+			t.Errorf("%s: %q", args[0], got)
+		}
+	}
+
 	// Explicitly false also blocks both.
 	withConfig(t, `bot_todo_start_enabled = false
 [[project]]

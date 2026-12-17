@@ -36,7 +36,7 @@ bot_todo_agents = ["Planner"]
 		{[]string{"bot", "todo", "add", "manager", "Title", "--by", "Planista", "--details", "d"}, "manager list is not open"},
 		{[]string{"bot", "todo", "done", "1", "--list", "boss-dev", "--by", "Nikt", "--text", "x", "--reason", "stale now"}, "no list boss-dev"},
 		{[]string{"bot", "todo", "done", "1", "--list", "Manager", "--by", "Czyściciel", "--text", "x", "--reason", "stale now"}, "manager's list"},
-		{[]string{"bot", "todo", "cards", "--by", "Nikt"}, "old key bot_todo_agents"},
+		{[]string{"bot", "todo", "cards", "--by", "Nikt"}, ""},
 		{[]string{"bot", "todo", "lists", "--by", "Nikt"}, ""},
 		{[]string{"bot", "triage", "send", "--by", "Nikt", "--request-id", "r", "--input", "-"}, ""},
 		{[]string{"bot", "triage", "list", "--by", "Nikt"}, ""},

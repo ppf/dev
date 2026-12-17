@@ -219,7 +219,8 @@ func decode(data []byte, v any) (md toml.MetaData, all []string, byProject [][]s
 	for _, old := range dropOldBotKeys(raw) {
 		all = append(all, old.name)
 	}
-	if len(all) > 0 || slices.ContainsFunc(byProject, func(own []string) bool { return len(own) > 0 }) {
+	dropped := len(all) > 0 || slices.ContainsFunc(byProject, func(own []string) bool { return len(own) > 0 })
+	if dropped {
 		var buf bytes.Buffer
 		if err := toml.NewEncoder(&buf).Encode(raw); err != nil {
 			return md, nil, nil, err
@@ -227,6 +228,9 @@ func decode(data []byte, v any) (md toml.MetaData, all []string, byProject [][]s
 		data = buf.Bytes()
 	}
 	md, err = toml.Decode(string(data), v)
+	if err != nil && dropped {
+		err = fmt.Errorf("%w (its line counts the file without the old bot keys, not as written)", err)
+	}
 	return md, all, byProject, err
 }
 
@@ -239,7 +243,6 @@ func dropOldBotKeys(v any) (found []oldBotKey) {
 			if i := slices.IndexFunc(oldBotKeys, func(old oldBotKey) bool { return strings.EqualFold(old.name, k) }); i >= 0 {
 				found = append(found, oldBotKeys[i])
 				delete(v, k)
-				continue
 			}
 			found = append(found, dropOldBotKeys(sub)...)
 		}
@@ -614,7 +617,6 @@ func decodeProjects(path string, data []byte, reserved []string) (bool, []Projec
 	return f.BotTodoStartEnabled, projects, nil
 }
 
-// botOpen reports whether bots may do anything in the project.
 func (p Project) botOpen() bool {
 	return p.BotEnabled() || p.BotTodo || p.BotTodoDone || p.BotTodoHistory || p.BotTodoStart
 }

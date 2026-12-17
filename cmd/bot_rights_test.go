@@ -3,6 +3,7 @@ package cmd
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"reflect"
 	"regexp"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/desktop"
 	"github.com/ppf/dev/internal/todo"
+	"github.com/ppf/dev/internal/triage"
 )
 
 // rightsConfig is projects dev and vitay, each with the switch lines given.
@@ -69,7 +71,6 @@ func rightsEnv(t *testing.T, config string) map[string]todo.Store {
 	return stores
 }
 
-// openID is the number of the open card rightsEnv made on s.
 func openID(t *testing.T, s todo.Store) string {
 	t.Helper()
 	l, err := s.Read(time.Now())
@@ -203,6 +204,25 @@ func TestBotSwitchesOpenOneProject(t *testing.T) {
 				}
 			}
 
+			// App sessions not read: a batch with their cards is refused, and list says some may be missing
+			old := botDesktopStates
+			botDesktopStates = func([]string) (map[string]desktop.State, error) { return nil, errors.New("records unreadable") }
+			out, err = bot(triageInput(onLists...), "triage", "send", "--request-id", "unread", "--input", "-")
+			if got := botErr(t, out, err, 3); !strings.Contains(got, "project not known: records unreadable") {
+				t.Errorf("triage send, records unread: %q", got)
+			}
+			if out, err = bot("", "triage", "list"); err != nil || strings.Contains(out, "tb1") || !strings.Contains(out, "may be missing: records unreadable") {
+				t.Errorf("triage list, records unread: %v %q", err, out)
+			}
+			botDesktopStates = old
+
+			ts, _, err := triageStore(todoTmux())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := ts.Answer("tb1", []triage.Verdict{{List: onLists[0], ID: 1, Verdict: triage.Keep}, {List: onLists[1], ID: 1, Verdict: triage.Keep}}, time.Now()); err != nil {
+				t.Fatal(err)
+			}
 			// The batch is out of reach once only the other project is on, and not marked read by the try
 			flipped := rightsConfig("", allSwitches)
 			if tc.on == "vitay" {
@@ -215,6 +235,9 @@ func TestBotSwitchesOpenOneProject(t *testing.T) {
 			out, err = bot("", "triage", "get", "tb1")
 			if got := botErr(t, out, err, 3); !strings.Contains(got, `bot_todo_done is off for project "`+tc.on+`"`) {
 				t.Errorf("triage get: %q", got)
+			}
+			if b, err := ts.Get("tb1"); err != nil || b.ReadAt != 0 {
+				t.Errorf("a refused get marked it read: %+v, %v", b, err)
 			}
 		})
 	}
@@ -241,7 +264,8 @@ func TestOldBotKeysRefuse(t *testing.T) {
 	}{
 		{"bot_todo_done_agents", "bot_todo_done_agents = ['Planner']\n" + rightsConfig(allSwitches, ""), append(tidy, cards), []call{add}},
 		{"bot_todo_read_agents", "bot_todo_read_agents = []\n" + rightsConfig(allSwitches, ""), []call{cards}, []call{add, tidy[0]}},
-		{"bot_todo_agents", rightsConfig(allSwitches+"\nbot_todo_agents = 'Planner'", ""), []call{add, cards}, tidy[:1]},
+		{"bot_todo_agents", rightsConfig(allSwitches+"\nbot_todo_agents = 'Planner'", ""), []call{add}, []call{tidy[0], cards}},
+		{"bot_todo_agents", "bot_todo_agents = []\n" + rightsConfig(allSwitches, ""), []call{add, cards}, tidy[:1]},
 	} {
 		t.Run(tc.old, func(t *testing.T) {
 			rightsEnv(t, tc.config)
@@ -274,6 +298,9 @@ func TestBotCardsWithoutHistoryAreTodaysReads(t *testing.T) {
 			if err == nil && result != "" {
 				err = stores[list].WithResult(result).Done([]int{it.ID}, at.Add(time.Minute))
 			}
+			if err == nil && result == "" && list == "boss-vitay" {
+				err = stores[list].DoneBot(botShown(t, stores[list], it.ID), todo.BotClose{Text: it.Text, By: todo.Origin{Kind: "bot", Name: "Cleaner"}, Reason: "stale now"}, at.Add(time.Minute))
+			}
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -287,7 +314,7 @@ func TestBotCardsWithoutHistoryAreTodaysReads(t *testing.T) {
 	}
 	var want []todo.BotCard
 	for _, l := range lists {
-		add := func(uid, text string, id int, added, done int64, by, result string, origin *todo.Origin) {
+		add := func(uid, text string, id int, added, done int64, by, result string, origin, closedBy *todo.Origin) {
 			if origin == nil || origin.Name != "Planner" {
 				return
 			}
@@ -298,20 +325,23 @@ func TestBotCardsWithoutHistoryAreTodaysReads(t *testing.T) {
 			if done != 0 {
 				c.State, c.DoneAt, c.DoneBy, c.Result, c.Source = "done", done, by, result, "finished"
 			}
+			if closedBy != nil {
+				c.State, c.ClosedBy = "closed_by_bot", closedBy
+			}
 			want = append(want, c)
 		}
 		for _, it := range l.Items {
-			add(it.UID, it.Text, it.ID, cmp.Or(it.Created, it.Added), it.DoneAt, it.DoneBy, it.Result, it.Origin)
+			add(it.UID, it.Text, it.ID, cmp.Or(it.Created, it.Added), it.DoneAt, it.DoneBy, it.Result, it.Origin, it.ClosedBy)
 		}
 		for _, f := range l.Finished {
-			add(f.UID, f.Text, f.ID, 0, f.DoneAt, f.DoneBy, f.Result, f.Origin)
+			add(f.UID, f.Text, f.ID, 0, f.DoneAt, f.DoneBy, f.Result, f.Origin, f.ClosedBy)
 		}
 	}
 	r := readCards(t, "Planner")
 	byText := func(a, b todo.BotCard) int { return strings.Compare(a.Text, b.Text) }
 	slices.SortFunc(want, byText)
 	slices.SortFunc(r.Cards, byText)
-	if len(want) != 6 || !reflect.DeepEqual(r.Cards, want) || r.TallySince != 0 {
+	if len(want) != 6 || !slices.ContainsFunc(want, func(c todo.BotCard) bool { return c.State == "closed_by_bot" }) || !reflect.DeepEqual(r.Cards, want) || r.TallySince != 0 {
 		t.Errorf("cards = %+v\nwant %+v", r, want)
 	}
 }

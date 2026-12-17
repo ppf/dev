@@ -23,7 +23,7 @@ The rules of the recurring reviews of how `dev` is used and built, for the manag
 - No model reads raw transcripts: only the digest script does, and it redacts key-shaped strings and mail addresses. If it reports one left, fix the redaction first and read nothing before. From raw files a model gets only counts, timestamps and fixed type values that local commands produce, never text.
 - Session digests hold client data: their readers are Claude only. Digests stay in the session's scratch directory and are not copied anywhere shared.
 - No client names, person names, mail text or keys in a report, ask or card. Client-project sessions go by neutral labels; the mapping stays local.
-- A project marked as restricted: of its memory, from any source including the save log, only file names and dates reach an eligible Claude reader, and that project's boss checks the content; the worker of section 6, inside that project, reads it too. Its memory, files and session content go to no other provider; the one accepted exception is what the dev boss's list says about it to the bot named in [section 6](#6-stale-cards-and-old-decisions).
+- A project marked as restricted: of its memory, from any source including the save log, only file names and dates reach an eligible Claude reader, and that project's boss checks the content; the worker of section 6, inside that project, reads it too. Its memory, files and session content go to no other provider; the one accepted exception is what the dev boss's list says about it to bots that read that list ([section 6](#6-stale-cards-and-old-decisions)).
 
 **Quota and agents**
 - All reviews share the same subscription limits; moving a review to another agent saves nothing by itself.

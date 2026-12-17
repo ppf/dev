@@ -418,6 +418,10 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client, projects []config.Proje
 	if err != nil {
 		return botFailure(cmd, 1, err)
 	}
+	var unread []string
+	if statesErr != nil {
+		unread = append(unread, fmt.Sprintf("app sessions not read, so their lists are left out: %v", statesErr))
+	}
 	now := time.Now()
 	rows := []botListRow{}
 	for _, bl := range lists {
@@ -444,6 +448,12 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client, projects []config.Proje
 			}
 		}
 		if botListErr(projects, bl.Name, row.Project, config.BotTodoDone) != nil {
+			// A list not read keeps its file's key for a name: an unsafe project name's is hashed
+			if slices.ContainsFunc(projects, func(p config.Project) bool {
+				return p.BotSwitchErr(config.BotTodoDone) == nil && todo.SessionKey(herd.SessionName(p.Name)) == bl.Name && herd.SessionName(p.Name) != bl.Name
+			}) {
+				unread = append(unread, "a list of a project with bot_todo_done on was not read")
+			}
 			continue
 		}
 		l, err := bl.Store.Read(now)
@@ -467,12 +477,8 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client, projects []config.Proje
 			rows = append(rows, row)
 		}
 	}
-	var unread string
-	if statesErr != nil {
-		unread = fmt.Sprintf("app sessions not read, so their lists are left out: %v", statesErr)
-	}
 	return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 		Lists []botListRow `json:"lists"`
 		Error string       `json:"error,omitempty"`
-	}{rows, unread})
+	}{rows, strings.Join(unread, "; ")})
 }

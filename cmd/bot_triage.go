@@ -68,8 +68,8 @@ func triageStore(c *tmux.Client) (triage.Store, string, error) {
 	return s, socket, err
 }
 
-// errProjectUnread is a list whose project wasn't read, so it isn't known whether bots may touch it.
-var errProjectUnread = errors.New("project not known")
+// projectUnread is why a list's project wasn't read, so it isn't known whether bots may touch it.
+type projectUnread struct{ error }
 
 // triageCardsErr is why a bot may not hand over or read cards, nil when bot_todo_done is on for the project of each
 // card's list. It looks each list up once.
@@ -80,8 +80,9 @@ func triageCardsErr(cmd *cobra.Command, projects []config.Project) func([]triage
 			err, known := lists[c.List]
 			if !known {
 				project, perr := botListProject(cmd, c.List)
-				if err = botListErr(projects, c.List, project, config.BotTodoDone); perr != nil {
-					err = fmt.Errorf("%s: %w: %w", c.List, errProjectUnread, perr)
+				err = botListErr(projects, c.List, project, config.BotTodoDone)
+				if perr != nil {
+					err = fmt.Errorf("%s's project not known: %w", c.List, projectUnread{perr})
 				}
 				lists[c.List] = err
 			}
@@ -297,8 +298,8 @@ error beside batches says why some may be missing, when app sessions weren't rea
 			for _, b := range all {
 				if err := cardsErr(b.Cards); err == nil {
 					batches = append(batches, b)
-				} else if errors.Is(err, errProjectUnread) {
-					unread = "app sessions not read, so batches with cards of theirs may be missing"
+				} else if u := (projectUnread{}); errors.As(err, &u) {
+					unread = "app sessions not read, so batches with cards of theirs may be missing: " + u.Error()
 				}
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {

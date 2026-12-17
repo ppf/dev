@@ -204,7 +204,7 @@ func ReadEvents() ([]Event, error) {
 
 // readEvents keeps the first timestamp global, but only decodes the event
 // payload for allowed lists. A line with no readable header is still an error.
-func readEvents(allowed func(list string) (bool, error)) ([]Event, int64, error) {
+func readEvents(allowed func(list string) bool) ([]Event, int64, error) {
 	path, err := tallyPath()
 	if err != nil {
 		return nil, 0, err
@@ -230,9 +230,7 @@ func readEvents(allowed func(list string) (bool, error)) ([]Event, int64, error)
 			if n == 1 {
 				since = header.At
 			}
-			if ok, err := allowed(header.Boss); err != nil {
-				return nil, 0, err
-			} else if !ok {
+			if !allowed(header.Boss) {
 				continue
 			}
 		}

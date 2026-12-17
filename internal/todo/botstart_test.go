@@ -36,6 +36,14 @@ func makeValidRecord(reqID, sock string, id int, at int64, delivery string) BotS
 	}
 }
 
+func TestSignedByBot(t *testing.T) {
+	for by, want := range map[string]bool{"Szef": true, "Any bot": true, "": false, "a\nb": false, " x": false, "a  b": false, strings.Repeat("x", 41): false} {
+		if got := signedByBot(by); got != want {
+			t.Errorf("signedByBot(%q) = %t, want %t", by, got, want)
+		}
+	}
+}
+
 func makeValidHistory(rec BotStartRecord) BotStartHistoryEntry {
 	return BotStartHistoryEntry{
 		At:            rec.StartedAt,
@@ -184,6 +192,29 @@ func TestBotStartStoreIntegrityAndReconciliation(t *testing.T) {
 				lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 				lines[0] = lines[1]
 				_ = os.WriteFile(st.HistoryPath(), []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+			},
+		},
+		{
+			name: "state record signed with a malformed name, fingerprint matching",
+			edit: func(t *testing.T, st BotStartStore) {
+				raw, _ := os.ReadFile(st.StatePath())
+				var f botStartFile
+				if err := json.Unmarshal(raw, &f); err != nil {
+					t.Fatal(err)
+				}
+				rec := f.Records["req-1"]
+				rec.By = "a\nb"
+				rec.Fingerprint = BotStartFingerprint(rec.By, rec.Project, rec.ID, rec.ContentHash, rec.Quote)
+				f.Records["req-1"] = rec
+				out, _ := json.Marshal(f)
+				_ = os.WriteFile(st.StatePath(), out, 0o600)
+			},
+		},
+		{
+			name: "history row started by a 41-character name",
+			edit: func(t *testing.T, st BotStartStore) {
+				raw, _ := os.ReadFile(st.HistoryPath())
+				_ = os.WriteFile(st.HistoryPath(), []byte(strings.Replace(string(raw), `"name":"Szef"`, `"name":"`+strings.Repeat("x", 41)+`"`, 1)), 0o600)
 			},
 		},
 		{
