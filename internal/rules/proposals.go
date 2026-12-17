@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -274,6 +275,7 @@ func (s *Store) ApproveProposal(scope string, number int, expectedProposedSHA256
 		if err != nil {
 			return err
 		}
+		defer ruleRB.close()
 
 		record := Record{
 			At:     at,
@@ -284,11 +286,15 @@ func (s *Store) ApproveProposal(scope string, number int, expectedProposedSHA256
 			Text:   prop.ProposedText,
 			Via:    via,
 		}
-		if err := appendJSONLineAt(dirFD, rulesBase, record); err != nil {
-			if rbErr := ruleRB.rollback(); rbErr != nil {
-				return fmt.Errorf("append approval record: %w (rollback failed: %w)", err, rbErr)
+		logClean, err := appendJSONLineTrackedAt(dirFD, rulesBase, record)
+		if err != nil {
+			if logClean {
+				if rbErr := ruleRB.rollback(); rbErr != nil {
+					return fmt.Errorf("append approval record: %w (rollback failed: %w)", err, rbErr)
+				}
+				return fmt.Errorf("append approval record: %w", err)
 			}
-			return fmt.Errorf("append approval record: %w", err)
+			return fmt.Errorf("append approval record (log may already contain record; kept rule file): %w", err)
 		}
 		rec = record
 		return removeProposalAt(dirFD, scope, number)
@@ -475,20 +481,106 @@ func ensureRealSubdirAt(rootFD int, name string) (int, error) {
 	return fd, nil
 }
 
-type fileRollback struct {
-	root    string
-	subdir  string
-	fname   string
-	existed bool
-	data    []byte
-	mode    fs.FileMode
+var errRollbackConflict = errors.New("rollback conflict")
+
+type fileIdentity struct {
+	dev    uint64
+	ino    uint64
+	size   int64
+	sha256 string
 }
 
-func (rb fileRollback) rollback() error {
-	if !rb.existed {
-		return removeFileInSubdirSafe(rb.root, rb.subdir, rb.fname)
+type fileRollback struct {
+	dirFile   *os.File
+	subdir    string
+	fname     string
+	existed   bool
+	data      []byte
+	mode      fs.FileMode
+	installed fileIdentity
+	done      bool
+}
+
+func (rb *fileRollback) close() {
+	if rb != nil && rb.dirFile != nil {
+		_ = rb.dirFile.Close()
+		rb.dirFile = nil
 	}
-	return restoreFileInSubdirSafe(rb.root, rb.subdir, rb.fname, rb.data, rb.mode)
+}
+
+func (rb *fileRollback) rollback() error {
+	if rb == nil || rb.done {
+		return nil
+	}
+	if rb.dirFile == nil {
+		return fmt.Errorf("rollback %s/%s: directory handle is closed", rb.subdir, rb.fname)
+	}
+	subFD := int(rb.dirFile.Fd())
+	defer runtime.KeepAlive(rb.dirFile)
+
+	absent, err := verifyInstalledFileAt(subFD, rb.subdir, rb.fname, rb.installed)
+	if err != nil {
+		return err
+	}
+	if !rb.existed {
+		if absent {
+			rb.done = true
+			return nil
+		}
+		if err := unix.Unlinkat(subFD, rb.fname, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+			return fmt.Errorf("remove %s/%s: %w", rb.subdir, rb.fname, err)
+		}
+		if err := unix.Fsync(subFD); err != nil {
+			return err
+		}
+		rb.done = true
+		return nil
+	}
+	if absent {
+		return fmt.Errorf("%w: %s/%s was removed by another writer before rollback", errRollbackConflict, rb.subdir, rb.fname)
+	}
+	if _, _, err := writeTempAndRenameAt(subFD, rb.fname, rb.data, rb.mode); err != nil {
+		return err
+	}
+	rb.done = true
+	return nil
+}
+
+func verifyInstalledFileAt(subFD int, subdir, fname string, want fileIdentity) (bool, error) {
+	fd, err := unix.Openat(subFD, fname, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ENOENT) {
+		return true, nil
+	}
+	if err != nil {
+		if errors.Is(err, unix.ELOOP) {
+			return false, fmt.Errorf("%w: %s/%s was replaced by a symlink before rollback", errRollbackConflict, subdir, fname)
+		}
+		return false, fmt.Errorf("open %s/%s: %w", subdir, fname, err)
+	}
+	f := os.NewFile(uintptr(fd), fname)
+	defer func() { _ = f.Close() }()
+
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return false, fmt.Errorf("stat %s/%s: %w", subdir, fname, err)
+	}
+	if (st.Mode & unix.S_IFMT) != unix.S_IFREG {
+		return false, fmt.Errorf("%w: %s/%s is no longer a regular file", errRollbackConflict, subdir, fname)
+	}
+	if uint64(st.Dev) != want.dev || uint64(st.Ino) != want.ino {
+		return false, fmt.Errorf("%w: %s/%s was replaced by another writer before rollback", errRollbackConflict, subdir, fname)
+	}
+	if st.Size != want.size {
+		return false, fmt.Errorf("%w: %s/%s was modified by another writer before rollback", errRollbackConflict, subdir, fname)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, want.size+1))
+	if err != nil {
+		return false, fmt.Errorf("read %s/%s: %w", subdir, fname, err)
+	}
+	if int64(len(data)) != want.size || SHA256Hex(data) != want.sha256 {
+		return false, fmt.Errorf("%w: %s/%s contents changed before rollback", errRollbackConflict, subdir, fname)
+	}
+	return false, nil
 }
 
 func snapshotRegularFileAt(subFD int, fname string) (bool, []byte, fs.FileMode, error) {
@@ -523,14 +615,15 @@ func snapshotRegularFileAt(subFD int, fname string) (bool, []byte, fs.FileMode, 
 	return true, data, st.Mode().Perm(), nil
 }
 
-func writeTempAndRenameAt(subFD int, fname string, content []byte, mode fs.FileMode) (bool, error) {
+func writeTempAndRenameAt(subFD int, fname string, content []byte, mode fs.FileMode) (bool, fileIdentity, error) {
 	tmpName := "." + fname + ".tmp"
 	_ = unix.Unlinkat(subFD, tmpName, 0)
 	fd, err := unix.Openat(subFD, tmpName, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
-		return false, fmt.Errorf("create temp file %s: %w", tmpName, err)
+		return false, fileIdentity{}, fmt.Errorf("create temp file %s: %w", tmpName, err)
 	}
 	f := os.NewFile(uintptr(fd), tmpName)
+	var id fileIdentity
 	_, werr := f.Write(content)
 	if werr == nil {
 		werr = f.Chmod(mode)
@@ -538,16 +631,29 @@ func writeTempAndRenameAt(subFD int, fname string, content []byte, mode fs.FileM
 	if werr == nil {
 		werr = f.Sync()
 	}
+	if werr == nil {
+		var st unix.Stat_t
+		if serr := unix.Fstat(int(f.Fd()), &st); serr != nil {
+			werr = serr
+		} else {
+			id = fileIdentity{
+				dev:    uint64(st.Dev),
+				ino:    uint64(st.Ino),
+				size:   int64(len(content)),
+				sha256: SHA256Hex(content),
+			}
+		}
+	}
 	cerr := f.Close()
 	if err := errors.Join(werr, cerr); err != nil {
 		_ = unix.Unlinkat(subFD, tmpName, 0)
-		return false, err
+		return false, fileIdentity{}, err
 	}
 	if err := unix.Renameat(subFD, tmpName, subFD, fname); err != nil {
 		_ = unix.Unlinkat(subFD, tmpName, 0)
-		return false, err
+		return false, fileIdentity{}, err
 	}
-	return true, unix.Fsync(subFD)
+	return true, id, unix.Fsync(subFD)
 }
 
 func openSubdirSafe(root, subdir string, createDirs bool) (int, error) {
@@ -580,76 +686,35 @@ func writeFileInSubdirSafe(root, subdir, fname string, content []byte, createDir
 	if err != nil {
 		return fileRollback{}, err
 	}
-	defer func() { _ = unix.Close(subFD) }()
+	dirFile := os.NewFile(uintptr(subFD), subdir)
 
 	existed, priorData, priorMode, err := snapshotRegularFileAt(subFD, fname)
 	if err != nil {
+		_ = dirFile.Close()
 		return fileRollback{}, err
 	}
 	rb := fileRollback{
-		root:    root,
+		dirFile: dirFile,
 		subdir:  subdir,
 		fname:   fname,
 		existed: existed,
 		data:    priorData,
 		mode:    priorMode,
 	}
-	renamed, err := writeTempAndRenameAt(subFD, fname, content, 0o600)
+	renamed, id, err := writeTempAndRenameAt(subFD, fname, content, 0o600)
 	if err != nil {
 		if renamed {
+			rb.installed = id
 			if rbErr := rb.rollback(); rbErr != nil {
+				rb.close()
 				return fileRollback{}, fmt.Errorf("sync %s/%s: %w (rollback failed: %w)", subdir, fname, err, rbErr)
 			}
 		}
+		rb.close()
 		return fileRollback{}, err
 	}
+	rb.installed = id
 	return rb, nil
-}
-
-func restoreFileInSubdirSafe(root, subdir, fname string, content []byte, mode fs.FileMode) error {
-	subFD, err := openSubdirSafe(root, subdir, false)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unix.Close(subFD) }()
-
-	var st unix.Stat_t
-	if err := unix.Fstatat(subFD, fname, &st, unix.AT_SYMLINK_NOFOLLOW); err == nil {
-		if (st.Mode & unix.S_IFMT) != unix.S_IFREG {
-			return fmt.Errorf("%s must be a regular file, not a symlink", fname)
-		}
-	} else if !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("stat %s/%s: %w", subdir, fname, err)
-	}
-
-	_, err = writeTempAndRenameAt(subFD, fname, content, mode)
-	return err
-}
-
-func removeFileInSubdirSafe(root, subdir, fname string) error {
-	subFD, err := openSubdirSafe(root, subdir, false)
-	if errors.Is(err, ErrNotFound) || errors.Is(err, unix.ENOENT) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unix.Close(subFD) }()
-
-	var st unix.Stat_t
-	if err := unix.Fstatat(subFD, fname, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-		if errors.Is(err, unix.ENOENT) {
-			return nil
-		}
-		return fmt.Errorf("stat %s/%s: %w", subdir, fname, err)
-	}
-	if (st.Mode & unix.S_IFMT) != unix.S_IFREG {
-		return fmt.Errorf("%s/%s must be a regular file, not a symlink", subdir, fname)
-	}
-	if err := unix.Unlinkat(subFD, fname, 0); err != nil && !errors.Is(err, unix.ENOENT) {
-		return fmt.Errorf("remove %s/%s: %w", subdir, fname, err)
-	}
-	return unix.Fsync(subFD)
 }
 
 func writeRuleFileSafe(root, scope string, number int, content []byte) (fileRollback, error) {

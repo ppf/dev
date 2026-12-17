@@ -1139,38 +1139,79 @@ func (s *Store) withWriteLock(fn func(dirFD int, base string) error) error {
 	return fn(dirFD, base)
 }
 
+var (
+	appendWriteFn    = func(f *os.File, b []byte) (int, error) { return f.Write(b) }
+	appendFileSyncFn = func(f *os.File) error { return f.Sync() }
+	appendDirSyncFn  = func(dirFD int) error { return unix.Fsync(dirFD) }
+	appendTruncateFn = func(f *os.File, size int64) error { return f.Truncate(size) }
+	appendCloseFn    = func(f *os.File) error { return f.Close() }
+)
+
 func appendJSONLineAt(dirFD int, base string, rec any) error {
+	_, err := appendJSONLineTrackedAt(dirFD, base, rec)
+	return err
+}
+
+// appendJSONLineTrackedAt appends rec as a single JSON line to base inside dirFD under the caller's write lock.
+// If a failure happens after writing starts, it tries to truncate the log back to its prior size.
+// The returned bool is true only when the log is known to be unmodified (pre-write failure or successful truncate),
+// so callers that staged .md files know whether rolling those files back is safe.
+func appendJSONLineTrackedAt(dirFD int, base string, rec any) (bool, error) {
 	line, err := json.Marshal(rec)
 	if err != nil {
-		return err
+		return true, err
 	}
 	line = append(line, '\n')
 
 	f, err := openOrCreateRegularAt(dirFD, base, unix.O_WRONLY|unix.O_APPEND, 0o600)
 	if err != nil {
 		if errors.Is(err, unix.ELOOP) {
-			return fmt.Errorf("%w: %s must be a regular file, not a symlink", ErrApprovals, base)
+			return true, fmt.Errorf("%w: %s must be a regular file, not a symlink", ErrApprovals, base)
 		}
-		return err
+		return true, err
 	}
 	st, serr := f.Stat()
 	if serr != nil || !st.Mode().IsRegular() {
 		_ = f.Close()
-		return fmt.Errorf("%w: %s is not a regular file", ErrApprovals, base)
+		return true, fmt.Errorf("%w: %s is not a regular file", ErrApprovals, base)
 	}
+	priorSize := st.Size()
 	if err := f.Chmod(0o600); err != nil {
 		_ = f.Close()
-		return err
+		return true, err
 	}
-	_, werr := f.Write(line)
+	n, werr := appendWriteFn(f, line)
+	if werr == nil && n != len(line) {
+		werr = io.ErrShortWrite
+	}
 	if werr == nil {
-		werr = f.Sync()
+		werr = appendFileSyncFn(f)
 	}
-	cerr := f.Close()
-	if err := errors.Join(werr, cerr); err != nil {
-		return err
+	if werr == nil {
+		werr = appendDirSyncFn(dirFD)
 	}
-	return unix.Fsync(dirFD)
+	if werr != nil {
+		// If nothing reached the file, no truncate is needed.
+		if curSt, statErr := f.Stat(); statErr == nil && curSt.Size() == priorSize {
+			cerr := appendCloseFn(f)
+			return true, errors.Join(werr, cerr)
+		}
+		truncErr := appendTruncateFn(f, priorSize)
+		if truncErr == nil {
+			_ = appendFileSyncFn(f)
+			_ = appendDirSyncFn(dirFD)
+		}
+		cerr := appendCloseFn(f)
+		if truncErr != nil {
+			return false, errors.Join(werr, fmt.Errorf("rollback log truncate: %w", truncErr), cerr)
+		}
+		return true, errors.Join(werr, cerr)
+	}
+	if cerr := appendCloseFn(f); cerr != nil {
+		// Write, file sync, and directory fsync all succeeded; the record is committed in the log.
+		return false, cerr
+	}
+	return true, nil
 }
 
 // openOrCreateRegularAt opens or atomically creates name inside dirFD without following symlinks.

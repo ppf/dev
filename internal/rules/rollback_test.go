@@ -2,6 +2,7 @@ package rules
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -257,16 +258,13 @@ func TestApproveKindRollbackKindFileWhenRuleWriteFails(t *testing.T) {
 }
 
 func TestFileRollbackNewOverwriteAndFailure(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root bypasses file permission bits")
-	}
-
 	t.Run("new file removed", func(t *testing.T) {
 		root := t.TempDir()
 		rb, err := writeFileInSubdirSafe(root, "alpha", "1.md", []byte("new-content"), true)
 		if err != nil {
 			t.Fatalf("writeFileInSubdirSafe new: %v", err)
 		}
+		defer rb.close()
 		p := filepath.Join(root, "alpha", "1.md")
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("new file missing before rollback: %v", err)
@@ -301,6 +299,7 @@ func TestFileRollbackNewOverwriteAndFailure(t *testing.T) {
 			if err != nil {
 				t.Fatalf("writeFileInSubdirSafe overwrite (mode %04o): %v", mode, err)
 			}
+			defer rb.close()
 			if err := rb.rollback(); err != nil {
 				t.Fatalf("rollback overwrite (mode %04o): %v", mode, err)
 			}
@@ -316,11 +315,15 @@ func TestFileRollbackNewOverwriteAndFailure(t *testing.T) {
 	})
 
 	t.Run("rollback error surfaced on new and overwrite", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root bypasses file permission bits")
+		}
 		root := t.TempDir()
 		rbNew, err := writeFileInSubdirSafe(root, "alpha", "3.md", []byte("temp"), true)
 		if err != nil {
 			t.Fatalf("writeFileInSubdirSafe new: %v", err)
 		}
+		defer rbNew.close()
 		pOld := filepath.Join(root, "alpha", "4.md")
 		if err := os.WriteFile(pOld, []byte("old"), 0o600); err != nil {
 			t.Fatal(err)
@@ -329,6 +332,7 @@ func TestFileRollbackNewOverwriteAndFailure(t *testing.T) {
 		if err != nil {
 			t.Fatalf("writeFileInSubdirSafe overwrite: %v", err)
 		}
+		defer rbOld.close()
 		scopeDir := filepath.Join(root, "alpha")
 		if err := os.Chmod(scopeDir, 0o500); err != nil {
 			t.Fatal(err)
@@ -359,13 +363,389 @@ func TestFileRollbackNewOverwriteAndFailure(t *testing.T) {
 		if _, err := writeFileInSubdirSafe(root, "alpha", "5.md", []byte("x"), false); err == nil {
 			t.Fatal("writeFileInSubdirSafe over symlink succeeded")
 		}
-		rbRestore := fileRollback{root: root, subdir: "alpha", fname: "5.md", existed: true, data: []byte("old"), mode: 0o600}
-		if err := rbRestore.rollback(); err == nil {
-			t.Fatal("restore rollback over symlink succeeded")
+
+		// Replace an installed file with a symlink before rollback (overwrite case).
+		p6 := filepath.Join(scopeDir, "6.md")
+		if err := os.WriteFile(p6, []byte("old"), 0o600); err != nil {
+			t.Fatal(err)
 		}
-		rbRemove := fileRollback{root: root, subdir: "alpha", fname: "5.md", existed: false}
-		if err := rbRemove.rollback(); err == nil {
-			t.Fatal("remove rollback over symlink succeeded")
+		rbRestore, err := writeFileInSubdirSafe(root, "alpha", "6.md", []byte("new"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rbRestore.close()
+		if err := os.Remove(p6); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, p6); err != nil {
+			t.Fatal(err)
+		}
+		if err := rbRestore.rollback(); !errors.Is(err, errRollbackConflict) {
+			t.Fatalf("restore rollback over symlink err = %v, want errRollbackConflict", err)
+		}
+
+		// Replace an installed new file with a symlink before rollback (remove case).
+		rbRemove, err := writeFileInSubdirSafe(root, "alpha", "7.md", []byte("fresh"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rbRemove.close()
+		p7 := filepath.Join(scopeDir, "7.md")
+		if err := os.Remove(p7); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, p7); err != nil {
+			t.Fatal(err)
+		}
+		if err := rbRemove.rollback(); !errors.Is(err, errRollbackConflict) {
+			t.Fatalf("remove rollback over symlink err = %v, want errRollbackConflict", err)
+		}
+
+		gotOutside, err := os.ReadFile(outside)
+		if err != nil || string(gotOutside) != "secret" {
+			t.Fatalf("outside target modified: %q, %v", string(gotOutside), err)
+		}
+	})
+
+	t.Run("external replacement before rollback surfaces conflict", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "alpha")
+		if err := os.MkdirAll(scopeDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		// Case 1: overwrite replaced by atomic rename (different inode).
+		p1 := filepath.Join(scopeDir, "1.md")
+		if err := os.WriteFile(p1, []byte("v1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rb1, err := writeFileInSubdirSafe(root, "alpha", "1.md", []byte("v2"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rb1.close()
+		tmp := filepath.Join(scopeDir, "ext.tmp")
+		if err := os.WriteFile(tmp, []byte("external-edit"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(tmp, p1); err != nil {
+			t.Fatal(err)
+		}
+		if err := rb1.rollback(); !errors.Is(err, errRollbackConflict) {
+			t.Fatalf("rollback after atomic replace err = %v, want errRollbackConflict", err)
+		}
+		if got, _ := os.ReadFile(p1); string(got) != "external-edit" {
+			t.Fatalf("external edit overwritten: got %q", string(got))
+		}
+
+		// Case 2: new file modified in-place (same inode, same length, different bytes).
+		rb2, err := writeFileInSubdirSafe(root, "alpha", "2.md", []byte("aaaa"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rb2.close()
+		p2 := filepath.Join(scopeDir, "2.md")
+		if err := os.WriteFile(p2, []byte("bbbb"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := rb2.rollback(); !errors.Is(err, errRollbackConflict) {
+			t.Fatalf("rollback after in-place edit err = %v, want errRollbackConflict", err)
+		}
+		if got, _ := os.ReadFile(p2); string(got) != "bbbb" {
+			t.Fatalf("external in-place edit removed: got %q", string(got))
+		}
+
+		// Case 3: overwritten file deleted externally before rollback.
+		p3 := filepath.Join(scopeDir, "3.md")
+		if err := os.WriteFile(p3, []byte("v1"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		rb3, err := writeFileInSubdirSafe(root, "alpha", "3.md", []byte("v2"), false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rb3.close()
+		if err := os.Remove(p3); err != nil {
+			t.Fatal(err)
+		}
+		if err := rb3.rollback(); !errors.Is(err, errRollbackConflict) {
+			t.Fatalf("rollback after external remove err = %v, want errRollbackConflict", err)
+		}
+		if _, err := os.Lstat(p3); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("externally removed file was resurrected: err=%v", err)
+		}
+
+		// Case 4: directory swapped at path before rollback; rollback operates on original dir FD only.
+		rb4, err := writeFileInSubdirSafe(root, "beta", "1.md", []byte("installed"), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rb4.close()
+		betaOrig := filepath.Join(root, "beta")
+		betaMoved := filepath.Join(root, "beta-moved")
+		if err := os.Rename(betaOrig, betaMoved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(betaOrig, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		replacementFile := filepath.Join(betaOrig, "1.md")
+		if err := os.WriteFile(replacementFile, []byte("unrelated-new-dir"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := rb4.rollback(); err != nil {
+			t.Fatalf("rollback on moved original dir FD failed: %v", err)
+		}
+		if _, err := os.Lstat(filepath.Join(betaMoved, "1.md")); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("file in original dir was not removed: err=%v", err)
+		}
+		if got, err := os.ReadFile(replacementFile); err != nil || string(got) != "unrelated-new-dir" {
+			t.Fatalf("replacement directory file was touched: %q, %v", string(got), err)
+		}
+	})
+}
+
+func TestApproveProposalLateAppendFailures(t *testing.T) {
+	setup := func(t *testing.T) (*Store, *time.Time, string, string, string, RevisionProposal) {
+		t.Helper()
+		store, now := newClockStore(t)
+		v1 := validRuleText("work_order", "Merge after review", "Oryginalny zakres reguły.")
+		v2 := validRuleText("work_order", "Merge after review", "Zawężony zakres reguły po poprawce.")
+		rulePath := writeRuleFile(t, store.Dir, "alpha", "1.md", v1)
+		if _, err := store.Approve("alpha", 1, SHA256Hex([]byte(v1)), "cli"); err != nil {
+			t.Fatalf("Approve v1: %v", err)
+		}
+		*now = now.Add(time.Minute)
+		prop, err := store.ProposeRevision(RevisionProposal{
+			Scope:        "alpha",
+			Number:       1,
+			Direction:    DirectionNarrow,
+			ProposedText: v2,
+			DecisionRef:  "alpha:42",
+			WhyNot:       "Za szeroki zakres",
+		})
+		if err != nil {
+			t.Fatalf("ProposeRevision: %v", err)
+		}
+		return store, now, rulePath, v1, v2, prop
+	}
+
+	t.Run("partial write truncates log and rolls back rule", func(t *testing.T) {
+		store, now, rulePath, v1, v2, prop := setup(t)
+		origWrite := appendWriteFn
+		t.Cleanup(func() { appendWriteFn = origWrite })
+		appendWriteFn = func(f *os.File, b []byte) (int, error) {
+			n, _ := f.Write(b[:len(b)/2])
+			return n, io.ErrShortWrite
+		}
+
+		*now = now.Add(time.Minute)
+		if _, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli"); err == nil {
+			t.Fatal("ApproveProposal succeeded on partial write")
+		}
+		got, err := os.ReadFile(rulePath)
+		if err != nil || string(got) != v1 {
+			t.Fatalf("rule file after partial write rollback = %q, %v; want v1", string(got), err)
+		}
+		list, err := store.Load()
+		if err != nil {
+			t.Fatalf("Load after partial write rollback: %v", err)
+		}
+		if len(list) != 1 || list[0].State != StateActive || list[0].SHA256 != SHA256Hex([]byte(v1)) {
+			t.Fatalf("unexpected state after partial write rollback: %+v", list)
+		}
+
+		appendWriteFn = origWrite
+		*now = now.Add(time.Minute)
+		if _, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli"); err != nil {
+			t.Fatalf("retry ApproveProposal: %v", err)
+		}
+		if got, _ := os.ReadFile(rulePath); string(got) != v2 {
+			t.Fatalf("rule file after retry = %q, want v2", string(got))
+		}
+	})
+
+	t.Run("dir fsync failure truncates log and rolls back rule", func(t *testing.T) {
+		store, now, rulePath, v1, v2, prop := setup(t)
+		origDirSync := appendDirSyncFn
+		t.Cleanup(func() { appendDirSyncFn = origDirSync })
+		injected := errors.New("injected dir fsync error")
+		appendDirSyncFn = func(int) error { return injected }
+
+		*now = now.Add(time.Minute)
+		if _, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli"); !errors.Is(err, injected) {
+			t.Fatalf("ApproveProposal err = %v, want %v", err, injected)
+		}
+		got, err := os.ReadFile(rulePath)
+		if err != nil || string(got) != v1 {
+			t.Fatalf("rule file after dir fsync rollback = %q, %v; want v1", string(got), err)
+		}
+		list, err := store.Load()
+		if err != nil {
+			t.Fatalf("Load after dir fsync rollback: %v", err)
+		}
+		if len(list) != 1 || list[0].State != StateActive || list[0].SHA256 != SHA256Hex([]byte(v1)) || list[0].Proposal == nil {
+			t.Fatalf("unexpected state after dir fsync rollback: %+v", list)
+		}
+
+		appendDirSyncFn = origDirSync
+		*now = now.Add(time.Minute)
+		if _, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli"); err != nil {
+			t.Fatalf("retry ApproveProposal: %v", err)
+		}
+		if got, _ := os.ReadFile(rulePath); string(got) != v2 {
+			t.Fatalf("rule file after retry = %q, want v2", string(got))
+		}
+	})
+
+	t.Run("dir fsync plus truncate failure keeps rule consistent with committed log", func(t *testing.T) {
+		store, now, rulePath, _, v2, prop := setup(t)
+		origDirSync, origTrunc := appendDirSyncFn, appendTruncateFn
+		t.Cleanup(func() {
+			appendDirSyncFn = origDirSync
+			appendTruncateFn = origTrunc
+		})
+		injectedSync := errors.New("injected dir fsync error")
+		injectedTrunc := errors.New("injected truncate error")
+		appendDirSyncFn = func(int) error { return injectedSync }
+		appendTruncateFn = func(*os.File, int64) error { return injectedTrunc }
+
+		*now = now.Add(time.Minute)
+		_, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli")
+		if !errors.Is(err, injectedSync) || !errors.Is(err, injectedTrunc) {
+			t.Fatalf("ApproveProposal err = %v, want both sync and truncate errors", err)
+		}
+		// Because the record could not be truncated out of the log, the rule file must stay at v2 (no StateChanged).
+		got, err := os.ReadFile(rulePath)
+		if err != nil || string(got) != v2 {
+			t.Fatalf("rule file = %q, %v; want v2 kept to match log", string(got), err)
+		}
+		list, err := store.Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(list) != 1 || list[0].State != StateActive || list[0].SHA256 != SHA256Hex([]byte(v2)) {
+			t.Fatalf("rule drifted from log (expected StateActive v2): %+v", list)
+		}
+	})
+
+	t.Run("file sync failure truncates log and rolls back rule", func(t *testing.T) {
+		store, now, rulePath, v1, _, prop := setup(t)
+		origFileSync := appendFileSyncFn
+		t.Cleanup(func() { appendFileSyncFn = origFileSync })
+		injected := errors.New("injected file sync error")
+		appendFileSyncFn = func(*os.File) error { return injected }
+
+		*now = now.Add(time.Minute)
+		if _, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli"); !errors.Is(err, injected) {
+			t.Fatalf("ApproveProposal err = %v, want %v", err, injected)
+		}
+		if got, err := os.ReadFile(rulePath); err != nil || string(got) != v1 {
+			t.Fatalf("rule file = %q, %v; want v1", string(got), err)
+		}
+	})
+
+	t.Run("post-sync close failure keeps rule consistent with committed log", func(t *testing.T) {
+		store, now, rulePath, _, v2, prop := setup(t)
+		origClose := appendCloseFn
+		t.Cleanup(func() { appendCloseFn = origClose })
+		injected := errors.New("injected close error")
+		appendCloseFn = func(f *os.File) error {
+			_ = f.Close()
+			return injected
+		}
+
+		*now = now.Add(time.Minute)
+		if _, err := store.ApproveProposal("alpha", 1, prop.ProposedSHA256, "cli"); !errors.Is(err, injected) {
+			t.Fatalf("ApproveProposal err = %v, want %v", err, injected)
+		}
+		if got, err := os.ReadFile(rulePath); err != nil || string(got) != v2 {
+			t.Fatalf("rule file = %q, %v; want v2 kept to match committed log", string(got), err)
+		}
+		list, err := store.Load()
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		if len(list) != 1 || list[0].State != StateActive || list[0].SHA256 != SHA256Hex([]byte(v2)) {
+			t.Fatalf("rule drifted from log (expected StateActive v2): %+v", list)
+		}
+	})
+}
+
+func TestApproveKindLateAppendFailures(t *testing.T) {
+	setup := func(t *testing.T) (*Store, *time.Time, KindProposal) {
+		t.Helper()
+		store, now := newClockStore(t)
+		proposed := validKindText("ci_retry", "alpha", "Ponowienie CI", "Tylko timeouty CI.")
+		prop, err := store.ProposeKind(kindProposal(proposed))
+		if err != nil {
+			t.Fatalf("ProposeKind: %v", err)
+		}
+		return store, now, prop
+	}
+
+	t.Run("dir fsync failure truncates log and removes kind and rule files", func(t *testing.T) {
+		store, now, prop := setup(t)
+		origDirSync := appendDirSyncFn
+		t.Cleanup(func() { appendDirSyncFn = origDirSync })
+		injected := errors.New("injected dir fsync error")
+		appendDirSyncFn = func(int) error { return injected }
+
+		*now = now.Add(time.Minute)
+		if _, err := store.ApproveKind("ci_retry", prop.KindSHA256, "cli"); !errors.Is(err, injected) {
+			t.Fatalf("ApproveKind err = %v, want %v", err, injected)
+		}
+		kindPath := filepath.Join(store.KindsDir(), "ci_retry.md")
+		rulePath := filepath.Join(store.Dir, "alpha", "10.md")
+		if _, err := os.Lstat(kindPath); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("kind file still exists after rollback: err=%v", err)
+		}
+		if _, err := os.Lstat(rulePath); !errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("rule file still exists after rollback: err=%v", err)
+		}
+
+		appendDirSyncFn = origDirSync
+		*now = now.Add(time.Minute)
+		if _, err := store.ApproveKind("ci_retry", prop.KindSHA256, "cli"); err != nil {
+			t.Fatalf("retry ApproveKind: %v", err)
+		}
+		kinds, err := store.LoadKinds()
+		if err != nil {
+			t.Fatalf("LoadKinds after retry: %v", err)
+		}
+		if len(kinds) != 1 || kinds[0].State != StateActive {
+			t.Fatalf("unexpected kind state after retry: %+v", kinds)
+		}
+	})
+
+	t.Run("dir fsync plus truncate failure keeps kind and rule files consistent with log", func(t *testing.T) {
+		store, now, prop := setup(t)
+		origDirSync, origTrunc := appendDirSyncFn, appendTruncateFn
+		t.Cleanup(func() {
+			appendDirSyncFn = origDirSync
+			appendTruncateFn = origTrunc
+		})
+		injectedSync := errors.New("injected dir fsync error")
+		injectedTrunc := errors.New("injected truncate error")
+		appendDirSyncFn = func(int) error { return injectedSync }
+		appendTruncateFn = func(*os.File, int64) error { return injectedTrunc }
+
+		*now = now.Add(time.Minute)
+		_, err := store.ApproveKind("ci_retry", prop.KindSHA256, "cli")
+		if !errors.Is(err, injectedSync) || !errors.Is(err, injectedTrunc) {
+			t.Fatalf("ApproveKind err = %v, want both sync and truncate errors", err)
+		}
+		// Because the kind approval record remains in the log, kind and rule files must stay on disk (no ErrKindNotFound).
+		kinds, err := store.LoadKinds()
+		if err != nil {
+			t.Fatalf("LoadKinds: %v", err)
+		}
+		if len(kinds) != 1 || kinds[0].State != StateActive || kinds[0].SHA256 != prop.KindSHA256 {
+			t.Fatalf("kind drifted from log (expected StateActive): %+v", kinds)
+		}
+		rulePath := filepath.Join(store.Dir, "alpha", "10.md")
+		if _, err := os.Stat(rulePath); err != nil {
+			t.Fatalf("first rule file missing: %v", err)
 		}
 	})
 }
