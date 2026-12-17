@@ -333,6 +333,9 @@ func TestVerifyHandoffRoles(t *testing.T) {
 			t.Errorf("%s: misses = %q, want %q", tt.name, got, tt.want)
 		}
 	}
+	if !strings.Contains(SavePrompt("/s/h.md", transcript, ""), "every decision the user only spoke and every reminder you owe, with its time") {
+		t.Error("the save prompt lacks the spoken decisions and reminders")
+	}
 	if !strings.Contains(SavePrompt("/s/h.md", transcript, ""), "Under ## Roles: who answers your workers' permission prompts and dialogs") {
 		t.Error("save prompt doesn't say what goes under ## Roles")
 	}
