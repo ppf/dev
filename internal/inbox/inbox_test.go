@@ -295,14 +295,14 @@ func TestObserveProgress(t *testing.T) {
 		t.Errorf("before the screen sat still StuckWorking: %q", got)
 	}
 	got, holding := o.round(time.Second, w)
-	if want := "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m"; got != want {
+	if want := "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m"; got != want {
 		t.Errorf("stalled = %q, want %q", got, want)
 	}
 	w.Context = "85" // a note between doesn't let the stuck one repeat
 	if got, _ := o.round(0, w); got != "[dev boss inbox] 1 worker update(s):\n- w high context: 85% used" {
 		t.Errorf("context in the stretch = %q", got)
 	}
-	if got, holding2 := o.round(time.Minute, w); got != "" || len(holding2) != 1 || holding2[0] != "w stuck: no progress for 16m" || len(holding) != 1 {
+	if got, holding2 := o.round(time.Minute, w); got != "" || len(holding2) != 1 || holding2[0] != "w stuck: no progress for 26m" || len(holding) != 1 {
 		t.Errorf("same stretch = %q, holding %q then %q; want no repeat, its minutes current", got, holding, holding2)
 	}
 	w.screen = "s2"
@@ -310,7 +310,7 @@ func TestObserveProgress(t *testing.T) {
 		t.Errorf("screen moved on: %q", got)
 	}
 	w.parked = true
-	if got, _ := o.round(StuckWorking, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m, waiting on its background tasks" {
+	if got, _ := o.round(StuckWorking, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m, waiting on its background tasks" {
 		t.Errorf("next stretch, parked on background tasks = %q", got)
 	}
 	w.Active = strconv.FormatInt(o.now.Unix(), 10) // a subagent's tool call
@@ -327,7 +327,7 @@ func TestObserveProgressWithoutActive(t *testing.T) {
 	if got, _ := o.round(time.Minute, w); got != "" {
 		t.Errorf("first sight: %q; want its screen taken as progress", got)
 	}
-	if got, _ := o.round(StuckWorking, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m" {
+	if got, _ := o.round(StuckWorking, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m" {
 		t.Errorf("stalled = %q", got)
 	}
 }
@@ -620,7 +620,7 @@ func TestObserveBoss(t *testing.T) {
 	}
 	w = worker("working", "", o.ago(StuckWorking))
 	w.Herd = "1"
-	if got, _ := o.round(0, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m" {
+	if got, _ := o.round(0, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m" {
 		t.Errorf("stuck = %q", got)
 	}
 }
@@ -646,7 +646,7 @@ func TestObserveWaiting(t *testing.T) {
 	}
 	busy := parked
 	busy.parked = false
-	if got, _ := o.round(time.Minute, busy); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 16m" {
+	if got, _ := o.round(time.Minute, busy); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 26m" {
 		t.Errorf("working through a planned wait = %q, want stuck", got)
 	}
 
@@ -660,8 +660,8 @@ func TestObserveWaiting(t *testing.T) {
 	}
 	after := ended
 	after.waitEnd = 0
-	if got, _ := o.round(StuckWorking-time.Minute, after); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m, waiting on its background tasks" {
-		t.Errorf("15m after its wait ended = %q", got)
+	if got, _ := o.round(StuckWorking-time.Minute, after); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m, waiting on its background tasks" {
+		t.Errorf("25m after its wait ended = %q", got)
 	}
 
 	o = newObserver(t)

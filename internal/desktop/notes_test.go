@@ -23,11 +23,11 @@ func TestNotes(t *testing.T) {
 		want []Note
 	}{
 		{"busy with recent progress", Worker{State: StateBusy}, Hook{State: "working", Since: ago(30), Active: ago(1)}, ago(20), []Note{}},
-		{"busy, no progress for 17 min", Worker{State: StateBusy}, Hook{State: "working", Since: ago(30), Active: ago(17)}, ago(20),
-			[]Note{{Key: "local_w/stuck/" + itoa(ago(17)), Kind: "stuck", Text: "no progress for 17m"}}},
-		{"the transcript's write is progress", Worker{State: StateBusy}, Hook{State: "working", Since: ago(30), Active: ago(17)}, ago(2), []Note{}},
-		{"no hook file: the transcript's write alone", Worker{State: StateBusy}, Hook{}, ago(16),
-			[]Note{{Key: "local_w/stuck/" + itoa(ago(16)), Kind: "stuck", Text: "no progress for 16m"}}},
+		{"busy, no progress for 27 min", Worker{State: StateBusy}, Hook{State: "working", Since: ago(40), Active: ago(27)}, ago(30),
+			[]Note{{Key: "local_w/stuck/" + itoa(ago(27)), Kind: "stuck", Text: "no progress for 27m"}}},
+		{"the transcript's write is progress", Worker{State: StateBusy}, Hook{State: "working", Since: ago(40), Active: ago(27)}, ago(2), []Note{}},
+		{"no hook file: the transcript's write alone", Worker{State: StateBusy}, Hook{}, ago(26),
+			[]Note{{Key: "local_w/stuck/" + itoa(ago(26)), Kind: "stuck", Text: "no progress for 26m"}}},
 		{"nothing known: no stuck note", Worker{State: StateBusy}, Hook{}, 0, []Note{}},
 		{"idle for long: not stuck", Worker{State: StateIdle}, Hook{State: "idle", Since: ago(60), Active: ago(60)}, ago(60), []Note{}},
 		{"a decision unanswered for 4 min", Worker{State: StateBusy},
@@ -48,11 +48,11 @@ func TestNotes(t *testing.T) {
 		{"resume due", Worker{State: StateIdle}, Hook{State: "idle", RateLimited: true, ResetAt: reset}, 0,
 			[]Note{{Key: "local_w/resume due/" + itoa(reset), Kind: "resume due", Text: "rate limit reset 17:55: resume it"}}},
 		{"resumed by someone: busy again", Worker{State: StateBusy}, Hook{State: "idle", RateLimited: true, ResetAt: reset}, ago(1), []Note{}},
-		{"a planned wait, its own background task running: no stuck note", Worker{State: StateBusy, Background: 1}, Hook{State: "working", Since: ago(30), Active: ago(17), Wait: codex(now.Add(30 * time.Minute))}, ago(20), []Note{}},
-		{"a planned wait, working in the foreground: stuck", Worker{State: StateBusy}, Hook{State: "working", Since: ago(30), Active: ago(17), Wait: codex(now.Add(30 * time.Minute))}, ago(20),
-			[]Note{{Key: "local_w/stuck/" + itoa(ago(17)), Kind: "stuck", Text: "no progress for 17m"}}},
-		{"busy past its planned wait: stuck from its end", Worker{State: StateBusy}, Hook{State: "working", Since: ago(60), Active: ago(60), Wait: codex(now.Add(-16 * time.Minute))}, ago(60),
-			[]Note{{Key: "local_w/stuck/" + itoa(ago(16)), Kind: "stuck", Text: "no progress for 16m"}}},
+		{"a planned wait, its own background task running: no stuck note", Worker{State: StateBusy, Background: 1}, Hook{State: "working", Since: ago(40), Active: ago(27), Wait: codex(now.Add(30 * time.Minute))}, ago(30), []Note{}},
+		{"a planned wait, working in the foreground: stuck", Worker{State: StateBusy}, Hook{State: "working", Since: ago(40), Active: ago(27), Wait: codex(now.Add(30 * time.Minute))}, ago(30),
+			[]Note{{Key: "local_w/stuck/" + itoa(ago(27)), Kind: "stuck", Text: "no progress for 27m"}}},
+		{"busy past its planned wait: stuck from its end", Worker{State: StateBusy}, Hook{State: "working", Since: ago(60), Active: ago(60), Wait: codex(now.Add(-26 * time.Minute))}, ago(60),
+			[]Note{{Key: "local_w/stuck/" + itoa(ago(26)), Kind: "stuck", Text: "no progress for 26m"}}},
 		{"a planned wait, not due", Worker{State: StateIdle}, Hook{State: "idle", Wait: codex(now.Add(time.Minute))}, 0, []Note{}},
 		{"a planned wait ended: wake due", Worker{State: StateIdle}, Hook{State: "idle", Wait: codex(now.Add(-time.Minute))}, 0,
 			[]Note{{Key: "local_w/wake due/" + itoa(ago(1)), Kind: "wake due", Text: "its wait until 17:59 (Codex limit resets) ended: continue it"}}},
@@ -72,7 +72,7 @@ func TestNotes(t *testing.T) {
 func TestNoteKeysStable(t *testing.T) {
 	now := time.Date(2026, 11, 4, 18, 0, 0, 0, time.UTC)
 	w := Worker{ID: "local_w", State: StateBusy}
-	h := Hook{State: "working", Since: now.Add(-time.Hour).Unix(), Active: now.Add(-20 * time.Minute).Unix()}
+	h := Hook{State: "working", Since: now.Add(-time.Hour).Unix(), Active: now.Add(-30 * time.Minute).Unix()}
 	a, b := notes(w, "c", h, 0, now), notes(w, "c", h, 0, now.Add(5*time.Minute))
 	if len(a) != 1 || len(b) != 1 || a[0].Key != b[0].Key || a[0].Text == b[0].Text {
 		t.Errorf("notes = %+v then %+v, want one key, newer minutes", a, b)

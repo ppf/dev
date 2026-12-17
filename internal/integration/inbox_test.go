@@ -227,17 +227,17 @@ func TestBossInboxStuckProgress(t *testing.T) {
 
 	draw("✻ Brewing… (1m 3s · esc to interrupt)", "", "esc to interrupt · 12:41")
 	check(t, "first sight", watch(0), "")
-	draw("✶ Percolating… (16m 40s · esc to interrupt)", "", "esc to interrupt · 12:57")
-	check(t, "stalled", watch(16*time.Minute), "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 16m")
-	check(t, "no repeat in the stretch", watch(17*time.Minute), "")
-	check(t, "its pane note stays current", note(), "stuck: no progress for 17m")
-	draw("✶ Percolating… (18m 2s · esc to interrupt)", "ok  ./internal/inbox", "esc to interrupt · 12:59")
-	check(t, "a moved-on screen is progress", watch(18*time.Minute), "")
+	draw("✶ Percolating… (26m 40s · esc to interrupt)", "", "esc to interrupt · 13:07")
+	check(t, "stalled", watch(26*time.Minute), "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 26m")
+	check(t, "no repeat in the stretch", watch(27*time.Minute), "")
+	check(t, "its pane note stays current", note(), "stuck: no progress for 27m")
+	draw("✶ Percolating… (28m 2s · esc to interrupt)", "ok  ./internal/inbox", "esc to interrupt · 13:09")
+	check(t, "a moved-on screen is progress", watch(28*time.Minute), "")
 	// Its turn ended, but waits on a background shell: the box is back without "esc to interrupt"
-	draw("", "ok  ./internal/inbox", "1 shell · 13:00")
-	check(t, "its turn's end is progress", watch(19*time.Minute), "")
-	check(t, "parked on background tasks", watch(35*time.Minute),
-		"[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 16m, waiting on its background tasks")
+	draw("", "ok  ./internal/inbox", "1 shell · 13:10")
+	check(t, "its turn's end is progress", watch(29*time.Minute), "")
+	check(t, "parked on background tasks", watch(55*time.Minute),
+		"[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 26m, waiting on its background tasks")
 
 	before := s.T("show-option", "-pqv", "-t", worker, "@agent_active")
 	time.Sleep(1100 * time.Millisecond) // @agent_active counts seconds
@@ -247,14 +247,14 @@ func TestBossInboxStuckProgress(t *testing.T) {
 	}
 	check(t, "a subagent's tool call leaves the state", s.T("show-option", "-pqv", "-t", worker, "@agent_state"), "working")
 
-	// On Watch's clock: a hook 14m ago is progress, though the screen sat still 16m
-	s.T("set-option", "-p", "-t", worker, "@agent_active", strconv.FormatInt(start.Add(37*time.Minute).Unix(), 10))
-	check(t, "a recent hook is progress", watch(51*time.Minute), "")
-	check(t, "its pane note left as it was", note(), "stuck: no progress for 16m, waiting on its background tasks")
-	check(t, "a stretch from the hook", watch(53*time.Minute),
-		"[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 16m, waiting on its background tasks")
+	// On Watch's clock: a hook 24m ago is progress, though the screen sat still 26m
+	s.T("set-option", "-p", "-t", worker, "@agent_active", strconv.FormatInt(start.Add(57*time.Minute).Unix(), 10))
+	check(t, "a recent hook is progress", watch(81*time.Minute), "")
+	check(t, "its pane note left as it was", note(), "stuck: no progress for 26m, waiting on its background tasks")
+	check(t, "a stretch from the hook", watch(83*time.Minute),
+		"[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 26m, waiting on its background tasks")
 	s.T("set-option", "-p", "-t", worker, "@agent_context", "85")
-	check(t, "high context", watch(53*time.Minute), "[dev boss inbox] 1 worker update(s):\n- w high context: 85% used")
+	check(t, "high context", watch(83*time.Minute), "[dev boss inbox] 1 worker update(s):\n- w high context: 85% used")
 }
 
 // An idle worker's open PR is checked with gh once per idle stretch, a draft's never; a conflict makes a note.
@@ -576,7 +576,7 @@ func TestBossInboxAgentTeam(t *testing.T) {
 		}
 	}
 	watch(0)
-	watch(21 * time.Minute)
+	watch(31 * time.Minute)
 
 	stop := `{"hook_event_name":"Stop","last_assistant_message":"Done."}`
 	run(mates[0], "idle", stop)
@@ -588,7 +588,7 @@ func TestBossInboxAgentTeam(t *testing.T) {
 	s.T("set-option", "-p", "-t", mates[1], "@agent_since", strconv.FormatInt(time.Now().Add(-4*time.Minute).Unix(), 10))
 	watch(time.Since(start))
 	check(t, "one note per event, the teammate's decision named by its pane", run(boss, "working", prompt),
-		`{"hookSpecificOutput":{"additionalContext":"[dev boss inbox] 3 worker update(s):\n- w stuck: no progress for 21m\n`+
+		`{"hookSpecificOutput":{"additionalContext":"[dev boss inbox] 3 worker update(s):\n- w stuck: no progress for 31m\n`+
 			`- w finished: Done.\n- w (`+mates[1]+`) needs a decision: Allow Bash?","hookEventName":"UserPromptSubmit"}}`+"\n")
 	check(t, "teammates get no preview note", s.T("show-option", "-pqv", "-t", mates[0], inbox.OptNote), "")
 
