@@ -54,7 +54,6 @@ func List(ctx context.Context, group string) ([]Sent, error) {
 	return sent, nil
 }
 
-// Remove takes group's notification out of Notification Centre.
 func Remove(ctx context.Context, group string) error {
 	_, err := runNotifier(ctx, "-remove", group)
 	return err

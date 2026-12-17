@@ -86,6 +86,7 @@ func noticeOver(c *tmux.Client, s notify.Sent) (bool, error) {
 	return true, nil
 }
 
+// serverGone reports the tmux server of pid ended: no such process.
 func serverGone(pid string) bool {
 	n, err := strconv.Atoi(pid)
 	return err == nil && errors.Is(syscall.Kill(n, 0), syscall.ESRCH)

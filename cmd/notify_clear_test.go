@@ -80,7 +80,6 @@ func ask(id int, created int64, done bool) string {
 	return fmt.Sprintf(`{"id":%d,"text":"Q%d?","options":["Yes","No"],"added":%d,"created":%d%s}`, id, id, created, created, ticked)
 }
 
-// clear runs a round and returns the groups it removed.
 func (r *clearRig) clear() ([]string, error) {
 	r.t.Helper()
 	if err := os.RemoveAll(filepath.Join(r.dir, "removed")); err != nil {
