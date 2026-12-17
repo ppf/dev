@@ -372,6 +372,7 @@ type Shown struct {
 	StartAt            int64   `json:"start_at,omitempty"`
 	Due                int64   `json:"due,omitempty"`
 	Reopenable         bool    `json:"reopenable,omitempty"` // dev serve's board only: Reopenable
+	Waiting            bool    `json:"waiting,omitempty"`    // dev serve's board only: WaitsOnUser
 	Placement
 }
 

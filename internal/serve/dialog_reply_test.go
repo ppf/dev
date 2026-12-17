@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,5 +63,26 @@ func TestDialogOptionScrubbedWhole(t *testing.T) {
 	d.scrub(func(s string) string { return strings.ReplaceAll(s, "/Users/an\nna", "~\n") })
 	if y, n := d.Options[0], d.Options[1]; y.Label != "Yes, allow rm ~" || y.Desc != "/x\nfor good" || n.Label != "No" || n.Desc != "" {
 		t.Errorf("got %+v", d.Options)
+	}
+}
+
+// A list the Mac read only part of is given with a mark, one it couldn't read at all as an error.
+func TestManagerDialogsUnread(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		dialogs []LiveDialog
+		err     error
+		code    int
+		unread  string
+	}{
+		{"read", []LiveDialog{{Session: "w"}}, nil, http.StatusOK, ""},
+		{"in part", []LiveDialog{{Session: "w"}}, errors.New("boom"), http.StatusOK, "1"},
+		{"not at all", nil, errors.New("boom"), http.StatusInternalServerError, ""},
+	} {
+		w := httptest.NewRecorder()
+		Config{ManagerDialogs: func() ([]LiveDialog, error) { return tt.dialogs, tt.err }}.managerDialogs(w, httptest.NewRequest(http.MethodGet, "/v1/manager/dialogs", nil))
+		if w.Code != tt.code || w.Header().Get(unreadHeader) != tt.unread || strings.Contains(w.Body.String(), `"session": "w"`) != (len(tt.dialogs) > 0) {
+			t.Errorf("%s: %d, unread %q, %s", tt.name, w.Code, w.Header().Get(unreadHeader), w.Body)
+		}
 	}
 }

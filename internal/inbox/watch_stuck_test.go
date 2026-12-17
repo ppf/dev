@@ -177,3 +177,38 @@ func TestWatchActiveCmdSuppressesStuck(t *testing.T) {
 		})
 	}
 }
+
+// Watch marks a stuck worker's pane with its last progress (what dev serve's page shows), and clears it once it moves on.
+func TestWatchStuckSince(t *testing.T) {
+	base := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	ts := func(d time.Duration) string { return strconv.FormatInt(base.Add(d).Unix(), 10) }
+	orig := paneProcesses
+	paneProcesses = func() ([]byte, error) { return nil, nil }
+	t.Cleanup(func() { paneProcesses = orig })
+
+	w := makeWatchPane("w", "$1", "%2", "", "boss", agent.Working, "", ts(0), "")
+	w["@agent_active"] = ts(0)
+	r := newWatchRig(t, []watchPane{makeWatchPane("boss", "$0", "%1", "1", "", agent.Working, "", ts(0), ""), w})
+	r.captures["%2"] = "one"
+	for _, step := range []struct {
+		name   string
+		after  time.Duration
+		screen string
+		want   string
+	}{
+		{"first seen", 0, "one", ""},
+		{"just before", StuckWorking - time.Second, "one", ""},
+		{"stuck", StuckWorking, "one", ts(0)},
+		{"still stuck, the moment unchanged", StuckWorking + time.Hour, "one", ts(0)},
+		{"its screen moved", StuckWorking + time.Hour + time.Minute, "two", ""},
+	} {
+		r.captures["%2"] = step.screen
+		clk := control.Clock{Now: func() time.Time { return base.Add(step.after) }, Sleep: func(time.Duration) {}}
+		if err := Watch(r.client, clk, "%1"); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		if got := r.byID["%2"][control.OptStuckSince]; got != step.want {
+			t.Errorf("%s: %s = %q, want %q", step.name, control.OptStuckSince, got, step.want)
+		}
+	}
+}

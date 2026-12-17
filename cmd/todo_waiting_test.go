@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -123,7 +124,7 @@ func TestTodoWaitingWorkersUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	addItem(t, s, todo.Item{Text: "On a worker", On: "w"})
-	if got, want := run(t, "", "todo", "--all", "--waiting"), "⚠ boss-live: nie odczytano stanu workerów, któryś może czekać na Ciebie\n"; got != want {
+	if got, want := run(t, "", "todo", "--all", "--waiting"), "⚠ boss-live: nie odczytano stanu workerów, któryś może czekać na Ciebie\n⚠ nie odczytano pytań z terminala, któreś może czekać na Ciebie\n"; got != want {
 		t.Errorf("unread workers = %q, want %q", got, want)
 	}
 }
@@ -166,5 +167,79 @@ func TestWaitingLine(t *testing.T) {
 		if got := waitingLine(bossList{Boss: "boss-a"}, tt.it, now); got != tt.want {
 			t.Errorf("%q, want %q", got, tt.want)
 		}
+	}
+}
+
+// The page counts the same board and prompts (testdata/manager.js): one prompt on two items is the two items, the
+// manager's question is its ask, a prompt nothing stands for is one more.
+func TestWaitingCountAsPage(t *testing.T) {
+	raw, err := os.ReadFile("../internal/serve/web/testdata/waiting.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var board struct {
+		Count   int
+		Dialogs []serve.LiveDialog
+		Lists   []bossList
+	}
+	if err := json.Unmarshal(raw, &board); err != nil {
+		t.Fatal(err)
+	}
+	loose := loosePrompts(board.Lists, board.Dialogs)
+	var sessions []string
+	for _, d := range loose {
+		sessions = append(sessions, d.Session)
+	}
+	if want := []string{"boss-docs", "manager", "shop-cart"}; !slices.Equal(sessions, want) {
+		t.Errorf("loose prompts of %q, want %q", sessions, want)
+	}
+	n := len(loose)
+	for _, bl := range board.Lists {
+		n += len(waitingItems(bl))
+	}
+	if n != board.Count {
+		t.Errorf("%d wait, want %d", n, board.Count)
+	}
+}
+
+// A pane whose prompt couldn't be read is said, not passed over.
+func TestDialogsListUnread(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-bash", agent.QuestionDetail{Tool: "Bash", Nonce: "n1", Command: "x"})
+	p.fails = map[string]error{"display-message": errors.New("boom")}
+	if dlgs, err := p.d.list(); err == nil || len(dlgs) > 0 {
+		t.Errorf("list = %+v, %v; want the failed read", dlgs, err)
+	}
+	p.fails = map[string]error{"display-message": errors.New("can't find pane: %9")}
+	if dlgs, err := p.d.list(); err != nil || len(dlgs) > 0 {
+		t.Errorf("a pane closed meanwhile: %+v, %v; want nothing", dlgs, err)
+	}
+	p.fails, p.other = nil, p.screen
+	c := p.d.c
+	p.d.c = tmux.NewFake(func(args []string) (string, error) {
+		if slices.Contains(args, "%8") {
+			return "", errors.New("boom")
+		}
+		return c.Run(args...)
+	})
+	if dlgs, err := p.d.list(); err == nil || len(dlgs) != 1 {
+		t.Errorf("one of two read: %+v, %v; want it and the failed read", dlgs, err)
+	}
+}
+
+// A worker's terminal prompt no item stands for is counted, with a line of its own.
+func TestTodoWaitingPrompt(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	t.Setenv("TMUX_PANE", "")
+	withFakeTodoTmux(t, func(args []string) (string, error) {
+		switch args[0] {
+		case "list-sessions":
+			return "", nil
+		case "has-session":
+			return "", errors.New("can't find session")
+		}
+		return p.d.c.Run(args...)
+	})
+	if got, want := run(t, "", "todo", "--all", "--waiting"), "Czeka na Ciebie: 1\n- w: pytanie z terminala: Do you want to proceed?\n"; got != want {
+		t.Errorf("a prompt = %q, want %q", got, want)
 	}
 }

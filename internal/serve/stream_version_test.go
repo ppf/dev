@@ -103,3 +103,21 @@ func TestStreamVersionBossesAndDialogDetail(t *testing.T) {
 		t.Errorf("dialog detail changes must invalidate StreamVersion: %q %q %q", vd1, vd2, vd3)
 	}
 }
+
+// A worker's tool calls don't refresh the page, its being stuck and its reported steps do.
+func TestStreamVersionWorkerMoments(t *testing.T) {
+	version := func(w RunningWorker) string {
+		w.Name, w.State = "docs", "working"
+		return ComputeStreamVersion(nil, 0, nil, 1, []RunningBoss{{Name: "boss-dev", State: "working", Workers: []RunningWorker{w}}}, "idle", nil, nil)
+	}
+	was := version(RunningWorker{ActiveAt: 100})
+	if version(RunningWorker{ActiveAt: 200}) != was {
+		t.Error("a new last activity changed the version")
+	}
+	if version(RunningWorker{ActiveAt: 100, StuckSince: 100}) == was {
+		t.Error("a stuck worker left the version as it was")
+	}
+	if version(RunningWorker{ActiveAt: 100, StepsDone: 1, Steps: 5}) == was {
+		t.Error("reported steps left the version as it was")
+	}
+}
