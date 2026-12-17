@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"time"
@@ -30,7 +31,8 @@ and named by nothing; a change or a mention brings it back.
 			if restore != "" {
 				at, err := stateclean.Restore(restore, now())
 				if at != "" { // also when the index then wasn't saved
-					fmt.Fprintf(out, "restored %s\n", at)
+					_, werr := fmt.Fprintf(out, "restored %s\n", at)
+					err = errors.Join(err, werr)
 				}
 				return err
 			}

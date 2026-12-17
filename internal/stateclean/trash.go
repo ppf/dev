@@ -257,11 +257,12 @@ func (b *bin) purge(name string) error {
 	if pinned.Ino != opened.Ino || pinned.Dev != opened.Dev {
 		return fmt.Errorf("%s: %w", Trash, errChanged)
 	}
-	h := b.index[name]
-	h.Purging = true
-	if err := b.save(); err != nil {
-		h.Purging = false
-		return err
+	if h := b.index[name]; !h.Purging {
+		h.Purging = true
+		if err := b.save(); err != nil {
+			h.Purging = false
+			return err
+		}
 	}
 	if err := root.RemoveAll(name); err != nil {
 		return fmt.Errorf("%s perhaps removed in part, again next pass: %w", name, err)

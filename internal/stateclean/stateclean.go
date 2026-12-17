@@ -121,8 +121,13 @@ func Prune(now time.Time) (pass Pass, err error) {
 	for _, name := range slices.Sorted(maps.Keys(b.index)) {
 		if !slices.Contains(inBin, name) {
 			delete(b.index, name)
-		} else if b.index[name].Purging {
-			purge(name)
+		} else if h := b.index[name]; h.Purging {
+			// Still whole: its removal never began, so it is checked again like any other
+			if t, err := stat(state, Trash+"/"+name); err == nil && h.same(t) {
+				h.Purging = false
+			} else {
+				purge(name)
+			}
 		}
 	}
 	p, err := check(state, now, b.index)
@@ -145,6 +150,9 @@ func Prune(now time.Time) (pass Pass, err error) {
 			continue
 		}
 		// One count an hour, however many dev serve processes run passes and restart
+		if now.Before(h.Counted) { // a clock set back: count from now
+			h.Counted = now
+		}
 		if now.Sub(h.Counted) >= passGap {
 			h.Passes++
 			h.Counted = now

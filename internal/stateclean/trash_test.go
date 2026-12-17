@@ -323,6 +323,39 @@ func TestChangedWhileMoving(t *testing.T) {
 	}
 }
 
+// Rewritten in place, same inode and size, between the last check and the rename: back too.
+func TestRewrittenWhileMoving(t *testing.T) {
+	_, state := fixture(t)
+	plan := write(t, "old", state, "design", "plan.md")
+	touch(t, plan, time.Now().Add(-Keep-24*time.Hour))
+	hook(t, func(Topic) { write(t, "new", plan) })
+	p := pass(t, later)
+	if data, err := os.ReadFile(plan); len(p.Moved) > 0 || err != nil || string(data) != "new" {
+		t.Errorf("moved %q, %q %v", names(p.Moved), data, err)
+	}
+}
+
+// Marked as being removed but still whole, as when dev serve stopped before the removal: checked again, so a
+// mention brings it back.
+func TestPurgingNotBegun(t *testing.T) {
+	_, state := fixture(t)
+	write(t, "x", state, "design", "old.md")
+	pass(t, later)
+	b, err := openBin(state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.index["design/old.md"].Purging = true
+	if err := b.save(); err != nil {
+		t.Fatal(err)
+	}
+	b.close()
+	write(t, "design/old.md", state, "todo", "boss-dev.json")
+	if p := pass(t, later.Add(Hold+time.Hour)); len(p.Purged) > 0 || names(p.Restored) != "design/old.md" {
+		t.Errorf("purged %q, restored %q", names(p.Purged), names(p.Restored))
+	}
+}
+
 // The sources not read again after the move: all that moved goes back.
 func TestRecheckUnread(t *testing.T) {
 	_, state := fixture(t)
