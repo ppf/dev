@@ -223,6 +223,12 @@ echo '{"is_error":false,"total_cost_usd":0.5,"usage":{"input_tokens":1,"cache_cr
 	if _, use, err = task.Run(context.Background(), bin, "dev", "sonnet", ""); err == nil || use.CostUSD != 0.5 {
 		t.Errorf("a wrong count: %+v, %v; want an error with its cost", use, err)
 	}
+	script = strings.Replace(script, "echo ", "touch left\necho ", 1)
+	write("0")
+	t.Setenv("TMPDIR", t.TempDir())
+	if _, _, err = task.Run(context.Background(), bin, "dev", "sonnet", ""); err == nil || !strings.Contains(err.Error(), "remove the role's folder") {
+		t.Errorf("a file left in the folder: %v; want an error", err)
+	}
 	for _, out := range []string{"", `{"is_error":true,"subtype":"x"}`, `{"is_error":false}`} {
 		if _, _, err := parseAnswer([]byte(out)); err == nil {
 			t.Errorf("parseAnswer(%q) passed", out)

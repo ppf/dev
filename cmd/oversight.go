@@ -389,7 +389,7 @@ func oversightDecisions(project string, f oversight.Filter, since time.Time) ([]
 }
 
 // oversightEvents are the journal's decision events since then, newest first; a project without a journal has none.
-func oversightEvents(project string, since time.Time) ([]string, error) {
+func oversightEvents(project string, since time.Time) (_ []string, err error) {
 	state, err := config.StateDir()
 	if err != nil {
 		return nil, err
@@ -401,7 +401,11 @@ func oversightEvents(project string, since time.Time) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	defer func() {
+		if cerr := file.Close(); cerr != nil {
+			err = errors.Join(err, fmt.Errorf("close the event journal: %w", cerr))
+		}
+	}()
 	var rows []string
 	sc := bufio.NewScanner(file)
 	sc.Buffer(nil, 4<<20)

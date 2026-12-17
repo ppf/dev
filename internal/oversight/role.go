@@ -78,7 +78,7 @@ func (t Task) Prompts(project string) (system, input string, err error) {
 }
 
 // Run asks the role's model once.
-func (t Task) Run(ctx context.Context, claude, project, model, effort string) (Answer, Use, error) {
+func (t Task) Run(ctx context.Context, claude, project, model, effort string) (_ Answer, _ Use, err error) {
 	system, input, err := t.Prompts(project)
 	if err != nil {
 		return Answer{}, Use{}, err
@@ -88,7 +88,11 @@ func (t Task) Run(ctx context.Context, claude, project, model, effort string) (A
 		return Answer{}, Use{}, err
 	}
 	// Remove, not RemoveAll: the folder must still be empty
-	defer os.Remove(dir)
+	defer func() {
+		if rerr := os.Remove(dir); rerr != nil {
+			err = errors.Join(err, fmt.Errorf("remove the role's folder: %w", rerr))
+		}
+	}()
 	cmd := exec.CommandContext(ctx, claude, RoleArgs(model, effort, system)...)
 	cmd.Dir, cmd.Stdin = dir, strings.NewReader(input)
 	cmd.Env = roleEnv(os.LookupEnv)
