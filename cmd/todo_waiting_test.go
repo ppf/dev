@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -123,7 +124,7 @@ func TestTodoWaitingWorkersUnread(t *testing.T) {
 		t.Fatal(err)
 	}
 	addItem(t, s, todo.Item{Text: "On a worker", On: "w"})
-	if got, want := run(t, "", "todo", "--all", "--waiting"), "⚠ boss-live: nie odczytano stanu workerów, któryś może czekać na Ciebie\n"; got != want {
+	if got, want := run(t, "", "todo", "--all", "--waiting"), "⚠ boss-live: nie odczytano stanu workerów, któryś może czekać na Ciebie\n⚠ nie odczytano pytań z terminala, któreś może czekać na Ciebie\n"; got != want {
 		t.Errorf("unread workers = %q, want %q", got, want)
 	}
 }
@@ -166,5 +167,33 @@ func TestWaitingLine(t *testing.T) {
 		if got := waitingLine(bossList{Boss: "boss-a"}, tt.it, now); got != tt.want {
 			t.Errorf("%q, want %q", got, tt.want)
 		}
+	}
+}
+
+// The page counts the same board and prompts (testdata/manager.js): one prompt on two items is the two items, the
+// manager's question is its ask, a prompt nothing stands for is one more.
+func TestWaitingCountAsPage(t *testing.T) {
+	raw, err := os.ReadFile("../internal/serve/web/testdata/waiting.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var board struct {
+		Count   int
+		Dialogs []serve.LiveDialog
+		Lists   []bossList
+	}
+	if err := json.Unmarshal(raw, &board); err != nil {
+		t.Fatal(err)
+	}
+	loose := loosePrompts(board.Lists, board.Dialogs)
+	if len(loose) != 1 || loose[0].Session != "boss-docs" {
+		t.Errorf("loose prompts %+v, want boss-docs's", loose)
+	}
+	n := len(loose)
+	for _, bl := range board.Lists {
+		n += len(waitingItems(bl))
+	}
+	if n != board.Count {
+		t.Errorf("%d wait, want %d", n, board.Count)
 	}
 }

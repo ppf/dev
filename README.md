@@ -376,7 +376,7 @@ dev todo done 4 --result "Mail sent 12:40 to accounts@…, id 19ab3f"  # tick on
 dev todo clear                                        # empty: no block
 dev todo [--json] [--boss <session|local_id>]         # print it
 dev todo --all [--json] [--disk]                      # every dev boss's list on this tmux server
-dev todo --all --waiting                              # only what waits on you, closed bosses' too, in Polish, one line each (no desktop app lists, no dialogs)
+dev todo --all --waiting                              # only what waits on you, closed bosses' and open terminal prompts too, in Polish, one line each (no desktop app lists)
 dev todo list --boss boss-dev --disk --json           # read one saved list without contacting tmux
 dev todo show --print boss-dev 5                      # print one item, an open one's context and details too; a worker reads its boss's item so
 dev todo check                                        # look up linked PRs now, print the list with what to re-check

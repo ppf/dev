@@ -975,6 +975,7 @@ func boardLists(c *tmux.Client, stderr io.Writer, now func() time.Time) func() (
 			lists[i].Error = scrub(lists[i].Error)
 			for j := range lists[i].Items {
 				it := &lists[i].Items[j]
+				it.Waiting = it.WaitsOnUser()
 				it.Now, it.Note, it.Details, it.Result = scrub(it.Now), scrub(it.Note), scrub(it.Details), scrub(it.Result)
 				if it.Context != nil {
 					it.Context = scrubAll(it.Context)

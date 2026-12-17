@@ -63,11 +63,11 @@
       <div class="sb-scroll">
         <div class="sb-section sb-open-wrap">
           <div class="sb-label-row">
-            <span class="sb-label">Open questions</span>
-            <span id="decisions-pill" class="sb-count" hidden>0 decisions</span>
+            <span class="sb-label">Czeka na Ciebie</span>
+            <span id="waiting-count" class="sb-count hot"></span>
           </div>
-          <nav id="nav-decisions" class="nav-decisions" aria-label="Open questions"></nav>
-          <p id="nav-empty" class="sb-quiet" hidden>All clear</p>
+          <nav id="nav-decisions" class="nav-decisions" aria-label="Czeka na Ciebie"></nav>
+          <p id="nav-empty" class="sb-quiet" hidden>Nic na Ciebie nie czeka.</p>
         </div>
 
         <section id="decisions-inbox" class="sb-section decisions-inbox" aria-label="Skrzynka decyzji" hidden>
@@ -100,7 +100,7 @@
 
   <div id="scrim" class="scrim" hidden></div>
 
-  <div class="main-col">
+  <div id="main-col" class="main-col">
     <div id="test-banner" class="test-banner" role="status" hidden>TEST SERVER — isolated test data, no pairing</div>
     <header class="crumb-bar">
       <div class="crumb-left">
@@ -109,7 +109,6 @@
       </div>
       <div class="crumb-right">
         <button id="decisions-inbox-chip" class="crumb-chip decisions-chip" type="button" hidden>Skrzynka</button>
-        <button id="inbox-count-chip" class="crumb-chip" type="button" hidden>0 open</button>
         <button id="board-toggle" class="crumb-toggle" type="button" aria-pressed="false">Board</button>
         <a class="crumb-board" href="/" title="Open full Board page">↗</a>
       </div>
@@ -156,13 +155,6 @@
         <section class="stream-wrap" aria-label="Manager Conversation">
           <div id="feed" class="feed" role="log" aria-live="polite"></div>
         </section>
-
-        <section id="inbox-pane" class="inbox-wrap" aria-label="Universal Question Inbox">
-          <p id="inbox-banner" class="banner" hidden></p>
-          <div id="dialogs-list" class="stack"></div>
-          <div id="questions-list" class="stack"></div>
-          <p id="inbox-empty" class="quiet" hidden>No open questions, hand-on approvals, or terminal dialogs.</p>
-        </section>
       </div>
     </main>
 
@@ -176,6 +168,7 @@
           <span id="send-banner-text"></span>
           <button id="banner-close" class="banner-close" type="button" aria-label="Dismiss error">×</button>
         </div>
+        <button id="inbox-bar" class="inbox-bar" type="button" aria-controls="inbox" aria-expanded="false" hidden><span id="inbox-bar-text"></span><span>Pokaż</span></button>
         <section id="clear-panel" class="clear-panel" aria-label="Clear the manager's context" aria-live="polite" hidden></section>
         <section id="queue-bar" class="queue-bar" aria-label="Kolejka wiadomości" aria-live="polite" hidden>
           <div class="queue-head">
@@ -228,6 +221,24 @@
       </div>
     </footer>
   </div>
+
+  <aside id="inbox" class="inbox" lang="pl" aria-labelledby="inbox-title">
+    <div class="inbox-head">
+      <h2 id="inbox-title" tabindex="-1">Czeka na Ciebie</h2>
+      <button id="inbox-close" class="inbox-x" type="button" aria-label="Zamknij skrzynkę">✕</button>
+    </div>
+    <div id="inbox-body" class="inbox-body">
+      <p id="inbox-receipt" class="receipt" role="status" hidden></p>
+      <p id="inbox-banner" class="banner" role="alert" hidden></p>
+      <p id="inbox-unread" class="banner warn" role="status" hidden></p>
+      <div id="dialogs-list" class="stack"></div>
+      <div id="questions-list" class="stack"></div>
+      <div id="inbox-empty" class="inbox-none" hidden>
+        <p>Nic na Ciebie nie czeka.</p>
+        <p>Nowe pytania i szkice od bossów pojawią się tutaj.</p>
+      </div>
+    </div>
+  </aside>
 </div>
 
 <div id="lightbox" class="lightbox" role="dialog" aria-modal="true" aria-label="Podgląd obrazka" hidden>
