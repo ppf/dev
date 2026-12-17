@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 	"strings"
@@ -82,7 +81,11 @@ func (f Filter) RestrictedJSON(data []byte) bool {
 		case []any:
 			return slices.ContainsFunc(v, found)
 		case map[string]any:
-			return slices.ContainsFunc(slices.Collect(maps.Keys(v)), f.Restricted) || slices.ContainsFunc(slices.Collect(maps.Values(v)), found)
+			for key, value := range v {
+				if f.Restricted(key) || found(value) {
+					return true
+				}
+			}
 		}
 		return false
 	}

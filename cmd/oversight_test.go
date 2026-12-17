@@ -87,7 +87,7 @@ func TestOversightRowsCheckWholeItem(t *testing.T) {
 }
 
 func TestOversightItemsSeeEveryStoredField(t *testing.T) {
-	print := func(it todo.Shown) string {
+	stored := func(it todo.Shown) string {
 		s, err := oversightItems(todo.List{Items: []todo.Shown{it}})
 		if err != nil {
 			t.Fatal(err)
@@ -98,10 +98,10 @@ func TestOversightItemsSeeEveryStoredField(t *testing.T) {
 	edited, read := base, base
 	edited.Details = "two"
 	read.Status, read.Now, read.PRState, read.Overdue = "working", "go test", "open", true
-	if print(base) == print(edited) {
+	if stored(base) == stored(edited) {
 		t.Error("an edit of the details went unseen")
 	}
-	if print(base) != print(read) {
+	if stored(base) != stored(read) {
 		t.Error("what dev works out at each read counts as a change")
 	}
 }

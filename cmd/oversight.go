@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,8 +47,8 @@ between rules and remarks on open items. Findings the open list already covers, 
 hit by the privacy filter are dropped and counted. Nothing is filed, closed or changed.
 
 Text that names a --restricted project or looks like a secret reaches neither a model nor the report. What matches a line of
---deny (regular expressions, in any case) is masked in the input, and a finding that still holds it is dropped. The model comes from the dev agent pick table (kind notes, Claude only, Sonnet at
-most); with Claude's pool below the floor the round doesn't start. A failed role fails the round: no partial report.
+--deny (regular expressions, in any case) is masked in the input, and a finding that still holds it is dropped. The model
+comes from the dev agent pick table (kind notes, Claude only, Sonnet at most); with Claude's pool below the floor the round doesn't start. A failed role fails the round: no partial report.
 --out takes a new .md file under dev's design folder (~/.local/state/dev/design); without it the report is printed.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs,
@@ -152,13 +153,8 @@ func oversightRound(cmd *cobra.Command, w io.Writer, project string, p config.Pr
 	if err != nil {
 		return err
 	}
-	var compared []string
-	for n := range before {
-		compared = append(compared, n)
-	}
-	slices.Sort(compared)
 	return oversight.Write(w, oversight.RoundInfo{Project: project, At: start, Took: took, Model: pick.String(), Uses: uses,
-		Notes: notes, Changed: oversight.Changed(before, after), Compared: compared}, answers, oversight.Merge(answers, open, f), f)
+		Notes: notes, Changed: oversight.Changed(before, after), Compared: slices.Sorted(maps.Keys(before))}, answers, oversight.Merge(answers, open, f), f)
 }
 
 // oversightPick is the round's model from dev agent pick's table: Claude only, Sonnet at most, and none below the pool floor.
@@ -220,7 +216,8 @@ func oversightRows(list todo.List, f oversight.Filter) (open []oversight.OpenIte
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		rows, titles = append(rows, oversight.Row{Text: string(text), Blocked: title.Blocked}), append(titles, title)
+		rows = append(rows, oversight.Row{Text: string(text), Blocked: title.Blocked})
+		titles = append(titles, title)
 	}
 	return open, rows, titles, nil
 }
@@ -254,7 +251,10 @@ func oversightTasks(project string, sel selectorContext, list todo.List, f overs
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	agents, _ := f.Lines(string(settings))
+	agents := f.Mask(string(settings))
+	if f.RestrictedJSON(settings) {
+		agents = ""
+	}
 	guard := append(slices.Clone(ruleSources), oversight.Source{Label: "projects.toml (agents, selector)", Text: agents})
 	for _, name := range []string{"dev-agents", "dev-agents-manager", "panes-and-memory", "worker-rules-claude", "worker-rules-codex", "worker-rules-agy"} {
 		text, err := skill.Text(name)
@@ -301,7 +301,7 @@ func oversightRules(f oversight.Filter) ([]oversight.Source, int, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		label, data, err := oversightFile(p, dir, filepath.Base(p), f)
+		label, data, err := oversightFile(p, dir, f)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -315,14 +315,14 @@ func oversightRules(f oversight.Filter) ([]oversight.Source, int, error) {
 	return sources, blocked, nil
 }
 
-// oversightFile reads the file name of dir with its source label; no label and nothing read when its path, or the one it
-// links to, is restricted.
-func oversightFile(path, dir, name string, f oversight.Filter) (label, data string, err error) {
+// oversightFile reads the file at path with its source label under dir; no label and nothing read when its name, or the path
+// it links to, is restricted.
+func oversightFile(path, dir string, f oversight.Filter) (label, data string, err error) {
 	real, err := filepath.EvalSymlinks(path)
 	if err != nil {
 		return "", "", err
 	}
-	label, ok := f.Label(dir, name)
+	label, ok := f.Label(dir, filepath.Base(path))
 	if _, realOK := f.Label("", real); !ok || !realOK {
 		return "", "", nil
 	}
@@ -346,7 +346,7 @@ func oversightMemory(project string, f oversight.Filter) (sources []oversight.So
 			if filepath.Base(p) == "MEMORY.md" {
 				continue
 			}
-			label, data, err := oversightFile(p, "memory/"+name, filepath.Base(p), f)
+			label, data, err := oversightFile(p, "memory/"+name, f)
 			if err != nil {
 				return nil, 0, 0, err
 			}
