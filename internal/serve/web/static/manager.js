@@ -35,8 +35,10 @@ const ui = {
   managerState: null,
   board: null,
   boardDenied: false,
+  boardFailed: false, // the Mac's last answer was an error
   dialogs: null, // null: not read yet
   dialogsDenied: false,
+  dialogsFailed: false,
   dialogsSeq: 0, // the last list of prompts asked for
   boardRead: 0, // board snapshots up to this one are out of date
   dialogsRead: 0, // lists up to this one are out of date
@@ -250,24 +252,34 @@ function unreadLists() {
   return (ui.board?.lists || []).filter(l => l.error || (l.items || []).some(it => !it.done && !it.quiet && !it.status)).map(l => l.boss);
 }
 
+// unreadNote says what of the inbox couldn't be read, so that a missing card isn't taken for nothing waiting; '' for none.
+function unreadNote() {
+  if (!ui.paired) return '';
+  const lists = unreadLists();
+  return [
+    lists.length && `Nie odczytano wszystkiego z: ${lists.join(', ')}. Coś jeszcze może tam czekać.`,
+    ui.boardDenied && 'To urządzenie nie ma dostępu do list bossów.',
+    ui.boardFailed && 'Mac nie odczytał list bossów. Widać ostatnie znane.',
+    ui.dialogsFailed && 'Mac nie odczytał pytań z terminala. Widać ostatnie znane.',
+  ].filter(Boolean).join(' ');
+}
+
 function renderSidebarNav(qs) {
   const nav = byId('nav-decisions');
   nav.replaceChildren();
   const dialogs = ui.dialogs || [];
-  const unread = unreadLists();
+  const unread = unreadNote();
   // "Nothing waits" is said only of a board and dialogs this pairing has read
-  const none = ui.paired && !!ui.board && !!ui.dialogs && !ui.dialogsDenied && !unread.length && !dialogs.length && !qs.length;
+  const none = ui.paired && !!ui.board && !!ui.dialogs && !ui.dialogsDenied && !unread && !dialogs.length && !qs.length;
   byId('nav-empty').hidden = !none;
   byId('inbox-empty').hidden = !none;
-  const warn = byId('inbox-unread');
-  warn.hidden = !ui.paired || !unread.length;
-  warn.textContent = warn.hidden ? '' : `Nie odczytano wszystkiego z: ${unread.join(', ')}. Coś jeszcze może tam czekać.`;
 
   const entry = (dot, label, key) => nav.append(el('button', {
     type: 'button',
     class: 'nav-dec-item',
     onclick: () => openInbox(byId('sidebar-open'), key),
   }, el('span', { class: 'nav-dot' + dot, 'aria-hidden': 'true' }), el('span', null, label)));
+  if (unread) entry(' urgent', 'Nie odczytano wszystkiego', '');
   if (ui.paired && ui.dialogsDenied) entry(' urgent', 'Pytania z terminala: brak dostępu', '');
   for (const d of dialogs) entry(' urgent', `${d.session}: ${d.title || d.tool || 'pytanie z terminala'}`, 'dialog:' + dialogKey(d));
   for (const { boss, item } of qs) {
@@ -347,8 +359,9 @@ function renderHeader() {
   byId('waiting-count').textContent = waits || '';
   const text = waits ? 'Czeka na Ciebie: ' + waits : 'Czeka na Ciebie';
   byId('inbox-title').textContent = text;
-  byId('inbox-bar').hidden = !waits;
-  byId('inbox-bar-text').textContent = text;
+  const unread = !!unreadNote();
+  byId('inbox-bar').hidden = !waits && !unread;
+  byId('inbox-bar-text').textContent = waits || !unread ? text : 'Nie odczytano wszystkiego';
 
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();
@@ -550,6 +563,7 @@ async function fetchLimits(next = LIMITS_MS) {
 
 function setInboxBanner(msg, tone = '') {
   const b = byId('inbox-banner');
+  if (b.textContent !== msg) ui.cardsLaidAt = Date.now(); // it moves the cards
   if (!msg) {
     b.hidden = true;
     b.textContent = '';
@@ -1321,6 +1335,7 @@ function renderDialogs() {
       pending && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
     );
     cardState.set(card, state);
+    if (old) ui.cardsLaidAt = Date.now(); // its options may have moved within it
     rows.push(card);
   });
   placeCards(box, rows);
@@ -1378,6 +1393,9 @@ function renderCards() {
   const receipt = byId('inbox-receipt');
   receipt.hidden = !ui.receipt;
   if (receipt.textContent !== ui.receipt) receipt.textContent = ui.receipt;
+  const warn = byId('inbox-unread'), unread = unreadNote();
+  warn.hidden = !unread;
+  if (warn.textContent !== unread) warn.textContent = unread;
   const key = [hold].flat().find(k => inboxCards().some(c => c.dataset.key === k));
   if (key) {
     const moved = inboxCards().find(c => c.dataset.key === key).getBoundingClientRect().top - before.get(key);
@@ -1465,6 +1483,7 @@ function renderQuestions() {
       ]
     );
     cardState.set(card, state);
+    if (old) ui.cardsLaidAt = Date.now(); // its options may have moved within it
     rows.push(card);
   }
   placeCards(box, rows);
@@ -2951,22 +2970,24 @@ async function fetchBoardAndDialogs() {
       ui.boardRead = seq;
       ui.board = null;
       ui.boardDenied = true;
+      ui.boardFailed = false;
     } else if (bRes.ok && bRes.data) {
       ui.boardRead = seq;
       ui.board = bRes.data;
-      ui.boardDenied = false;
-    }
+      ui.boardDenied = ui.boardFailed = false;
+    } else ui.boardFailed = true;
   }
   if (seq > ui.dialogsRead) {
     if (dRes.status === 403) {
       ui.dialogsRead = seq;
       ui.dialogs = [];
       ui.dialogsDenied = true;
+      ui.dialogsFailed = false;
     } else if (dRes.ok && Array.isArray(dRes.data)) {
       ui.dialogsRead = seq;
       ui.dialogs = dRes.data;
-      ui.dialogsDenied = ui.pairOpen = false;
-    }
+      ui.dialogsDenied = ui.pairOpen = ui.dialogsFailed = false;
+    } else ui.dialogsFailed = true;
   }
 }
 

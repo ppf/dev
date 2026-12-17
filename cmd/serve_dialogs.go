@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
@@ -58,8 +59,8 @@ type dialogPane struct {
 	Synced    bool   `tmux:"pane_synchronized"`
 }
 
-// list is every open dialog, read-only where /manager can't answer it; full commands of closed ones are dropped.
-func (d *dialogs) list() ([]serve.LiveDialog, error) {
+// readAll is every open dialog, with an error for the panes it couldn't read; read-only where /manager can't answer it; full commands of closed ones are dropped.
+func (d *dialogs) readAll() ([]serve.LiveDialog, error) {
 	detailDir, _ := agent.QuestionDetailDir()
 	rows, err := tmux.Query[dialogPane](d.c, "list-panes", "-a")
 	if err != nil {
@@ -72,6 +73,7 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 		return nil, err
 	}
 	var out []serve.LiveDialog
+	var errs []error
 	active := map[string]string{}
 	socket := ""
 	for _, r := range rows {
@@ -82,6 +84,9 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 		v, ok, err := d.read(r.Pane, detailDir)
 		if err != nil { // maybe still open: its record stays, whatever its nonce
 			active[r.Pane] = ""
+		}
+		if err != nil && !strings.Contains(err.Error(), "can't find pane") {
+			errs = append(errs, fmt.Errorf("%s: %w", r.Session, err))
 		}
 		if err != nil || !ok {
 			continue
@@ -95,7 +100,17 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 	if detailDir != "" && socket != "" {
 		_ = agent.PruneQuestionDetails(detailDir, socket, active)
 	}
-	return out, nil
+	return out, errors.Join(errs...)
+}
+
+// list is readAll's dialogs alone when it read some: the page still shows those.
+func (d *dialogs) list() ([]serve.LiveDialog, error) {
+	out, err := d.readAll()
+	if err != nil && out != nil {
+		log.Printf("dev serve: a terminal prompt not read: %v", err)
+		return out, nil
+	}
+	return out, err
 }
 
 // startedBy is the name of the session v, a @dev_started_by value, names; "" for none or one gone.

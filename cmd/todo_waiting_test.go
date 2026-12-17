@@ -197,3 +197,16 @@ func TestWaitingCountAsPage(t *testing.T) {
 		t.Errorf("%d wait, want %d", n, board.Count)
 	}
 }
+
+// A pane whose prompt couldn't be read is said, not passed over.
+func TestDialogsReadAllUnread(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-bash", agent.QuestionDetail{Tool: "Bash", Nonce: "n1", Command: "x"})
+	p.fails = map[string]error{"display-message": errors.New("boom")}
+	if dlgs, err := p.d.readAll(); err == nil || len(dlgs) > 0 {
+		t.Errorf("readAll = %+v, %v; want the failed read", dlgs, err)
+	}
+	p.fails = map[string]error{"display-message": errors.New("can't find pane: %9")}
+	if dlgs, err := p.d.readAll(); err != nil || len(dlgs) > 0 {
+		t.Errorf("a pane closed meanwhile: %+v, %v; want nothing", dlgs, err)
+	}
+}
