@@ -22,16 +22,31 @@ func pass(t *testing.T, now time.Time, counted bool) Pass {
 	return p
 }
 
-// purgeAt runs counted passes at now until one purges or Passes ran; it returns the purged and the count.
-func purgeAt(t *testing.T, now time.Time) (purged string, passes int) {
+// purgeAt runs counted passes an hour apart from from until one purges or Passes+1 ran; it returns the purged and the
+// count.
+func purgeAt(t *testing.T, from time.Time) (purged string, passes int) {
 	t.Helper()
 	for passes < Passes+1 {
 		passes++
-		if p := pass(t, now, true); len(p.Purged) > 0 {
+		if p := pass(t, from.Add(time.Duration(passes-1)*time.Hour), true); len(p.Purged) > 0 {
 			return names(p.Purged), passes
 		}
 	}
 	return "", passes
+}
+
+// ready moves design/old.md and counts Passes-1 passes for it, ending before Hold; it returns the time of the pass
+// that would purge it.
+func ready(t *testing.T, state string) time.Time {
+	t.Helper()
+	write(t, "x", state, "design", "old.md")
+	if p := pass(t, later, false); names(p.Moved) != "design/old.md" {
+		t.Fatalf("moved %q", names(p.Moved))
+	}
+	for i := range Passes - 1 {
+		pass(t, later.Add(time.Duration(i)*time.Hour), true)
+	}
+	return later.Add(Hold)
 }
 
 // Review finding 1: results swapped for a relative symlink to todo after the last check moves the checked file, by
@@ -175,19 +190,156 @@ func TestClockAhead(t *testing.T) {
 
 func TestPurgeAfterHold(t *testing.T) {
 	_, state := fixture(t)
-	write(t, "x", state, "design", "old.md")
-	pass(t, later, false)
-	if purged, _ := purgeAt(t, later.Add(Hold-time.Hour)); purged != "" {
-		t.Fatal("purged before Hold")
-	}
+	at := ready(t, state)
 	held, err := Held()
-	if err != nil || len(held) != 1 || held[0].Name != "design/old.md" || held[0].Passes != Passes+1 {
+	if err != nil || len(held) != 1 || held[0].Name != "design/old.md" || held[0].Passes != Passes-1 {
 		t.Fatalf("held %+v %v", held, err)
 	}
-	if p := pass(t, later.Add(Hold), true); names(p.Purged) != "design/old.md" {
+	if p := pass(t, at, false); len(p.Purged) > 0 {
+		t.Fatal("purged by an uncounted pass")
+	}
+	pass(t, later.Add(time.Duration(Passes-2)*time.Hour+10*time.Minute), true)
+	if held, err := Held(); err != nil || held[0].Passes != Passes-1 {
+		t.Fatalf("two passes counted within the hour: %+v %v", held, err)
+	}
+	if p := pass(t, at.Add(-time.Hour), true); len(p.Purged) > 0 {
+		t.Fatal("purged before Hold")
+	}
+	if p := pass(t, at, true); names(p.Purged) != "design/old.md" {
 		t.Errorf("purged %q", names(p.Purged))
 	}
 	if held, err := Held(); err != nil || len(held) > 0 || exists(filepath.Join(state, Trash, "design", "old.md")) {
+		t.Errorf("held %+v %v", held, err)
+	}
+}
+
+// Ready but changed, named or with a source not read: it is not purged.
+func TestPurgeDoubt(t *testing.T) {
+	for _, doubt := range []string{"changed", "named", "unread"} {
+		t.Run(doubt, func(t *testing.T) {
+			_, state := fixture(t)
+			at := ready(t, state).Add(time.Hour)
+			copy := filepath.Join(state, Trash, "design", "old.md")
+			switch doubt {
+			case "changed":
+				write(t, "y", copy)
+			case "named":
+				write(t, "design/old.md", state, "todo", "boss-dev.json")
+			case "unread":
+				if err := os.Chmod(filepath.Dir(write(t, "{}", state, "todo", "boss-dev.json")), 0); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(filepath.Join(state, "todo"), 0o700) })
+			}
+			p, err := Prune(at, true)
+			if len(p.Purged) > 0 {
+				t.Fatal("purged")
+			}
+			if doubt == "unread" {
+				if err == nil || !exists(copy) {
+					t.Errorf("%v, held %v", err, exists(copy))
+				}
+				return
+			}
+			if err != nil || names(p.Restored) != "design/old.md" || !exists(filepath.Join(state, "design", "old.md")) {
+				t.Errorf("restored %q, %v", names(p.Restored), err)
+			}
+		})
+	}
+}
+
+// A removal that failed part way is finished on a later pass, never restored.
+func TestPurgeRetry(t *testing.T) {
+	_, state := fixture(t)
+	sub := filepath.Dir(write(t, "x", state, "design", "old", "sub", "f"))
+	if err := os.Chmod(sub, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(state, Trash, "design", "old", "sub")
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
+	if p := pass(t, later, false); names(p.Moved) != "design/old" {
+		t.Fatalf("moved %q", names(p.Moved))
+	}
+	from := later.Add(Hold)
+	for i := range Passes {
+		p, err := Prune(from.Add(time.Duration(i)*time.Hour), true)
+		if len(p.Purged) > 0 {
+			t.Fatal("purged though a file can't be removed")
+		}
+		if err != nil {
+			break
+		}
+	}
+	if index, err := readIndex(state); err != nil || index["design/old"] == nil || !index["design/old"].Purging {
+		t.Fatalf("index %+v %v", index, err)
+	}
+	if _, err := Restore("design/old", from); err == nil {
+		t.Error("restored a topic being removed")
+	}
+	write(t, "design/old", state, "todo", "boss-dev.json")
+	if err := os.Chmod(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if p := pass(t, from, false); names(p.Purged) != "design/old" || len(p.Restored) > 0 || exists(filepath.Join(state, Trash, "design", "old")) {
+		t.Errorf("purged %q, restored %q", names(p.Purged), names(p.Restored))
+	}
+}
+
+// The trash swapped for a symlink after it was opened: a purge removes nothing there.
+func TestPurgeSwappedTrash(t *testing.T) {
+	home, state := fixture(t)
+	write(t, "x", state, "design", "x.md")
+	pass(t, later, false)
+	outside := write(t, "keep", home, "outside", "design", "x.md")
+	b, err := openBin(state, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer b.close()
+	if err := os.Rename(filepath.Join(state, Trash), filepath.Join(state, "trash.real")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(home, "outside"), filepath.Join(state, Trash)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.purge("design/x.md"); err == nil || !exists(outside) || !exists(filepath.Join(state, "trash.real", "design", "x.md")) {
+		t.Errorf("purge %v", err)
+	}
+}
+
+// Content saved between the last check and the rename: back at once, not held as old.
+func TestChangedWhileMoving(t *testing.T) {
+	_, state := fixture(t)
+	plan := write(t, "old", state, "design", "plan.md")
+	hook(t, func(Topic) {
+		write(t, "FRESH WORK", state, "design", "plan.md.tmp")
+		if err := os.Rename(plan+".tmp", plan); err != nil {
+			t.Fatal(err)
+		}
+	})
+	p := pass(t, later, false)
+	if data, err := os.ReadFile(plan); len(p.Moved) > 0 || err != nil || string(data) != "FRESH WORK" {
+		t.Errorf("moved %q, %q %v", names(p.Moved), data, err)
+	}
+}
+
+// The sources not read again after the move: all that moved goes back.
+func TestRecheckUnread(t *testing.T) {
+	_, state := fixture(t)
+	write(t, "x", state, "design", "a.md")
+	write(t, "x", state, "design", "b.md")
+	list := write(t, "{}", state, "todo", "boss-dev.json")
+	t.Cleanup(func() { _ = os.Chmod(list, 0o600) })
+	hook(t, func(t2 Topic) {
+		if t2.Name == "design/b.md" {
+			_ = os.Chmod(list, 0)
+		}
+	})
+	p, err := Prune(later, false)
+	if err == nil || len(p.Moved) > 0 || names(p.Restored) != "design/a.md design/b.md" || !exists(filepath.Join(state, "design", "a.md")) {
+		t.Errorf("moved %q, restored %q, %v", names(p.Moved), names(p.Restored), err)
+	}
+	if held, err := Held(); err != nil || len(held) > 0 {
 		t.Errorf("held %+v %v", held, err)
 	}
 }

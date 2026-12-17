@@ -29,8 +29,8 @@ and named by nothing; a change or a mention brings it back.
 			out := cmd.OutOrStdout()
 			if restore != "" {
 				at, err := stateclean.Restore(restore, now())
-				if err == nil {
-					_, err = fmt.Fprintf(out, "restored %s\n", at)
+				if at != "" { // also when the index then wasn't saved
+					fmt.Fprintf(out, "restored %s\n", at)
 				}
 				return err
 			}

@@ -31,17 +31,21 @@ const Hold = 7 * 24 * time.Hour
 // Passes is how many hourly passes a topic waits in Trash too, so a clock set ahead can't remove it early.
 const Passes = 151
 
+// passGap is the least time between two passes that count.
+const passGap = 50 * time.Minute
+
 const results = "results"
 
 var dirs = []string{"design", results, "handoff"}
 
 // Topic is a top-level entry of one of dirs, a file or a folder with all it holds.
 type Topic struct {
-	Name    string // with its folder: design/2026-12-01-layout
-	Size    int64
-	Changed time.Time
-	ino     uint64
-	dir     bool
+	Name     string // with its folder: design/2026-12-01-layout
+	Size     int64
+	Changed  time.Time
+	ino      uint64
+	dir      bool
+	modified time.Time // newest content change, without the inodes'
 }
 
 // Due are the topics a pass would move to Trash at now: unchanged for Keep, and named neither in a source (sources)
@@ -140,8 +144,10 @@ func Prune(now time.Time, counted bool) (pass Pass, err error) {
 			restore(name)
 			continue
 		}
-		if counted {
+		// One count an hour, however many dev serve processes run passes
+		if counted && now.Sub(h.Counted) >= passGap {
 			h.Passes++
+			h.Counted = now
 		}
 		if h.ready(now) {
 			purge(name)
@@ -352,7 +358,11 @@ func (due dueTopics) keep(state string, srcs []source, kept []string) (taken, al
 	}
 	// A topic a kept one names is kept too, so chains of names hold
 	for i := 0; i < len(kept) && len(due.topics) > 0; i++ {
-		if err := readTopic(filepath.Join(state, kept[i]), func(data []byte) { take(due.take(data, true)) }); err != nil {
+		at := filepath.Join(state, kept[i])
+		if _, err := os.Lstat(at); errors.Is(err, fs.ErrNotExist) { // gone meanwhile: nothing it says holds
+			continue
+		}
+		if err := readTopic(at, func(data []byte) { take(due.take(data, true)) }); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -438,6 +448,9 @@ func stat(state, name string) (Topic, error) {
 		}
 		if path == root {
 			t.ino, t.dir = st.Ino, st.Mode&sysunix.S_IFMT == sysunix.S_IFDIR
+		}
+		if at := time.Unix(st.Mtim.Unix()); at.After(t.modified) {
+			t.modified = at
 		}
 		for _, ts := range []sysunix.Timespec{st.Mtim, st.Ctim} {
 			if at := time.Unix(ts.Unix()); at.After(t.Changed) {

@@ -32,6 +32,7 @@ type held struct {
 	Changed time.Time `json:"changed"` // last change before the move
 	Moved   time.Time `json:"moved"`
 	Passes  int       `json:"passes"`
+	Counted time.Time `json:"counted"` // the last pass that counted
 	// After is the topic just after the move: a change from it means someone still uses it
 	AfterSize    int64     `json:"after_size"`
 	AfterChanged time.Time `json:"after_changed"`
@@ -192,7 +193,15 @@ func (b *bin) move(t Topic, dirIno uint64) (Topic, error) {
 	if err := renameExcl(from, name, to, name); err != nil {
 		return Topic{}, fmt.Errorf("move %s to %s: %w", t.Name, Trash, err)
 	}
-	return stat(b.state, Trash+"/"+t.Name)
+	// Changed between the check and the rename, or unreadable there: back. Content's time, as a rename sets the ctime
+	after, err := stat(b.state, Trash+"/"+t.Name)
+	if err == nil && after.ino == t.ino && after.Size == t.Size && after.modified.Equal(t.modified) {
+		return after, nil
+	}
+	if back := renameExcl(to, name, from, name); back != nil {
+		return Topic{}, fmt.Errorf("%s changed while it moved; it stays in %s and goes back next pass: %w", t.Name, Trash, back)
+	}
+	return Topic{}, errChanged
 }
 
 // restore moves topic name back from the trash, to <name>.restored-<date> when its place is taken, and returns where.
@@ -223,8 +232,10 @@ func (b *bin) restore(name string, now time.Time) (string, error) {
 
 // purge removes topic name from the trash for good, never outside it.
 func (b *bin) purge(name string) error {
-	b.index[name].Purging = true
+	h := b.index[name]
+	h.Purging = true
 	if err := b.save(); err != nil {
+		h.Purging = false
 		return err
 	}
 	root, err := os.OpenRoot(filepath.Join(b.state, Trash))
