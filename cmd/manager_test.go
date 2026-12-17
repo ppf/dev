@@ -336,14 +336,14 @@ func TestCleanupFailedAutoManagerGuard(t *testing.T) {
 	}
 }
 
-// Regression for review-466-r1 finding #4: selectAgyModelForPool picks a model strictly from the requested pool.
+// Regression for Stage 2 (#1216): selectAgyModelForPool picks only from agy-gemini and refuses agy-claude.
 func TestSelectAgyModelForPool(t *testing.T) {
 	models := []string{"claude-opus-5-5-medium", "gemini-4-neon-medium", "gemini-4-neon-high"}
-	if got, err := selectAgyModelForPool(models, "agy-gemini"); err != nil || got != "gemini-4-neon-high" {
-		t.Fatalf("agy-gemini pick = (%q, %v), want gemini-4-neon-high", got, err)
+	if got, err := selectAgyModelForPool(models, "agy-gemini"); err != nil || got != "gemini-4-neon-medium" {
+		t.Fatalf("agy-gemini pick = (%q, %v), want gemini-4-neon-medium", got, err)
 	}
-	if got, err := selectAgyModelForPool(models, "agy-claude"); err != nil || got != "claude-opus-5-5-medium" {
-		t.Fatalf("agy-claude pick = (%q, %v), want claude-opus-5-5-medium", got, err)
+	if _, err := selectAgyModelForPool(models, "agy-claude"); err == nil {
+		t.Fatal("expected error for disallowed agy-claude pool")
 	}
 	if _, err := selectAgyModelForPool([]string{"claude-opus-5-5-medium"}, "agy-gemini"); err == nil {
 		t.Fatal("expected error when no model belongs to agy-gemini")

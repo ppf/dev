@@ -112,6 +112,12 @@ func TestWakeQuotaFallbackAndBothLow(t *testing.T) {
 				"agy-claude": {Known: true, RemainingPct: 60, FiveHour: win(60, now), Week: win(70, now)},
 			}), nil
 		},
+		AgyModelForPool: func(_ context.Context, pool string) (string, error) {
+			if pool != "agy-gemini" {
+				return "", errors.New("unexpected pool " + pool)
+			}
+			return "gemini-4-neon-medium", nil
+		},
 		Start: func(_ context.Context, a, _ string) error {
 			startedAgents = append(startedAgents, a)
 			return nil
@@ -120,8 +126,8 @@ func TestWakeQuotaFallbackAndBothLow(t *testing.T) {
 	}
 
 	res, err := w.Wake(context.Background(), false)
-	if err != nil || res.Outcome != OutcomeStarted || res.Agent != agent.Agy {
-		t.Fatalf("claude low fallback = (%+v, %v), want started/agy", res, err)
+	if err != nil || res.Outcome != OutcomeStarted || res.Agent != agent.Agy || res.Model != "gemini-4-neon-medium" {
+		t.Fatalf("claude low fallback = (%+v, %v), want started/agy/gemini-4-neon-medium", res, err)
 	}
 	if len(startedAgents) != 1 || startedAgents[0] != agent.Agy {
 		t.Fatalf("startedAgents = %v, want [agy]", startedAgents)
@@ -164,7 +170,7 @@ func TestWakeCustomOrderAndUnsupportedCodex(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 
-	var picked string
+	var picked, pickedModel string
 	w := &Waker{
 		Dir:       dir,
 		ServerKey: "srv-order",
@@ -173,15 +179,21 @@ func TestWakeCustomOrderAndUnsupportedCodex(t *testing.T) {
 		Now:       func() time.Time { return now },
 		IsRunning: func() (bool, error) { return false, nil },
 		Pending:   func(time.Time) (PendingStatus, error) { return PendingStatus{Total: 1, Mature: 1}, nil },
-		Start: func(_ context.Context, a, _ string) error {
-			picked = a
+		AgyModelForPool: func(_ context.Context, pool string) (string, error) {
+			if pool != "agy-gemini" {
+				return "", errors.New("unexpected pool " + pool)
+			}
+			return "gemini-4-neon-medium", nil
+		},
+		Start: func(_ context.Context, a, m string) error {
+			picked, pickedModel = a, m
 			return nil
 		},
 	}
 
 	res, err := w.Wake(context.Background(), false)
-	if err != nil || res.Outcome != OutcomeStarted || picked != agent.Agy {
-		t.Fatalf("codex->agy->claude = (%+v, %v, picked=%q), want started/agy", res, err, picked)
+	if err != nil || res.Outcome != OutcomeStarted || picked != agent.Agy || pickedModel != "gemini-4-neon-medium" {
+		t.Fatalf("codex->agy->claude = (%+v, %v, picked=%q/%q), want started/agy/gemini-4-neon-medium", res, err, picked, pickedModel)
 	}
 }
 
@@ -356,17 +368,18 @@ func TestWakeFailedLaunchesCountTowardDailyCapAndTimestampAtCompletion(t *testin
 	}
 }
 
-// Regression for review-466-r1 finding #4: mixed agy-gemini / agy-claude limits must constrain
-// the launch model to the healthy pool (or refuse if no model can be pinned) so agy never starts
-// unconstrained on a known depleted default pool.
-func TestWakeAgyMixedPoolsConstrainLaunchModel(t *testing.T) {
+// Regression for Stage 2 (#1216) and mixed agy-gemini / agy-claude limits:
+// agy must always be pinned to an available agy-gemini model (never launched unconstrained on a
+// stored Claude default), refused if pinning fails or returns a non-Gemini model, and never fall
+// back to agy-claude when agy-gemini is depleted.
+func TestWakeAgyGeminiOnlyNoAgyClaudeFallback(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 
 	var gotAgent, gotModel string
 	w := &Waker{
 		Dir:       dir,
-		ServerKey: "srv-agy-mixed",
+		ServerKey: "srv-agy-gemini-only",
 		Enabled:   true,
 		Agents:    []string{agent.Claude, agent.Agy},
 		Now:       func() time.Time { return now },
@@ -385,28 +398,41 @@ func TestWakeAgyMixedPoolsConstrainLaunchModel(t *testing.T) {
 		},
 	}
 
-	// 1. Without AgyModelForPool (cannot pin agy-gemini): must refuse as quota_low rather than launching unconstrained.
+	// 1. Without AgyModelForPool (cannot pin agy-gemini): refuses rather than launching unconstrained.
 	res, err := w.Wake(context.Background(), false)
 	if err != nil || res.Outcome != OutcomeQuotaLow || gotAgent != "" {
-		t.Fatalf("unpinned mixed agy = (%+v, %v, agent=%q), want quota_low and no start", res, err, gotAgent)
+		t.Fatalf("unpinned agy-gemini = (%+v, %v, got=%s/%s), want quota_low and no start", res, err, gotAgent, gotModel)
 	}
 
-	// 2. With AgyModelForPool returning a Gemini model: launches agy pinned to that Gemini model.
+	// 2. Pinning returns an agy-claude model or errors: refuses agy.
+	w.AgyModelForPool = func(_ context.Context, _ string) (string, error) {
+		return "claude-opus-5-5-medium", nil
+	}
+	res, err = w.Wake(context.Background(), false)
+	if err != nil || res.Outcome != OutcomeQuotaLow || gotAgent != "" {
+		t.Fatalf("wrong-pool pin = (%+v, %v, got=%s/%s), want quota_low and no start", res, err, gotAgent, gotModel)
+	}
+	w.AgyModelForPool = func(_ context.Context, _ string) (string, error) {
+		return "", errors.New("agy models failed")
+	}
+	res, err = w.Wake(context.Background(), false)
+	if err != nil || res.Outcome != OutcomeQuotaLow || gotAgent != "" {
+		t.Fatalf("errored pin = (%+v, %v, got=%s/%s), want quota_low and no start", res, err, gotAgent, gotModel)
+	}
+
+	// 3. With AgyModelForPool returning a Gemini model: launches agy pinned to that Gemini model.
 	w.AgyModelForPool = func(_ context.Context, pool string) (string, error) {
-		if pool == "agy-gemini" {
-			return "gemini-4-neon-high", nil
+		if pool != "agy-gemini" {
+			return "", errors.New("unexpected pool " + pool)
 		}
-		if pool == "agy-claude" {
-			return "claude-opus-5-5-medium", nil
-		}
-		return "", errors.New("unexpected pool " + pool)
+		return "gemini-4-neon-high", nil
 	}
 	res, err = w.Wake(context.Background(), false)
 	if err != nil || res.Outcome != OutcomeStarted || gotAgent != agent.Agy || gotModel != "gemini-4-neon-high" || res.Model != "gemini-4-neon-high" {
 		t.Fatalf("pinned agy-gemini = (%+v, %v, got=%s/%s), want started agy/gemini-4-neon-high", res, err, gotAgent, gotModel)
 	}
 
-	// 3. Reverse mix (agy-gemini depleted, agy-claude healthy): launches agy pinned to agy-claude model.
+	// 4. agy-gemini depleted, agy-claude healthy: refuses as quota_low (never falls back to agy-claude).
 	gotAgent, gotModel = "", ""
 	w.ReadQuota = func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
 		return testSnapshot(now, map[string]selector.PoolQuota{
@@ -416,7 +442,7 @@ func TestWakeAgyMixedPoolsConstrainLaunchModel(t *testing.T) {
 		}), nil
 	}
 	res, err = w.Wake(context.Background(), false)
-	if err != nil || res.Outcome != OutcomeStarted || gotAgent != agent.Agy || gotModel != "claude-opus-5-5-medium" || res.Model != "claude-opus-5-5-medium" {
-		t.Fatalf("pinned agy-claude = (%+v, %v, got=%s/%s), want started agy/claude-opus-5-5-medium", res, err, gotAgent, gotModel)
+	if err != nil || res.Outcome != OutcomeQuotaLow || gotAgent != "" {
+		t.Fatalf("agy-gemini depleted = (%+v, %v, got=%s/%s), want quota_low and no start", res, err, gotAgent, gotModel)
 	}
 }
