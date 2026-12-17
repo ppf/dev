@@ -486,3 +486,27 @@ func TestWriteUnknownState(t *testing.T) {
 		t.Errorf("the report hides that the state is unknown:\n%s", b.String())
 	}
 }
+
+// A short pattern must not hide the longer name it is part of, in any order.
+func TestMaskOverlaps(t *testing.T) {
+	deny := []string{`\bJan\b`, `Jan Testowy`, `Testowy Nowak$`, `\Qm n`}
+	for range 2 {
+		f, err := NewFilter([]string{"acme\u00a0shop"}, deny)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for in, want := range map[string]string{
+			"for Jan Testowy now":         "for […] now",
+			"Jan Testowy\nNowak\nand Jan": "[…]\n\nand […]",
+			"m n, plain":                  "[…], plain",
+		} {
+			if got := f.Mask(in); got != want {
+				t.Errorf("Mask(%q) = %q, want %q", in, got, want)
+			}
+		}
+		if !f.Restricted("the acme\u00a0shop list") || !f.Restricted("acme-shop") {
+			t.Error("a name with a no-break space isn't restricted")
+		}
+		slices.Reverse(deny)
+	}
+}

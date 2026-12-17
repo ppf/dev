@@ -42,7 +42,7 @@ func NewFilter(restricted, deny []string) (Filter, error) {
 			parts[i] = regexp.QuoteMeta(parts[i])
 		}
 		if len(parts) > 0 {
-			f.restricted = append(f.restricted, regexp.MustCompile(`(?i)`+strings.Join(parts, `[-_./\s]*`)))
+			f.restricted = append(f.restricted, regexp.MustCompile(`(?i)`+strings.Join(parts, `[-_./\s\v\x{85}\p{Z}]*`)))
 		}
 	}
 	if len(f.restricted) == len(alwaysRestricted) {
@@ -52,7 +52,7 @@ func NewFilter(restricted, deny []string) (Filter, error) {
 		if strings.TrimSpace(p) == "" {
 			continue
 		}
-		re, err := regexp.Compile(`(?im)(?:` + anySpace(p) + `)`)
+		re, err := regexp.Compile(`(?im)` + anySpace(p))
 		if err != nil {
 			// The pattern may hold a name: only its place is told
 			return f, fmt.Errorf("deny pattern %d is no regular expression", i+1)
@@ -173,12 +173,25 @@ func (f Filter) Label(dir, name string) (string, bool) {
 	return dir + "/" + name, true
 }
 
-// Mask is text with every match of a deny pattern replaced, its line breaks kept.
+// Mask is text with every match of a deny pattern replaced, its line breaks kept. The matches are all found first: one
+// replaced before the next pattern looks would leave the rest of a longer name.
 func (f Filter) Mask(text string) string {
+	var spans [][]int
 	for _, re := range f.deny {
-		text = re.ReplaceAllStringFunc(text, func(m string) string { return "[…]" + strings.Repeat("\n", strings.Count(m, "\n")) })
+		spans = append(spans, re.FindAllStringIndex(text, -1)...)
 	}
-	return text
+	slices.SortFunc(spans, slices.Compare)
+	var b strings.Builder
+	end := 0
+	for i := 0; i < len(spans); {
+		from, to := spans[i][0], spans[i][1]
+		for i++; i < len(spans) && spans[i][0] < to; i++ {
+			to = max(to, spans[i][1])
+		}
+		b.WriteString(text[end:from] + "[…]" + strings.Repeat("\n", strings.Count(text[from:to], "\n")))
+		end = to
+	}
+	return b.String() + text[end:]
 }
 
 var (
