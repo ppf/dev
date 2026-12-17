@@ -259,7 +259,7 @@ func TestWrite(t *testing.T) {
 }
 
 func TestWriteFiltersCovered(t *testing.T) {
-	for _, covered := range []string{"rows of SecretProj", "token: abcdef123456", "asked by Jan\nTestowy"} {
+	for _, covered := range []string{"rows of SecretProj", "token: abcdef123456", "asked by Jan\nTestowy", "See /srv/cedar/backup_ghp_" + strings.Repeat("a", 36) + ".md"} {
 		var b strings.Builder
 		if err := Write(&b, RoundInfo{}, []RoleAnswer{{Role: Rules, Answer: Answer{Covered: covered}}}, Merged{}, testFilter(t)); err != nil {
 			t.Fatal(err)
@@ -412,6 +412,39 @@ func TestDenyFileLineEnds(t *testing.T) {
 				t.Errorf("deny %q: Why(%q) = %q, want %q", file, text, got, want)
 			}
 		}
+	}
+}
+
+// A token is seen right after a filename's separator too.
+func TestSecretInFilename(t *testing.T) {
+	f := testFilter(t)
+	for _, token := range []string{"ghp_" + strings.Repeat("a", 36), "github_pat_" + strings.Repeat("a1", 15), "xoxb-" + strings.Repeat("1a", 10),
+		"sk-" + strings.Repeat("a1", 15), "AKIA" + strings.Repeat("A1", 8), "AIza" + strings.Repeat("a", 35)} {
+		for _, sep := range []string{"_", "-", ".", "/"} {
+			text := "See /srv/cedar/backup" + sep + token + ".md"
+			if got := f.Why(text); got != BySecret {
+				t.Errorf("Why(%q) = %q, want %q", text, got, BySecret)
+			}
+			if got, _ := f.Paragraphs("one\n\n" + text + "\n\ntwo"); got != "one\n\n\n\ntwo" {
+				t.Errorf("%q stays in %q", text, got)
+			}
+		}
+	}
+	for _, text := range []string{"See /srv/cedar/notes.md", "my_skill-list and a-sky_blue.md"} {
+		if why := f.Why(text); why != "" {
+			t.Errorf("%q is blocked: %s", text, why)
+		}
+	}
+}
+
+// A pattern that names the line end's bytes matches the text as stored.
+func TestDenySeesStoredLineEnds(t *testing.T) {
+	f, err := NewFilter([]string{"x"}, `Cedar\r\nFinch`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Why("by Cedar\r\nFinch"); got != ByDeny {
+		t.Errorf("Why = %q, want %q", got, ByDeny)
 	}
 }
 

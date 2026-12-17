@@ -129,18 +129,25 @@ func anySpace(pattern string) string {
 var (
 	escapes    = strings.NewReplacer(`\n`, " ", `\r`, " ", `\t`, " ", `\"`, `"`)
 	separators = strings.NewReplacer("-", " ", "_", " ", ".", " ", "/", " ", ">", " ", "*", " ", "`", " ")
+	// tokenInName is a token's start after a separator that secrets.Check takes for a part of the same word.
+	tokenInName = regexp.MustCompile(`[_-](gh[pousr]_|github_pat_|xox[baprs]-|sk-|AKIA|ASIA|AIza)`)
 )
 
-// Why is the reason text may reach neither a model nor the report, "" for none. It looks at the text as it is, on one
-// line as the report prints it, with the escapes of a quoted JSON row read, and for names with the words of a slug, a quote or bold text apart.
+// Why is the reason text may reach neither a model nor the report, "" for none. It looks at the text as it is, also with
+// plain line ends, on one line as the report prints it, with the escapes of a quoted JSON row read, and for names with the words of a slug, a quote or bold text apart.
 func (f Filter) Why(text string) string {
+	stored := text
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	plain := []string{text, squash(text), squash(escapes.Replace(text))}
-	names := slices.Compact(append(plain, squash(separators.Replace(plain[2]))))
+	names := slices.Compact(append(plain, squash(separators.Replace(plain[2])), stored))
 	hit := func(list []*regexp.Regexp) bool {
 		return slices.ContainsFunc(list, func(re *regexp.Regexp) bool { return slices.ContainsFunc(names, re.MatchString) })
 	}
-	secret := func(s string) bool { _, found := secrets.Check(s); return found }
+	secret := func(s string) bool {
+		_, found := secrets.Check(s)
+		_, inName := secrets.Check(tokenInName.ReplaceAllString(s, " $1"))
+		return found || inName
+	}
 	switch {
 	case hit(f.restricted):
 		return ByProject
