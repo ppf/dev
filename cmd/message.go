@@ -46,7 +46,7 @@ For bot:openbot-manager, use --json --request-id <id> and optionally --fyi. Mana
 			if err != nil {
 				return err
 			}
-			c := tmux.New()
+			c := agentTmux()
 			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, why, text, screenshot, true, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				// Before storing: a refusal doesn't count against the caps
 				if b, err = inbox.Recipient(c, args[0]); err != nil {
@@ -103,7 +103,7 @@ For an OpenBot thread, use --json --request-id <id> and optionally --more. --don
 			if err != nil {
 				return err
 			}
-			c := tmux.New()
+			c := agentTmux()
 			err = sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, why, text, screenshot, false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				msg, err = s.Reply(from, args[0], text, !more, now, func(to string) (_ string, err error) {
 					if b, err = inbox.Recipient(c, to); err != nil {
@@ -249,7 +249,7 @@ session: every thread. --json prints [{id, state, messages: [{id, thread, reply_
 at in unix seconds.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			c := tmux.New()
+			c := agentTmux()
 			pane := ""
 			if !agent.BotCaller() {
 				pane = os.Getenv("TMUX_PANE")

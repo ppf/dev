@@ -23,6 +23,10 @@ import (
 )
 
 func newRootCmd() *cobra.Command {
+	return newRootCmdWith(false)
+}
+
+func newRootCmdWith(skipManagerProfileCheck bool) *cobra.Command {
 	root := &cobra.Command{
 		Use:               "dev [project [worktree]]",
 		Short:             "tmux workspace launcher for Claude Code agents",
@@ -32,7 +36,7 @@ func newRootCmd() *cobra.Command {
 		ValidArgsFunction: completeArgs,
 		Version:           selfreload.Version(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-			if mark := os.Getenv(agent.CodexManagerEnv); mark != "" && !managerStateHook(cmd, mark) {
+			if mark := os.Getenv(agent.CodexManagerEnv); mark != "" && !managerStateHook(cmd, mark) && !managerMCPCmd(cmd) {
 				if os.Getenv(agent.MarkerEnv) != agent.Codex {
 					return errors.New("Codex manager requires DEV_AGENT=codex")
 				}
@@ -42,8 +46,10 @@ func newRootCmd() *cobra.Command {
 					}
 				}
 				// A removed hook cannot report its own absence.
-				if err := checkCurrentManagerProfile(false); err != nil {
-					return fmt.Errorf("Codex manager profile: %w", err)
+				if !skipManagerProfileCheck {
+					if err := checkCurrentManagerProfile(false); err != nil {
+						return fmt.Errorf("Codex manager profile: %w", err)
+					}
 				}
 			}
 			if agent.InBot() && !inBotCommand(cmd) {
@@ -87,6 +93,11 @@ func newRootCmd() *cobra.Command {
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
 		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newOpenCodeRunCmd(), newOpenCodeBridgeCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newRulesCmd(), newChannelsCmd(), newManagerCmd(), newOversightCmd())
 	return root
+}
+
+// managerMCPCmd reports whether cmd is `dev manager mcp`, which runs its own stronger live verification.
+func managerMCPCmd(cmd *cobra.Command) bool {
+	return cmd.Name() == "mcp" && cmd.Parent() != nil && cmd.Parent().Name() == "manager" && cmd.Parent().Parent() == cmd.Root()
 }
 
 // Let state --codex verify the launch marker and return structured refusals.

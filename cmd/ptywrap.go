@@ -24,6 +24,9 @@ as the sidebar's × does; a crash or a signal leaves it.`,
 		Hidden: true,
 		Args:   cobra.MinimumNArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if err := refuseCodexManagerEnv(agentTmux(), "dev pty-wrap"); err != nil {
+				return err
+			}
 			var exited func(int)
 			if pane := os.Getenv("TMUX_PANE"); closeOnExit && pane != "" {
 				exited = func(status int) {
