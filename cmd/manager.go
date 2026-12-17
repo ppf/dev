@@ -58,11 +58,18 @@ func newManagerCmd() *cobra.Command {
 			return nil
 		},
 	}, &cobra.Command{
-		Use: "check-profile", Short: "Verify Codex manager sign-in and hooks from the manager directory with CODEX_HOME set", Args: cobra.NoArgs,
+		Use: "check-profile", Short: "Verify Codex manager sign-in, hooks and tool list from the manager directory with CODEX_HOME set", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			return checkCurrentManagerProfile(true)
+			if err := checkCurrentManagerProfile(true); err != nil {
+				return err
+			}
+			models, err := checkManagerTools(pathCodex)
+			if err != nil {
+				return err
+			}
+			return managerhome.WriteModels(os.Getenv("CODEX_HOME"), models)
 		},
-	})
+	}, newManagerMCPCmd())
 	return cmd
 }
 

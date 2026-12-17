@@ -118,6 +118,8 @@ echo "$STUB_PID 1 codex"
 		t.Fatalf("missing hooks: %v", err)
 	}
 	writeTestFile(t, filepath.Join(home, "inventory"), "["+fixtureStartHook+fixtureTurnHooks+"]")
+	tools := filepath.Join(home, "tools")
+	writeTestFile(t, tools, fixtureToolRequest("", ""))
 	for _, problem := range []string{"locked", "unavailable", "signed out", "file"} {
 		t.Run(problem, func(t *testing.T) {
 			path := filepath.Join(home, "account")
@@ -165,6 +167,19 @@ echo "$STUB_PID 1 codex"
 			t.Errorf("profile scripts: %v", err)
 		}
 		writeTestFile(t, policy, `{"inherit":null,"ignore_default_excludes":null,"exclude":null,"set":null,"include_only":null,"filters":null,"experimental_use_profile":null}`)
+	})
+	t.Run("extra tool", func(t *testing.T) {
+		writeTestFile(t, tools, fixtureToolRequest(`,{"type":"namespace","name":"image_gen","tools":[{"name":"imagegen"}]}`, ""))
+		defer writeTestFile(t, tools, fixtureToolRequest("", ""))
+		if err := start(); err == nil || !strings.Contains(err.Error(), "doesn't allow: image_gen.imagegen;") {
+			t.Fatalf("extra tool: %v", err)
+		}
+		if _, err := c.Run("has-session", "-t", "=manager"); err == nil {
+			t.Error("manager session opened")
+		}
+		if _, err := os.Stat(filepath.Join(home, "argv")); !os.IsNotExist(err) {
+			t.Error("Codex ran")
+		}
 	})
 	t.Run("removed startup hook before exec", func(t *testing.T) {
 		_, verified, err := prepareManager(cmd, c, agent.Codex)
@@ -234,6 +249,22 @@ echo "$STUB_PID 1 codex"
 	if err != nil {
 		t.Fatal(err)
 	}
+	models := managerhome.ModelsPath(profile)
+	if got, err := os.ReadFile(models); err != nil || !strings.Contains(string(got), `"apply_patch_tool_type":null`) || !strings.Contains(string(raw), `model_catalog_json="`+models+`"`) {
+		t.Errorf("model catalogue %v %.200s", err, got)
+	}
+	checked, err := os.ReadFile(filepath.Join(home, "checked"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for want := range strings.SplitSeq(string(raw), "\n") {
+		if strings.HasPrefix(want, "developer_instructions=") {
+			break
+		}
+		if !strings.HasPrefix(want, "model_catalog_json=") && !strings.HasPrefix(want, "mcp_servers.dev_manager=") && !strings.Contains(string(checked), want+"\n") {
+			t.Errorf("the start check ran without %q", want)
+		}
+	}
 	args, settings, ok := strings.Cut(string(raw), "developer_instructions=")
 	if !ok || !strings.Contains(args, "read-only") || strings.Contains(args, "dev-boss") || strings.Contains(args, "dev_memory") || strings.Contains(args, "opus") || strings.Contains(args, "model_reasoning_effort") {
 		t.Fatalf("manager args %q", args)
@@ -249,7 +280,7 @@ echo "$STUB_PID 1 codex"
 	if _, err := toml.Decode("developer_instructions="+settings, &rules); err != nil {
 		t.Fatal(err)
 	}
-	for _, part := range []string{"You are the manager", "You run on Codex", "--hand-on", "Your own memory scope in dev memory is manager"} {
+	for _, part := range []string{"You are the manager", "You run on Codex", "dev_manager", "hand_on:", "Your own memory scope in dev memory is manager"} {
 		if !strings.Contains(rules.Text, part) {
 			t.Errorf("missing %q", part)
 		}
@@ -440,7 +471,10 @@ echo "$STUB_PID 1 codex"
 				t.Fatalf("restore: %v %.400s", err, out)
 			}
 			text := reply.HookSpecificOutput.AdditionalContext
-			for _, part := range []string{rules.Text, local, indexes["manager"], indexes["_global"], "fictional open item", "fictional note"} {
+			if strings.Contains(text, strings.TrimSpace(rules.Text)) {
+				t.Errorf("%s snapshot should omit CodexManagerPrompt already kept in developer_instructions (item #1065)", source)
+			}
+			for _, part := range []string{local, indexes["manager"], indexes["_global"], "fictional open item", "fictional note"} {
 				if strings.Count(text, strings.TrimSpace(part)) != 1 {
 					t.Errorf("want %.32q once", part)
 				}
@@ -450,6 +484,24 @@ echo "$STUB_PID 1 codex"
 			}
 		})
 	}
+	t.Run("second thread", func(t *testing.T) {
+		out := string(runHook(t, map[string]string{"hook_event_name": "SessionStart", "session_id": "second-thread", "source": "startup"}))
+		if !strings.Contains(out, `"continue":false`) || !strings.Contains(out, "use /clear instead of /new") {
+			t.Errorf("start: %.300s", out)
+		}
+		out = string(runHook(t, map[string]string{"hook_event_name": "UserPromptSubmit", "session_id": "second-thread", "prompt": "fictional"}))
+		if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "use /clear instead of /new") {
+			t.Errorf("prompt: %.300s", out)
+		}
+		blocked, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@dev_manager_context_blocked}")
+		ready, readyErr := managerReadyPath(string(launch), false)
+		if err != nil || readyErr != nil || strings.TrimSpace(blocked) != "" {
+			t.Fatalf("manager blocked %q %v %v", blocked, err, readyErr)
+		}
+		if got, err := os.ReadFile(ready); err != nil || string(got) != "fixture-thread\n" {
+			t.Errorf("ready thread %q %v", got, err)
+		}
+	})
 	prompts := func(t *testing.T) string {
 		t.Helper()
 		n, err := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_prompts}")

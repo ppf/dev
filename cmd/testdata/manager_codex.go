@@ -3,13 +3,50 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 )
 
+// toolCheck answers dev's start check, whose HOME is a throwaway one: the test's files are beside this binary.
+func toolCheck() {
+	exe, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "debug" {
+		fmt.Println(`{"models":[{"slug":"gpt-6.3-astra"}]}`)
+		os.Exit(0)
+	}
+	home := os.Getenv("CODEX_HOME")
+	if _, err := os.Stat(filepath.Join(home, "auth.json")); err != nil {
+		return
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(exe), "checked"), []byte(strings.Join(os.Args[1:], "\n")), 0o600); err != nil {
+		panic(err)
+	}
+	config, err := os.ReadFile(filepath.Join(home, "config.toml"))
+	if err != nil {
+		panic(err)
+	}
+	_, url, _ := strings.Cut(string(config), `openai_base_url = "`)
+	url, _, _ = strings.Cut(url, `"`)
+	request, err := os.Open(filepath.Join(filepath.Dir(exe), "tools"))
+	if err != nil {
+		panic(err)
+	}
+	if _, err := http.Post(url+"/responses", "application/json", request); err != nil {
+		panic(err)
+	}
+	time.Sleep(time.Minute)
+	os.Exit(0)
+}
+
 func main() {
+	toolCheck()
 	if len(os.Args) > 1 && os.Args[1] == "app-server" {
 		decoder := json.NewDecoder(os.Stdin)
 		refuse, err := os.ReadFile(os.Getenv("HOME") + "/refuse")
@@ -64,7 +101,7 @@ func main() {
 		if string(auth) == "file" {
 			store = "file"
 		}
-		fmt.Printf(`{"id":3,"result":{"config":{"cli_auth_credentials_store":%q,"shell_environment_policy":%s}}}`+"\n", store, policy)
+		fmt.Printf(`{"id":3,"result":{"config":{"cli_auth_credentials_store":%q,"shell_environment_policy":%s},"layers":[{"name":{"type":"user","file":%q},"config":{"cli_auth_credentials_store":%q,"shell_environment_policy":%s}}]}}`+"\n", store, policy, home+"/config.toml", store, policy)
 		request("account/read", 4)
 		switch string(auth) {
 		case "locked", "unavailable":

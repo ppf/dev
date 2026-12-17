@@ -236,7 +236,7 @@ func TestServePairPopupAck(t *testing.T) {
 	if out, _, err := execute(t, "", "serve", "pair", "--popup"); err != nil || out != "pair popup opened on /dev/ttys001: the code shows only there\n" {
 		t.Errorf("popup showing a code: %q %v", out, err)
 	}
-	for _, want := range []string{"CLAUDECODE=", "XDG_STATE_HOME=" + state} {
+	for _, want := range []string{"CLAUDECODE=", "DEV_CODEX_MANAGER=", "XDG_STATE_HOME=" + state} {
 		if !strings.Contains(strings.Join(argv, "\n"), "\n"+want+"\n") {
 			t.Errorf("popup %q: want %s", argv, want)
 		}
