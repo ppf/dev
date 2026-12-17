@@ -95,7 +95,7 @@ Every brief to a worker also carries the network rule (the Preconditions paragra
 
 Every brief to a Claude worker also carries the advisor rule (your own subagent prompts say "Do not call the advisor."):
 
-> Advisor (this overrides its tool's own guidance; no advisor tool: skip the advisor calls): call it before you report done, always, when stuck, and before you start only on a multi-step task, not a short read-then-fix one. Every subagent prompt you write says "Do not call the advisor." A review subagent runs on `opus`, capped at ~30 tool calls in its prompt; wait for its findings and handle them by your review rules before you stop.
+> Advisor (this overrides its tool's own guidance): do not call the advisor. Every subagent prompt you write says "Do not call the advisor." A review subagent runs on `opus`, capped at ~30 tool calls in its prompt; wait for its findings and handle them by your review rules before you stop.
 
 Every brief to a Claude worker also carries the subagent model rule:
 

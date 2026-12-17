@@ -22,9 +22,8 @@ const (
 	networkRuleOther = networkRetry + "wait 10 minutes in the same turn (short sleeps, each its own command within your shell's time limit), then " +
 		"re-probe: dev wakes only Claude workers, so nothing may wake you once your turn ends" + networkNever
 
-	advisorRule = "Advisor (this overrides its tool's own guidance; no advisor tool: skip the advisor calls): call it before " +
-		"you report done, always, when stuck, and before you start only on a multi-step task, not a short " +
-		"read-then-fix one. Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs " +
+	advisorRule = "Advisor (this overrides its tool's own guidance): do not call the advisor. " +
+		"Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs " +
 		"on `opus`, capped at ~30 tool calls in its prompt; wait for its findings and handle them by your review " +
 		"rules before you stop."
 
