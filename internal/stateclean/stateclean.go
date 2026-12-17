@@ -206,7 +206,7 @@ func Prune(now time.Time) (pass Pass, err error) {
 	}
 	if err != nil {
 		errs = append(errs, fmt.Errorf("moved old files go back: %w", err))
-		taken = slices.Collect(maps.Keys(again.topics))
+		taken = slices.Sorted(maps.Keys(again.topics))
 	}
 	back := map[string]bool{}
 	for _, key := range taken {
