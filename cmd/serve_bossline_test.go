@@ -239,7 +239,8 @@ func TestManagerStateBossLine(t *testing.T) {
 			rows := ""
 			for _, set := range []map[string]string{
 				{"session_name": "boss-vitay", "session_id": "$1", "pane_id": "%1", "@dev_herd": "1", "@agent_state": "idle"},
-				{"session_name": "vitay-mail", "session_id": "$2", "pane_id": "%2", "@dev_started_by": "$1", "@agent_state": "working"},
+				{"session_name": "vitay-mail", "session_id": "$2", "pane_id": "%2", "@dev_started_by": "$1", "@agent_state": "working",
+					"@agent_active": "200", control.OptStuckSince: "200", "@dev_progress": `{"of":[3,5]}`, "@dev_model": "opus"},
 				{"session_name": "boss-x", "session_id": "$3", "pane_id": "%3", "@dev_herd": "1", "@agent_state": "idle",
 					"@dev_boss_note": "failed: rate_limit: You've hit your session limit · resets " + stopped.Format("3:04pm")}} {
 				set["window_index"], set["pane_current_command"], set["@agent_cmd"] = "1", "claude", "claude"
@@ -277,7 +278,7 @@ func TestManagerStateBossLine(t *testing.T) {
 		if len(st.Bosses) != 2 || st.Bosses[0].Line == nil || !reflect.DeepEqual(*st.Bosses[0].Line, tt.want) {
 			t.Errorf("%s: bosses = %+v, want the first with %+v", name, st.Bosses, tt.want)
 		}
-		wantWorker := serve.RunningWorker{Name: "vitay-mail", State: "working", Agent: "Claude"}
+		wantWorker := serve.RunningWorker{Name: "vitay-mail", State: "working", Agent: "Claude", Model: "opus", ActiveAt: 200, StuckSince: 200, StepsDone: 3, Steps: 5}
 		if name == "read" {
 			wantWorker.Task = "Draft the reply"
 		}

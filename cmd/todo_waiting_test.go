@@ -186,8 +186,12 @@ func TestWaitingCountAsPage(t *testing.T) {
 		t.Fatal(err)
 	}
 	loose := loosePrompts(board.Lists, board.Dialogs)
-	if len(loose) != 1 || loose[0].Session != "boss-docs" {
-		t.Errorf("loose prompts %+v, want boss-docs's", loose)
+	var sessions []string
+	for _, d := range loose {
+		sessions = append(sessions, d.Session)
+	}
+	if want := []string{"boss-docs", "manager", "shop-cart"}; !slices.Equal(sessions, want) {
+		t.Errorf("loose prompts of %q, want %q", sessions, want)
 	}
 	n := len(loose)
 	for _, bl := range board.Lists {
@@ -208,5 +212,23 @@ func TestDialogsReadAllUnread(t *testing.T) {
 	p.fails = map[string]error{"display-message": errors.New("can't find pane: %9")}
 	if dlgs, err := p.d.readAll(); err != nil || len(dlgs) > 0 {
 		t.Errorf("a pane closed meanwhile: %+v, %v; want nothing", dlgs, err)
+	}
+}
+
+// A worker's terminal prompt no item stands for is counted, with a line of its own.
+func TestTodoWaitingPrompt(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	t.Setenv("TMUX_PANE", "")
+	withFakeTodoTmux(t, func(args []string) (string, error) {
+		switch args[0] {
+		case "list-sessions":
+			return "", nil
+		case "has-session":
+			return "", errors.New("can't find session")
+		}
+		return p.d.c.Run(args...)
+	})
+	if got, want := run(t, "", "todo", "--all", "--waiting"), "Czeka na Ciebie: 1\n- w: pytanie z terminala: Do you want to proceed?\n"; got != want {
+		t.Errorf("a prompt = %q, want %q", got, want)
 	}
 }

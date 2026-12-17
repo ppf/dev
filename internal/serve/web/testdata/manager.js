@@ -23,7 +23,7 @@ function node() {
       n.children.splice(next ? n.children.indexOf(next) : n.children.length, 0, c);
     },
     replaceChildren(...k) { n.children = k; for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; } },
-    focus() { ctx.document.activeElement = n; }, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
+    focus() { ctx.document.activeElement = n; }, scrollIntoView() { ctx.scrolledTo = n; }, click() { n.clicked = (n.clicked || 0) + 1; },
     setSelectionRange(s, e) { n.selectionStart = s; n.selectionEnd = e; },
     querySelectorAll(sel) { // [attr] only
       return n.children.filter(c => c?.attrs).flatMap(c => [...(sel.slice(1, -1) in c.attrs ? [c] : []), ...c.querySelectorAll(sel)]);
@@ -75,8 +75,10 @@ const ctx = {
       ctx.voiceTimer = { id, f, ms, cleared: false };
       return id;
     }
+    ctx.intervals[ms] = f; // fired by hand
     return 0;
   },
+  intervals: {},
   intervalSeq: 0, voiceTimer: null, isSecureContext: false,
   transcribePosts: [], transcribeStatus: 200, transcribeBody: { text: '' },
   document: {
@@ -996,6 +998,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     check('an item with nothing to pick says why it waits, with no answer box', textOf(late).includes('Start nieodebrany') && !find(late, n => n.tag === 'input') && !!find(late, n => textOf(n) === 'Otwórz tablicę'));
 
     const shell = els.shell.classList;
+    run('ui.cardsLaidAt = 0');
     els['inbox-bar'].on.click();
     check('the bar opens the drawer, the rest is out of the keyboard’s reach', shell.contains('inbox-open') && els['main-col'].inert && els.sidebar.inert && !els.inbox.inert && ctx.document.activeElement === els['inbox-title'] && els.scrim.hidden === false);
     ctx.replyPosts = [];
@@ -1010,6 +1013,40 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ctx.document.on.keydown({ key: 'Escape', preventDefault() {} });
     check('Esc closes it and goes back to the bar', !shell.contains('inbox-open') && els.inbox.inert && !els['main-col'].inert && els.scrim.hidden === true && ctx.document.activeElement === els['inbox-bar']);
 
+    els['nav-decisions'].children.find(n => textOf(n).includes('boss-docs #4')).on.click();
+    check('an entry of the menu leads to its card', ctx.scrolledTo === draft() && shell.contains('inbox-open'));
+    els['nav-decisions'].children.find(n => textOf(n).includes('shop-cart')).on.click();
+    check('a prompt’s too', ctx.scrolledTo?.dataset.key === 'dialog:n5');
+
+    // Answering an ask: said where it went, or that it isn't known
+    const fetchWas = ctx.fetch;
+    let answers = 0, reply = () => res(200, { ok: true });
+    ctx.fetch = async (p, opts) => p === '/v1/manager/answer' ? (answers++, reply()) : fetchWas(p, opts);
+    const askCard = () => cards().find(c => c.dataset.key === 'ask:boss-shop/4');
+    const pick = () => { run('ui.cardsLaidAt = 0'); find(askCard(), n => n.className === 'opt-btn').on.click(); };
+    run("ui.customDrafts['boss-shop/4'] = 'half'");
+    reply = () => { throw new Error('timeout'); };
+    pick();
+    pick();
+    await settle();
+    check('an answer with no reply is said as unknown, sent once, the draft kept', answers === 1 && els['inbox-banner'].hidden === false && els['inbox-banner'].textContent.includes('nie odpowiedział na czas') &&
+      els['inbox-receipt'].hidden === true && run("ui.customDrafts['boss-shop/4']") === 'half');
+    reply = () => res(200, { ok: true });
+    pick();
+    await settle();
+    check('one that went through says where, with no draft left', els['inbox-receipt'].hidden === false && els['inbox-receipt'].textContent === 'Wysłano do boss-shop: „CSV”' &&
+      els['inbox-banner'].hidden === true && run("ui.customDrafts['boss-shop/4']") === undefined);
+    run('closeInbox()');
+    els['inbox-bar'].on.click();
+    run('renderInbox()');
+    check('the next time the inbox opens without it', els['inbox-receipt'].hidden === true);
+    reply = () => res(403, { error: 'no right' });
+    pick();
+    await settle();
+    check('refused: the pairing is off, with the reason', run('ui.paired') === false && els['inbox-banner'].textContent === 'no right');
+    ctx.fetch = fetchWas;
+    run("ui.paired = true; setInboxBanner(''); closeInbox()");
+
     run('ui.dialogResults = []');
     board.lists.length = 1;
     board.lists[0].items.length = 0;
@@ -1020,6 +1057,10 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     check('a list not read is said, not “nothing waits”', els['inbox-empty'].hidden === true && els['nav-empty'].hidden === true && els['inbox-unread'].textContent.includes('boss-shop'));
     check('and is in reach below the column, with no number', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Nie odczytano wszystkiego' && textOf(els['nav-decisions']).includes('Nie odczytano wszystkiego'));
     board.lists[0].error = '';
+    board.lists[0].items = [{ id: 1, text: 'On a worker', status: '', assignee: { kind: 'worker', name: 'w' } }];
+    await run('refreshAll(false)');
+    check('nor are workers whose state wasn’t read', els['inbox-empty'].hidden === true && els['inbox-unread'].textContent.includes('boss-shop'));
+    board.lists[0].items = [];
     dialogsStatus = 500;
     await run('refreshAll(false)');
     check('prompts the Mac failed to read are said too', els['inbox-empty'].hidden === true && els['inbox-bar'].hidden === false && els['inbox-unread'].textContent.includes('pytań z terminala'));
@@ -1918,9 +1959,20 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     await tickBosses([boss], 'w-3');
     check('another worker’s activity redraws nothing', btn(1) === drawn);
 
+    const realNow = Date.now, states = ctx.stateRequests.length;
+    ctx.intervals[60000]();
+    await settle();
+    check('the open worker’s activity is asked for anew', ctx.stateRequests.length === states + 1);
+    Date.now = () => realNow() + 5 * 60000;
+    ctx.intervals[15000]();
+    check('its minutes go on by themselves', textOf(list()[0]).includes('46 min bez aktywności') && textOf(details(1)).includes('5 min temu'));
+    Date.now = realNow;
+    ctx.intervals[15000]();
+
     input.value = 'Pokaż mi wynik';
+    run("setView('board')");
     act(1, 'Odnieś się').on.click();
-    check('the address goes before the draft', input.value === 'Do cart (boss-shop): Pokaż mi wynik' && ctx.document.activeElement === input && run('ui.draftReplaced') === true);
+    check('the address goes before the draft', input.value === 'Do cart (boss-shop): Pokaż mi wynik' && ctx.document.activeElement === input && run('ui.draftReplaced') === true && run('ui.view') === 'chat');
     btn(2).on.click();
     act(2, 'Odnieś się').on.click();
     check('another address takes its place', input.value === 'Do guide (boss-shop): Pokaż mi wynik');
