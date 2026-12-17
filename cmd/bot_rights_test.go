@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -28,6 +30,12 @@ const allSwitches = "bot_todo = true\nbot_todo_done = true\nbot_todo_history = t
 // rightsEnv is botDoneEnv with the config and app sessions local_dev, local_vitay and local_none (in no project's
 // folder), and on each of the five lists an open card and one finished two days ago, both made by Planner.
 func rightsEnv(t *testing.T, config string) map[string]todo.Store {
+	t.Helper()
+	return rightsEnvBy(t, config, "Planner")
+}
+
+// rightsEnvBy is rightsEnv with the cards made by by.
+func rightsEnvBy(t *testing.T, config, by string) map[string]todo.Store {
 	t.Helper()
 	socket := botDoneEnv(t, nil, nil)
 	withConfig(t, config)
@@ -55,7 +63,7 @@ func rightsEnv(t *testing.T, config string) map[string]todo.Store {
 	}
 	for list, s := range stores {
 		old := time.Now().Add(-48 * time.Hour)
-		it := todo.Item{Text: "old card of " + list, Details: "d", Origin: &todo.Origin{Kind: "bot", Name: "Planner"}}
+		it := todo.Item{Text: "old card of " + list, Details: "d", Origin: &todo.Origin{Kind: "bot", Name: by}}
 		id, err := s.Add(it, old)
 		if err == nil {
 			err = s.WithResult("result of "+list).Done([]int{id}, old.Add(time.Minute))
@@ -95,22 +103,24 @@ func triageInput(lists ...string) string {
 
 var volatile = regexp.MustCompile(`"uid":"[^"]*"|"gen":"[^"]*"|\b\d{10}\b`)
 
-// Every action answers two bots of different names alike, refused or not (show and start: TestBotTodoStartAnyBot).
+// Every action answers two bots of different names alike, refused or not, each asking for its own card two days old
+// (show and start: TestBotTodoStartAnyBot).
 func TestBotNameOpensNothing(t *testing.T) {
 	names := []string{"Planner", "Cleaner"}
 	for name, config := range map[string]string{"on": rightsConfig(allSwitches, ""), "off": rightsConfig("", "")} {
 		t.Run(name, func(t *testing.T) {
 			answers := map[string][]string{}
 			for _, by := range names {
-				stores := rightsEnv(t, config)
+				stores := rightsEnvBy(t, config, by)
 				id := openID(t, stores["boss-dev"])
+				uid := oldBotCard(t, stores["boss-dev"], by)
 				for _, c := range []struct {
 					stdin string
 					args  []string
 				}{
 					{"", []string{"todo", "add", "dev", "New", "--details", "d"}},
 					{"", []string{"todo", "lists"}},
-					{"", []string{"todo", "cards", "--uid", "none"}},
+					{"", []string{"todo", "cards", "--uid", uid}},
 					{"", []string{"todo", "done", id, "--list", "boss-dev", "--text", "open card of boss-dev", "--reason", "stale now"}},
 					{triageInput("boss-dev", "local_dev"), []string{"triage", "send", "--request-id", "r1", "--input", "-"}},
 					{"", []string{"triage", "get", "tb1"}},
@@ -118,11 +128,22 @@ func TestBotNameOpensNothing(t *testing.T) {
 				} {
 					out, _, err := execute(t, c.stdin, append(append([]string{"bot"}, c.args...), "--by", by)...)
 					what := strings.Join(c.args[:2], " ")
-					if wantOff := name == "off" && what != "todo cards"; (exitCode(err) == 3) != wantOff {
-						t.Errorf("%s as %s: %v %q", what, by, err, out)
+					code, want := 0, 0
+					if err != nil {
+						code = exitCode(err)
+					}
+					if name == "off" && what != "todo cards" {
+						want = 3
+					}
+					if code != want {
+						t.Errorf("%s as %s: exit %d, want %d: %v %q", what, by, code, want, err, out)
+					}
+					// History on: its own old card, done; off: unknown, as dev todo --all shows none two days old
+					if wantState := map[string]string{"on": `"state":"done"`, "off": `"state":"unknown"`}[name]; what == "todo cards" && !strings.Contains(out, wantState) {
+						t.Errorf("cards as %s: %q, want %s", by, out, wantState)
 					}
 					out = strings.ReplaceAll(volatile.ReplaceAllString(out, "~"), by, "BOT")
-					answers[what] = append(answers[what], strconv.Itoa(exitCode(err))+" "+strings.ReplaceAll(out, "Planner", "BOT"))
+					answers[what] = append(answers[what], strconv.Itoa(code)+" "+out)
 				}
 			}
 			for what, got := range answers {
@@ -132,6 +153,20 @@ func TestBotNameOpensNothing(t *testing.T) {
 			}
 		})
 	}
+}
+
+// oldBotCard is the uid of a card by made on s two days ago and done since.
+func oldBotCard(t *testing.T, s todo.Store, by string) string {
+	t.Helper()
+	old := time.Now().Add(-48 * time.Hour)
+	it, err := s.AddBot(todo.Item{Text: "own old card", Details: "d", Origin: &todo.Origin{Kind: "bot", Name: by}}, old)
+	if err == nil {
+		err = s.WithResult("shipped").Done([]int{it.ID}, old.Add(time.Minute))
+	}
+	if err != nil || it.UID == "" {
+		t.Fatalf("own old card: %+v, %v", it, err)
+	}
+	return it.UID
 }
 
 // A project's switches open that project only, and its app sessions' lists by their folder, never by what the bot
@@ -194,7 +229,7 @@ func TestBotSwitchesOpenOneProject(t *testing.T) {
 
 			for _, l := range offLists {
 				out, err = bot("", "todo", "done", openID(t, stores[l]), "--list", l, "--text", "open card of "+l, "--reason", "stale now")
-				if got := botErr(t, out, err, 3); !strings.Contains(got, "bot_todo_done is off for project") && !strings.Contains(got, "in no project") {
+				if got := botErr(t, out, err, 3); got != "no list "+l {
 					t.Errorf("done on %s: %q", l, got)
 				}
 			}
@@ -208,10 +243,10 @@ func TestBotSwitchesOpenOneProject(t *testing.T) {
 			old := botDesktopStates
 			botDesktopStates = func([]string) (map[string]desktop.State, error) { return nil, errors.New("records unreadable") }
 			out, err = bot(triageInput(onLists...), "triage", "send", "--request-id", "unread", "--input", "-")
-			if got := botErr(t, out, err, 3); !strings.Contains(got, "project not known: records unreadable") {
+			if got := botErr(t, out, err, 3); !strings.Contains(got, "project not known: app sessions not read") {
 				t.Errorf("triage send, records unread: %q", got)
 			}
-			if out, err = bot("", "triage", "list"); err != nil || strings.Contains(out, "tb1") || !strings.Contains(out, "may be missing: records unreadable") {
+			if out, err = bot("", "triage", "list"); err != nil || strings.Contains(out, "tb1") || !strings.Contains(out, "app sessions not read, so batches with their cards may be missing") {
 				t.Errorf("triage list, records unread: %v %q", err, out)
 			}
 			botDesktopStates = old
@@ -233,7 +268,7 @@ func TestBotSwitchesOpenOneProject(t *testing.T) {
 				t.Errorf("triage list with %s off: %v %q", tc.on, err, out)
 			}
 			out, err = bot("", "triage", "get", "tb1")
-			if got := botErr(t, out, err, 3); !strings.Contains(got, `bot_todo_done is off for project "`+tc.on+`"`) {
+			if got := botErr(t, out, err, 3); got != `no triage batch "tb1"` {
 				t.Errorf("triage get: %q", got)
 			}
 			if b, err := ts.Get("tb1"); err != nil || b.ReadAt != 0 {
@@ -376,5 +411,176 @@ func TestBossStartWarnsOfOldBotKeys(t *testing.T) {
 		if want == "" && strings.Contains(stderr, "projects.toml") || want != "" && strings.Count(stderr, "⚠ projects.toml: "+want) != 1 {
 			t.Errorf("stderr %q, want %q once", stderr, want)
 		}
+	}
+}
+
+// folderEnv is botDoneEnv in a real temporary folder root, with config (root for @) and app sessions at the folders
+// given (root for @), each list with an open card by Planner.
+func folderEnv(t *testing.T, config string, sessions map[string]string) string {
+	t.Helper()
+	botDoneEnv(t, nil, nil)
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	withConfig(t, strings.ReplaceAll(config, "@", root))
+	botDesktopStates = func(ids []string) (map[string]desktop.State, error) {
+		out := map[string]desktop.State{}
+		for _, id := range ids {
+			out[id] = desktop.State{OriginCwd: strings.ReplaceAll(sessions[id], "@", root)}
+		}
+		return out, nil
+	}
+	for id := range sessions {
+		s, err := todo.Desktop(id)
+		if err == nil {
+			_, err = s.Add(todo.Item{Text: "open card of " + id, Details: "d", Origin: &todo.Origin{Kind: "bot", Name: "Planner"}}, time.Now())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+func mkdirs(t *testing.T, root string, dirs ...string) {
+	t.Helper()
+	for _, d := range dirs {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A folder whose project isn't certain opens nothing: a deleted folder behind a link, a .. or relative path, another
+// letter case. A deleted folder plainly inside a project is that project's.
+func TestBotFolderLookupFailsClosed(t *testing.T) {
+	config := "[[project]]\nname = 'dev'\npath = '@/work/dev'\n" + allSwitches +
+		"\n[[project]]\nname = 'vitay'\npath = '@/repos/vitay'\n[[project]]\nname = 'third'\npath = '@/work/dev/Third'\n"
+	sessions := map[string]string{
+		"local_link": "@/work/dev/link/sub",
+		"local_dots": "@/work/dev/link/../gone",
+		"local_rel":  "work/dev/x",
+		"local_case": "@/work/dev/third/x",
+		"local_ok":   "@/work/dev/gone/x",
+	}
+	root := folderEnv(t, config, sessions)
+	mkdirs(t, root, "work/dev/Third", "repos/vitay")
+	if err := os.Symlink(filepath.Join(root, "repos/vitay"), filepath.Join(root, "work/dev/link")); err != nil {
+		t.Fatal(err)
+	}
+	bot := func(stdin string, args ...string) (string, error) {
+		out, _, err := execute(t, stdin, append(append([]string{"bot"}, args...), "--by", "Planner")...)
+		return out, err
+	}
+	out, err := bot("", "todo", "lists")
+	if err != nil || !strings.Contains(out, "local_ok") {
+		t.Fatalf("lists: %v %q", err, out)
+	}
+	cards := readCards(t, "Planner").Cards
+	for id := range sessions {
+		if id == "local_ok" {
+			continue
+		}
+		if strings.Contains(out, id) {
+			t.Errorf("lists shows %s: %q", id, out)
+		}
+		if slices.ContainsFunc(cards, func(c todo.BotCard) bool { return c.List == id }) {
+			t.Errorf("cards shows %s: %+v", id, cards)
+		}
+		if out, err := bot("", "todo", "done", "1", "--list", id, "--text", "open card of "+id, "--reason", "stale now"); exitCode(err) != 3 {
+			t.Errorf("done on %s: %v %q", id, err, out)
+		}
+		if out, err := bot(triageInput(id), "triage", "send", "--request-id", id, "--input", "-"); exitCode(err) != 3 {
+			t.Errorf("triage send %s: %v %q", id, err, out)
+		}
+	}
+}
+
+// Switches and folders come from one read of projects.toml: a change between reads opens nothing neither allows.
+func TestBotFolderLookupUsesTheSwitchesRead(t *testing.T) {
+	before := "[[project]]\nname = 'dev'\npath = '@/a'\n" + allSwitches + "\n[[project]]\nname = 'vitay'\npath = '@/b'\n"
+	after := "[[project]]\nname = 'dev'\npath = '@/b'\n"
+	root := folderEnv(t, before, map[string]string{"local_b": "@/b"})
+	mkdirs(t, root, "a", "b")
+	states := botDesktopStates
+	botDesktopStates = func(ids []string) (map[string]desktop.State, error) {
+		withConfig(t, strings.ReplaceAll(after, "@", root))
+		return states(ids)
+	}
+	for _, args := range [][]string{
+		{"todo", "lists"},
+		{"todo", "done", "1", "--list", "local_b", "--text", "open card of local_b", "--reason", "stale now"},
+		{"todo", "cards"},
+	} {
+		withConfig(t, strings.ReplaceAll(before, "@", root))
+		out, _, err := execute(t, "", append(append([]string{"bot"}, args...), "--by", "Planner")...)
+		if args[1] == "done" && exitCode(err) != 3 || args[1] != "done" && (err != nil || strings.Contains(out, "local_b")) {
+			t.Errorf("%v: %v %q", args, err, out)
+		}
+	}
+}
+
+// Nothing a bot reads names a project or list it has no switch for: refusals answer as for what is absent, notes say
+// nothing of which. Where it has a switch in the project, the refusal still names the switch to set.
+func TestBotRefusalsNameNothingOff(t *testing.T) {
+	stores := rightsEnv(t, rightsConfig("bot_todo_done = true", ""))
+	bot := func(stdin string, args ...string) string {
+		out, _, _ := execute(t, stdin, append(append([]string{"bot"}, args...), "--by", "Planner")...)
+		return out
+	}
+	hidden := regexp.MustCompile(`vitay|local_none`)
+	absent := func(out, list string) string { return strings.ReplaceAll(out, list, "X") }
+
+	ts, _, err := triageStore(todoTmux())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := absent(bot("", "triage", "get", "tb9"), "tb9")
+	for i, list := range []string{"boss-vitay", "local_vitay", "local_none"} {
+		cards, err := triage.ParseCards([]byte(triageInput(list)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _, err := ts.Send("held-"+strconv.Itoa(i), "Planner", cards, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := absent(bot("", "triage", "get", b.ID), b.ID); got != want {
+			t.Errorf("triage get of a batch on %s: %q, want as absent %q", list, got, want)
+		}
+	}
+	for _, list := range []string{"boss-vitay", "local_vitay", "local_none"} {
+		got := bot("", "todo", "done", openID(t, stores[list]), "--list", list, "--text", "open card of "+list, "--reason", "stale now")
+		if want := absent(bot("", "todo", "done", "1", "--list", "local_ghost", "--text", "x", "--reason", "stale now"), "local_ghost"); absent(got, list) != want {
+			t.Errorf("done on %s: %q, want as absent %q", list, got, want)
+		}
+		if got := bot(triageInput(list), "triage", "send", "--request-id", "s-"+list, "--input", "-"); hidden.MatchString(strings.ReplaceAll(got, list, "X")) {
+			t.Errorf("triage send %s: %q", list, got)
+		}
+	}
+
+	// App sessions not read, the reason naming them: notes say only that some are left out
+	old := botDesktopStates
+	botDesktopStates = func(ids []string) (map[string]desktop.State, error) {
+		return nil, errors.New("records of " + strings.Join(ids, ", ") + " unreadable")
+	}
+	for _, args := range [][]string{{"todo", "lists"}, {"triage", "list"}} {
+		if got := bot("", args...); hidden.MatchString(got) || !strings.Contains(got, `"error"`) {
+			t.Errorf("%v, app sessions not read: %q", args, got)
+		}
+	}
+	botDesktopStates = old
+
+	// Guidance where the bot has a switch in the project
+	withConfig(t, rightsConfig("bot_todo_done = true", "bot_todo = true"))
+	if got := bot("", "todo", "done", openID(t, stores["boss-vitay"]), "--list", "boss-vitay", "--text", "open card of boss-vitay", "--reason", "stale now"); !strings.Contains(got, `bot_todo_done is off for project \"vitay\"`) {
+		t.Errorf("done on boss-vitay with bot_todo on there: %q", got)
+	}
+
+	// An old key holding back a project the bot has no switch in: cards doesn't name it
+	withConfig(t, rightsConfig(allSwitches, "bot_todo_agents = []"))
+	if r := readCards(t, "Planner"); hidden.MatchString(r.Error) {
+		t.Errorf("cards error: %q", r.Error)
 	}
 }

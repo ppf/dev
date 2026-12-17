@@ -18,7 +18,7 @@ import (
 
 // botHistory says whether a bot may read all of list's history (bot_todo_history on for its project); nil when no
 // project has it on. It looks each list up once; one whose project isn't read is left out, and unread says why.
-func botHistory(cmd *cobra.Command, projects []config.Project, unread *string) func(list string) bool {
+func botHistory(projects []config.Project, unread *string) func(list string) bool {
 	if !slices.ContainsFunc(projects, func(p config.Project) bool { return p.BotSwitchErr(config.BotTodoHistory) == nil }) {
 		return nil
 	}
@@ -26,11 +26,11 @@ func botHistory(cmd *cobra.Command, projects []config.Project, unread *string) f
 	return func(list string) bool {
 		on, ok := known[list]
 		if !ok {
-			project, err := botListProject(cmd, list)
+			project, err := botListProject(projects, list)
 			if err != nil {
-				*unread = fmt.Sprintf("app sessions not read, so their cards are left out: %v", err)
+				*unread = "app sessions not read, so their cards are left out"
 			}
-			on = err == nil && botListErr(projects, list, project, config.BotTodoHistory) == nil
+			on = err == nil && botListErr(projects, project, config.BotTodoHistory) == nil
 			known[list] = on
 		}
 		return on
@@ -57,9 +57,9 @@ bot_todo_history = true in projects.toml (off by default) adds its full history:
 the title, and cards on its desktop app sessions' lists.
 States are open, done, closed_by_bot, removed and unknown. A missing uid or one outside that scope
 returns unknown. Explicit uids bypass the default 30-day window. Older cards without a uid match
-by list, number and title hash. tally_since is 0 with no history on; added_at is left out for a finished card without it.
+by list, number and title hash. tally_since is the first history event's time, 0 with none; added_at is left out for a finished card without it.
 An old key in projects.toml holds back the history of the projects it covers; one covering all of them refuses the
-command. error names the projects held back so, and says why app sessions' cards are left out when those weren't read.
+command. error names the projects held back so that have a bot switch on, and says why app sessions' cards are left out when those weren't read.
 ` + botCallerHelp,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.NoArgs(cmd, args); err != nil {
@@ -79,14 +79,19 @@ command. error names the projects held back so, and says why app sessions' cards
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
-			// An old key that holds every project back leaves nothing this command was for; one holding some back is told
+			// An old key that holds every project back leaves nothing this command was for; one holding some back is told,
+			// in the projects with a switch on (BotSwitchOn)
 			var heldBack []string
+			held := 0
 			for _, p := range projects {
 				if err := p.OldBotKeyErr(config.BotTodoHistory); err != nil {
-					heldBack = append(heldBack, fmt.Sprintf("project %q: %v", p.Name, err))
+					held++
+					if p.BotSwitchOn() {
+						heldBack = append(heldBack, fmt.Sprintf("project %q: %v", p.Name, err))
+					}
 				}
 			}
-			if len(projects) > 0 && len(heldBack) == len(projects) {
+			if len(projects) > 0 && held == len(projects) {
 				return botFailure(cmd, 3, projects[0].OldBotKeyErr(config.BotTodoHistory))
 			}
 			switch state {
@@ -120,7 +125,7 @@ command. error names the projects held back so, and says why app sessions' cards
 				return botFailure(cmd, 1, err)
 			}
 			var unread string
-			cards, start, err := todo.BotCards(socket, by, botHistory(cmd, projects, &unread), now)
+			cards, start, err := todo.BotCards(socket, by, botHistory(projects, &unread), now)
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}

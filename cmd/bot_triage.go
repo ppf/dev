@@ -68,21 +68,20 @@ func triageStore(c *tmux.Client) (triage.Store, string, error) {
 	return s, socket, err
 }
 
-// projectUnread is why a list's project wasn't read, so it isn't known whether bots may touch it.
-type projectUnread struct{ error }
-
 // triageCardsErr is why a bot may not hand over or read cards, nil when bot_todo_done is on for the project of each
-// card's list. It looks each list up once.
-func triageCardsErr(cmd *cobra.Command, projects []config.Project) func([]triage.Card) error {
+// card's list: errBotAbsent or errStatesUnread among them, for the caller to tell. It looks each list up once.
+func triageCardsErr(projects []config.Project) func([]triage.Card) error {
 	lists := map[string]error{}
 	return func(cards []triage.Card) error {
 		for _, c := range cards {
 			err, known := lists[c.List]
 			if !known {
-				project, perr := botListProject(cmd, c.List)
-				err = botListErr(projects, c.List, project, config.BotTodoDone)
+				project, perr := botListProject(projects, c.List)
+				err = botListErr(projects, project, config.BotTodoDone)
 				if perr != nil {
-					err = fmt.Errorf("%s's project not known: %w", c.List, projectUnread{perr})
+					err = fmt.Errorf("%s's project not known: %w", c.List, perr)
+				} else if errors.Is(err, errBotAbsent) {
+					err = fmt.Errorf("%s is %w", c.List, err)
 				}
 				lists[c.List] = err
 			}
@@ -132,7 +131,7 @@ bot_todo_done = true in projects.toml (off by default); the list decides that, n
 			if err != nil {
 				return botFailure(cmd, 2, err)
 			}
-			if err := triageCardsErr(cmd, projects)(cards); err != nil {
+			if err := triageCardsErr(projects)(cards); err != nil {
 				return botFailure(cmd, 3, err)
 			}
 			return runBotTriageSend(cmd, todoTmux(), by, requestID, cards)
@@ -227,7 +226,8 @@ func newBotTriageGetCmd() *cobra.Command {
 		Short: "Print a triage batch as JSON: its cards, status (pending or answered) and verdicts; an answered one's are read",
 		Long: `Print a triage batch as JSON: its cards, status (pending or answered), verdicts and read_at. The first get of an
 answered batch marks its verdicts read: it is kept 14 days from then, never dropped unread. Refused unless
-bot_todo_done is on for the project of every card in it.`,
+bot_todo_done is on for the project of every card in it; one with a card in no project with a bot switch on answers as
+absent.`,
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.ExactArgs(1)(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)
@@ -244,9 +244,15 @@ bot_todo_done is on for the project of every card in it.`,
 				return botFailure(cmd, 1, err)
 			}
 			// Before Collect marks it read; a batch's cards never change
+			// One with a card the bot may not see answers as an absent one; a refusal naming a switch it has is told
 			b, err := s.Get(args[0])
 			if err == nil {
-				if err := triageCardsErr(cmd, projects)(b.Cards); err != nil {
+				switch err := triageCardsErr(projects)(b.Cards); {
+				case errors.Is(err, errBotAbsent):
+					return botFailure(cmd, 3, fmt.Errorf("%w %q", triage.ErrNoBatch, args[0]))
+				case errors.Is(err, errStatesUnread):
+					return botFailure(cmd, 1, fmt.Errorf("batch %s: %w, so whether its cards may be read isn't known", b.ID, errStatesUnread))
+				case err != nil:
 					return botFailure(cmd, 3, fmt.Errorf("batch %s: %w", b.ID, err))
 				}
 				b, err = s.Collect(b.ID, time.Now())
@@ -294,12 +300,12 @@ error beside batches says why some may be missing, when app sessions weren't rea
 				return botFailure(cmd, 1, err)
 			}
 			batches, unread := []triage.Batch{}, ""
-			cardsErr := triageCardsErr(cmd, projects)
+			cardsErr := triageCardsErr(projects)
 			for _, b := range all {
 				if err := cardsErr(b.Cards); err == nil {
 					batches = append(batches, b)
-				} else if u := (projectUnread{}); errors.As(err, &u) {
-					unread = "lists' projects not read, so batches with their cards may be missing: " + u.Error()
+				} else if errors.Is(err, errStatesUnread) {
+					unread = "app sessions not read, so batches with their cards may be missing"
 				}
 			}
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {

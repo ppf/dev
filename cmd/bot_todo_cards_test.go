@@ -303,7 +303,7 @@ func TestBotTodoCardsScopeBeforeRead(t *testing.T) {
 	// App sessions not read: their cards are left out, and it says so
 	botDesktopStates = func([]string) (map[string]desktop.State, error) { return nil, errors.New("records unreadable") }
 	write("desktop-local_other.json", "{}")
-	if out, _, err := execute(t, "", "bot", "todo", "cards", "--by", "Planista"); err != nil || !strings.Contains(out, `"error":"app sessions not read, so their cards are left out: records unreadable"`) {
+	if out, _, err := execute(t, "", "bot", "todo", "cards", "--by", "Planista"); err != nil || !strings.Contains(out, `"error":"app sessions not read, so their cards are left out"`) {
 		t.Errorf("records unread: %v %q", err, out)
 	}
 }

@@ -186,6 +186,11 @@ func (p Project) BotSwitchErr(key string) error {
 	return nil
 }
 
+// BotSwitchOn says whether any bot switch is on in the project.
+func (p Project) BotSwitchOn() bool {
+	return slices.ContainsFunc([]string{BotTodo, BotTodoDone, BotTodoHistory, BotTodoStart}, func(key string) bool { return p.BotSwitchErr(key) == nil })
+}
+
 // OldBotKeys are the old bot keys projects.toml still has, each once.
 func OldBotKeys(projects []Project) []string {
 	var out []string

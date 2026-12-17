@@ -132,7 +132,7 @@ func TestBotTodoDoneGuards(t *testing.T) {
 		{"two items", done("1", "2", "--list", "boss-dev", "--by", "Czyściciel", "--text", "x", "--reason", "stale now"), 2, "accepts 1 arg"},
 		{"title changed", done(n(plain), "--list", "boss-dev", "--by", "Czyściciel", "--text", "Old", "--reason", "stale now"), 3, "look at the list again"},
 		{"question", done(n(ask), "--list", "boss-dev", "--by", "Czyściciel", "--text", "Proceed?", "--reason", "stale now"), 3, "question with options"},
-		{"opted out", done(n(optID), "--list", "boss-optout", "--by", "Czyściciel", "--text", "Opted out", "--reason", "stale now"), 3, "bot_todo_done is off"},
+		{"opted out", done(n(optID), "--list", "boss-optout", "--by", "Czyściciel", "--text", "Opted out", "--reason", "stale now"), 3, "no list boss-optout"},
 	} {
 		for _, marker := range []string{agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
 			t.Run(marker+"/"+tc.name, func(t *testing.T) {
@@ -450,7 +450,7 @@ func TestBotTodoDoneDesktopProject(t *testing.T) {
 	botDesktopStates = func([]string) (map[string]desktop.State, error) {
 		return map[string]desktop.State{"local_opt": {OriginCwd: "/tmp/optout"}}, nil
 	}
-	if out, err := done(); !strings.Contains(botErr(t, out, err, 3), "bot_todo_done is off") {
+	if out, err := done(); botErr(t, out, err, 3) != "no list local_opt" {
 		t.Errorf("opted out: %q", out)
 	}
 	botDesktopStates = func([]string) (map[string]desktop.State, error) { return nil, errors.New("records unreadable") }
@@ -458,7 +458,7 @@ func TestBotTodoDoneDesktopProject(t *testing.T) {
 		t.Errorf("records unread: %q", out)
 	}
 	botDesktopStates = func([]string) (map[string]desktop.State, error) { return map[string]desktop.State{}, nil }
-	if out, err := done(); !strings.Contains(botErr(t, out, err, 3), "in no project of projects.toml") {
+	if out, err := done(); botErr(t, out, err, 3) != "no list local_opt" {
 		t.Errorf("orphan: %q", out)
 	}
 }

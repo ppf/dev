@@ -407,3 +407,22 @@ func TestDecidedKind(t *testing.T) {
 		}
 	}
 }
+
+// A filtered read's since is its first allowed event's time, 0 with none: another list's events give no time away.
+func TestReadEventsSinceOnlyAllowed(t *testing.T) {
+	store(t)
+	if err := appendEvents([]Event{
+		{At: 100, Boss: "boss-other", ID: 1, Hash: "aaaaaa", Kind: TallyBotAdded},
+		{At: 200, Boss: "boss-own", ID: 1, Hash: "bbbbbb", Kind: TallyBotAdded},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for list, want := range map[string]int64{"boss-own": 200, "boss-none": 0} {
+		if _, since, err := readEvents(func(l string) bool { return l == list }); err != nil || since != want {
+			t.Errorf("%s: since = %d, %v; want %d", list, since, err, want)
+		}
+	}
+	if _, since, err := readEvents(nil); err != nil || since != 100 {
+		t.Errorf("all: since = %d, %v; want 100", since, err)
+	}
+}

@@ -202,8 +202,8 @@ func ReadEvents() ([]Event, error) {
 	return events, err
 }
 
-// readEvents keeps the first timestamp global, but only decodes the event
-// payload for allowed lists. A line with no readable header is still an error.
+// readEvents is the events of allowed lists (nil: all) and the time of the first of them, 0 for none: another list's
+// gives nothing away. A line with no readable header is still an error.
 func readEvents(allowed func(list string) bool) ([]Event, int64, error) {
 	path, err := tallyPath()
 	if err != nil {
@@ -227,9 +227,6 @@ func readEvents(allowed func(list string) bool) ([]Event, int64, error) {
 			if err := json.Unmarshal(sc.Bytes(), &header); err != nil {
 				return nil, 0, fmt.Errorf("%s line %d: %w", path, n, err)
 			}
-			if n == 1 {
-				since = header.At
-			}
 			if !allowed(header.Boss) {
 				continue
 			}
@@ -238,7 +235,7 @@ func readEvents(allowed func(list string) bool) ([]Event, int64, error) {
 		if err := json.Unmarshal(sc.Bytes(), &e); err != nil {
 			return nil, 0, fmt.Errorf("%s line %d: %w", path, n, err)
 		}
-		if n == 1 {
+		if len(events) == 0 {
 			since = e.At
 		}
 		events = append(events, e)

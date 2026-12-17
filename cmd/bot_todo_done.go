@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -71,11 +72,16 @@ func botTidier(cmd *cobra.Command, rawBy string) (string, []config.Project, erro
 	return "", nil, botFailure(cmd, 3, off)
 }
 
-// botListErr is why bot switch key is off for list, of project; nil when it is on. A list of no known project is refused.
-func botListErr(projects []config.Project, list, project, key string) error {
+// errBotAbsent is a list in no project, or in one where no bot switch is on: its refusal answers as for what isn't
+// there, so it names nothing a bot may not see.
+var errBotAbsent = errors.New("in no project with a bot switch on")
+
+// botListErr is why bot switch key is off for a list of project; nil when it is on, errBotAbsent (BotSwitchOn) when the
+// bot is told nothing more.
+func botListErr(projects []config.Project, project, key string) error {
 	p, ok := config.Find(projects, project)
-	if !ok {
-		return fmt.Errorf("%s is in no project of projects.toml", list)
+	if !ok || !p.BotSwitchOn() {
+		return errBotAbsent
 	}
 	return p.BotSwitchErr(key)
 }
@@ -154,7 +160,7 @@ func botNamed(socket, name string) (todo.BotList, bool, error) {
 
 // botListTarget is list as a bot names it: boss-<project> on this server, live or closed, or a desktop app session's
 // local_… id; only one with a file, by its exact name, its project read from that name.
-func botListTarget(cmd *cobra.Command, socket, list string) (botTarget, error) {
+func botListTarget(cmd *cobra.Command, projects []config.Project, socket, list string) (botTarget, error) {
 	list = strings.TrimSpace(list)
 	switch {
 	case list == "":
@@ -172,41 +178,96 @@ func botListTarget(cmd *cobra.Command, socket, list string) (botTarget, error) {
 		return botTarget{}, botFailure(cmd, 3, fmt.Errorf("no list %s", list))
 	}
 	t := botTarget{store: bl.Store, name: bl.Name, kind: bl.Kind}
-	if t.project, err = botListProject(cmd, bl.Name); err != nil {
+	if t.project, err = botListProject(projects, bl.Name); err != nil {
 		return t, botFailure(cmd, 3, fmt.Errorf("%s's project not known: %w", list, err))
 	}
 	return t, nil
 }
 
-// botListProject is the project of list, "" unknown: from a boss's name, or an app session's own record.
-func botListProject(cmd *cobra.Command, list string) (string, error) {
+// errStatesUnread is app sessions' records not read; the reason may name other sessions, so a bot isn't told it.
+var errStatesUnread = errors.New("app sessions not read")
+
+// botListProject is the project of list among projects, "" unknown: from a boss's name, or an app session's folder
+// (botFolders).
+func botListProject(projects []config.Project, list string) (string, error) {
 	if project, ok := strings.CutPrefix(list, "boss-"); ok {
 		return project, nil
 	}
-	if strings.HasPrefix(list, "local_") {
-		return desktopProject(cmd, list)
-	}
-	return "", nil
-}
-
-// desktopProject is the projects.toml project of desktop app session id's folder, "" for none or no record.
-func desktopProject(cmd *cobra.Command, id string) (string, error) {
-	states, err := botDesktopStates([]string{id})
-	if err != nil {
-		return "", err
-	}
-	dir := states[id].OriginCwd
-	if dir == "" {
+	if !strings.HasPrefix(list, "local_") {
 		return "", nil
 	}
-	find, err := projectFinder(cmd)
+	states, err := botDesktopStates([]string{list})
+	if err != nil {
+		return "", errStatesUnread
+	}
+	find, err := botFolders(projects)
 	if err != nil {
 		return "", err
 	}
-	if p := find(dir); p != dir {
-		return p, nil
+	return find(states[list].OriginCwd), nil
+}
+
+// botFolders is the project of an app session's folder among projects, for a bot's rights: the deepest one it is in
+// by real path, "" when that isn't certain (a relative or .. path, one not resolved, a project in another letter case
+// or on the same folder). A folder since deleted is placed by its deepest ancestor still there.
+func botFolders(projects []config.Project) (func(dir string) string, error) {
+	type root struct {
+		name, dir string
+		sure      bool
 	}
-	return "", nil
+	var roots []root
+	for _, p := range projects {
+		dir, err := p.Dir()
+		if err != nil {
+			return nil, err
+		}
+		real, err := realDir(dir)
+		roots = append(roots, root{p.Name, cmp.Or(real, filepath.Clean(dir)), err == nil})
+	}
+	return func(dir string) string {
+		if !filepath.IsAbs(dir) || slices.Contains(strings.Split(filepath.ToSlash(dir), "/"), "..") {
+			return ""
+		}
+		dir, err := realDir(dir)
+		if err != nil {
+			return ""
+		}
+		in := func(r root, same func(a, b string) bool) bool {
+			return len(dir) >= len(r.dir) && same(dir[:len(r.dir)], r.dir) && (len(dir) == len(r.dir) || dir[len(r.dir)] == filepath.Separator)
+		}
+		var best root
+		sure := true
+		for _, r := range roots {
+			switch {
+			case !in(r, strings.EqualFold):
+			case len(r.dir) > len(best.dir):
+				best, sure = r, r.sure && in(r, func(a, b string) bool { return a == b })
+			case len(r.dir) == len(best.dir):
+				sure = false
+			}
+		}
+		if !sure {
+			return ""
+		}
+		return best.name
+	}, nil
+}
+
+// realDir is dir with its links resolved; the part of it that is gone is kept as written, below its deepest ancestor
+// still there.
+func realDir(dir string) (string, error) {
+	dir = filepath.Clean(dir)
+	for tail := ""; ; {
+		real, err := filepath.EvalSymlinks(dir)
+		if err == nil {
+			return filepath.Join(real, tail), nil
+		}
+		parent := filepath.Dir(dir)
+		if !errors.Is(err, fs.ErrNotExist) || parent == dir {
+			return "", err
+		}
+		dir, tail = parent, filepath.Join(filepath.Base(dir), tail)
+	}
 }
 
 // botLive is what a bot's close checks of running sessions on this server (err: not read): their names, and the to do
@@ -285,11 +346,13 @@ func runBotTodoDone(cmd *cobra.Command, c *tmux.Client, projects []config.Projec
 	if err != nil {
 		return botFailure(cmd, 1, err)
 	}
-	t, err := botListTarget(cmd, socket, list)
+	t, err := botListTarget(cmd, projects, socket, list)
 	if err != nil {
 		return err
 	}
-	if err := botListErr(projects, t.name, t.project, config.BotTodoDone); err != nil {
+	if err := botListErr(projects, t.project, config.BotTodoDone); errors.Is(err, errBotAbsent) {
+		return botFailure(cmd, 3, fmt.Errorf("no list %s", t.name))
+	} else if err != nil {
 		return botFailure(cmd, 3, err)
 	}
 	now := time.Now()
@@ -417,13 +480,13 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client, projects []config.Proje
 	if len(ids) > 0 {
 		states, statesErr = botDesktopStates(ids)
 	}
-	find, err := projectFinder(cmd)
+	find, err := botFolders(projects)
 	if err != nil {
 		return botFailure(cmd, 1, err)
 	}
 	var unread []string
 	if statesErr != nil {
-		unread = append(unread, fmt.Sprintf("app sessions not read, so their lists are left out: %v", statesErr))
+		unread = append(unread, "app sessions not read, so their lists are left out")
 	}
 	now := time.Now()
 	rows := []botListRow{}
@@ -445,12 +508,10 @@ func runBotTodoLists(cmd *cobra.Command, c *tmux.Client, projects []config.Proje
 				if st.Running {
 					row.State = todo.StateRunning
 				}
-				if p := find(st.OriginCwd); st.OriginCwd != "" && p != st.OriginCwd {
-					row.Project = p
-				}
+				row.Project = find(st.OriginCwd)
 			}
 		}
-		if botListErr(projects, bl.Name, row.Project, config.BotTodoDone) != nil {
+		if botListErr(projects, row.Project, config.BotTodoDone) != nil {
 			// A list not read keeps its file's key for a name: an unsafe project name's is hashed
 			if slices.ContainsFunc(projects, func(p config.Project) bool {
 				return p.BotSwitchErr(config.BotTodoDone) == nil && todo.SessionKey(herd.SessionName(p.Name)) == bl.Name && herd.SessionName(p.Name) != bl.Name
