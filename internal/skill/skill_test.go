@@ -406,13 +406,11 @@ func TestSmallTasksRule(t *testing.T) {
 	}
 }
 
-func TestAdvisorRules(t *testing.T) {
+// Bosses and the manager no longer call the advisor; the record of errors the user catches stays.
+func TestNoAdvisorCalls(t *testing.T) {
 	for name, text := range byName {
 		for _, want := range []string{
-			"- **Advisor:** with an advisor tool in your session, call your advisor only before you write a contract or the options of an ask, before a release, when a worker's result contradicts its own evidence, and before a decision you settle yourself that is not plainly cheap and reversible; never on relays, state polls or list updates.",
-			"start that reply with `[advisor]`",
-			"When the user points out your error, run `echo \"$(date +%F' '%H:%M) <your session> user-caught <what>\" >> ~/.local/state/dev/design/trial/tally.log`.",
-			"A session with no advisor tool skips this rule.",
+			"- **Errors the user catches:** when the user points out your error, run `echo \"$(date +%F' '%H:%M) <your session> user-caught <what>\" >> ~/.local/state/dev/design/trial/tally.log`.\n",
 			"The brief passes the project's rule on, with two exceptions the worker's own rules make: a review subagent runs on `opus`, even where the project names `fable` for it; and a worker whose `printenv CLAUDE_CODE_SUBAGENT_MODEL` prints `fable` passes no `model`, so every subagent runs on Fable, also where the project names another Claude model.",
 			"Never ask for `fable` in a brief when the project's rules don't; the standing rules' own check of `CLAUDE_CODE_SUBAGENT_MODEL` names it and stays.",
 		} {
@@ -421,30 +419,23 @@ func TestAdvisorRules(t *testing.T) {
 			}
 		}
 	}
-	_, para, ok := strings.Cut(DevAgentsManager, "**Call your advisor sparingly.** (This overrides the boss's Advisor rule above.)")
-	if !ok {
-		t.Fatal("dev-agents-manager.md: no manager advisor paragraph")
-	}
-	para, _, _ = strings.Cut(para, "\n\n")
 	for _, want := range []string{
-		"call your advisor only before you assess the user's new idea or request",
-		"when a boss's report contradicts what its list or dev's state shows",
-		"before you show the user a text meant for other people",
-		"before you show the user a text meant for other people, and when you are unsure",
-		"when you are unsure whether something is yours to settle or the user's",
-		"never on closing or clearing a boss, a plain command handed on, relays, state polls or list updates.",
+		"**Record the errors the user catches.** When the user points out an error of yours or a relay you got wrong, append `echo \"$(date +%F' '%H:%M) manager user-caught <what>\" >> ~/.local/state/dev/design/trial/tally.log`, or `manager bad-relay <what>` the same way.",
 		`A subagent prompt you write says "Do not call the advisor."`,
 		"A plain hand-on needs no `/claude-api` skill.",
-		"start that reply with `[advisor]`",
-		`append ` + "`" + `echo "$(date +%F' '%H:%M) manager user-caught <what>" >> ~/.local/state/dev/design/trial/tally.log` + "`" + `, or ` + "`manager bad-relay <what>`",
-		"A session with no advisor tool skips this rule.",
 	} {
-		if !strings.Contains(para, want) {
-			t.Errorf("dev-agents/SKILL.md manager advisor paragraph: missing %q", want)
+		if !strings.Contains(DevAgentsManager, want) {
+			t.Errorf("dev-agents-manager.md: missing %q", want)
 		}
 	}
-	if strings.Contains(para, "boss is cleared") {
-		t.Error("dev-agents/SKILL.md manager advisor paragraph: still calls the advisor before a boss is cleared")
+	texts := maps.Clone(byName)
+	texts["dev-agents-manager"] = DevAgentsManager
+	for name, text := range texts {
+		for _, gone := range []string{"call your advisor", "[advisor]", "advisor tool"} {
+			if strings.Contains(strings.ToLower(text), gone) {
+				t.Errorf("%s: still says %q", name, gone)
+			}
+		}
 	}
 }
 
