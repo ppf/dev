@@ -120,15 +120,32 @@ func NewIsolated(socket, config string, env ...string) *Client {
 
 // NewFake returns a client whose commands go to run instead of tmux, for unit tests in other packages.
 // run gets the command's arguments and returns its stdout or an error; an *Error it returns stands for
-// tmux printing its Stderr and failing with its Err. Interactive is refused under test.
+// tmux printing its Stderr and failing with its Err. Pane options missing at a row's end read as unset, as tmux prints
+// them, so a new last one needs no change to the rows tests write. Interactive is refused under test.
 func NewFake(run func(args []string) (string, error)) *Client {
 	return &Client{fake: true, run: func(args, _ []string, _ string) ([]byte, []byte, error) {
 		out, err := run(args)
 		if e, ok := errors.AsType[*Error](err); ok {
 			return []byte(out), []byte(e.Stderr), e.Err
 		}
-		return []byte(out), nil, err
+		return []byte(unsetOptions(args, out)), nil, err
 	}}
+}
+
+// unsetOptions ends out's short rows with the empty values of the options they miss, when args end in a Format.
+func unsetOptions(args []string, out string) string {
+	if len(args) == 0 || !strings.HasSuffix(args[len(args)-1], "}"+Sep) || !strings.HasSuffix(out, rowEnd) {
+		return out
+	}
+	names := strings.Split(strings.TrimSuffix(args[len(args)-1], Sep), Sep)
+	rows := strings.Split(strings.TrimSuffix(out, rowEnd), rowEnd)
+	for i, row := range rows {
+		missing := names[min(strings.Count(row, Sep)+1, len(names)):]
+		if !slices.ContainsFunc(missing, func(name string) bool { return !strings.HasPrefix(name, "#{@") }) {
+			rows[i] += strings.Repeat(Sep, len(missing))
+		}
+	}
+	return strings.Join(rows, rowEnd) + rowEnd
 }
 
 // Env returns the environment of an isolated client's child processes (nil for New: they inherit).

@@ -165,7 +165,6 @@ type row struct {
 	// Pane options of each pane: only the agent pane's count
 	WaitingFor string `tmux:"@agent_waiting_for"`
 	Question   string `tmux:"@agent_question"`
-	Answers    string `tmux:"@dev_user_answers"`
 	WaitUntil  string `tmux:"@dev_wait_until"`
 	WaitReason string `tmux:"@dev_wait_reason"`
 	// The key of its spent ledger, and the pane's conversation
@@ -175,6 +174,7 @@ type row struct {
 	// A boss's own inbox note and rate-limit resume, which rank it as the sidebar does (sidebar.Session.Rank)
 	Note     string `tmux:"@dev_boss_note"`
 	ResumeAt string `tmux:"@dev_resume_at"`
+	Answers  string `tmux:"@dev_user_answers"` // the agent pane's, as Question
 }
 
 // unix is a pane option's unix seconds, 0 when unset or malformed.
