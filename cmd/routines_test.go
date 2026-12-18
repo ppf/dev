@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,6 +69,23 @@ check="private details"
 	t.Setenv(agent.MarkerEnv, "codex")
 	refuse("yes\n", "approve")
 	t.Setenv(agent.MarkerEnv, "")
+	root := newRootCmd()
+	root.SetArgs([]string{"routines", "approve", "thursday"})
+	root.SetOut(io.Discard)
+	root.SetIn(&mutatingReader{r: strings.NewReader("yes\n"), onRead: func() {
+		if err := os.WriteFile(path, []byte(strings.Replace(string(data), "500", "502", 1)), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}})
+	if err := root.Execute(); err == nil || !strings.Contains(err.Error(), "changed since") {
+		t.Fatalf("approval after edit: %v", err)
+	}
+	if out := run("", "show", "thursday"); !strings.Contains(out, "[waiting]") {
+		t.Fatal(out)
+	}
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
 	shown := run("", "show", "thursday")
 	for _, want := range []string{"[waiting]", "Thu 09:00 (local)", "manager", "claude", "opus", "USD 5.00", "Ask boss-dev", "Report the review", "SHA256"} {
 		if !strings.Contains(shown, want) {
@@ -89,7 +107,13 @@ check="private details"
 	t.Setenv(agent.MarkerEnv, "codex")
 	refuse("", "withdraw")
 	t.Setenv(agent.MarkerEnv, "")
+	if err := os.Rename(path, path+".disabled"); err != nil {
+		t.Fatal(err)
+	}
 	run("", "withdraw", "thursday")
+	if err := os.Rename(path+".disabled", path); err != nil {
+		t.Fatal(err)
+	}
 	if out := run("", "list"); !strings.Contains(out, "withdrawn") {
 		t.Fatal(out)
 	}

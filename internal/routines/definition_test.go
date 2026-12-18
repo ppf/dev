@@ -26,7 +26,7 @@ func TestDefinitions(t *testing.T) {
 	if err != nil || len(ds) != 2 || ds[0].CostCapUSDCents != 500 || ds[1].Project != "demo" || !strings.HasPrefix(ds[1].Task, "  Ask\nboss-dev") {
 		t.Fatalf("%+v %v", ds, err)
 	}
-	for _, bad := range []string{example + example, example + "oops = 3", strings.Replace(boss, "boss-demo", "boss-other", 1)} {
+	for _, bad := range []string{example + example, example + "oops = 3", example + `Task = "second"`, strings.Replace(boss, "boss-demo", "boss-other", 1)} {
 		if _, err := parse(bad); err == nil {
 			t.Fatal("accepted invalid file", bad)
 		}

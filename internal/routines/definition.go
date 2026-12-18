@@ -27,6 +27,7 @@ type Definition struct {
 }
 
 var (
+	keyPattern      = regexp.MustCompile(`^[a-z_]+$`)
 	namePattern     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
 	schedulePattern = regexp.MustCompile(`^(daily|Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([01][0-9]|2[0-3]):[0-5][0-9]$`)
 )
@@ -80,6 +81,14 @@ func readDefinitions(path string) ([]Definition, error) {
 	}
 	if keys := meta.Undecoded(); len(keys) > 0 {
 		return nil, fmt.Errorf("%s: unknown key %q", path, keys[0].String())
+	}
+	// TOML struct matching folds case, so task and Task could overwrite each other.
+	for _, key := range meta.Keys() {
+		for _, part := range key {
+			if !keyPattern.MatchString(part) {
+				return nil, fmt.Errorf("%s: invalid key %q, use lowercase ASCII", path, key.String())
+			}
+		}
 	}
 	seen := make(map[string]bool)
 	for _, d := range file.Routines {
