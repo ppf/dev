@@ -177,7 +177,7 @@ var tailscaleServeStatus = func() ([]byte, error) {
 	return out, err
 }
 
-// tailscaleBoard is the HTTPS board tailscale serve proxies, at its root and /manager, to one of the loopback dev serves;
+// tailscaleBoard is the HTTPS board tailscale serve proxies at its root, /manager too, to one of the loopback dev serves;
 // "" for none. Of several, port 443's first.
 func tailscaleBoard(loopback []netip.AddrPort) (string, error) {
 	out, err := tailscaleServeStatus()
@@ -202,8 +202,8 @@ func tailscaleBoard(loopback []netip.AddrPort) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("tailscale serve status: %w", err)
 		}
-		if !status.TCP[port].HTTPS || !proxiesTo(web.Handlers["/"].Proxy, loopback) ||
-			!proxiesTo(web.Handlers[mountFor("/manager", web.Handlers)].Proxy, loopback) {
+		// A mount below the root gets its path stripped: the board's pages need the root one
+		if !status.TCP[port].HTTPS || !proxiesTo(web.Handlers["/"].Proxy, loopback) || mountFor("/manager/", web.Handlers) != "/" {
 			continue
 		}
 		if port != "443" {
