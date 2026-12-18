@@ -48,6 +48,33 @@ func TestUserAnswers(t *testing.T) {
 	}
 }
 
+// A pane whose agent records no question of its own gets one with the mark, in one tmux call: two hooks writing at once
+// never leave one's question with the other's mark.
+func TestHoldOnPage(t *testing.T) {
+	var runs [][]string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		runs = append(runs, args)
+		return "", nil
+	})
+	if err := HoldOnPage(c, "%1", "Bash", "turn-1-ab", os.Getpid()); err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || len(runs[0]) != 13 || runs[0][4] != OptQuestion || runs[0][6] != ";" || runs[0][11] != OptUserAnswers {
+		t.Fatalf("tmux was asked %q", runs)
+	}
+	question, answers := runs[0][5], runs[0][12]
+	if got := UserAnswers(answers, question); got != OnPage {
+		t.Errorf("UserAnswers(%q, %q) = %q", answers, question, got)
+	}
+	if q, ok := ParseQuestion(question); !ok || q.Tool != "Bash" || q.Command != "" {
+		t.Errorf("the question: %+v", q)
+	}
+	runs = nil
+	if err := OffPage(c, "%1"); err != nil || len(runs) != 1 || runs[0][1] != "-pu" || runs[0][4] != OptQuestion || runs[0][10] != OptUserAnswers {
+		t.Errorf("off the page: %v, tmux was asked %q", err, runs)
+	}
+}
+
 func TestTakenToTerminal(t *testing.T) {
 	asks := []Ask{{Question: "Which?", Header: "H", Options: []Choice{{"Red", ""}, {"Blue", ""}}}}
 	same := Question{Tool: AskUserQuestion, Questions: asks}

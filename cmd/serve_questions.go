@@ -240,7 +240,7 @@ func (p *pageQuestions) replyApproval(req serve.DialogReply, entry *answerEntry,
 	return res, true, nil
 }
 
-const macBrowserWarning =`a browser that agents drive too (on a Mac with the browse extension, say) then lets them answer questions meant for you`
+const macBrowserWarning = `a browser that agents drive too (on a Mac with the browse extension, say) then lets them answer questions meant for you`
 
 func newServeQuestionsCmd() *cobra.Command {
 	cmd := &cobra.Command{

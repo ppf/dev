@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io/fs"
 	"net"
+	"os"
 	"path/filepath"
 	"syscall"
 	"time"
@@ -85,7 +86,7 @@ func dial(ctx context.Context, dir string) (*conn, error) {
 func wait(ctx context.Context, c *conn, call Call, w Waiting, at time.Time) (answered bool, let string, held bool, err error) {
 	defer func() { _ = c.Close() }()
 	defer context.AfterFunc(ctx, func() { _ = c.Close() })()
-	if err := c.say(message{Op: "hold", Kind: w.kind(), Socket: w.Socket, Pane: w.Pane, ID: w.ID, Input: w.Input, Cwd: w.Cwd, At: at.Unix()}); err != nil {
+	if err := c.say(message{Op: "hold", Kind: w.kind(), Socket: w.Socket, Pane: w.Pane, ID: w.ID, Input: w.Input, Cwd: w.Cwd, At: at.Unix(), Pid: os.Getpid()}); err != nil {
 		return false, "", false, err
 	}
 	quiet := sayWait

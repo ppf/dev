@@ -164,6 +164,67 @@ func TestAddDedupesAndTakes(t *testing.T) {
 	}
 }
 
+// Two hooks of one Codex approval each queue its note, the second one saying the page has it: that one takes the place
+// of the first while it is still queued and follows it once it was read, and a note that it left the page does the same.
+func TestAddOnPageTakesThePlace(t *testing.T) {
+	b := testBox(t)
+	decision := func(since string, onPage bool) Note {
+		return Note{Worker: "w", Kind: Decision, Text: "Clean up", Key: Decision + "\x00Clean up\x00" + since, OnPage: onPage}
+	}
+	queued := func() string {
+		t.Helper()
+		bt, err := b.Take()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, n := range bt.Notes {
+			lines = append(lines, n.String())
+		}
+		return strings.Join(lines, "\n")
+	}
+	const plain, page = "w needs a decision: Clean up", "w needs a decision: Clean up; " + onPage
+	for _, tt := range []struct {
+		name  string
+		notes []Note
+		want  string
+	}{
+		{"on the page after the plain one", []Note{decision("1", false), decision("1", true)}, page},
+		{"a second later", []Note{decision("1", false), decision("2", true)}, page},
+		{"off the page again", []Note{decision("1", false), decision("1", true), decision("1", false)}, plain},
+		{"each twice", []Note{decision("1", false), decision("1", false), decision("1", true), decision("1", true)}, page},
+		{"another worker's, another text", []Note{decision("1", false), {Worker: "v", Kind: Decision, Text: "Clean up", Key: "k", OnPage: true},
+			{Worker: "w", Kind: Decision, Text: "Other", Key: "o", OnPage: true}}, plain + "\nv needs a decision: Clean up; " + onPage + "\nw needs a decision: Other; " + onPage},
+	} {
+		for _, n := range tt.notes {
+			if _, err := b.Add(n, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := queued(); got != tt.want {
+			t.Errorf("%s: queued %q, want %q", tt.name, got, tt.want)
+		}
+		for _, w := range []string{"w", "v"} {
+			if err := b.Forget(w); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Read already: the news of the page comes as a note of its own, once
+	_, _ = b.Add(decision("1", false), time.Time{})
+	if got := queued(); got != plain {
+		t.Fatalf("queued %q", got)
+	}
+	_, _ = b.Add(decision("1", true), time.Time{})
+	_, _ = b.Add(decision("1", true), time.Time{})
+	if got := queued(); got != page {
+		t.Errorf("after the plain one was read: queued %q, want %q", got, page)
+	}
+	if added, _ := b.Add(decision("1", true), time.Time{}); added {
+		t.Error("the same note of the page was queued again")
+	}
+}
+
 // An Asks note is kept for Watch to repeat until the worker's next prompt (Forget).
 func TestAddAsksKeepsQuestion(t *testing.T) {
 	b := testBox(t)

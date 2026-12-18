@@ -25,12 +25,15 @@ func TestWorkerHookUserAnswers(t *testing.T) {
 	tests := []struct {
 		name, answers string
 		notes         int
+		field         string // of the hook's input
 	}{
-		{"on the page", own, 0},
-		{"in the terminal", "c1 terminal", 0},
-		{"another call's", "c0 terminal", 1},
-		{"hook gone", "c1 999999999", 1},
-		{"no option", "", 1},
+		{"on the page", own, 0, ""},
+		{"in the terminal", "c1 terminal", 0, ""},
+		{"another call's", "c0 terminal", 1, ""},
+		{"hook gone", "c1 999999999", 1, ""},
+		{"no option", "", 1, ""},
+		// The hook that holds a Codex approval there tells the coordinators, who may have a note of it already
+		{"on the page, in a note that says so", own, 1, `,"` + OnPageField + `":"1"`},
 	}
 	token := regexp.MustCompile(`#\{([^}]+)\}`)
 	for _, tt := range tests {
@@ -84,7 +87,7 @@ func TestWorkerHookUserAnswers(t *testing.T) {
 				}
 				return out.String(), nil
 			})
-			in := []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}`)
+			in := []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"` + tt.field + `}`)
 			clk := control.Clock{Now: func() time.Time { return time.Unix(1700000100, 0) }, Sleep: func(time.Duration) {}}
 			if err := WorkerHook(c, clk, "%5", in); err != nil {
 				t.Fatal(err)

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strconv"
@@ -48,6 +49,24 @@ func OnPageState(state, waitingFor, answers, question string) (string, string) {
 // SetUserAnswers records that the user answers the call id on pane themselves: where is InTerminal or the hook's pid.
 func SetUserAnswers(c *tmux.Client, pane, id, where string) error {
 	_, err := c.Run("set-option", "-p", "-t", pane, OptUserAnswers, id+" "+where)
+	return err
+}
+
+// HoldOnPage records on pane, in one tmux call, that the user answers the call id of tool on the manager page while the
+// hook pid holds it there: for a pane whose agent records no question of its own (Codex). The question the mark is told
+// by says only the tool, so no command stays behind on the pane.
+func HoldOnPage(c *tmux.Client, pane, tool, id string, pid int) error {
+	q, err := json.Marshal(Question{Tool: tool, Nonce: id})
+	if err != nil {
+		return err
+	}
+	_, err = c.Run("set-option", "-p", "-t", pane, OptQuestion, string(q), ";", "set-option", "-p", "-t", pane, OptUserAnswers, id+" "+strconv.Itoa(pid))
+	return err
+}
+
+// OffPage takes HoldOnPage's question and mark from pane.
+func OffPage(c *tmux.Client, pane string) error {
+	_, err := c.Run("set-option", "-pu", "-t", pane, OptQuestion, ";", "set-option", "-pu", "-t", pane, OptUserAnswers)
 	return err
 }
 

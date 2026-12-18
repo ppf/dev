@@ -58,6 +58,7 @@ type message struct {
 	Input  json.RawMessage `json:"input,omitempty"`
 	Cwd    string          `json:"cwd,omitempty"` // an approval's: where its command runs
 	At     int64           `json:"at,omitempty"`
+	Pid    int             `json:"pid,omitempty"`
 	Took   *bool           `json:"took,omitempty"`
 	// The broker's
 	Held    bool   `json:"held,omitempty"`
@@ -76,7 +77,9 @@ type Held struct {
 	Socket string `json:"socket"` // the tmux server's
 	Pane   string `json:"pane"`
 	At     int64  `json:"at"`
-	Asks   []Ask  `json:"asks"`
+	// Pid is the hook that holds it, as that hook says: for the pane's mark of who answers (agent.UserAnswers)
+	Pid  int   `json:"pid,omitempty"`
+	Asks []Ask `json:"asks"`
 	// Approval: a Codex approval of a command, which has no Asks
 	Approval *Approval `json:"approval,omitempty"`
 	// Answering: an answer went out and its hook hasn't said it took it
@@ -351,7 +354,7 @@ func (b *Broker) hold(c *conn, m message) (*holding, string) {
 	if why := b.refusal(call.Approval != nil); why != "" {
 		return nil, why
 	}
-	h := &holding{Held: Held{ID: call.ID, Digest: call.Digest, Socket: m.Socket, Pane: m.Pane, At: m.At, Asks: call.Asks, Approval: call.Approval}, call: call, conn: c, took: make(chan bool, 1)}
+	h := &holding{Held: Held{ID: call.ID, Digest: call.Digest, Socket: m.Socket, Pane: m.Pane, At: m.At, Pid: m.Pid, Asks: call.Asks, Approval: call.Approval}, call: call, conn: c, took: make(chan bool, 1)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.held[h.ID] != nil {
