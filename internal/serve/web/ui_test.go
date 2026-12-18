@@ -43,7 +43,7 @@ func extractFunction(t *testing.T, src, sig string) string {
 // fetchBoth reads the board and the prompts at once, as a full refresh does.
 const fetchBoth = `
 const TIMEOUT_MS = 1;
-const fetchBoardAndDialogs = () => Promise.all([fetchBoard(), fetchDialogs()]);
+const fetchBoardAndDialogs = () => Promise.all([fetchDialogs(), fetchBoard()]).then(([d]) => d);
 `
 
 func TestManagerFetchBoardAndDialogs403(t *testing.T) {
@@ -172,8 +172,8 @@ const api = (_method, path) => {
   const startFetch = () => {
     const b = defer(), d = defer();
     queue.push(
-      { path: '/v1/board', promise: b.promise },
       { path: '/v1/manager/dialogs', promise: d.promise },
+      { path: '/v1/board', promise: b.promise },
     );
     return { b, d, done: fetchBoardAndDialogs() };
   };
@@ -219,6 +219,17 @@ const api = (_method, path) => {
   assert(ui.paired === false, 'case 3: 401 unpairs');
   assert(ui.board.lists[0].boss === 'updated', 'case 3: earlier board dropped after 401');
   assert(ui.dialogs[0].nonce === 'newer', 'case 3: earlier dialogs dropped after 401');
+
+  // 3b. A 401 on the prompts alone drops the earlier board too.
+  ui.paired = true;
+  const r5b = startFetch(), r6b = startFetch();
+  r6b.d.resolve({ ok: false, status: 401, data: {} });
+  r6b.b.resolve({ ok: false, status: 500, data: {} });
+  await r6b.done;
+  r5b.b.resolve({ ok: true, status: 200, data: { lists: [{ boss: 'leaked-b', items: [] }] } });
+  r5b.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'leaked-b' }] });
+  await r5b.done;
+  assert(ui.paired === false && ui.board.lists[0].boss === 'updated' && ui.dialogs[0].nonce === 'newer', 'case 3b: dialogs 401 drops both earlier reads');
 
   // 4. Post-reply invalidation (ui.dialogsRead = ui.dialogsSeq) drops stale dialogs from in-flight fetch.
   ui.paired = true;
