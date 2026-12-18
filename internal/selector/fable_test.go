@@ -219,7 +219,7 @@ func TestReadFableUnlocked(t *testing.T) {
 	}
 }
 
-// A pick cancelled before the ask stores no "just asked": the next pick asks.
+// A pick cancelled before the ask, or during it, stores no "just asked": the next pick asks.
 func TestReadFableCancelled(t *testing.T) {
 	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
@@ -232,8 +232,19 @@ func TestReadFableCancelled(t *testing.T) {
 	if f := ReadFable(ctx, dir, now, true); *asked != 0 || f.Out || f.Meter == nil || f.Meter.UsedPct != 24 {
 		t.Errorf("a cancelled pick: asked %d times, %+v; want the kept 24%% and no ask", *asked, f)
 	}
+	prev := fableUsage
+	fableUsage = func(ctx context.Context) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	if f := ReadFable(ctx, dir, now, true); f.Out || f.Meter == nil || f.Meter.UsedPct != 24 {
+		t.Errorf("a pick cancelled during the ask = %+v; want the kept 24%%", f)
+	}
+	fableUsage = prev
 	if f := ReadFable(context.Background(), dir, now.Add(time.Minute), true); *asked != 1 || !f.Out {
-		t.Errorf("the pick after a cancelled one: asked %d times, %+v; want claude asked and Fable out", *asked, f)
+		t.Errorf("the pick after cancelled ones: asked %d times, %+v; want claude asked and Fable out", *asked, f)
 	}
 }
 
