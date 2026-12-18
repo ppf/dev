@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/ppf/dev/internal/sidebar"
 )
 
 // parSide is one sidebar implementation on its own actServer: bash (install-sidebar-keys.sh's root
@@ -100,8 +102,12 @@ func parStep(t *testing.T, sides []*parSide, name, want string, do func(s *parSi
 		do(s.with(t))
 		actWait(s.d.with(t), s.name+": "+name, func() string { return parBrief(s.d) }, want)
 	}
-	// Let both sidebars poll (bash every 120ms, refresh every second) so their selection sync settles
+	// Let both sidebars poll (bash every 120ms, refresh every second) so their selection sync settles; a hidden dev
+	// sidebar writes @sidebar_session_order only at its sleeping poll
 	time.Sleep(time.Second)
+	for end := time.Now().Add(sidebar.SleepInterval); time.Now().Before(end) && ensState(sides[1].d) != ensState(sides[0].d); {
+		time.Sleep(100 * time.Millisecond)
+	}
 	check(t, name+" (dev = bash)", ensState(sides[1].d), ensState(sides[0].d))
 }
 
