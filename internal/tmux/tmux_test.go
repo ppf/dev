@@ -85,6 +85,31 @@ func TestIsolatedSocketAndConfigOverride(t *testing.T) {
 	}
 }
 
+// A server started from a Codex or Antigravity tool call hands its panes none of their markers.
+func TestRunFromHomeDropsToolMarkers(t *testing.T) {
+	for _, k := range ToolMarkers {
+		t.Setenv(k, "1")
+	}
+	t.Setenv("CODEX_HOME", "/Users/me/.codex")
+	for name, c := range map[string]*Client{
+		"inherited": {fake: true},
+		"isolated":  NewIsolated("sock", ""),
+	} {
+		run, calls := fake("", "", nil)
+		c.run = run
+		if _, err := c.RunFromHome("start-server"); err != nil {
+			t.Fatal(err)
+		}
+		env := (*calls)[0].env
+		if slices.ContainsFunc(env, IsToolMarker) {
+			t.Errorf("%s: the server gets a marker: %q", name, env)
+		}
+		if !slices.Contains(env, "CODEX_HOME=/Users/me/.codex") {
+			t.Errorf("%s: the server lost CODEX_HOME", name)
+		}
+	}
+}
+
 func TestErrorWrapping(t *testing.T) {
 	exitErr := &exec.ExitError{}
 	c := NewIsolated("sock", "")

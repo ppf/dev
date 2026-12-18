@@ -882,13 +882,10 @@ const VersionEnv = "DEV_BOSS_VERSION"
 // ToolMarkers are the variables Codex and Antigravity set in the shells of their tool calls, whoever started them:
 // Codex the thread's id in each and CODEX_SANDBOX in a sandboxed command, Antigravity its own in each. Neither app sets
 // them in the terminal it gives the user. Not every CODEX_*: CODEX_HOME and others are the user's own settings.
-var ToolMarkers = []string{"CODEX_THREAD_ID", "CODEX_SANDBOX", "ANTIGRAVITY_AGENT"}
+var ToolMarkers = tmux.ToolMarkers
 
 // IsToolMarker reports kv, a KEY=value of an environment, setting one of ToolMarkers.
-func IsToolMarker(kv string) bool {
-	k, _, _ := strings.Cut(kv, "=")
-	return slices.Contains(ToolMarkers, k)
-}
+func IsToolMarker(kv string) bool { return tmux.IsToolMarker(kv) }
 
 // InAgent reports running under Claude Code, Codex or Antigravity, an agent dev started, or a bot. ToolMarkers count
 // here, not in InDevAgent: a bot built on Codex or Antigravity stays a BotCaller.
