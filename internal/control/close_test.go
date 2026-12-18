@@ -385,10 +385,59 @@ func TestRestGuard(t *testing.T) {
 		{ID: "$2", Created: "1799980000", Since: "", Prompts: "3"},
 		{ID: "$2", Created: "#{pane_id}", Since: "1799989000", Prompts: "3"},
 		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Sent: "x"},
+		{ID: "w", Created: "1799980000", Since: "1799989000", Prompts: "3"},
+		{},
 	} {
 		if g, err := bad.guard(a); err == nil || g != nil || !strings.Contains(err.Error(), "not closed") {
 			t.Errorf("%+v: guard %+v, %v", bad, g, err)
 		}
+	}
+}
+
+// After the kill of a close nobody asked for, a worktree goes only as the close last saw it.
+func TestUntouched(t *testing.T) {
+	for k, v := range map[string]string{"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"} {
+		t.Setenv(k, v)
+	}
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(wt string)
+		want   string
+	}{
+		{"as it was", func(string) {}, ""},
+		{"tracked change", func(wt string) { write(filepath.Join(wt, "file"), "edited") }, "uncommitted changes"},
+		{"commit", func(wt string) { git(wt, "commit", "-qm", "late", "--allow-empty") }, "a commit"},
+		{"new file", func(wt string) { write(filepath.Join(wt, "late.txt"), "late") }, "untracked files"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wt := t.TempDir()
+			git(wt, "init", "-q", "-b", "main")
+			write(filepath.Join(wt, "file"), "first")
+			git(wt, "add", "file")
+			git(wt, "commit", "-qm", "base")
+			write(filepath.Join(wt, "notes.txt"), "kept in the results")
+			head := git(wt, "rev-parse", "HEAD")
+			tt.change(wt)
+			err := untouched(wt, head, []string{"notes.txt"})
+			if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("untouched = %v, want %q", err, tt.want)
+			}
+		})
 	}
 }
 

@@ -183,7 +183,7 @@ func recheck(c *tmux.Client, now time.Time, previous history, want observation) 
 	case r.Verdict != would:
 		return r, errors.New(r.Verdict + ": " + r.Reason)
 	case r.rest != want.rest:
-		// A prompt dev put in that its hook hasn't counted yet
+		// Something dev gave it that its hook hasn't counted yet
 		return r, errors.New("another rest")
 	}
 	return r, nil

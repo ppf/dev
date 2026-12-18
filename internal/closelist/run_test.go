@@ -2,6 +2,7 @@ package closelist
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -152,6 +153,54 @@ func TestOnLeavesAnotherRest(t *testing.T) {
 			}
 			git(t, wt, "rev-parse", "HEAD")
 		})
+	}
+}
+
+// A close whose "closing" line can't be written isn't started: the log must name how to resume before anything goes.
+func TestOnNeedsItsLogLine(t *testing.T) {
+	isolate(t)
+	wt := checkout(t)
+	boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
+	boss["@dev_herd"], w["pane_current_path"] = "1", wt
+	c := server(t, boss, w)
+	link(t, c, "%1", "w", true, "")
+	r := check(t, c, "w", would, "finished")
+	// The fetch a started close makes would fail with another error
+	git(t, wt, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "gone.git"))
+	full := errors.New("disk full")
+	if err := r.close(c, now, seen("w"), func(logLine) error { return full }); !errors.Is(err, full) || strings.Contains(err.Error(), "git fetch") {
+		t.Fatalf("close: %v", err)
+	}
+}
+
+// The switch turned back during a round stops the closes that are left: a row that would close gets no "closing" line.
+func TestSwitchedBackStopsTheRound(t *testing.T) {
+	dir := isolate(t)
+	config := filepath.Join(dir, "config.toml")
+	write(t, config, `auto_close = "on"`)
+	wt := checkout(t)
+	boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
+	boss["@dev_herd"], w["pane_current_path"] = "1", wt
+	// The server here fails the test on any kill; the check's reads turn the switch back
+	reads := server(t, boss, w)
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "capture-pane" {
+			write(t, config, `auto_close = "list"`)
+		}
+		return reads.Run(args...)
+	})
+	link(t, c, "%1", "w", true, "")
+	write(t, config, `auto_close = "on"`)
+	if err := Tick(c, now.Add(-Interval)); err != nil {
+		t.Fatal(err)
+	}
+	write(t, config, `auto_close = "on"`)
+	if err := Tick(c, now); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "close-list.jsonl"))
+	if err != nil || !strings.Contains(string(data), `"verdict":"`+would+`"`) || strings.Contains(string(data), `"verdict":"`+closing+`"`) {
+		t.Fatalf("log %s, %v", data, err)
 	}
 }
 

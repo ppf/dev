@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -61,7 +60,7 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool, finished fun
 }
 
 // Rest is the rest a close nobody asked for was decided in: session ID made at Created, at rest since Since
-// (@agent_since) after Prompts prompts (@agent_prompts), the last one from dev put in at Sent (OptSent).
+// (@agent_since) after Prompts prompts (@agent_prompts), the last thing dev gave it at Sent (OptSent).
 type Rest struct{ ID, Created, Since, Prompts, Sent string }
 
 var restValue = regexp.MustCompile(`^[0-9]+$`)
@@ -69,7 +68,7 @@ var restValue = regexp.MustCompile(`^[0-9]+$`)
 // guard kills only while a's pane still shows r with no client attached, in one tmux command: nothing comes in between.
 func (r Rest) guard(a Agent) (*sidebar.Guard, error) {
 	// No prompt yet leaves its count unset, none from dev its time
-	for _, v := range []string{r.Created, r.Since, cmp.Or(r.Prompts, "0"), cmp.Or(r.Sent, "0")} {
+	for _, v := range []string{strings.TrimPrefix(r.ID, "$"), r.Created, r.Since, cmp.Or(r.Prompts, "0"), cmp.Or(r.Sent, "0")} {
 		if !restValue.MatchString(v) {
 			return nil, fmt.Errorf("%s: its rest (%q) is no number: not closed", a.Session, v)
 		}
@@ -79,7 +78,7 @@ func (r Rest) guard(a Agent) (*sidebar.Guard, error) {
 		"#{==:#{session_attached},0}",
 		"#{==:#{@agent_prompts}," + r.Prompts + "}",
 		"#{==:#{@agent_since}," + r.Since + "}",
-		// A prompt dev pasted since, which the agent's hook hasn't counted yet
+		// A prompt or notes dev gave it since, which the agent's hook hasn't counted yet
 		"#{==:#{" + OptSent + "}," + r.Sent + "}",
 	}
 	cond := all[len(all)-1]
@@ -210,7 +209,8 @@ func closeWorker(c *tmux.Client, pane string, a Agent, local, force bool, rest *
 		return done, err
 	}
 	if rest != nil {
-		// Nobody asked for this close: what somebody wrote there since its last check must not go with it
+		// Nobody asked for this close: a tracked change, a commit or a new untracked file since its last check keeps
+		// the worktree (an ignored file, or new text in an old untracked one, is not seen)
 		if err := untouched(wt, head, files); err != nil {
 			return done, fmt.Errorf("killed %s, but %w, so it and branch %q remain", a.Session, err, branch)
 		}
@@ -967,9 +967,7 @@ func killWorker(c *tmux.Client, session, to string, record sidebar.Ended) (dir s
 	if err == nil {
 		return dir, true, nil
 	}
-	// Any exit status is no such session or no server, whatever tmux's words
-	_, gone := c.Run("has-session", "-t", tmux.SessionTarget(session))
-	if _, ok := errors.AsType[*exec.ExitError](gone); ok && !tmux.TimedOut(gone) {
+	if sidebar.Gone(c, session, record.Guard) {
 		return dir, true, fmt.Errorf("killed %s, but its worktree remains: %w", session, err)
 	}
 	return dir, false, fmt.Errorf("killing %s: %w", session, err)

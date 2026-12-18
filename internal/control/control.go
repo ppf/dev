@@ -768,9 +768,6 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 	}
 	if agent.OpenCodeCommand(st.Command) {
 		// Through its server: nothing is typed into its TUI, where an Enter could pick a dialog's answer
-		if err := markSent(c, pane); err != nil {
-			return false, notSent{err}
-		}
 		if err := openCodePrompt(c, pane, text); err != nil {
 			return false, err
 		}
@@ -911,11 +908,13 @@ func NotSent(err error) bool {
 	return errors.As(err, &n)
 }
 
-// OptSent is the pane option of when dev last put a prompt into the pane (unix nanoseconds), set before it goes in.
-// The agent's hook counts a prompt only after it: a close by dev itself kills only while this is unchanged (Rest).
+// OptSent is the pane option of when dev last gave the pane's agent a prompt or a batch of notes (unix nanoseconds),
+// set before it goes in. The agent's hook counts it only later: a close by dev itself kills only while this is
+// unchanged (Rest). Keys (SendKeys, SendText) leave no mark.
 const OptSent = "@dev_sent"
 
-func markSent(c *tmux.Client, pane string) error {
+// MarkSent sets OptSent on pane, for a sender that is about to hand its agent something to work on.
+func MarkSent(c *tmux.Client, pane string) error {
 	_, err := c.Run("set-option", "-p", "-t", pane, OptSent, strconv.FormatInt(time.Now().UnixNano(), 10))
 	return err
 }
@@ -948,7 +947,7 @@ func paste(c *tmux.Client, clk Clock, pane, text string, agy bool, guard func() 
 			return notSent{errors.Join(err, cleanup)}
 		}
 	}
-	if err := markSent(c, pane); err != nil {
+	if err := MarkSent(c, pane); err != nil {
 		_, cleanup := c.Run("delete-buffer", "-b", buffer)
 		return notSent{errors.Join(err, cleanup)}
 	}
@@ -1264,6 +1263,9 @@ func openCodePrompt(c *tmux.Client, pane, text string) error {
 	}
 	id, err := openCodeSession(c, pane)
 	if err != nil {
+		return notSent{err}
+	}
+	if err := MarkSent(c, pane); err != nil {
 		return notSent{err}
 	}
 	err = opencode.New(id).Prompt(id, text)

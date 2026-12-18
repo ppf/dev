@@ -33,7 +33,7 @@ func (h history) sameRest(r observation, now time.Time) bool {
 		last.Identity == r.Identity && last.Prompts == r.Prompts && last.IdleSince.Equal(r.IdleSince) && last.Verdict != failed
 }
 
-// The switch: off checks nothing, list (the default) only lists and tells, on also closes what would close.
+// The switch: with off serve checks nothing, list (the default) only lists and tells, on also closes what would close.
 const (
 	off  = "off"
 	list = "list"
@@ -169,9 +169,14 @@ func Tick(c *tmux.Client, now time.Time) error {
 		c = c.WithTimeout(tmuxLimit)
 	}
 	for _, r := range rows {
-		if r.Verdict == would {
-			errs = append(errs, r.close(c, now, h, func(l logLine) error { return appendLog(logged, l) }))
+		if r.Verdict != would {
+			continue
 		}
+		// A close takes a while: the switch turned back meanwhile stops the ones that are left
+		if m, err := mode(); err != nil || m != on {
+			return errors.Join(append(errs, err)...)
+		}
+		errs = append(errs, r.close(c, now, h, func(l logLine) error { return appendLog(logged, l) }))
 	}
 	return errors.Join(errs...)
 }
@@ -224,7 +229,8 @@ var resumes = map[string]string{"Claude": "claude --resume ", "Codex": "codex re
 // close closes r, a row that would close, as dev agent close does for its boss (a boss: the manager), never --local
 // or --force. Every refusal is checked again on a fresh read of the server, before and after that close's own wait,
 // and the kill runs only in the rest that was checked (control.Rest). What a resume takes and a worker's last note
-// are in the log before the kill; a close refused meanwhile is logged with its reason and is no error.
+// are in the log before the kill. A close the recheck refuses is logged with its reason and is no error; one the
+// kill's guard or the close itself refuses is logged with a fixed reason and returned.
 func (r observation) close(c *tmux.Client, now time.Time, h history, log func(logLine) error) error {
 	a := r.agent
 	line := logLine{At: now, Result: r.Result, Agent: a.Label, Conversation: r.conversation, Path: a.Path, Note: a.Note, Review: r.review}
@@ -244,7 +250,8 @@ func (r observation) close(c *tmux.Client, now time.Time, h history, log func(lo
 	var err error
 	if a.Boss {
 		line.Record, err = control.CloseBossRested(c, r.owner, a, r.rest, still)
-		killed = err == nil
+		// Its record stays only when it is gone, also when a step after the kill failed
+		killed = line.Record != ""
 	} else {
 		var done control.Closed
 		done, err = control.CloseRested(c, r.owner, a, r.rest, still)
@@ -260,7 +267,7 @@ func (r observation) close(c *tmux.Client, now time.Time, h history, log func(lo
 	}
 	switch {
 	case killed:
-		// A worker's step after the kill may have failed: it is closed all the same
+		// A step after the kill may have failed: it is closed all the same
 		line.Verdict = closed
 	case refusal != nil && errors.Is(err, refusal):
 		line.Verdict, line.Reason, err = notClosed, refusal.Error(), nil

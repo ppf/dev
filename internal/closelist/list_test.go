@@ -416,6 +416,7 @@ func TestBossSafety(t *testing.T) {
 		{"attached", "session_attached", "1", refused, "attached"},
 		{"worker", "", "", refused, "has workers"},
 		{"item", "", "", refused, "item #1"},
+		{"linked PR", "", "", refused, "open PR"},
 		{"ask", "", "", refused, "open ask"},
 		{"thread", "", "", refused, "open thread"},
 		{"inbox", "", "", refused, "undelivered note"},
@@ -448,6 +449,10 @@ func TestBossSafety(t *testing.T) {
 				write(t, filepath.Join(dir, "todo", "done", config.ServerKey(socket)+"-manager.json"), "{")
 			case "item":
 				link(t, c, "%1", "boss-test", false, "")
+			case "linked PR":
+				// For its gh, which says the PR is open
+				checkout(t)
+				link(t, c, "%1", "boss-test", true, "https://github.com/example/project/pull/1")
 			case "ask":
 				store, err := todo.ForPane(c, "%2")
 				if err != nil {

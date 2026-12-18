@@ -308,7 +308,7 @@ func TestPrivateGuardRefuses(t *testing.T) {
 				done, err = control.CloseRested(c, r.owner, r.agent, r.rest, last)
 			}
 			t.Log("guard:", r.Session, "|", arrival.name, "|", err)
-			if err == nil || done.Killed || done.Branch != "" || checks != 2 {
+			if err == nil || !strings.Contains(err.Error(), "still there after kill-session") || done.Killed || done.Branch != "" || checks != 2 {
 				t.Errorf("%s, %s: closed %+v after %d checks: %v", r.Session, arrival.name, done, checks, err)
 			}
 			if now := sessions(); now != all {

@@ -182,6 +182,7 @@ func TestManagerRollout(t *testing.T) {
 // puts its batch back.
 func TestSendCodex(t *testing.T) {
 	var queued [][2]string
+	marks := 0
 	fail := false
 	orig := codexQueue
 	t.Cleanup(func() { codexQueue = orig })
@@ -192,11 +193,20 @@ func TestSendCodex(t *testing.T) {
 		if bin != "/opt/codex" || home != "/h/codex" {
 			t.Errorf("queued with %q under %q, want the codex and CODEX_HOME its hooks found", bin, home)
 		}
+		// A close by dev itself must see the batch before the boss's hook counts it
+		if marks <= len(queued) {
+			t.Errorf("batch %d queued with the pane marked %d time(s)", len(queued)+1, marks)
+		}
 		queued = append(queued, [2]string{thread, text})
 		return nil
 	}
 	thread := "t-1"
-	c := tmux.NewFake(func(args []string) (string, error) { return thread + "\t/opt/codex\t/h/codex\n", nil })
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if slices.Contains(args, control.OptSent) {
+			marks++
+		}
+		return thread + "\t/opt/codex\t/h/codex\n", nil
+	})
 	a := control.Agent{Pane: "%1", Label: "Codex"}
 	now := time.Unix(1000, 0)
 	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}

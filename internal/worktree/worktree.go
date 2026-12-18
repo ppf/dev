@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ppf/dev/internal/tmux"
@@ -151,7 +152,10 @@ func Remove(c *tmux.Client, mainRoot, wtPath string) error {
 	if err := ServerOutside(c, wtPath); err != nil {
 		return err
 	}
-	out, err := exec.Command("git", "-C", mainRoot, "worktree", "remove", "--force", wtPath).CombinedOutput()
+	// With a limit: a close by dev serve holds the lock its copies share
+	remove, cancel := gitFor(fetchLimit, mainRoot, "worktree", "remove", "--force", wtPath)
+	defer cancel()
+	out, err := remove.CombinedOutput()
 	if err == nil {
 		return nil
 	}
@@ -272,12 +276,14 @@ func FetchDefault(root string) (base string, origin bool, err error) {
 		return "", false, err
 	}
 	// A credential prompt would hang the coordinator's call, a dead connection dev serve's close
-	ctx, cancel := context.WithTimeout(context.Background(), fetchLimit)
+	fetch, cancel := gitFor(fetchLimit, root, "fetch", "--quiet", "origin")
 	defer cancel()
-	fetch := exec.CommandContext(ctx, "git", "-C", root, "fetch", "--quiet", "origin")
-	fetch.WaitDelay = time.Second
 	fetch.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	start := time.Now()
 	if out, err := fetch.CombinedOutput(); err != nil {
+		if time.Since(start) >= fetchLimit {
+			err = fmt.Errorf("stopped after %s: %w", fetchLimit, err)
+		}
 		return "", true, fmt.Errorf("git fetch origin: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	// fetch leaves origin/HEAD where it was when the remote's default branch changed
@@ -514,14 +520,20 @@ func gitCmd(dir string, args ...string) *exec.Cmd {
 // gitLimit is how long a git query may take: one that hangs (a stale lock, a dead mount) fails, not holds its caller.
 var gitLimit = time.Minute
 
-// fetchLimit is gitLimit for FetchDefault's fetch.
+// fetchLimit is gitLimit for the slow ones: FetchDefault's fetch and Remove.
 var fetchLimit = 2 * time.Minute
 
-// gitQuery is git -C dir args, killed after gitLimit.
+// gitQuery is git -C dir args, stopped after gitLimit.
 func gitQuery(dir string, args ...string) (*exec.Cmd, context.CancelFunc) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitLimit)
+	return gitFor(gitLimit, dir, args...)
+}
+
+// gitFor is git -C dir args, stopped after limit: asked to end first, so it removes its lock files, killed a second later.
+func gitFor(limit time.Duration, dir string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	// A child of git's may keep its output open
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// Also for a child of git's that keeps its output open
 	cmd.WaitDelay = time.Second
 	return cmd, cancel
 }
