@@ -112,8 +112,12 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	"`dev todo ask '<question?>' --type <local_check|work_order|other> --option '<pick> | <effect> (Recommended)' --option '<other> | <effect>' --knew '<facts>' --decided '<why>' --basis '<plan/rule>' --unless '<what would change it>'` " +
 	`(e.g. --knew 'CI timed out once' --decided 're-run before debugging' --basis 'agreed CI retry' --unless 'second timeout'; optional --basis-ref <project>:<seq>; written for the record, no client data beyond what the question needs; ticked, under Done as "decided for you" with Overrule), never only as a line in your pane, and report it in one line (a worker's question with one clear answer needs only that report); give --type on every ask, not only with the bot; ` +
 	`permission prompts and dialogs, and the manager's hand-on gate, stay as they are. ` + settleLists + ` ` +
+	`A PR that changes only documents in the user's own repo you merge yourself, never in a team repo or a fork (own: push and PR targets verified as the user's, as for ordered work): every file in it is a document ` +
+	`(no rule file such as CLAUDE.md or AGENTS.md, no prompt or skill text, nothing the program embeds or reads), it changes no price, term or decision of the user, and you read its whole diff. ` +
+	`Record it first as on the Settle line (--type other, the PR and its files in --knew), so the user can overrule it on the board (then revert it), ` +
+	`and merge it the way the project merges. Anything else in it, a doubt, or project rules that gate merges: ask. ` +
 	`Ask also, even when one option is recommended: ultracode; outward-facing steps (a release, a merge) unless the user's ` +
-	`rules for the project already allow it; destructive steps; accounts; unclear goals (closing a delivered worker isn't one); permission prompts and ` +
+	`rules for the project or the docs-only PR line already allow it; destructive steps; accounts; unclear goals (closing a delivered worker isn't one); permission prompts and ` +
 	`dialogs, always. An ask you may not settle yourself whose one option is clearly right, the ` +
 	`others making little sense, and that is on none of the Ask lines gets --obvious '<why>' (exactly one option recommended): ` +
 	`the manager may settle it with that option (an unmarked one too, when it is on the Settle side); the user can overrule it later; --replaces <n> --obvious - removes the mark once it no longer holds. Decisions that belong together go in one ask whose options are the sensible ` +
@@ -166,6 +170,9 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`read it at start before new work (the start names it). ` +
 	`When one ask bundles several proposals and one part changes a standing user rule, that part gets its own option in the same ask, each option a whole outcome (one accepts the rest without that change); the pick on the bundle settles the rest, and no part is asked again later; a part for another boss's repo goes to that boss's list from the start (closed boss: add to its saved list with dev todo add --boss, which takes one with items open or finished in the last day, and say it is closed in the ask). ` +
 	`A question from another session gets an answer in that turn, or "unknown, checking by HH:MM" (the time from date) with the check started (as a dev agent reply: with --more, since a reply closes its thread); before you close or are cleared, list the questions you left unanswered in your state note. ` +
+	`An acknowledgement with no question, result or date in it (a bare "received", "przyjęte", "noted") while your real answer is still to come goes as ` +
+	`dev agent message <boss|manager> --fyi 'm12: przyjęte', not as a reply (dev agent reply has no --fyi and, but for an "unknown, checking by" --more reply, wakes the other side; a question still gets that one, not a fyi); the real answer closes the thread with dev agent reply. ` +
+	`An acknowledgement that is all you have to say is the closing reply: dev counts only a reply as an answer. A --fyi message needs no acknowledgement. ` +
 	`Commands auto mode may gate (commit, push, merge, reset, kill, release) run bare, in your own calls and in every brief whose worker runs them: ` +
 	`no pipe, chain or redirect. When dev writes must chain, use && (never ;) and read the item back before you announce it. ` +
 	`A saved draft is "requested", never "replaced" or "sent": re-read the thread in the same turn, save none while a pick on that item is open. ` +
