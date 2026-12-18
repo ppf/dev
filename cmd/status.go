@@ -38,13 +38,14 @@ var (
 // Kinds of what waits on the user, in the order dev status prints them.
 const (
 	needOverdue   = "overdue"
-	needPrompt    = "prompt" // a terminal prompt, or a worker whose item waits on the user
+	needPrompt    = "prompt" // a terminal prompt
+	needWorker    = "worker" // a worker waits on the user with no prompt open: its turn failed, or ended on a question
 	needDecision  = "decision"
 	needStartLate = "start_late"
 	needToday     = "today"
 )
 
-var needOrder = []string{needOverdue, needPrompt, needDecision, needStartLate, needToday}
+var needOrder = []string{needOverdue, needPrompt, needWorker, needDecision, needStartLate, needToday}
 
 // States of a session in dev status, besides agent.Working and agent.Idle.
 const (
@@ -60,7 +61,7 @@ const (
 
 type statusReport struct {
 	At time.Time `json:"at"`
-	// NeedsYou is null when the lists couldn't be read, Bosses when neither they nor the agents could
+	// NeedsYou is null when the lists couldn't be read; Errors names what else wasn't
 	NeedsYou    *statusNeeds          `json:"needs_you"`
 	Bosses      []statusBoss          `json:"bosses"`
 	WithoutBoss []statusSession       `json:"without_boss,omitempty"`
@@ -72,6 +73,7 @@ type statusNeeds struct {
 	Total     int `json:"total"` // as dev todo --all --waiting counts
 	Overdue   int `json:"overdue"`
 	Prompts   int `json:"prompts"`
+	Workers   int `json:"workers"`
 	Decisions int `json:"decisions"`
 	StartLate int `json:"start_late"`
 	Today     int `json:"today"`
@@ -80,7 +82,7 @@ type statusNeeds struct {
 	OpenBot int `json:"openbot,omitempty"`
 	// Incomplete: something wasn't read, so more may wait
 	Incomplete bool         `json:"incomplete,omitempty"`
-	Items      []statusNeed `json:"items"` // all but the later ones
+	Items      []statusNeed `json:"items"` // all but the later and OpenBot ones
 }
 
 type statusNeed struct {
@@ -122,7 +124,7 @@ type statusClose struct {
 type statusBoss struct {
 	statusSession
 	WorkersWorking int `json:"workers_working,omitempty"`
-	OpenItems      int `json:"open_items"`
+	OpenItems      int `json:"open_items"` // 0 too when its list wasn't read (Errors)
 	// OwnNotPutOff counts its own open items not marked as put off: a hint, not why it is open
 	OwnNotPutOff int             `json:"own_not_put_off"`
 	Dates        []statusDate    `json:"dates,omitempty"`
@@ -159,7 +161,7 @@ func newStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show what waits on you, every boss and worker with why an idle one is open, and the limits",
-		Long: `Show, in Polish and without asking a model, what waits on you (overdue, terminal prompts, decisions, due today; the
+		Long: `Show, in Polish and without asking a model, what waits on you (overdue, terminal prompts, workers waiting, decisions, late starts, due today; the
 rest counted, dev todo --all --waiting lists it), each dev boss with its state, workers and their items, why an idle
 session isn't closed (dev agent close-list's reason), closed bosses with open items, and what is left of the limits.
 The count of a boss's own items not put off (no future start date, no title starting with "Odłożone" or "Parked") is
@@ -203,6 +205,12 @@ func within[T any](limit time.Duration, read func() (T, error)) func() (T, error
 		case r := <-done:
 			return r.v, r.err
 		case <-timer.C:
+			// Awaited after another source: the read may have ended long before
+			select {
+			case r := <-done:
+				return r.v, r.err
+			default:
+			}
 			var none T
 			return none, fmt.Errorf("brak odpowiedzi po %v", limit)
 		}
@@ -224,7 +232,10 @@ func readStatus(ctx context.Context, c *tmux.Client, now time.Time) statusData {
 			return statusLists{}, err
 		}
 		shown, err := withoutBotAsks(c, all)
-		return statusLists{all, shown, closedTimes(c, all), stderr.String()}, err
+		if err != nil {
+			return statusLists{}, err
+		}
+		return statusLists{all, shown, closedTimes(c, all), stderr.String()}, nil
 	})
 	dialogs := within(statusReadLimit, func() ([]serve.LiveDialog, error) { return newDialogs(c, "").list() })
 	agents := within(statusReadLimit, func() ([]control.Agent, error) {
@@ -379,7 +390,7 @@ func buildStatus(d statusData, now time.Time) statusReport {
 	}
 	workers := map[string][]statusSession{}
 	running := map[string]bool{}
-	var bosses []statusBoss
+	bosses := []statusBoss{}
 	for _, a := range d.agents {
 		running[a.Session] = true
 		s := statusSessionOf(a, closing, now)
@@ -396,7 +407,7 @@ func buildStatus(d statusData, now time.Time) statusReport {
 		}
 		s.Agent, s.Model, s.Effort = plain(a.Label), plain(a.Model), plain(a.Effort)
 		for _, it := range lists[a.StartedBy].Items {
-			if !it.Done && (it.Session != nil && it.Session.ID == a.Session || it.Session == nil && it.On == a.Session) {
+			if !it.Done && (it.Session != nil && it.Session.ID == a.Session) {
 				s.Items = append(s.Items, statusItem{it.ID, plain(it.Text)})
 			}
 		}
@@ -506,7 +517,7 @@ func statusSessionOf(a control.Agent, closing map[string]closelist.Result, now t
 	default:
 		s.State = agent.Idle
 		if c, ok := closing[a.Session]; ok && c.Verdict != closelist.CheckFailed {
-			s.Close = &statusClose{c.Verdict, c.Reason, plain(c.Detail), plain(c.With), c.Awaits}
+			s.Close = &statusClose{c.Verdict, plain(c.Reason), plain(c.Detail), plain(c.With), c.Awaits}
 		}
 	}
 	return s
@@ -521,6 +532,8 @@ func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 			n.Overdue++
 		case needPrompt:
 			n.Prompts++
+		case needWorker:
+			n.Workers++
 		case needDecision:
 			n.Decisions++
 		case needStartLate:
@@ -546,9 +559,9 @@ func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 			case it.Overdue:
 				kind = needOverdue
 			case it.Status == todo.StatusBlocked:
-				kind, need.Session = needPrompt, plain(it.StatusOn)
-				if i := slices.IndexFunc(d.dialogs, func(l serve.LiveDialog) bool { return l.Session == it.StatusOn && l.Title != "" }); i >= 0 {
-					need.Text = plain(d.dialogs[i].Title)
+				kind, need.Session = needWorker, plain(it.StatusOn)
+				if i := slices.IndexFunc(d.dialogs, func(l serve.LiveDialog) bool { return l.Session == it.StatusOn }); i >= 0 {
+					kind, need.Text = needPrompt, plain(cmp.Or(d.dialogs[i].Title, it.Text))
 				}
 			case len(it.Options) > 0:
 				kind = needDecision
@@ -585,10 +598,10 @@ func statusDateOf(it todo.Shown, now time.Time) (statusDate, bool) {
 	switch {
 	case it.Overdue:
 		return statusDate{it.ID, needOverdue, time.Unix(it.Deadline(), 0)}, true
+	case endsToday(it.Due, now) && it.Due == it.Deadline():
+		return statusDate{it.ID, needToday, time.Unix(it.Due, 0)}, true
 	case endsToday(it.Until, now): // not the user's: it ticks by itself then
 		return statusDate{it.ID, dateTicks, time.Unix(it.Until, 0)}, true
-	case endsToday(it.Due, now):
-		return statusDate{it.ID, needToday, time.Unix(it.Due, 0)}, true
 	}
 	return statusDate{}, false
 }

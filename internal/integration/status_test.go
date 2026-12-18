@@ -100,25 +100,34 @@ func TestStatus(t *testing.T) {
 	add(sklep, todo.Item{Text: "Odłożone: raport", On: todo.Boss})
 	add(kurs, todo.Item{Text: "Plan", On: todo.Boss})
 	at := strings.TrimPrefix(since.Format("15:04"), "0")
+	if since.Day() != time.Now().Day() {
+		at = "wczoraj " + at
+	}
 
 	out := dev("status")
 	has("ordinary day", out, "czeka na Ciebie: 1 (1 decyzja)", "  decyzja  boss-blog #"+strconv.Itoa(ask)+"  Czy wysłać biuletyn?\n",
 		"boss-blog   workerzy pracują: 1\n", "blog-szablony  pracuje od "+at+"  #"+strconv.Itoa(work)+" Szablony, opus medium\n",
 		"boss-sklep  bezczynny od "+at+" · otwarty, bo ", "\n              1 własna nieodłożona pozycja\n",
 		"Zamknięci z otwartymi pozycjami: boss-kurs (1). Nic na dziś.\n")
-	if waiting := dev("todo", "--all", "--waiting"); !strings.HasPrefix(waiting, "Czeka na Ciebie: 1\n") {
-		t.Errorf("❌ waiting: %s", waiting)
+	waits := func(want string) {
+		t.Helper()
+		if waiting := dev("todo", "--all", "--waiting"); !strings.HasPrefix(waiting, want+"\n") {
+			t.Errorf("❌ want %s: %s", want, waiting)
+		}
 	}
+	waits("Czeka na Ciebie: 1")
 
 	if err := blog.Done([]int{work, ask}, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	s.T("kill-session", "-t", "=blog-szablony")
 	has("quiet day", dev("status"), "nic na Ciebie nie czeka\n", "Spokojnie: manager, boss-blog i boss-sklep bezczynni, nikt nie pracuje.\n", "boss-sklep: otwarty, bo ")
+	waits("Nic na Ciebie nie czeka.")
 
 	late := add(kurs, todo.Item{Text: "Zatwierdź program", Until: time.Now().Add(time.Second).Unix()})
 	time.Sleep(1100 * time.Millisecond)
 	has("something overdue", dev("status"), "czeka na Ciebie: 1 (1 po terminie)", "boss-kurs #"+strconv.Itoa(late)+"  Zatwierdź program (boss zamknięty)\n")
+	waits("Czeka na Ciebie: 1")
 
 	if n := strings.Count(s.T("list-sessions"), "\n") + 1; n != 3 {
 		t.Errorf("❌ %d sessions left, want 3", n)

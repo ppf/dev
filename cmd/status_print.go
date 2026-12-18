@@ -21,6 +21,7 @@ const statusWide = 100
 
 // closeReasons are closelist's reasons in Polish, after "otwarty, bo "; "" for one that stands alone.
 var closeReasons = map[string]string{
+	"working":                              "właśnie zaczął pracować",
 	"has workers":                          "ma workerów",
 	"open ask":                             "na jego liście czeka pytanie do Ciebie",
 	"open thread":                          "jego wątek jest niezamknięty",
@@ -218,6 +219,7 @@ func needsHead(n *statusNeeds) string {
 		{n.Decisions, "decyzja", "decyzje", "decyzji"},
 		{n.Today, "na dziś", "na dziś", "na dziś"},
 		{n.Prompts, "pytanie z terminala", "pytania z terminala", "pytań z terminala"},
+		{n.Workers, "czekający worker", "czekający workerzy", "czekających workerów"},
 		{n.StartLate, "nieodebrany start", "nieodebrane starty", "nieodebranych startów"},
 		{n.OpenBot, "w OpenBot", "w OpenBot", "w OpenBot"},
 		{n.Later, "bez terminu na dziś", "bez terminu na dziś", "bez terminu na dziś"},
@@ -238,6 +240,8 @@ func (t *statusText) needs(n statusNeeds, now time.Time) {
 			return "po terminie od " + dayOrClock(*x.Deadline, now)
 		case needPrompt:
 			return "pytanie z terminala"
+		case needWorker:
+			return "czeka worker " + x.Session
 		case needDecision:
 			if x.Deadline != nil && endsToday(x.Deadline.Unix(), now) {
 				return "decyzja, " + dueToday(*x.Deadline, now)
@@ -286,7 +290,8 @@ func (t *statusText) bosses(r statusReport) {
 	var rows []statusBoss
 	var closed []string
 	rest := " Nic na dziś."
-	calm := r.NeedsYou != nil && r.NeedsYou.Total == 0 && len(r.WithoutBoss) == 0
+	// What wasn't read may be at work
+	calm := len(r.Errors) == 0 && r.NeedsYou != nil && r.NeedsYou.Total == 0 && len(r.WithoutBoss) == 0
 	for _, b := range r.Bosses {
 		if b.State == stateClosed && len(b.Dates) == 0 {
 			closed = append(closed, fmt.Sprintf("%s (%d)", b.Session, b.OpenItems))

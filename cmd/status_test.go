@@ -21,6 +21,7 @@ import (
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 	"github.com/ppf/dev/internal/wait"
 )
@@ -227,17 +228,22 @@ var closeReasonSource = regexp.MustCompile(`return (?:refused|report|later), "([
 
 // Every reason of closelist has its Polish words, but the failed checks.
 func TestStatusCloseReasons(t *testing.T) {
+	found := 0
 	for _, file := range []string{"../internal/closelist/list.go", "../internal/control/rest.go", "../internal/inbox/finished.go", "../internal/inbox/inbox.go"} {
 		src, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, m := range closeReasonSource.FindAllStringSubmatch(string(src), -1) {
+			found++
 			reason := m[1] + m[2] + m[3]
-			if reason != "" && reason != "working" && reason != "manager has its own rules" && reason != "started by itself" && closeReasons[reason] == "" {
+			if reason != "" && reason != "manager has its own rules" && reason != "started by itself" && closeReasons[reason] == "" {
 				t.Errorf("%s: %q has no Polish words", file, reason)
 			}
 		}
+	}
+	if found < 30 {
+		t.Errorf("only %d reasons found in the sources", found)
 	}
 	if got := closeReason("item #12 still open"); got != "pozycja #12 jest nieodhaczona" {
 		t.Error(got)
@@ -264,6 +270,89 @@ func TestStatusCloseCheckCutShort(t *testing.T) {
 	}
 }
 
+// Nothing is said to be quiet when something wasn't read, and what was read isn't lost to a slower source.
+func TestStatusPartlyRead(t *testing.T) {
+	empty := statusList("boss-blog", false, nil)
+	idle := []control.Agent{{Session: "boss-blog", Boss: true, State: agent.Idle}}
+	for name, d := range map[string]statusData{
+		"sessions": {lists: []bossList{empty}, listsOK: true, errs: []string{"x"}},
+		"prompts":  {lists: []bossList{empty}, listsOK: true, agentsOK: true, agents: idle, incomplete: true, errs: []string{"x"}},
+	} {
+		if got := printStatus(buildStatus(d, statusNow), 0, false); strings.Contains(got, "Spokojnie") || !strings.Contains(got, "⚠ x\n") {
+			t.Errorf("%s:\n%s", name, got)
+		}
+	}
+	for range 50 {
+		read := within(time.Millisecond, func() (int, error) { return 7, nil })
+		time.Sleep(3 * time.Millisecond)
+		if got, err := read(); got != 7 || err != nil {
+			t.Fatalf("read in time, awaited late: %d, %v", got, err)
+		}
+	}
+}
+
+// A worker waiting with no prompt open isn't called a prompt, and an unlinked name is a person's.
+func TestStatusBlockedWithoutPrompt(t *testing.T) {
+	d := overdueDay()
+	d.dialogs = nil
+	d.lists[0].Items = append(d.lists[0].Items, todo.Shown{ID: 20, Text: "Na osobie", On: "blog-szukanie", Added: statusNow.Unix()})
+	got := printStatus(buildStatus(d, statusNow), 0, false)
+	if !strings.Contains(got, "1 czekający worker,") || !strings.Contains(got, "  czeka worker blog-szablony  boss-blog #15  Szablony wpisów\n") || strings.Contains(got, "z terminala") {
+		t.Errorf("got:\n%s", got)
+	}
+	if strings.Contains(got, "Na osobie") {
+		t.Errorf("a person's item on a worker:\n%s", got)
+	}
+}
+
+// The reasons read before the close check's limit are kept when a later session hangs.
+func TestStatusKeepsReadCloseReasons(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("PATH", t.TempDir())
+	t.Setenv("TMUX_PANE", "")
+	old := statusCloseLimit
+	statusCloseLimit = 500 * time.Millisecond
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release); statusCloseLimit = old })
+	row := func(name, id, starter string) map[string]string {
+		return map[string]string{"session_name": name, "session_id": "$" + id, "session_created": "1", "socket_path": "/tmp/status-test", "pane_id": "%" + id,
+			"window_index": "1", "pane_current_command": "claude", "@agent_cmd": "claude", "@agent_state": "idle", "@agent_since": "1", "@dev_herd": "1", "@dev_started_by": starter, "pane_dead": "0"}
+	}
+	rows := []map[string]string{row("manager", "1", ""), row("boss-b", "2", "manager")}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		format := args[len(args)-1]
+		if args[0] == "display-message" && strings.Contains(format, "@agent_background") {
+			<-release
+		}
+		if args[0] != "list-sessions" && args[0] != "list-panes" {
+			return "", errors.New("not in this test")
+		}
+		var out string
+		for _, r := range rows {
+			var vals []string
+			for _, key := range strings.Split(strings.TrimSuffix(format, tmux.Sep), tmux.Sep) {
+				vals = append(vals, r[strings.TrimSuffix(strings.TrimPrefix(key, "#{"), "}")])
+			}
+			out += tmux.FormatRow(vals...)
+		}
+		return out, nil
+	})
+	d := readStatus(t.Context(), c, statusNow)
+	if len(d.closing) != 1 || d.closing[0].Session != "manager" || d.unchecked != "brak odpowiedzi po 500ms" {
+		t.Errorf("closing %+v, unchecked %q", d.closing, d.unchecked)
+	}
+}
+
+// A boss nothing else holds still has its hint.
+func TestStatusWouldClose(t *testing.T) {
+	d := overdueDay()
+	d.closing[2] = closelist.Result{Session: "boss-sklep", Verdict: closelist.WouldClose, Reason: "idle and finished"}
+	if got := printStatus(buildStatus(d, statusNow), 0, false); !strings.Contains(got, "bezczynny od 5:58 · można zamknąć\n              1 własna nieodłożona pozycja\n") {
+		t.Error(got)
+	}
+}
+
 func TestStatusWords(t *testing.T) {
 	for n, want := range map[int]string{1: "1 decyzja", 3: "3 decyzje", 5: "5 decyzji", 12: "12 decyzji", 22: "22 decyzje", 111: "111 decyzji"} {
 		if got := counted(n, "decyzja", "decyzje", "decyzji"); got != want {
@@ -272,6 +361,10 @@ func TestStatusWords(t *testing.T) {
 	}
 	if got := whyOpen(&statusClose{Verdict: "refused", Reason: "open thread", Detail: "m204", With: "boss-blog", Awaits: true}); got != "otwarty, bo czeka na odpowiedź bossa blog (wątek m204)" {
 		t.Error(got)
+	}
+	due := todo.Shown{ID: 1, Due: clockAt(18, 10, 0).Unix(), Until: clockAt(18, 17, 0).Unix()}
+	if got, ok := statusDateOf(due, statusNow); !ok || got.Kind != needToday || got.At.Hour() != 10 {
+		t.Errorf("due before it ticks: %+v", got)
 	}
 	// A closed boss whose item is on the user's list isn't said to have nothing for today
 	d := statusData{lists: []bossList{statusList("boss-kurs", true, nil, todo.Shown{ID: 9, Text: "Odpisz", Until: clockAt(18, 12, 0).Unix()})}, listsOK: true, agentsOK: true}
