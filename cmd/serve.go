@@ -38,6 +38,7 @@ import (
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/serve/web"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/stateclean"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -186,7 +187,7 @@ refused as well.`, serve.DefaultPort),
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
 	cmd.MarkFlagsMutuallyExclusive("test", "install")
 	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
-	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeRatesCmd(), newServeDevicesCmd())
+	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeRatesCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
 	return cmd
 }
 
@@ -1130,21 +1131,23 @@ func startScreenshotCleanup(ctx context.Context, interval time.Duration, now fun
 		}
 	}
 	prune()
+	go repeat(ctx, interval, prune)
+}
+
+func repeat(ctx context.Context, interval time.Duration, do func()) {
 	if interval <= 0 {
 		return
 	}
-	go func() {
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				prune()
-			}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			do()
 		}
-	}()
+	}
 }
 
 // serveReloading serves on ln until ctx ends or SIGINT/SIGTERM; when o.Exe holds a new release it shuts down and
@@ -1255,6 +1258,7 @@ func listenAndServe(ctx context.Context, stop func(), ln net.Listener, cfg serve
 		startScreenshotCleanup(base, screenshotPruneInterval, time.Now, func(err error) {
 			fmt.Fprintf(os.Stderr, "⚠ dev serve: prune screenshots: %v\n", err)
 		})
+		go cleanState(base, screenshotPruneInterval, time.Now, stateclean.SinceBoot, os.Stderr)
 	}
 	var drainerDone chan struct{}
 	if cfg.ManagerDrainer != nil {

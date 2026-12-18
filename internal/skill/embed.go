@@ -52,6 +52,9 @@ const OpenBotAskRule = `In a project with OpenBot on (its own bot in projects.to
 // DialogRule is what a boss relays as a dialog, and what it puts on its list.
 const DialogRule = `A relay is only a dialog or prompt a pane shows now; any other question is a dev todo ask. Start a permission relay with 'Permission: '. A permission prompt or menu never goes on the list.`
 
+// EstimateRule is how bosses, workers and the manager give a time estimate.
+const EstimateRule = `A time estimate (card, contract, answer) is a rough range from experience with similar work ("about an hour", "2-3 h"): the agent's real wall-clock time to the merge, reviews and CI included, no padding; "unknown" without any basis. Never measure, analyse data or start a worker just to estimate. Person-hours only when the user asks or a person does the work.`
+
 // byName is each skill file by its directory.
 var byName = map[string]string{"dev-agents": DevAgents, "desktop-boss": DesktopBoss}
 

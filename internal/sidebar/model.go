@@ -17,7 +17,8 @@ import (
 	"github.com/ppf/dev/internal/wait"
 )
 
-// pollInterval is bash's POLL_INTERVAL: focus, size and sessions follow tmux within one tick.
+// pollInterval is bash's POLL_INTERVAL: focus, size and sessions follow tmux within one tick, while a client views the
+// sidebar's session; else it sleeps (SleepInterval).
 const pollInterval = 120 * time.Millisecond
 
 // paneRow is one row of the per-tick `list-panes -a` query: agent.Pane's fields, the session and
@@ -82,6 +83,7 @@ type snapshot struct {
 	width     int       // own pane
 	height    int
 	focused   bool // own pane is its window's active pane
+	viewed    bool // a client views own session
 	clients   []Client
 	groupsErr error // projects.toml's groups not read: the rows show ungrouped
 }
@@ -123,10 +125,19 @@ type Model struct {
 	needKey            string
 
 	reload selfreload.Pane // a held Ready waits for idle; Busy counts the actions running off the update loop
+
+	chain       Chain
+	needsAsleep bool // the TO DO chain stopped while asleep: waking up reads at once
+	listenWake  func() tea.Cmd
+	armWake     func() error // ArmWake for this pane; nil in tests
+	wakeErr     error
 }
 
-// tickMsg starts a refresh.
-type tickMsg struct{}
+// tickMsg starts a refresh, unless a wake replaced it (see Chain).
+type tickMsg struct{ seq int }
+
+// wakeArmedMsg is ArmWake's outcome.
+type wakeArmedMsg struct{ err error }
 
 // refreshMsg is a finished refresh.
 type refreshMsg struct {
@@ -147,12 +158,62 @@ func newModel(c *tmux.Client, pane string, boards func() (BoardURLs, error)) Mod
 		host = ""
 	}
 	return Model{c: c, pane: pane, host: host, branches: newBranchCache(), prs: newPRCache(c), needsLoad: loadNeeds, needsAnswer: AnswerNeed, needsDone: TickNeed(WhereSidebar), openItem: OpenItem, openBoard: OpenBoard, boards: boards,
-		reload: selfreload.NewPane(selfreload.Version())}
+		reload: selfreload.NewPane(selfreload.Version()), chain: NewChain(), listenWake: ListenWake,
+		armWake: func() error { return ArmWake(c, pane) }}
 }
 
 // Init starts the first refresh at once, as bash refreshed before its first render.
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.refresh(), m.readNeeds(true), m.readBoards(), m.reload.Init())
+	return tea.Batch(m.refresh(), m.readNeeds(true), m.readBoards(), m.reload.Init(), m.listen())
+}
+
+// asleep: no client views the sidebar's session (unknown before the first refresh: awake).
+func (m Model) asleep() bool {
+	return m.snap.current != "" && !m.snap.viewed
+}
+
+func (m Model) listen() tea.Cmd {
+	if m.listenWake == nil {
+		return nil
+	}
+	return m.listenWake()
+}
+
+// arm runs ArmWake off the update loop.
+func (m Model) arm() tea.Cmd {
+	if m.armWake == nil {
+		return nil
+	}
+	arm := m.armWake
+	return func() tea.Msg { return wakeArmedMsg{arm()} }
+}
+
+// refreshed schedules what follows a refresh: another at once for a wake during it, else the next tick (slower while
+// asleep); going to sleep arms the hook again (each sleeping refresh after a failed arm), waking restarts the TO DO
+// chain.
+func (m Model) refreshed(wasAsleep bool) (Model, tea.Cmd) {
+	again, seq := m.chain.Done()
+	var cmds []tea.Cmd
+	if again {
+		cmds = append(cmds, m.refresh())
+	} else {
+		cmds = append(cmds, tick(seq, m.interval()))
+	}
+	if m.asleep() && (!wasAsleep || m.wakeErr != nil) {
+		cmds = append(cmds, m.arm())
+	}
+	if !m.asleep() && m.needsAsleep {
+		m.needsAsleep = false
+		cmds = append(cmds, m.readNeeds(true))
+	}
+	return m, tea.Batch(cmds...)
+}
+
+func (m Model) interval() time.Duration {
+	if m.asleep() {
+		return SleepInterval
+	}
+	return pollInterval
 }
 
 // Update routes refreshes to the model and input to the actions.
@@ -166,15 +227,35 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case tickMsg:
+		if !m.chain.Due(msg.seq) {
+			return m, nil
+		}
 		return m, m.refresh()
+	case WakeMsg:
+		if m.chain.Wake() {
+			return m, tea.Batch(m.refresh(), m.listen())
+		}
+		return m, m.listen()
+	case wakeArmedMsg:
+		m.wakeErr = msg.err
+		// A client switching here before the pane was marked got no signal: look once more
+		if msg.err == nil && m.chain.Wake() {
+			return m, m.refresh()
+		}
+		return m, nil
 	case refreshMsg:
+		wasAsleep := m.asleep()
 		m = m.apply(msg)
 		m.fixNeeds()
 		if quit := m.reload.Reload(m.idle()); quit != nil {
 			return m, quit
 		}
-		return m, tick()
+		return m.refreshed(wasAsleep)
 	case needsTickMsg:
+		if m.asleep() {
+			m.needsAsleep = true
+			return m, nil
+		}
 		return m, m.readNeeds(true)
 	case boardsTickMsg:
 		return m, m.readBoards()
@@ -222,8 +303,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // tick schedules the next refresh.
-func tick() tea.Cmd {
-	return tea.Tick(pollInterval, func(time.Time) tea.Msg { return tickMsg{} })
+func tick(seq int, d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg { return tickMsg{seq} })
 }
 
 // refresh queries tmux once (list-panes -a, list-clients), builds the snapshot, writes
@@ -302,6 +383,7 @@ func buildSnapshot(rows []paneRow, clients []Client, pane, host string, branch f
 		return snapshot{}, fmt.Errorf("sidebar: pane %s not listed", pane)
 	}
 	_, viewed := activeClient(clients, s.current)
+	s.viewed = viewed
 	sessions := make([]Session, 0, len(names))
 	created, socket := map[string]string{}, ""
 	for _, name := range names {

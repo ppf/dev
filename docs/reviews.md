@@ -33,7 +33,7 @@ The rules of the recurring reviews of how `dev` is used and built, for the manag
 **Asks**
 - Check the open list first: no ask or card for something already open there.
 - An ask carries the question, the finding with its count, a reference into the report, options with cost and effect with the recommended one first, and details: what, why, size, done when.
-- Sizes are wall-clock: XS up to 30 minutes, up to L for a day or more.
+- A size is a time estimate by `dev`'s estimate rule (`EstimateRule` in `internal/skill/embed.go`).
 
 ## Weekly Claude run
 
