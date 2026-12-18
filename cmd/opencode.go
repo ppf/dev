@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
-	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -448,12 +447,16 @@ func (fx *openCodeEffects) Asked(p opencode.Permission) error {
 	return errors.Join(err, fx.record(agent.Waiting, fields, true))
 }
 
-// onPage reports that the user can answer p on /manager: a paired device has the right, and the page has all of p
-// to show, so its card has buttons. p is read from the server again, as the page does: its event has no edit's change.
-// Not whether dev serve runs.
+// onPage reports that the user can answer p on /manager: a device with the right reaches a dev serve
+// (serve.Answering), the page has all of p to show, so its card has buttons, and that dev serve takes the answer
+// (pageServes). p is read from the server again, as the page does: its event has no edit's change.
 func (fx *openCodeEffects) onPage(p opencode.Permission) (bool, error) {
-	device, err := answersDevice()
-	if !device || err != nil {
+	dir, err := authDir()
+	if err != nil {
+		return false, err
+	}
+	seen, err := serve.Answering(dir, time.Now())
+	if len(seen) == 0 || err != nil {
 		return false, err
 	}
 	api := opencode.New(fx.session)
@@ -462,18 +465,16 @@ func (fx *openCodeEffects) onPage(p opencode.Permission) (bool, error) {
 	if !ok || err != nil {
 		return false, err
 	}
-	card, err := openCodePrompt(api, p)
-	return card.whole, err
-}
-
-// answersDevice reports a paired device with the right to answer permission prompts on /manager.
-func answersDevice() (bool, error) {
-	dir, err := authDir()
-	if err != nil {
-		return false, err
+	card, cardErr := openCodePrompt(api, p)
+	if !card.whole {
+		return false, cardErr
 	}
-	devices, err := serve.Devices(dir)
-	return slices.ContainsFunc(devices, func(d serve.PairedDeviceInfo) bool { return d.Answers }), err
+	r, _, err := newDialogs(fx.c, "").look(fx.pane)
+	if err != nil {
+		return false, errors.Join(cardErr, err)
+	}
+	on, err := pageServes(dir, r.Socket, seen)
+	return on, errors.Join(cardErr, err)
 }
 
 func (fx *openCodeEffects) Answered() error {

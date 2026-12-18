@@ -61,7 +61,7 @@ func (a *Auth) saw(r *http.Request, sess session) {
 		return
 	}
 	seen = slices.DeleteFunc(seen, func(s sighting) bool {
-		return s.PairID == sess.PairID && s.Addr == addr || now-s.At >= int64(AnswerSeenFor.Seconds())
+		return s.PairID == sess.PairID && s.Addr == addr || now-s.At >= int64(AnswerSeenFor.Seconds()) || s.At > now
 	})
 	if err := writeFile(a.Dir, seenFile, append(seen, sighting{PairID: sess.PairID, Addr: addr, At: now})); err != nil {
 		log.Printf("dev serve: sighting not recorded: %v", err)
@@ -91,7 +91,7 @@ func Answering(dir string, now time.Time) ([]string, error) {
 	var addrs []string
 	for _, s := range seen {
 		at := time.Unix(s.At, 0)
-		if at.After(now) || now.Sub(at) >= AnswerSeenFor || slices.Contains(addrs, s.Addr) {
+		if s.PairID == "" || at.After(now) || now.Sub(at) >= AnswerSeenFor || slices.Contains(addrs, s.Addr) {
 			continue
 		}
 		if slices.ContainsFunc(sessions, func(p session) bool {

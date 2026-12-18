@@ -1654,6 +1654,13 @@ func TestRemindManagerOnPage(t *testing.T) {
 		if added, err := box.Add(first, clk.Now()); !added || err != nil {
 			t.Fatal(added, err)
 		}
+		if err := remindManager(c, clk, boss, mgr, panes, []Note{next}); err != nil {
+			t.Fatal(err)
+		}
+		// The wait's own key stays its last: a hook that comes again for it queues no second note
+		if added, err := box.Add(first, clk.Now()); added || err != nil {
+			t.Errorf("the first note again, buttons %v: added %v, %v", on, added, err)
+		}
 		notes, err = remind(next)
 		if err != nil || len(notes) != 1 || notes[0].Kind != Decision || notes[0].OnPage != on || strings.Contains(notes[0].String(), page) != on {
 			t.Errorf("the first note still queued, buttons %v: %+v, %v", on, notes, err)

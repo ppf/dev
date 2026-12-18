@@ -692,6 +692,9 @@ type state struct {
 	Relayed []string `json:"relayed,omitempty"`
 	// Delivered tracks DeliveryIDs already accepted into this inbox so concurrent retries never duplicate a note.
 	Delivered []string `json:"delivered,omitempty"`
+	// OffPage is, by worker, the wait whose note here was told the page no longer answers (remindManager): no other
+	// note of that wait follows. Apart from Last, which stays the wait's own key for handOver's dedupe
+	OffPage map[string]string `json:"off_page,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }

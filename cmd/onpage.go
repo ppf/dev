@@ -96,10 +96,13 @@ func pageServes(dir, socket string, seen []string) (bool, error) {
 		return false, nil
 	}
 	log, err := openAnswers(filepath.Join(dir, answersLog))
+	if err == nil {
+		err = log.Close()
+	}
 	if err != nil {
 		return false, fmt.Errorf("the log of answers: %w", err)
 	}
-	return true, log.Close()
+	return true, nil
 }
 
 // takesAnswers reports that dev serve r reads the tmux server on socket, whatever links lead to it, and isn't bound to a

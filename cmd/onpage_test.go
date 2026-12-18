@@ -133,10 +133,15 @@ func TestClaudeOnPageUnseen(t *testing.T) {
 	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
 		t.Errorf("a device the dev serve never saw = %v, %v", on, err)
 	}
-	gone, _, _ := answersServer(t, serve.Loopback)
-	sees(t, gone, phone)
+	other, _, _ := answersServer(t, serve.Loopback)
+	sees(t, other, phone)
 	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
 		t.Errorf("a device seen on an address no dev serve has now = %v, %v", on, err)
+	}
+	// One dev serve saw the device, another reads the pane's tmux server: neither is both
+	servesPage(t, dir, other, "/tmp/another")
+	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
+		t.Errorf("a device seen by a dev serve for another tmux server = %v, %v", on, err)
 	}
 	sees(t, srv, phone)
 	if on, err := onPageNote(t, p, claudeAsks); !on || err != nil {

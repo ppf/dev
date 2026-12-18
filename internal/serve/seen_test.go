@@ -91,7 +91,7 @@ func TestAnswering(t *testing.T) {
 	want("seen on one listener: not on the other", addr(tailnet))
 
 	_, token := pair("script", true)
-	visit(tailnet, nil, token)
+	visit(other, nil, token)
 	want("a bearer token is no browser to press a button", addr(tailnet))
 	visit(lan, phone, "")
 	want("a LAN listener takes no answers", addr(tailnet))

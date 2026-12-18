@@ -965,7 +965,8 @@ var OnPageNow func(c *tmux.Client, pane string) (bool, error)
 // still wait, and delivers them: it may have lost the first note to a /clear. Not while that first note still waits
 // there: the Manager would get the one dialog twice. A reminder says the page answers only while the user can still
 // answer the worker's prompt there (OnPageNow); once they can't, or that can't be read, one more has the Manager ask
-// the user, the last one of that wait: a new one, or the first note if it still waits, which then says so itself.
+// the user, the last one of that wait: a new one, or the note that still waits there (the first, or an earlier
+// reminder), which then says so itself.
 func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, panes map[string]string, holding []Note) error {
 	directOnly := coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex
 	queued := false
@@ -980,7 +981,7 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, panes map[strin
 			if err != nil {
 				return errors.Join(append(errs, err)...)
 			}
-			if told.Last[n.Worker] == offPage {
+			if told.Last[n.Worker] == offPage || told.OffPage[n.Worker] == offPage {
 				continue
 			}
 			on, err := OnPageNow(c, panes[n.Worker])
@@ -1003,7 +1004,11 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, panes map[strin
 				waits = true
 				// The page stopped answering before the Manager read it: that note has it ask, and is the last of the wait
 				if q.OnPage && n.Key == offPage {
-					s.Notes[i].OnPage, s.Last[n.Worker] = false, offPage
+					s.Notes[i].OnPage = false
+					if s.OffPage == nil {
+						s.OffPage = map[string]string{}
+					}
+					s.OffPage[n.Worker] = offPage
 				}
 			}
 			if !waits {
