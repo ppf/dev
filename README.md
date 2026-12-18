@@ -435,7 +435,7 @@ A boss keeps a short list of what waits on you (its skill's roll-up rule): actio
 
 When you tick an item (the page, a board, the sidebar, `dev todo done` in your shell) or reopen one, the list's owner gets one inbox note at once, waking it if idle: "the user ticked #n "text" on the web page: his word that it is done; verify where it matters; dev ticked it already, don't tick it again" or "the user reopened #n "text": #m is open again" (#m: its new number if #n was reused) (a tick note still queued then is dropped, said there). A closed boss's list tells the manager, naming the boss. None for a `--quiet` item or the owner's own tick (nor for a desktop-app boss; an unreachable inbox is warned on stderr).
 
-A worker a coordinator started (`dev agent start` from a tmux pane or with `--boss`) gets its standing rules from dev, not from its brief: network retries, the advisor (Claude only), when reviews stop, and to end background work before its last message. They come with any project, `share_memory` or not:
+A worker a coordinator started (`dev agent start` from a tmux pane or with `--boss`) gets its standing rules from dev, not from its brief: network retries, how to estimate time, the advisor (Claude only), when reviews stop, and to end background work before its last message. They come with any project, `share_memory` or not:
 
 - Claude: from its `SessionStart` hook at a start, `/clear` or compaction (dev adds the compaction hook with `--settings`).
 - `agy`: with its first `PreInvocation`, again after each compaction (a new `CHECKPOINT` step in its transcript).

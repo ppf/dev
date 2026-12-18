@@ -1127,6 +1127,26 @@ func TestAgyCoordinatorArgv(t *testing.T) {
 	}
 }
 
+// Every role gets the estimate rule exactly once: dev's bosses and managers from their prompt, a desktop boss from its
+// skill, a worker from its standing rules.
+func TestEstimateRule(t *testing.T) {
+	for name, text := range map[string]string{
+		"boss": coordinatorPrompt, "manager": managerPrompt, "Codex manager": CodexManagerPrompt, "desktop boss": skill.DesktopBoss,
+		"Claude worker": skill.WorkerRules("claude"), "Codex worker": skill.WorkerRules("codex"), "agy worker": skill.WorkerRules("agy"), "other worker": skill.WorkerRules(""),
+	} {
+		if n := strings.Count(text, skill.EstimateRule); n != 1 {
+			t.Errorf("%s: the estimate rule %d times, want once", name, n)
+		}
+	}
+	for name, text := range map[string]string{"boss": coordinatorPrompt, "dev-agents": skill.DevAgents, "desktop boss": skill.DesktopBoss} {
+		for _, gone := range []string{"wall-clock guess", "human-day", "rough size", "~1 day"} {
+			if strings.Contains(text, gone) {
+				t.Errorf("%s: still says %q", name, gone)
+			}
+		}
+	}
+}
+
 // R2, R3, S1-S3 (26.11 and 27.11 analyses): each rule is in the prompt and in the skill, in step.
 func TestPromptSessionRules(t *testing.T) {
 	boss := []string{
