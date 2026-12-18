@@ -59,7 +59,7 @@ const (
 		"file:line, except for a small fix in a known place. " + saveContextRule +
 		"For the Agent tool, pass `model` `sonnet` (`haiku` for plain file finding) for lighter work (searching, reading, " +
 		"a simple edit to a clear spec); keep `opus` for reviews, hard bugs, security or consent code, and text for " +
-		"people. Never `fable` unless the project's rules name it."
+		"people. Never `fable` unless you run on Fable yourself or the project's rules name it."
 
 	agyRule = "For `invoke_subagent`, pass `Model` `flash` (or `flash_lite` for trivial lookups) on subagents that search, " +
 		"read or check; keep `inherit` only for a security or consent review, or a hard bug. " +
