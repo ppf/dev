@@ -388,8 +388,8 @@ func TestActionKillNowGuardRefused(t *testing.T) {
 	}
 }
 
-// After a guarded kill only tmux's own "no such session" for the guard's session id says it is gone; after any other,
-// any exit status but that of a call killed at its time limit.
+// After a guarded kill only tmux's own "no such session" for the guard's session id, or "no server", says it is gone;
+// after any other, any exit status but that of a call killed at its time limit.
 func TestGone(t *testing.T) {
 	exit1 := exec.Command("false").Run()
 	guard := &Guard{Pane: "%1", If: "1", Session: "$7"}

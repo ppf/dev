@@ -230,8 +230,8 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 
 // Gone asks tmux whether session is closed, after a kill that failed or may have refused. Any exit status says so but
 // that of a call killed at its time limit; a tmux that didn't run says nothing. After a guarded kill, which nobody
-// asked for, only tmux's own "no such session" for the guard's session id does: its name may have changed, and
-// whatever else went wrong must not remove a live session's worktree.
+// asked for, only tmux's own "no such session" for the guard's session id, or "no server", does: its name may have
+// changed, and whatever else went wrong must not remove a live session's worktree.
 func Gone(c *tmux.Client, session string, guard *Guard) bool {
 	if guard != nil {
 		_, err := c.Run("has-session", "-t", guard.Session)
