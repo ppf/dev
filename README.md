@@ -736,7 +736,8 @@ go vet -tags integration ./...
 go test ./...      # includes a private tmux server for the dev serve --test shutdown test
 
 # CI's integration suite uses tmux 3.8 and tmux-resurrect on isolated servers.
-go test -tags integration -count=1 -timeout 20m -v ./internal/integration/ ./internal/selfreload/
+DEV_IT_NO_BASH_REF=1 go test -tags integration -count=1 -timeout 20m -v \
+  ./cmd/ ./internal/closelist/ ./internal/inbox/ ./internal/integration/ ./internal/resurrect/ ./internal/selfreload/
 ```
 
 For the Bash parity tests, see [the integration prerequisites](internal/integration/doc.go).
