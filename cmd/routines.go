@@ -19,22 +19,27 @@ import (
 )
 
 func newRoutinesCmd() *cobra.Command {
-	root := &cobra.Command{Use: "routines", Short: "Review scheduled task definitions (no execution)"}
+	root := &cobra.Command{Use: "routines", Short: "Review scheduled task definitions (no execution)",
+		Long: "Review scheduled task definitions without running them.\n\n" + channelsLimitHelp}
 	root.AddCommand(
 		&cobra.Command{Use: "list", Short: "List routines, channels and dev LaunchAgents", Args: cobra.NoArgs, RunE: listRoutines},
 		&cobra.Command{Use: "show <id>", Short: "Show the definition and approval state", Args: cobra.ExactArgs(1), RunE: reviewRoutine},
-		&cobra.Command{Use: "approve <id>", Short: "Approve the displayed definition in a terminal", Args: cobra.ExactArgs(1), RunE: reviewRoutine},
-		&cobra.Command{Use: "withdraw <id>", Short: "Withdraw a routine approval", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-			store, err := routines.DefaultStore()
-			if err != nil {
+		&cobra.Command{Use: "approve <id>", Short: "Approve the displayed definition in a terminal",
+			Long: "Review the definition and type \"yes\" in a plain terminal outside an agent session.\n\n" + channelsLimitHelp,
+			Args: cobra.ExactArgs(1), RunE: reviewRoutine},
+		&cobra.Command{Use: "withdraw <id>", Short: "Withdraw a routine approval",
+			Long: "Withdraw approval outside an agent session, even if the definition is gone.\n\n" + channelsLimitHelp,
+			Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+				store, err := routines.DefaultStore()
+				if err != nil {
+					return err
+				}
+				if err := store.Withdraw(args[0]); err != nil {
+					return err
+				}
+				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Withdrew approval for routine %s.\n", args[0])
 				return err
-			}
-			if err := store.Withdraw(args[0]); err != nil {
-				return err
-			}
-			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Withdrew approval for routine %s.\n", args[0])
-			return err
-		}},
+			}},
 	)
 	return root
 }

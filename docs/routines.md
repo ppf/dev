@@ -30,7 +30,9 @@ Approval binds the SHA-256 of that routine's parsed fields, including whitespace
 in task text. Comments and other routines do not affect it. A changed definition
 is unapproved. Restoring the approved fields restores the match unless you
 withdrew approval with `dev routines withdraw thursday`. Withdrawal also works
-after removing the definition. Agents cannot approve or withdraw.
+after removing the definition. Both commands refuse recognized agent sessions.
+Everything runs under one user account. This stops mistakes and accidental edits,
+not a program that modifies the approvals file or strips its agent markers on purpose.
 
 Approval history lives in `$XDG_STATE_HOME/dev/routines/approvals.json`
 (default `~/.local/state/dev/routines/approvals.json`). It records hashes,
