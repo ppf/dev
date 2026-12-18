@@ -196,7 +196,7 @@ func Handler(cfg Config) http.Handler {
 			_, _ = w.Write([]byte("dev serve: the page isn't built yet; the board is at /v1/board\n"))
 		})
 	}
-	return ipHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return withGzip(ipHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Reject dot-segment traversal attempts under /v1/manager/images/ directly under mgrGuard with 400 (avoiding ServeMux 307 redirects).
 		if strings.HasPrefix(r.URL.Path, "/v1/manager/images/") && strings.Contains(r.URL.Path, "..") {
 			mgrGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -206,7 +206,7 @@ func Handler(cfg Config) http.Handler {
 			return
 		}
 		mux.ServeHTTP(w, r)
-	}))
+	})))
 }
 
 // isLoopbackRemote reports whether the connection arrived from a loopback address (127.0.0.1 / ::1).
