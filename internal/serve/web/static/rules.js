@@ -1,5 +1,6 @@
-// The "Reguły" view of /manager: the decision rules as dev rules lists them and dev rules show prints them. It only
-// reads. It uses manager.js's el, byId, api, pad2 and copyButton; a rule's text reaches the page as text nodes only.
+// The "Reguły" view of /manager: the decision rules as dev rules lists them and dev rules show prints them. Its one
+// write withdraws an approval, on a device that may rate. It uses manager.js's el, byId, api, pad2, copyButton and
+// mayRate; a rule's text reaches the page as text nodes only.
 (() => {
   const STATES = {
     waiting: ['Czeka na zgodę', ' wait'],
@@ -16,14 +17,16 @@
   const APPROVE_ONLY = 'Agenci i ta strona nie mogą dać zgody.';
 
   // project is the filter asked for, shown the one view.data was read with; failed is why the last read gave no list
-  const view = { project: '', shown: '', open: new Set(), data: null, failed: '', asked: 0 };
-  let select, error, list; // the view's own nodes, once built
+  // said is what the last withdrawal from this page came to: { id, ok }
+  const view = { project: '', shown: '', open: new Set(), data: null, failed: '', asked: 0, said: null };
+  let lead, select, error, list; // the view's own nodes, once built
 
   const stateOf = r => STATES[r.state] || [r.state, ''];
   const projectName = r => r.scope === ALL_SCOPE ? 'wszystkie projekty' : r.scope;
   const typeName = r => (TYPES[r.type] || r.type || 'brak') + (r.type === 'work_order' && r.pick === 'recommended' ? ', wybiera opcję polecaną' : '');
-  const via = v => v === 'cli' ? 'w terminalu' : v ? 'przez ' + v : '';
+  const via = v => v === 'cli' ? 'w terminalu' : v === 'web' ? 'z tej strony' : v ? 'przez ' + v : '';
   const keyOf = r => `${r.scope}/${r.number}/${r.name || ''}`;
+  const idOf = r => `${r.scope}/${r.number}`;
   function when(iso) {
     const d = new Date(iso);
     return `${pad2(d.getDate())}.${pad2(d.getMonth() + 1)}.${d.getFullYear()} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
@@ -31,13 +34,14 @@
   const whenVia = (iso, v) => [when(iso), via(v)].filter(Boolean).join(', ');
 
   function build() {
-    select = el('select', { id: 'rules-project', onchange: () => { view.project = select.value; load(); } });
+    lead = el('p', { class: 'rl-lead' });
+    select = el('select', { id: 'rules-project', onchange: () => { view.project = select.value; view.said = null; load(); } });
     error = el('p', { class: 'banner err', role: 'alert' });
     error.hidden = true;
     list = el('div');
     byId('rules-pane').append(el('div', { class: 'rl-lane' },
       el('h1', null, 'Reguły'),
-      el('p', { class: 'rl-lead' }, 'Tu czytasz reguły decyzji. Zgodę dajesz i wycofujesz tylko w terminalu: agenci i ta strona nie mogą tego zrobić.'),
+      lead,
       el('div', { class: 'rl-toolbar' }, el('label', { for: 'rules-project' }, 'Projekt'), select),
       error,
       list));
@@ -65,6 +69,8 @@
 
   function render() {
     const data = view.data;
+    lead.textContent = mayRate() ? 'Tu czytasz reguły decyzji i wycofujesz zgodę. Zgodę dajesz tylko w terminalu: agenci i ta strona nie mogą jej dać.'
+      : 'Tu czytasz reguły decyzji. Zgodę dajesz i wycofujesz tylko w terminalu: agenci i ta strona nie mogą tego zrobić.';
     // A list that can't be read is said so, and never drawn as an empty one
     error.textContent = view.failed ? view.failed + (data ? ' Poniżej ostatnia odczytana lista.' : '')
       : data.damaged ? 'Zapisu zgód nie da się odczytać. Reguły, których dotyczy, nie działają i są poniżej oznaczone jako błędne. Sprawdź w terminalu: dev rules' : '';
@@ -88,7 +94,9 @@
   }
 
   function rule(r) {
-    const key = keyOf(r), open = view.open.has(key);
+    const key = keyOf(r);
+    if (view.said?.id === idOf(r)) view.open.add(key); // what the withdrawal came to is said inside the rule
+    const open = view.open.has(key);
     const [label, tone] = stateOf(r);
     const detail = el('div', { class: 'rl-detail' }, open && detailOf(r));
     detail.hidden = !open;
@@ -209,15 +217,58 @@
       waiting: !r.reason && approve(''), // with a reason it waits on something that approving it doesn't change
       withdrawn: approve(' ją znów'),
     }[r.state];
-    if (!acts) return null;
+    const said = view.said?.id === idOf(r) && saidOf(r, view.said.ok);
+    if (!acts) return said ? el('div', { class: 'rl-acts' }, said) : null;
     const cmd = 'dev rules ' + acts[1];
-    return el('div', { class: 'rl-acts' },
+    const copy = () => [
       el('p', { class: 'ro-line' }, acts[0]),
-      el('div', { class: 'ro-cmd' }, el('code', { class: 'goto-code' }, cmd), copyButton(cmd, 'Kopiuj komendę', 'btn')));
+      el('div', { class: 'ro-cmd' }, el('code', { class: 'goto-code' }, cmd), copyButton(cmd, 'Kopiuj komendę', 'btn'))];
+    const box = el('div', { class: 'rl-acts' }, said);
+    if (r.state === 'active' && r.approved_sha256 && mayRate()) withdrawOf(r, box, copy);
+    else box.append(...copy());
+    return box;
+  }
+
+  function saidOf(r, ok) {
+    if (!ok) return el('p', { class: 'rl-note wait', role: 'status' }, 'Reguła zmieniła się, zanim wycofałeś zgodę, więc niczego nie zapisałem. Poniżej jej obecny stan.');
+    return r.state === 'withdrawn' && r.withdrawn_at ? el('p', { class: 'rl-said', role: 'status' }, `Zgoda wycofana ${whenVia(r.withdrawn_at, r.withdrawn_via)}.`) : null;
+  }
+
+  // withdrawOf puts into box the button that withdraws r's approval, after one confirmation. The request names the
+  // rule as this page showed it: its scope, its number and the digest of its approved text.
+  function withdrawOf(r, box, copy) {
+    const kept = [...box.children];
+    const start = () => box.replaceChildren(...kept,
+      el('button', { type: 'button', class: 'btn danger', onclick: ask }, 'Wycofaj zgodę'));
+    const failed = text => box.replaceChildren(...kept, el('p', { class: 'rl-note hot', role: 'alert' }, text), ...copy());
+    function ask() {
+      const yes = el('button', { type: 'button', class: 'btn danger', onclick: () => send(yes, no) }, 'Wycofaj');
+      const no = el('button', { type: 'button', class: 'btn', onclick: start }, 'Zostaw');
+      box.replaceChildren(...kept,
+        el('p', { class: 'ro-line' }, 'Reguła przestanie działać od razu. Wróci dopiero po nowej zgodzie w terminalu.'),
+        el('div', { class: 'ro-cmd' }, yes, no));
+    }
+    async function send(yes, no) {
+      if (yes.disabled) return;
+      yes.disabled = no.disabled = true;
+      let res = null;
+      try {
+        res = await api('POST', '/v1/manager/rules/withdraw', { scope: r.scope, number: r.number, approved_sha256: r.approved_sha256 });
+      } catch {} // no answer: res stays null
+      if (res?.ok || res?.status === 409) {
+        view.said = { id: idOf(r), ok: res.ok };
+        return load();
+      }
+      failed(!res ? 'Mac nie odpowiada, więc nie wiem, czy zgoda została wycofana. Sprawdź stan reguły albo wycofaj zgodę w terminalu.'
+        : res.status === 401 || res.status === 403 ? 'To urządzenie nie ma prawa wycofać zgody. Zrobisz to w terminalu.'
+        : 'Nie udało się wycofać zgody i niczego nie zapisałem. Spróbuj jeszcze raz albo zrób to w terminalu.');
+    }
+    start();
   }
 
   globalThis.showRules = () => {
     if (!list) build();
+    view.said = null;
     load();
   };
 })();

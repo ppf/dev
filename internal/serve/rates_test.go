@@ -81,6 +81,7 @@ func TestSetRatesAndBrowserGuard(t *testing.T) {
 		Overrule: func(boss string, id int, text, option, reason string, device *openbot.Device) error {
 			return nil
 		},
+		ManagerWithdrawRule: func(scope string, number int, sha string, device *openbot.Device) error { return nil },
 	})
 
 	post := func(path, body string, c *http.Cookie, bearer string) *httptest.ResponseRecorder {
@@ -113,15 +114,16 @@ func TestSetRatesAndBrowserGuard(t *testing.T) {
 		{"/v1/manager/decisions/rate", `{"project":"dev","seq":1,"verdict":"agree"}`},
 		{"/v1/manager/handoffs/rate", `{"id":"H1","verdict":"agree"}`},
 		{"/v1/overrule", `{"boss":"boss-dev","id":1,"text":"Ship?","option":"Hold"}`},
+		{"/v1/manager/rules/withdraw", `{"scope":"dev","number":1,"approved_sha256":"abc"}`},
 	}
 
-	// Bot browser (board,manager,dialogs, rates=no) gets 403 on all three endpoints.
+	// Bot browser (board,manager,dialogs, rates=no) gets 403 on every endpoint.
 	for _, ep := range endpoints {
 		if w := post(ep.path, ep.body, botCookie, ""); w.Code != http.StatusForbidden || !strings.Contains(w.Body.String(), "dev serve rates") {
 			t.Errorf("bot %s: %d %s, want 403 with dev serve rates hint", ep.path, w.Code, w.Body.String())
 		}
 	}
-	// Chrome on Mac (rates=yes) gets 200 on all three endpoints; Bearer, cookie+Bearer, and cross-origin are refused (403).
+	// Chrome on Mac (rates=yes) gets 200 on every endpoint; Bearer, cookie+Bearer, and cross-origin are refused (403).
 	for _, ep := range endpoints {
 		if w := post(ep.path, ep.body, macCookie, ""); w.Code != http.StatusOK {
 			t.Errorf("mac %s: %d %s, want 200", ep.path, w.Code, w.Body.String())

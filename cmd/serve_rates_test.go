@@ -37,6 +37,10 @@ func ratesServer(t *testing.T, kind serve.Kind) (srv *httptest.Server, dir strin
 		*actions = append(*actions, "overrule:"+d.Label)
 		return nil
 	}
+	cfg.ManagerWithdrawRule = func(scope string, number int, sha string, d *openbot.Device) error {
+		*actions = append(*actions, "withdraw:"+d.Label)
+		return nil
+	}
 	srv = httptest.NewServer(serve.Handler(cfg))
 	t.Cleanup(srv.Close)
 	return srv, dir, actions
@@ -60,6 +64,7 @@ func TestServeRatesRight(t *testing.T) {
 		{"/v1/manager/decisions/rate", `{"project":"dev","seq":1,"verdict":"agree"}`},
 		{"/v1/manager/handoffs/rate", `{"id":"H1","verdict":"agree"}`},
 		{"/v1/overrule", `{"boss":"boss-dev","id":1,"text":"Ship?","option":"Hold"}`},
+		{"/v1/manager/rules/withdraw", `{"scope":"dev","number":1,"approved_sha256":"abc"}`},
 	}
 
 	// Newly paired devices start with rates=no (even with --scope all).
@@ -89,7 +94,7 @@ func TestServeRatesRight(t *testing.T) {
 		t.Errorf("board after on missing may_rate=true: %s", body)
 	}
 
-	// mac succeeds on all three endpoints; bot still gets 403.
+	// mac succeeds on every endpoint; bot still gets 403.
 	for _, ep := range endpoints {
 		if code, body := call(t, srv, http.MethodPost, ep.path, ep.body, with(macCookie)); code != http.StatusOK {
 			t.Errorf("mac %s after on: %d %s", ep.path, code, body)
@@ -98,8 +103,8 @@ func TestServeRatesRight(t *testing.T) {
 			t.Errorf("bot %s: %d, want 403", ep.path, code)
 		}
 	}
-	if len(*actions) != 3 {
-		t.Errorf("actions = %v, want 3", *actions)
+	if len(*actions) != 4 {
+		t.Errorf("actions = %v, want 4", *actions)
 	}
 
 	// dev serve rates and dev serve devices list rates=yes/no accurately.

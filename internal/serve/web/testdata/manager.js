@@ -202,6 +202,11 @@ const ctx = {
       if (code === 'all') [dialogsStatus, dialogsBody] = [200, []];
       return res(200, { device: 'x' });
     }
+    if (p === '/v1/manager/rules/withdraw') {
+      ctx.withdrawAsked.push([opts.method, JSON.parse(opts.body)]);
+      if (ctx.withdraw === 'down') throw new TypeError('Failed to fetch');
+      return ctx.withdraw === 200 ? res(200, { ok: true }) : res(ctx.withdraw, { error: 'x' });
+    }
     if (p === '/v1/manager/rules' || p.startsWith('/v1/manager/rules?')) {
       ctx.rulesAsked.push(p);
       if (ctx.rules === 'down') throw new TypeError('Failed to fetch');
@@ -294,6 +299,7 @@ const ctx = {
   streams: [],
   limits: 403, limitsAsked: 0, // what /v1/manager/limits answers: the pools, a status, or 'down'
   rules: 500, rulesAsked: [], // what /v1/manager/rules answers: its body, a status, or 'down'
+  withdraw: 200, withdrawAsked: [], // what /v1/manager/rules/withdraw answers: a status or 'down'
 };
 const res = (code, data) => ({ status: code, ok: code >= 200 && code < 300, text: async () => JSON.stringify(data) });
 ctx.globalThis = ctx;
@@ -4061,6 +4067,77 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       textOf(find(rows()[0], 'rl-sum')) === 'Błędna: approvals file is unavailable; no rule is active');
     await show({ rules: [], projects: [], damaged: true });
     check('damaged approvals and no rule read: the error, and no word that there are none', error().hidden === false && list().children.length === 0);
+
+    // Withdrawing an approval: a button after one confirmation, only on a device that may rate
+    {
+      const sha = 'a'.repeat(64), day = { approved_at: '2026-12-10T14:02:00Z', approved_via: 'cli' };
+      const active = { rules: [rule(12, 'shop', 'active', { ...day, approved_sha256: sha })], projects: ['shop'] };
+      const acts = () => find(rows()[0], 'rl-acts'), lead = () => textOf(find(pane, 'rl-lead'));
+      const button = (label, n = acts()) => n?.tag === 'button' && textOf(n) === label ? n : (n?.children || []).reduce((hit, c) => hit || button(label, c), null);
+      const cmd = () => textOf(find(acts(), 'goto-code'));
+      const asked = () => ctx.withdrawAsked.length;
+
+      ctx.mayRateAllowed = false;
+      await run('refreshAll(false)');
+      await show(active);
+      rows()[0].children[0].on.click();
+      check('a device without the rates right keeps the command and has no button', cmd() === 'dev rules withdraw 12 --scope shop' && !button('Wycofaj zgodę') && lead().includes('wycofujesz tylko w terminalu'));
+
+      ctx.mayRateAllowed = true;
+      await run('refreshAll(false)');
+      await show({ ...active, rules: [...active.rules, rule(13, 'shop', 'active', day), rule(7, '_all', 'changed', day)] });
+      check('a device with the rates right has the button in place of the command', !!button('Wycofaj zgodę') && !find(acts(), 'goto-code') && lead().includes('i wycofujesz zgodę'));
+      rows()[1].children[0].on.click();
+      rows()[2].children[0].on.click();
+      check('no button without the approved text’s digest, or on a rule that is not active', !button('Wycofaj zgodę', rows()[1]) && !button('Wycofaj zgodę', rows()[2]) &&
+        textOf(find(rows()[1], 'goto-code')) === 'dev rules withdraw 13 --scope shop');
+      check('no control of the page approves a rule', !rows().some(li => button('Zatwierdź', li) || button('Zatwierdź zgodę', li)) && !textOf(list()).includes('Zatwierdź'));
+
+      await show(active);
+      button('Wycofaj zgodę').on.click();
+      check('the first tap only asks', asked() === 0 && textOf(acts()).includes('Reguła przestanie działać od razu.') && !!button('Wycofaj') && !button('Wycofaj zgodę'));
+      button('Zostaw').on.click();
+      check('“Zostaw” sends nothing and brings the button back', asked() === 0 && !!button('Wycofaj zgodę') && !button('Wycofaj'));
+
+      button('Wycofaj zgodę').on.click();
+      const yes = button('Wycofaj');
+      ctx.rules = { rules: [rule(12, 'shop', 'withdrawn', { ...day, withdrawn_at: '2026-12-18T19:40:00Z', withdrawn_via: 'web' })], projects: ['shop'] };
+      yes.on.click();
+      yes.on.click();
+      await settle();
+      check('the request names the rule as the page showed it, and a second tap sends nothing', asked() === 1 &&
+        JSON.stringify(ctx.withdrawAsked[0]) === JSON.stringify(['POST', { scope: 'shop', number: 12, approved_sha256: sha }]));
+      check('the rule is then withdrawn, the page says so, and only the terminal approves it again', textOf(find(rows()[0], 'rl-state')) === 'Wycofana' &&
+        /^Zgoda wycofana \d\d\.12\.2026 \d\d:\d\d, z tej strony\.$/.test(textOf(find(acts(), 'rl-said'))) && cmd() === 'dev rules approve 12' && !button('Wycofaj zgodę'));
+
+      await show(active);
+      check('what an earlier withdrawal came to is not said again', !find(acts(), 'rl-said'));
+      button('Wycofaj zgodę').on.click();
+      rows()[0].children[0].on.click();
+      rows()[0].children[0].on.click();
+      check('closing the rule drops the question', asked() === 1 && !!button('Wycofaj zgodę') && !button('Wycofaj'));
+      button('Wycofaj zgodę').on.click();
+      ctx.withdraw = 409;
+      ctx.rules = { rules: [rule(12, 'shop', 'changed', { ...day, name: 'Renamed', diff: '--- approved\n+++ current\n-a\n+b\n' })], projects: ['shop'] };
+      await button('Wycofaj').on.click();
+      await settle();
+      check('a rule changed meanwhile: nothing was written, the page says so and shows the rule as it is now', asked() === 2 && rows()[0].children[1].hidden === false &&
+        textOf(find(rows()[0], 'rl-state')) === 'Zmieniona po zgodzie' && textOf(acts()).includes('niczego nie zapisałem') && cmd() === 'dev rules approve 12');
+
+      for (const [answer, why] of [[403, 'To urządzenie nie ma prawa wycofać zgody.'], [500, 'Nie udało się wycofać zgody i niczego nie zapisałem.'], ['down', 'Mac nie odpowiada, więc nie wiem, czy zgoda została wycofana.']]) {
+        await show(active);
+        const read = ctx.rulesAsked.length;
+        ctx.withdraw = answer;
+        button('Wycofaj zgodę').on.click();
+        await button('Wycofaj').on.click();
+        await settle();
+        check('a withdrawal that fails says why and gives the command: ' + answer, textOf(find(acts(), 'rl-note hot')).startsWith(why) && cmd() === 'dev rules withdraw 12 --scope shop' &&
+          !button('Wycofaj') && ctx.rulesAsked.length === read && textOf(find(rows()[0], 'rl-state')) === 'Aktywna');
+      }
+      ctx.withdraw = 200;
+      ctx.mayRateAllowed = false;
+      await run('refreshAll(false)');
+    }
 
     run(`setView('chat')`);
     ctx.wideMatch = false;

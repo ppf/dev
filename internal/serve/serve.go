@@ -86,6 +86,9 @@ type Config struct {
 	// ManagerRules is the decision rules as dev rules lists and dev rules show prints them, of project and of all
 	// projects, or every rule when project is empty.
 	ManagerRules func(project string) (ManagerRulesResponse, error)
+	// ManagerWithdrawRule withdraws the approval of scope's rule number, as dev rules withdraw does, if it is still the
+	// active rule with the digest the page showed; nothing else of a rule is written from the page.
+	ManagerWithdrawRule func(scope string, number int, approvedSHA256 string, device *openbot.Device) error
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
 	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
@@ -193,6 +196,7 @@ func Handler(cfg Config) http.Handler {
 	})))
 	mux.Handle("GET /v1/manager/limits", mgrGuard(http.HandlerFunc(cfg.managerLimits)))
 	mux.Handle("GET /v1/manager/rules", mgrGuard(http.HandlerFunc(cfg.managerRules)))
+	mux.Handle("POST /v1/manager/rules/withdraw", rateGuard(fromPage(http.HandlerFunc(cfg.managerWithdrawRule))))
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/dialogs/reply", answersGuard(fromPage(http.HandlerFunc(cfg.managerDialogReply))))
 	mux.Handle("POST /v1/manager/questions/reply", questionsGuard(fromPage(http.HandlerFunc(cfg.questionReply))))

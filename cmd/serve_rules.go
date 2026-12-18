@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/ppf/dev/internal/herd"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/rules"
 	"github.com/ppf/dev/internal/serve"
 )
@@ -96,6 +97,9 @@ func managerRule(r rules.Rule, scrub func(string) string) serve.ManagerRule {
 		out.Proposed = mark(r.Proposal.Direction)
 	}
 	out.ApprovedVia = mark(r.ApprovedVia)
+	if r.State == rules.StateActive {
+		out.ApprovedSHA256 = r.ApprovedSHA256
+	}
 	out.WithdrawnVia = mark(r.WithdrawnVia)
 	out.PausedReason = mark(r.PausedReason)
 	switch r.State {
@@ -108,4 +112,47 @@ func managerRule(r rules.Rule, scrub func(string) string) serve.ManagerRule {
 		out.Text = mark(r.Text)
 	}
 	return out
+}
+
+// errRuleMoved is what the page hears when the rule is no longer what it showed: nothing was written.
+var errRuleMoved = serve.Refused{Code: http.StatusConflict, Err: errors.New("the rule is no longer active with the approved text the page showed: nothing was withdrawn")}
+
+var errRuleInvalid = serve.Refused{Code: http.StatusBadRequest, Err: errors.New("invalid rule")}
+
+// managerWithdrawRule is dev rules withdraw --scope for the page's device with the rates right.
+func managerWithdrawRule(scope string, number int, approvedSHA256 string, device *openbot.Device) error {
+	store, err := rules.DefaultStore()
+	if err != nil {
+		return err
+	}
+	return managerWithdrawRuleFrom(store, scope, number, approvedSHA256, device)
+}
+
+func managerWithdrawRuleFrom(store *rules.Store, scope string, number int, approvedSHA256 string, device *openbot.Device) error {
+	if device == nil || (strings.TrimSpace(device.ID) == "" && strings.TrimSpace(device.Label) == "") {
+		return serve.Refused{Code: http.StatusForbidden, Err: errors.New("only the user withdraws a rule")}
+	}
+	// An empty digest would withdraw whatever is approved now
+	if rules.ValidateScope(scope) != nil || number < 1 || approvedSHA256 == "" {
+		return errRuleInvalid
+	}
+	found, err := store.Find(number)
+	if err != nil {
+		return err
+	}
+	// Only the rule the page showed: a rule changed, deleted, paused or withdrawn since is left as it is
+	shown := slices.ContainsFunc(found, func(r rules.Rule) bool {
+		return r.Scope == scope && r.State == rules.StateActive && r.ApprovedSHA256 == approvedSHA256
+	})
+	if !shown {
+		return errRuleMoved
+	}
+	_, err = store.Withdraw(scope, number, approvedSHA256, "web")
+	switch {
+	case errors.Is(err, rules.ErrChanged), errors.Is(err, rules.ErrNotApproved):
+		return errRuleMoved
+	case errors.Is(err, rules.ErrInvalid):
+		return errRuleInvalid
+	}
+	return err
 }

@@ -3,12 +3,16 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/rules"
 	"github.com/ppf/dev/internal/serve"
 )
@@ -135,5 +139,214 @@ func TestManagerRules(t *testing.T) {
 	}
 	if res, err = managerRules(""); err == nil {
 		t.Errorf("a rules folder that is a file: %+v, want an error", res)
+	}
+}
+
+// approvedRule writes scope's rule number and approves it as a terminal does; it returns the approved text's digest.
+func approvedRule(t *testing.T, store *rules.Store, rulesDir, scope string, number int, name string) string {
+	t.Helper()
+	writeTestRule(t, rulesDir, scope, strconv.Itoa(number)+".md", sampleRule("work_order", name, "Zdanie.", ""))
+	found, err := store.Find(number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range found {
+		if r.Scope == scope {
+			if _, err := store.Approve(scope, number, r.SHA256, "cli"); err != nil {
+				t.Fatal(err)
+			}
+			return r.SHA256
+		}
+	}
+	t.Fatalf("rule %d of %s not found", number, scope)
+	return ""
+}
+
+func TestManagerWithdrawRule(t *testing.T) {
+	rulesDir, stateDir := setupRulesEnv(t)
+	store, err := rules.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := approvedRule(t, store, rulesDir, "shop", 12, "Literówki")
+	other := approvedRule(t, store, rulesDir, "blog", 16, "Zdjęcia")
+	changed := approvedRule(t, store, rulesDir, "shop", 14, "Zmieniona")
+	deleted := approvedRule(t, store, rulesDir, "shop", 15, "Usunięta")
+	writeTestRule(t, rulesDir, "shop", "13.md", sampleRule("work_order", "Czeka", "Zdanie.", ""))
+	writeTestRule(t, rulesDir, "shop", "14.md", sampleRule("work_order", "Zmieniona", "Inne zdanie.", ""))
+	if err := os.Remove(filepath.Join(rulesDir, "shop", "15.md")); err != nil {
+		t.Fatal(err)
+	}
+	found, err := store.Find(13)
+	if err != nil || len(found) != 1 {
+		t.Fatalf("find 13: %v %v", found, err)
+	}
+	unapproved := found[0].SHA256
+
+	journal := func() []rules.Record {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(stateDir, "rules", "approvals.jsonl"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var recs []rules.Record
+		for line := range strings.Lines(string(raw)) {
+			var rec rules.Record
+			if err := json.Unmarshal([]byte(line), &rec); err != nil {
+				t.Fatal(err)
+			}
+			recs = append(recs, rec)
+		}
+		return recs
+	}
+	state := func(scope string, number int) rules.Rule {
+		t.Helper()
+		found, err := store.Find(number)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range found {
+			if r.Scope == scope {
+				return r
+			}
+		}
+		t.Fatalf("rule %d of %s not found", number, scope)
+		return rules.Rule{}
+	}
+	user := &openbot.Device{ID: "d1", Label: "Chrome on Mac"}
+	before := len(journal())
+
+	for _, tc := range []struct {
+		why    string
+		scope  string
+		number int
+		sha    string
+		device *openbot.Device
+		code   int
+	}{
+		{"no device", "shop", 12, sha, nil, http.StatusForbidden},
+		{"a device with no name", "shop", 12, sha, &openbot.Device{}, http.StatusForbidden},
+		{"no digest, which the store reads as any approval", "shop", 12, "", user, http.StatusBadRequest},
+		{"a scope that is no name", "../shop", 12, sha, user, http.StatusBadRequest},
+		{"no number", "shop", 0, sha, user, http.StatusBadRequest},
+		{"another text's digest", "shop", 12, changed, user, http.StatusConflict},
+		{"no digest at all", "shop", 12, "abc", user, http.StatusConflict},
+		{"the digest of another project's rule", "shop", 12, other, user, http.StatusConflict},
+		{"another project than the rule's", "blog", 12, sha, user, http.StatusConflict},
+		{"another project's rule under this project's name", "shop", 16, other, user, http.StatusConflict},
+		{"a rule nobody approved", "shop", 13, unapproved, user, http.StatusConflict},
+		{"a rule changed since its approval", "shop", 14, changed, user, http.StatusConflict},
+		{"a rule whose file is gone", "shop", 15, deleted, user, http.StatusConflict},
+		{"no such rule", "shop", 99, sha, user, http.StatusConflict},
+	} {
+		var ref serve.Refused
+		if err := managerWithdrawRule(tc.scope, tc.number, tc.sha, tc.device); !errors.As(err, &ref) || ref.Code != tc.code {
+			t.Errorf("%s: %v, want a %d", tc.why, err, tc.code)
+		}
+	}
+	if got := len(journal()); got != before {
+		t.Fatalf("refused withdrawals wrote %d records", got-before)
+	}
+	if a, b := state("shop", 12), state("shop", 14); a.State != rules.StateActive || b.State != rules.StateChanged {
+		t.Fatalf("refused withdrawals changed the rules: %s, %s", a.State, b.State)
+	}
+
+	if err := managerWithdrawRule("shop", 12, sha, user); err != nil {
+		t.Fatal(err)
+	}
+	recs := journal()
+	last := recs[len(recs)-1]
+	if len(recs) != before+1 || last.Action != rules.ActionWithdraw || last.Scope != "shop" || last.Number != 12 || last.SHA256 != sha || last.Via != "web" {
+		t.Fatalf("the withdrawal's record: %d new, last %+v", len(recs)-before, last)
+	}
+	if r := state("shop", 12); r.State != rules.StateWithdrawn || r.WithdrawnVia != "web" || r.Usable() {
+		t.Errorf("the withdrawn rule: %+v", r)
+	}
+	if r := state("blog", 16); r.State != rules.StateActive {
+		t.Errorf("another project's rule is %s, want it left active", r.State)
+	}
+	res, err := managerRules("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range res.Rules {
+		if (r.ApprovedSHA256 != "") != (r.State == "active") || (r.Scope == "blog" && r.ApprovedSHA256 != other) {
+			t.Errorf("rule %d of %s, %s, shows the digest %q: only an active rule has one to withdraw by", r.Number, r.Scope, r.State, r.ApprovedSHA256)
+		}
+	}
+
+	// A second tap, or the same request sent again, writes nothing
+	var ref serve.Refused
+	if err := managerWithdrawRule("shop", 12, sha, user); !errors.As(err, &ref) || ref.Code != http.StatusConflict || len(journal()) != before+1 {
+		t.Errorf("a second withdrawal: %v and %d records, want a 409 and no record", err, len(journal())-before-1)
+	}
+
+	// The terminal's withdrawal writes the same record but for its way
+	if _, _, err := execute(t, "", "rules", "withdraw", "16", "--scope", "blog"); err != nil {
+		t.Fatal(err)
+	}
+	recs = journal()
+	cli := recs[len(recs)-1]
+	if cli.Action != last.Action || cli.Via != "cli" || cli.SHA256 != other || (cli.Text == "") != (last.Text == "") {
+		t.Errorf("the terminal's record %+v and the page's %+v differ in more than the rule and the way", cli, last)
+	}
+	for _, rec := range recs[before:] {
+		if rec.Action != rules.ActionWithdraw {
+			t.Errorf("the page wrote a record that is no withdrawal: %+v", rec)
+		}
+	}
+}
+
+// The whole server: the rates right is asked on each request, and a withdrawal reaches the store only with it.
+func TestServeWithdrawRule(t *testing.T) {
+	rulesDir, _ := setupRulesEnv(t)
+	withTerminal(t, true)
+	store, err := rules.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := approvedRule(t, store, rulesDir, "shop", 12, "Literówki")
+	dir := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "serve")
+	cfg := serveConfig(io.Discard, dir, serve.Loopback)
+	cfg.Lists = func() (json.RawMessage, error) { return json.RawMessage(`[]`), nil }
+	srv := httptest.NewServer(serve.Handler(cfg))
+	t.Cleanup(srv.Close)
+	mac := pairDevice(t, srv, dir, "Chrome on Mac", "all")
+	body := `{"scope":"shop","number":12,"approved_sha256":"` + sha + `"}`
+	with := func(c *http.Cookie) func(*http.Request) { return func(r *http.Request) { r.AddCookie(c) } }
+	active := func() bool {
+		t.Helper()
+		found, err := store.Find(12)
+		if err != nil || len(found) != 1 {
+			t.Fatalf("find: %v %v", found, err)
+		}
+		return found[0].State == rules.StateActive
+	}
+
+	if code, text := call(t, srv, http.MethodPost, "/v1/manager/rules/withdraw", body, with(mac)); code != http.StatusForbidden || !strings.Contains(text, "dev serve rates") || !active() {
+		t.Fatalf("a device without the rates right: %d %s, rule active %v", code, text, active())
+	}
+	if _, _, err := execute(t, "", "serve", "rates", "on", "Chrome on Mac ("+strings.TrimPrefix(srv.URL, "http://")+")"); err != nil {
+		t.Fatal(err)
+	}
+	for why, edit := range map[string]func(*http.Request){
+		"a token in place of the browser's cookie": func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+mac.Value) },
+		"another site":   func(r *http.Request) { r.AddCookie(mac); r.Header.Set("Origin", "http://evil.example") },
+		"no page header": func(r *http.Request) { r.AddCookie(mac); r.Header.Del("X-Dev-Page") },
+	} {
+		if code, text := call(t, srv, http.MethodPost, "/v1/manager/rules/withdraw", body, edit); code != http.StatusForbidden || !active() {
+			t.Errorf("%s: %d %s, rule active %v; want a 403 and the rule left", why, code, text, active())
+		}
+	}
+	for _, path := range []string{"/v1/manager/rules/approve", "/v1/manager/rules"} {
+		if code, _ := call(t, srv, http.MethodPost, path, `{"scope":"shop","number":12,"sha256":"`+sha+`"}`, with(mac)); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: %d, want no such route", path, code)
+		}
+	}
+	if code, text := call(t, srv, http.MethodPost, "/v1/manager/rules/withdraw", body, with(mac)); code != http.StatusOK || active() {
+		t.Fatalf("the user's device: %d %s, rule active %v", code, text, active())
+	}
+	if code, _ := call(t, srv, http.MethodPost, "/v1/manager/rules/withdraw", body, with(mac)); code != http.StatusConflict {
+		t.Errorf("a second withdrawal: %d, want a 409", code)
 	}
 }

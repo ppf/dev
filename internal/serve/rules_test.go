@@ -5,8 +5,11 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/openbot"
 )
 
 func TestManagerRulesEndpoint(t *testing.T) {
@@ -76,5 +79,118 @@ func TestManagerRulesEndpoint(t *testing.T) {
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8417/v1/manager/rules", nil))
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("POST answered %d, want 405: the route only reads", rec.Code)
+	}
+}
+
+func TestManagerWithdrawRuleEndpoint(t *testing.T) {
+	type call struct {
+		scope  string
+		number int
+		sha    string
+		device *openbot.Device
+	}
+	var calls []call
+	var answer error
+	rated, read := 0, 0
+	count := func(n *int) func(http.Handler) http.Handler {
+		return func(next http.Handler) http.Handler {
+			return TestGuard(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				*n++
+				next.ServeHTTP(w, r)
+			}))
+		}
+	}
+	cfg := Config{
+		Guard:            TestGuard,
+		ManagerGuard:     count(&read),
+		ManagerRateGuard: count(&rated),
+		Pair:             http.NotFoundHandler(),
+		ManagerRules:     func(string) (ManagerRulesResponse, error) { return ManagerRulesResponse{}, nil },
+		ManagerWithdrawRule: func(scope string, number int, sha string, device *openbot.Device) error {
+			calls = append(calls, call{scope, number, sha, device})
+			return answer
+		},
+	}
+	h := Handler(cfg)
+	send := func(h http.Handler, method, path, body string, header ...string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "http://127.0.0.1:8417"+path, strings.NewReader(body))
+		for i := 0; i < len(header); i += 2 {
+			req.Header.Set(header[i], header[i+1])
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+	const path, body = "/v1/manager/rules/withdraw", `{"scope":"shop","number":12,"approved_sha256":"abc"}`
+
+	rec := send(h, http.MethodPost, path, body, "X-Dev-Page", "1")
+	if rec.Code != http.StatusOK || len(calls) != 1 || calls[0].scope != "shop" || calls[0].number != 12 || calls[0].sha != "abc" || calls[0].device == nil {
+		t.Fatalf("a withdrawal: %d %s, calls %+v", rec.Code, rec.Body, calls)
+	}
+	if rated != 1 || read != 0 {
+		t.Fatalf("the rates guard ran %d times and the reading guard %d, want 1 and 0", rated, read)
+	}
+
+	// Nothing reaches the store from another site, without the page's header, or without the whole rule the page showed
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"another site":   send(h, http.MethodPost, path, body, "X-Dev-Page", "1", "Origin", "http://evil.example"),
+		"no page header": send(h, http.MethodPost, path, body),
+		"no digest":      send(h, http.MethodPost, path, `{"scope":"shop","number":12}`, "X-Dev-Page", "1"),
+		"no scope":       send(h, http.MethodPost, path, `{"number":12,"approved_sha256":"abc"}`, "X-Dev-Page", "1"),
+		"no number":      send(h, http.MethodPost, path, `{"scope":"shop","approved_sha256":"abc"}`, "X-Dev-Page", "1"),
+		"no JSON":        send(h, http.MethodPost, path, `scope=shop`, "X-Dev-Page", "1"),
+		"a GET":          send(h, http.MethodGet, path, "", "X-Dev-Page", "1"),
+	} {
+		if rec.Code < 400 || rec.Code >= 500 {
+			t.Errorf("%s: %d %s, want a refusal", name, rec.Code, rec.Body)
+		}
+	}
+	if len(calls) != 1 {
+		t.Fatalf("refused requests reached the store: %+v", calls)
+	}
+
+	answer = Refused{Code: http.StatusConflict, Err: errors.New("the rule is no longer active")}
+	if rec = send(h, http.MethodPost, path, body, "X-Dev-Page", "1"); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "no longer active") {
+		t.Fatalf("a rule changed meanwhile: %d %s", rec.Code, rec.Body)
+	}
+	answer = errors.New("open /home/someone/x: permission denied")
+	if rec = send(h, http.MethodPost, path, body, "X-Dev-Page", "1"); rec.Code != http.StatusInternalServerError || strings.Contains(rec.Body.String(), "someone") {
+		t.Fatalf("a failed write: %d %s, want 500 without the error's own words", rec.Code, rec.Body)
+	}
+
+	cfg.ManagerWithdrawRule = nil
+	if rec = send(Handler(cfg), http.MethodPost, path, body, "X-Dev-Page", "1"); rec.Code != http.StatusNotImplemented {
+		t.Fatalf("not configured: %d", rec.Code)
+	}
+}
+
+// The page reads rules and withdraws an approval. Approving stays in the terminal: no route does it.
+func TestNoRouteApprovesARule(t *testing.T) {
+	var fields []string
+	for f := range reflect.TypeFor[Config]().Fields() {
+		if strings.Contains(f.Name, "Rule") || strings.Contains(f.Name, "Approv") {
+			fields = append(fields, f.Name)
+		}
+	}
+	if got := strings.Join(fields, ","); got != "ManagerRules,ManagerWithdrawRule" {
+		t.Fatalf("the server's calls on rules are %s: want one that reads and one that withdraws, and none that approves", got)
+	}
+	wrote := 0
+	h := Handler(Config{
+		Guard: TestGuard, ManagerGuard: TestGuard, ManagerRateGuard: TestGuard, Pair: http.NotFoundHandler(),
+		ManagerRules:        func(string) (ManagerRulesResponse, error) { wrote++; return ManagerRulesResponse{}, nil },
+		ManagerWithdrawRule: func(string, int, string, *openbot.Device) error { wrote++; return nil },
+	})
+	for _, path := range []string{"/v1/manager/rules", "/v1/manager/rules/approve", "/v1/manager/rules/12/approve", "/v1/manager/rules/propose", "/v1/rules/approve"} {
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8417"+path, strings.NewReader(`{"scope":"shop","number":12,"approved_sha256":"abc","sha256":"abc"}`))
+		req.Header.Set("X-Dev-Page", "1")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Errorf("POST %s: %d %s, want no such route", path, rec.Code, rec.Body)
+		}
+	}
+	if wrote != 0 {
+		t.Errorf("a rule's call ran %d times on routes that don't exist", wrote)
 	}
 }
