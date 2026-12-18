@@ -363,7 +363,7 @@ func TestWorktreeFailureShownOnce(t *testing.T) {
 }
 
 // A session that exists by now (another start made it meanwhile) keeps its claude: another model or effort for
-// it is refused, not dropped. A start that marks its session as a worker refuses it at once, unmarked.
+// it is refused, not dropped. A start that marks its session as a worker, or saw none, refuses it at once, unmarked.
 func TestRunExistingSessionRefusesStart(t *testing.T) {
 	t.Setenv("TMUX", "")
 	c := tmux.NewFake(func(args []string) (string, error) {
@@ -388,6 +388,11 @@ func TestRunExistingSessionRefusesStart(t *testing.T) {
 	opts.Mark = func(string) error { t.Error("marked a session Run didn't make"); return nil }
 	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was opened by someone else") {
 		t.Errorf("a worker's start that finds a session = %v, want it refused", err)
+	}
+	// Outside tmux nothing is marked: a start that saw no session still refuses the one another caller made meanwhile
+	opts.Mark, opts.New = nil, true
+	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was opened by someone else") {
+		t.Errorf("a start outside tmux that finds a session = %v, want it refused", err)
 	}
 }
 
