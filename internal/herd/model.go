@@ -162,6 +162,10 @@ type Model struct {
 	openItem   func(client, boss string, id int, text string) error               // dev todo show
 	openBoard  func(client string, bosses []string) error                         // dev todo board
 	reload     selfreload.Pane                                                    // a held Ready waits for idle (see idle)
+	chain      sidebar.Chain
+	asleep     bool // the last good refresh saw no client show own window: it polls every sidebar.SleepInterval
+	listenWake func() tea.Cmd
+	armWake    func() error // sidebar.ArmWake for this pane; nil in tests
 }
 
 // paneSize is how fit last sized the previews pane.
@@ -183,7 +187,11 @@ type lookups interface {
 	CI(url, pane, gen string) ci
 }
 
-type tickMsg struct{}
+// tickMsg starts a refresh, unless a wake replaced it (see sidebar.Chain).
+type tickMsg struct{ seq int }
+
+// wakeArmedMsg is sidebar.ArmWake's outcome.
+type wakeArmedMsg struct{ err error }
 
 // watchDueMsg runs the inbox watch (stuck workers, deferred delivery) and the clear offer, every watchInterval.
 type watchDueMsg struct{}
@@ -207,12 +215,50 @@ func newModel(c *tmux.Client, pane string) Model {
 	host, _ := os.Hostname()
 	return Model{c: c, pane: pane, look: newLookups(c), clk: control.RealClock, host: host, findTodo: true, findMsgs: true,
 		answerList: sidebar.AnswerNeed, tickList: sidebar.TickNeed(sidebar.WhereBoard), startList: sidebar.StartNeed, openItem: sidebar.OpenItem, openBoard: sidebar.OpenBoard,
-		reload: selfreload.NewPane(selfreload.Version())}
+		reload: selfreload.NewPane(selfreload.Version()), chain: sidebar.NewChain(), listenWake: sidebar.ListenWake,
+		armWake: func() error { return sidebar.ArmWake(c, pane) }}
+}
+
+func (m Model) listen() tea.Cmd {
+	if m.listenWake == nil {
+		return nil
+	}
+	return m.listenWake()
+}
+
+// refreshed schedules what follows a refresh: another at once for a wake during it, else the next tick, slower while
+// asleep (a failed refresh keeps the last state); going to sleep arms the wake hook again.
+func (m Model) refreshed(ok bool) (Model, tea.Cmd) {
+	var cmds []tea.Cmd
+	if ok {
+		if !m.snap.visible && !m.asleep {
+			cmds = append(cmds, m.arm())
+		}
+		m.asleep = !m.snap.visible
+	}
+	again, seq := m.chain.Done()
+	if again {
+		return m, tea.Batch(append(cmds, m.refresh())...)
+	}
+	d := pollInterval
+	if m.asleep {
+		d = sidebar.SleepInterval
+	}
+	return m, tea.Batch(append(cmds, tea.Tick(d, func(time.Time) tea.Msg { return tickMsg{seq} }))...)
+}
+
+// arm runs sidebar.ArmWake off the update loop.
+func (m Model) arm() tea.Cmd {
+	if m.armWake == nil {
+		return nil
+	}
+	arm := m.armWake
+	return func() tea.Msg { return wakeArmedMsg{arm()} }
 }
 
 // Init starts the first refresh, which sizes the pane (see fit).
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(m.refresh(), m.watchLater(), m.reload.Init())
+	return tea.Batch(m.refresh(), m.watchLater(), m.reload.Init(), m.listen())
 }
 
 // fit sizes the pane once the first refresh is in: collapsed while it has nothing to show, else its share of the
@@ -265,7 +311,20 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	}
 	switch msg := msg.(type) {
 	case tickMsg:
+		if !m.chain.Due(msg.seq) {
+			return m, nil
+		}
 		return m, m.refresh()
+	case sidebar.WakeMsg:
+		if m.chain.Wake() {
+			return m, tea.Batch(m.refresh(), m.listen())
+		}
+		return m, m.listen()
+	case wakeArmedMsg:
+		if msg.err != nil {
+			m.msg = alert("⚠ wake hook not set, refreshes every " + sidebar.SleepInterval.String() + " while hidden: " + msg.err.Error())
+		}
+		return m, nil
 	case refreshMsg:
 		if m.size == unlisted {
 			// A reload's carried size: no refit of a width the user dragged, no focus handed back
@@ -322,7 +381,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, quit
 			}
 		}
-		return m, tea.Tick(pollInterval, func(time.Time) tea.Msg { return tickMsg{} })
+		return m.refreshed(msg.err == nil)
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
 		// A window resize spreads its columns over every pane, a collapsed one too; a user's drag is undone too
