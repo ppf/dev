@@ -9,10 +9,11 @@
 go vet ./...
 go vet -tags integration ./...
 go test ./...
-DEV_IT_NO_BASH_REF=1 go test -tags integration -count=1 -timeout 20m -v ./internal/integration/ ./internal/selfreload/
+DEV_IT_NO_BASH_REF=1 go test -tags integration -count=1 -timeout 20m -v \
+  ./cmd/ ./internal/closelist/ ./internal/inbox/ ./internal/integration/ ./internal/resurrect/ ./internal/selfreload/
 ```
 
-The integration suite takes minutes and needs tmux 3.8 and more: see `internal/integration/doc.go`.
+The last command covers every package with `integration`-tagged tests. It takes minutes and needs tmux 3.8 and more: see `internal/integration/doc.go`.
 
 Known failures, not yours to fix in an unrelated change:
 
