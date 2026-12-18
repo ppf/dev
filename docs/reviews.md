@@ -66,7 +66,7 @@ The manager hands the run to the dev boss with the period: from the previous rep
 
 ### 3. Spend
 
-- **Checks:** needless requests and messages between manager, bosses and workers; cost per role and project; boss inbox deliveries (per coordinator, day, sender and kind, own turn or folded into a running one, cost, how many changed nothing, how many came within 2 minutes of the previous one); advisor calls and their share, and whether to limit the advisor to some roles; turns started by plugins or hooks.
+- **Checks:** needless requests and messages between manager, bosses and workers; cost per role and project; boss inbox deliveries (per coordinator, day, sender and kind, own turn or folded into a running one, cost, how many changed nothing, how many came within 2 minutes of the previous one); turns started by plugins or hooks.
 - **Sources:** the same digests and readers, so Claude only; counts and timestamps from raw files, by local commands, where the digest doesn't show a delivery. Codex and agy rows come from the digest's metadata only.
 - **Scope and who:** all sessions of the period, by the session readers and the review worker.
 - **Measure:** share of the weekly subscription limit, not money. With no limit reading, give shares of the week's estimated total and say so.
