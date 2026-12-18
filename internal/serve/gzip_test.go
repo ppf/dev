@@ -170,8 +170,8 @@ func TestGzipFlushBeforeWrite(t *testing.T) {
 		_, _ = w.Write([]byte(`{"a":1}`))
 	}))
 	w := gzGet(h, "/", map[string]string{"Accept-Encoding": "gzip"})
-	if w.Header().Get("Content-Encoding") != "gzip" || unzip(t, w) != `{"a":1}` {
-		t.Errorf("encoding %q", w.Header().Get("Content-Encoding"))
+	if w.Result().Header.Get("Content-Encoding") != "gzip" || unzip(t, w) != `{"a":1}` {
+		t.Errorf("encoding %q", w.Result().Header.Get("Content-Encoding"))
 	}
 }
 
@@ -231,5 +231,22 @@ func TestGzipFlushesChunk(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("flushed chunk held back")
+	}
+}
+
+// HEAD and POST pass through untouched, so a HEAD's length matches the GET's and MaxBytesReader sees the real writer.
+func TestGzipOnlyGet(t *testing.T) {
+	h := withGzip(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("body"))
+	}))
+	for _, m := range []string{http.MethodHead, http.MethodPost} {
+		r := httptest.NewRequest(m, "/", nil)
+		r.Header.Set("Accept-Encoding", "gzip")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		if w.Header().Get("Content-Encoding") != "" {
+			t.Errorf("%s compressed", m)
+		}
 	}
 }

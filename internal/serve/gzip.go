@@ -45,8 +45,13 @@ func acceptsGzip(r *http.Request) bool {
 // The type is judged at the first write, so a stream (text/event-stream) passes through and keeps flushing.
 func withGzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Only GET is wrapped: HEAD would report a length the body doesn't have, and a POST's MaxBytesReader needs the real writer.
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			next.ServeHTTP(w, r)
+			return
+		}
 		w.Header().Add("Vary", "Accept-Encoding")
-		if !acceptsGzip(r) || r.Header.Get("Range") != "" {
+		if r.Method == http.MethodHead || !acceptsGzip(r) || r.Header.Get("Range") != "" {
 			next.ServeHTTP(w, r)
 			return
 		}
