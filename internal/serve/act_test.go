@@ -2,6 +2,7 @@ package serve
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,9 +31,13 @@ func actHandler(calls *[]call, err error) http.Handler {
 			*calls = append(*calls, call{boss, id, text, ""})
 			return err
 		},
-		Start: func(boss string, id int, text string) error {
+		Start: func(boss string, id int, text string) (int64, error) {
 			*calls = append(*calls, call{boss, id, text, "start"})
-			return err
+			return 1700000000, err
+		},
+		Unstart: func(boss string, id int, text string, at int64) (string, error) {
+			*calls = append(*calls, call{boss, id, text, fmt.Sprintf("unstart %d", at)})
+			return "boss-a", err
 		},
 		Doing: func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
 			if stop {
@@ -52,7 +57,7 @@ func actHandler(calls *[]call, err error) http.Handler {
 			*calls = append(*calls, call{boss, id, text, "overrule " + option})
 			return err
 		},
-		Schedule: func(boss string, id int, text, priority string, startAt, due int64) error {
+		Schedule: func(boss string, id int, text, priority string, startAt, due int64, from *int64) error {
 			*calls = append(*calls, call{boss, id, text, "schedule " + priority})
 			return err
 		},
@@ -87,8 +92,11 @@ func TestActOK(t *testing.T) {
 	if w := post(h, "/v1/done", `{"boss":"boss-a","id":2,"text":"Read"}`, true); w.Code != http.StatusOK {
 		t.Errorf("done = %d %s", w.Code, w.Body)
 	}
-	if w := post(h, "/v1/start", `{"boss":"boss-a","id":3,"text":"Write the notes"}`, true); w.Code != http.StatusOK {
+	if w := post(h, "/v1/start", `{"boss":"boss-a","id":3,"text":"Write the notes"}`, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"started_at": 1700000000`) {
 		t.Errorf("start = %d %s", w.Code, w.Body)
+	}
+	if w := post(h, "/v1/unstart", `{"boss":"boss-a","id":3,"text":"Write the notes","started_at":1700000000}`, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"untold": "boss-a"`) {
+		t.Errorf("unstart = %d %s", w.Code, w.Body)
 	}
 	for _, body := range []string{`{"boss":"boss-a","id":4,"text":"Send the cert","seen":{"doing":null,"started":null},"doing":"mailing ops"}`,
 		`{"boss":"boss-a","id":4,"text":"Send the cert","seen":{"doing":{"text":"mailing ops","at":5},"started":null},"stop":true}`} {
@@ -105,6 +113,7 @@ func TestActOK(t *testing.T) {
 		t.Errorf("overrule = %d %s", w.Code, w.Body)
 	}
 	want := []call{{"boss-a", 1, "Merge?", "Merge"}, {"boss-a", 1, "Merge?", "after the API one"}, {"boss-a", 2, "Read", ""}, {"boss-a", 3, "Write the notes", "start"},
+		{"boss-a", 3, "Write the notes", "unstart 1700000000"},
 		{"boss-a", 4, "Send the cert", "doing mailing ops"}, {"boss-a", 4, "Send the cert", "doing stop after mailing ops"}, {"boss-a", 5, "Read again", "reopen"},
 		{"local_1", 7, "Bot closed", "reopen"}, {"boss-a", 6, "Re-run?", "overrule Look first"}}
 	if !slices.Equal(calls, want) {
@@ -124,6 +133,9 @@ func TestActRefused(t *testing.T) {
 		{"no header, start", "/v1/start", `{"boss":"b","id":1,"text":"T"}`, false, http.StatusForbidden},
 		{"desktop boss, start", "/v1/start", `{"boss":"local_1","id":1,"text":"T"}`, true, http.StatusBadRequest},
 		{"no text, start", "/v1/start", `{"boss":"b","id":1}`, true, http.StatusBadRequest},
+		{"no header, unstart", "/v1/unstart", `{"boss":"b","id":1,"text":"T","started_at":5}`, false, http.StatusForbidden},
+		{"no start, unstart", "/v1/unstart", `{"boss":"b","id":1,"text":"T"}`, true, http.StatusBadRequest},
+		{"desktop boss, unstart", "/v1/unstart", `{"boss":"local_1","id":1,"text":"T","started_at":5}`, true, http.StatusBadRequest},
 		{"no header, doing", "/v1/doing", `{"boss":"b","id":1,"text":"T","seen":{},"doing":"x"}`, false, http.StatusForbidden},
 		{"no seen, doing", "/v1/doing", `{"boss":"b","id":1,"text":"T","doing":"x"}`, true, http.StatusBadRequest},
 		{"no text, doing", "/v1/doing", `{"boss":"b","id":1,"doing":"x"}`, true, http.StatusBadRequest},
@@ -188,12 +200,13 @@ func TestScheduleEndpoint(t *testing.T) {
 	var gotBoss, gotText, gotPrio string
 	var gotID int
 	var gotStart, gotDue int64
+	var gotFrom *int64
 	h := Handler(Config{
 		Now:   func() time.Time { return now },
 		Guard: noGuard,
 		Pair:  http.NotFoundHandler(),
-		Schedule: func(boss string, id int, text, priority string, startAt, due int64) error {
-			gotBoss, gotID, gotText, gotPrio, gotStart, gotDue = boss, id, text, priority, startAt, due
+		Schedule: func(boss string, id int, text, priority string, startAt, due int64, from *int64) error {
+			gotBoss, gotID, gotText, gotPrio, gotStart, gotDue, gotFrom = boss, id, text, priority, startAt, due, from
 			return nil
 		},
 	})
@@ -210,6 +223,15 @@ func TestScheduleEndpoint(t *testing.T) {
 	}
 	if gotStart != todo.ClearDate || gotDue != todo.ClearDate {
 		t.Errorf("clear dates got (%d, %d), want (%d, %d)", gotStart, gotDue, todo.ClearDate, todo.ClearDate)
+	}
+	if gotFrom != nil {
+		t.Errorf("from = %d, want any", *gotFrom)
+	}
+	for sent, want := range map[string]int64{"1700000000": 1700000000, "0": todo.ClearDate} {
+		w := post(h, "/v1/schedule", `{"boss":"boss-dev","id":7,"text":"Ship","start_at":`+sent+`,"start_from":1700000500}`, true)
+		if w.Code != http.StatusOK || gotStart != want || gotFrom == nil || *gotFrom != 1700000500 {
+			t.Errorf("start_at %s = %d %s, start %d from %v; want %d from 1700000500", sent, w.Code, w.Body, gotStart, gotFrom, want)
+		}
 	}
 	for _, bad := range []string{
 		`{"boss":"boss-dev","id":7,"text":"Ship"}`,

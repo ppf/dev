@@ -8,6 +8,7 @@ const SEND_IMAGES_TIMEOUT_MS = 60000;
 const LIMITS_MS = 60000;
 const LIMITS_SOON_MS = 8000; // the Mac has asked Codex and agy by then
 const LIMITS_OLD_MS = 15 * 60000; // a figure older than this says so
+const UNDO_MS = 5 * 60000; // how long a task's card offers to take its button back
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_LONG_SIDE = 2576;
@@ -74,6 +75,11 @@ const ui = {
   sentDraft: '', // the draft being sent, or the last one sent
   draftReplaced: false,
   pendingAnswer: new Set(),
+  taskBusy: new Map(), // a task's key → the button being sent
+  taskErrors: new Map(), // a task's key → why its button wasn't taken
+  acted: new Map(), // a task's key → the last board read that may not know of its button yet
+  undos: [], // the strips left by tasks' buttons, see taskAct
+  undoTimer: 0,
   pendingStop: new Set(),
   pendingRate: new Set(),
   pendingQueueCancel: new Set(),
@@ -228,14 +234,23 @@ function setLine(text, down = false) {
   line.classList.toggle('down', down);
 }
 
+const isDecision = item => !!item.options?.length;
+
 // waitingItems are the open items that wait on the user, by the mark the server set (todo.Shown.WaitsOnUser).
 function waitingItems() {
   const out = [];
   for (const list of (ui.board?.lists || [])) {
-    for (const it of (list.items || [])) if (it.waiting) out.push({ boss: list.boss, item: it });
+    for (const it of (list.items || [])) {
+      const k = `${list.boss}/${it.id}`;
+      if (it.waiting && !(ui.acted.get(k) >= ui.boardRead)) out.push({ boss: list.boss, closed: !!list.closed, item: it });
+    }
   }
-  const score = x => (x.item.hand_on ? 0 : x.boss === 'manager' ? 1 : 2);
+  const score = x => (x.item.hand_on ? 0 : x.boss === 'manager' ? 1 : 2) + (isDecision(x.item) ? 0 : 3);
   return out.sort((a, b) => score(a) - score(b));
+}
+
+function plural(n, one, few, many) {
+  return `${n} ${n === 1 ? one : n % 10 > 1 && n % 10 < 5 && !(n % 100 > 11 && n % 100 < 15) ? few : many}`;
 }
 
 // promptHolds: item waits on the user by prompt d, so the two are one matter, as in dev todo --all --waiting (itemHolds).
@@ -279,7 +294,7 @@ function renderSidebarNav(qs) {
   // "Nothing waits" is said only of a board and dialogs this pairing has read
   const none = ui.paired && !!ui.board && !!ui.dialogs && !ui.dialogsDenied && !unread && !dialogs.length && !qs.length;
   byId('nav-empty').hidden = !none;
-  byId('inbox-empty').hidden = !none;
+  byId('inbox-empty').hidden = !none || ui.undos.length > 0;
 
   const entry = (dot, label, key) => nav.append(el('button', {
     type: 'button',
@@ -366,8 +381,18 @@ function renderHeader() {
   byId('waiting-count').textContent = waits || '';
   const text = waits ? 'Czeka na Ciebie: ' + waits : 'Czeka na Ciebie';
   byId('inbox-title').textContent = text;
+  const tasks = qs.filter(({ item }) => !isDecision(item)).length, decisions = waits - tasks;
+  const split = byId('inbox-split');
+  split.hidden = !waits;
+  split.textContent = !waits ? '' : [
+    decisions && plural(decisions, 'decyzja', 'decyzje', 'decyzji'),
+    tasks && plural(tasks, 'zadanie', 'zadania', 'zadań'),
+  ].filter(Boolean).join(' · ');
+  const later = ui.paired ? putOff() : 0;
+  byId('inbox-foot').hidden = !later;
+  byId('inbox-foot').textContent = later ? `Odłożone: ${later}. ${later === 1 ? 'Wróci' : 'Wrócą'} tu w swoim dniu.` : '';
   const unread = !!unreadNote();
-  byId('inbox-bar').hidden = !waits && !unread;
+  byId('inbox-bar').hidden = !waits && !unread && !ui.undos.length;
   byId('inbox-bar-text').textContent = waits || !unread ? text : 'Nie odczytano wszystkiego';
 
   if (!ui.paired) byId('limits').hidden = true;
@@ -620,6 +645,168 @@ async function submitAnswer(boss, item, option, text) {
   } finally {
     ui.pendingAnswer.delete(k);
     renderInbox();
+  }
+}
+
+// putOff counts the user's own items whose start date is still to come.
+function putOff() {
+  const now = Date.now() / 1000;
+  return (ui.board?.lists || []).flatMap(l => l.items || []).filter(it => !it.done && !it.quiet && !it.waiting && it.assignee?.kind === 'you' && it.start_at > now).length;
+}
+
+function tomorrow() {
+  const d = new Date();
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+}
+
+// taskButtons are the buttons of the user's own task: the Mac refuses a start date past its deadline, and starts only a
+// To do card. None for an item that only waits on the user, or of a desktop app boss.
+function taskButtons(boss, item) {
+  if (isDecision(item) || item.assignee?.kind !== 'you' || boss.startsWith('local_')) return [];
+  const ends = Math.min(item.due || Infinity, item.until || Infinity);
+  return ['done', ends > tomorrow() / 1000 && 'later', item.column === 'todo' && 'back'].filter(Boolean);
+}
+
+const toManager = t => t.boss === 'manager' || t.closed;
+const taskLabel = (act, t) => ({ done: 'Zrobione', later: 'Odłóż', back: toManager(t) ? 'Oddaj managerowi' : 'Oddaj bossowi' })[act];
+
+// refusal is why the Mac didn't take a task's button, in Polish where its words are known.
+function refusal(res, boss) {
+  const why = res.data?.error || '';
+  if (/already taken up/.test(why)) return `${boss} już to wziął.`;
+  if (/ now, not "|changed while it was read|again since|changed since|^no (open|ticked) item/.test(why)) return 'pozycja zmieniła się na Macu.';
+  if (/being cleared/.test(why)) return 'manager jest właśnie czyszczony. Spróbuj za chwilę.';
+  if (/no manager takes it|manager is closed/.test(why)) return 'manager jest zamknięty, nie ma kto tego wziąć.';
+  if (/^no list for /.test(why)) return `lista ${boss} jest niedostępna na Macu.`;
+  if (/^not done: see dev serve/.test(why)) return 'błąd na Macu, szczegóły są w logu dev serve.';
+  return why || `błąd ${res.status}.`;
+}
+
+const NO_REPLY = 'Mac nie odpowiedział na czas. Sprawdź, czy zapisał, zanim spróbujesz ponownie.';
+
+// postTask posts a task's button or its undo; '' when the Mac took it, else why not. final: trying again won't help.
+async function postTask(path, { boss, item }, extra, failed) {
+  let res;
+  try {
+    res = await api('POST', path, { boss, id: item.id, text: item.text, ...extra }, REPLY_TIMEOUT_MS);
+  } catch {
+    return { error: NO_REPLY };
+  }
+  if (res.ok) return { error: '', data: res.data };
+  if (res.status === 401 || res.status === 403) {
+    ui.paired = false;
+    setInboxBanner(res.data?.error || 'To urządzenie nie ma prawa zmieniać zadań.', 'err');
+  }
+  return { error: `${failed}: ${refusal(res, boss)}`, final: res.status === 404 || res.status === 409 };
+}
+
+function focusTask(k) {
+  if (!inboxShown() || document.activeElement && document.activeElement !== document.body) return;
+  const btn = [...byId('tasks-list').querySelectorAll('[data-task-btn]')].find(b => b.dataset.taskBtn === k && !b.disabled);
+  (btn || byId('inbox-title')).focus({ preventScroll: true });
+}
+
+// clearInboxNotes ends what the inbox said of the last button.
+function clearInboxNotes() {
+  ui.receipt = '';
+  setInboxBanner('');
+}
+
+// taskAct sends button act of task t. Taken, the card becomes a strip that offers to undo it: t, the act, when the strip
+// ends, the start it made, and the cards that lay before it, the nearest first.
+async function taskAct(t, act) {
+  const k = `${t.boss}/${t.item.id}`;
+  if (ui.taskBusy.has(k)) return;
+  ui.taskBusy.set(k, act);
+  ui.taskErrors.delete(k);
+  clearInboxNotes();
+  renderInbox();
+  const startAt = tomorrow() / 1000;
+  const [path, extra] = {
+    done: ['/v1/done'],
+    later: ['/v1/schedule', { start_at: startAt }],
+    back: ['/v1/start'],
+  }[act];
+  const { error, data } = await postTask(path, t, extra, 'Nie zapisano');
+  ui.taskBusy.delete(k);
+  if (error) ui.taskErrors.set(k, error);
+  else {
+    const keys = [...byId('tasks-list').children].map(c => c.dataset.key);
+    ui.acted.set(k, ui.boardSeq);
+    ui.undos = ui.undos.filter(u => u.k !== k);
+    ui.undos.push({ ...t, k, act, startedAt: data?.started_at, startAt, until: Date.now() + UNDO_MS, before: keys.slice(0, Math.max(0, keys.indexOf('ask:' + k))).reverse(), busy: false, error: '', final: false });
+  }
+  renderInbox();
+  focusTask(k);
+  if (ui.paired) await boardOnTick();
+}
+
+async function undoTask(u) {
+  if (u.busy) return;
+  u.busy = true;
+  u.error = '';
+  clearInboxNotes();
+  renderInbox();
+  const [path, extra] = {
+    done: ['/v1/reopen'],
+    later: ['/v1/schedule', { start_at: u.item.start_at || 0, start_from: u.startAt }],
+    back: ['/v1/unstart', { started_at: u.startedAt }],
+  }[u.act];
+  const { error, final, data } = await postTask(path, u, extra, 'Nie cofnięto');
+  if (data?.untold) ui.receipt = `Cofnięto #${u.item.id}, ale ${data.untold} nie dostał o tym notatki. Daj mu znać.`;
+  if (ui.paired) await boardOnTick(); // the strip stays until its card is back
+  u.busy = false;
+  if (error) [u.error, u.final] = [error, !!final];
+  else ui.undos = ui.undos.filter(x => x !== u);
+  renderInbox();
+  focusTask(u.k);
+}
+
+// dropUndos ends the strips whose time is up, and those whose task waits again, and the errors of tasks gone since.
+function dropUndos() {
+  for (const [k, seq] of ui.acted) if (ui.boardRead > seq) ui.acted.delete(k);
+  const waits = new Set(waitingItems().map(x => `${x.boss}/${x.item.id}`));
+  ui.undos = ui.undos.filter(u => u.busy || u.until > Date.now() && !waits.has(u.k));
+  const unread = unreadLists();
+  for (const [k, error] of ui.taskErrors) {
+    if (!ui.board || waits.has(k) || unread.some(boss => k.startsWith(boss + '/'))) continue;
+    ui.taskErrors.delete(k);
+    if (error === NO_REPLY) ui.receipt = `${k.replace('/', ' #')} już na Ciebie nie czeka, choć Mac nie odpowiedział na czas. Sprawdź na tablicy.`;
+  }
+  clearTimeout(ui.undoTimer);
+  if (ui.undos.length) ui.undoTimer = setTimeout(renderInbox, Math.max(1000, Math.min(...ui.undos.map(u => u.until)) - Date.now()));
+}
+
+function undoStrip(u) {
+  const [title, hint] = {
+    done: ['Zrobione', `${toManager(u) ? 'Manager' : u.boss} dostanie notatkę.`],
+    later: ['Odłożone do jutra', 'Jutro wróci tutaj. Nikt nie dostał notatki.'],
+    back: [toManager(u) ? 'Oddane managerowi' : 'Oddane bossowi', 'Jeśli nikt nie weźmie tego w 10 minut, wróci tutaj.'],
+  }[u.act];
+  return el('article', { class: 'qcard undo', role: 'status', 'data-key': 'ask:' + u.k },
+    el('div', { class: 'undo-text' },
+      el('p', { class: 'qtitle' }, title),
+      el('p', { class: 'qctx' }, `#${u.item.id} ${u.item.text}`),
+      el('p', { class: 'hint' }, u.error || hint)),
+    !u.final && el('button', {
+      type: 'button', class: 'btn', disabled: u.busy, 'data-task-btn': u.k, 'aria-label': 'Cofnij: ' + u.item.text, onclick: settled(() => undoTask(u)),
+    }, u.busy ? 'Cofam…' : 'Cofnij'));
+}
+
+// placeStrips puts the strips among the tasks' cards, each where its card was.
+function placeStrips(rows, previous) {
+  for (const u of ui.undos) {
+    const state = JSON.stringify([u.act, u.until, u.busy, u.error]);
+    let strip = previous.get('ask:' + u.k);
+    if (cardState.get(strip) !== state) {
+      strip = undoStrip(u);
+      cardState.set(strip, state);
+      ui.cardsLaidAt = Date.now();
+    }
+    const at = u.before.map(key => rows.findIndex(r => r.dataset.key === key)).find(i => i >= 0) ?? -1;
+    const same = rows.findIndex(r => r.dataset.key === 'ask:' + u.k); // only while its undo is on its way
+    if (same >= 0) rows.splice(same, 1, strip);
+    else rows.splice(at + 1, 0, strip);
   }
 }
 
@@ -1375,14 +1562,14 @@ function whyWaits(item) {
 
 // answeringCard is the key of the card the user is answering, '' for none.
 function answeringCard() {
-  const key = document.activeElement?.dataset?.askKey;
+  const on = document.activeElement?.dataset, key = on?.askKey || on?.taskBtn;
   if (key) return 'ask:' + key;
   const d = ui.confirming && (ui.dialogs || []).find(x => dialogID(x) === ui.confirming.id);
   return d ? 'dialog:' + dialogKey(d) : '';
 }
 
 function inboxCards() {
-  return [...byId('dialogs-list').children, ...byId('questions-list').children].filter(c => c.dataset.key);
+  return ['dialogs-list', 'questions-list', 'tasks-list'].flatMap(id => [...byId(id).children]).filter(c => c.dataset.key);
 }
 
 // renderCards redraws the inbox with the card being read or answered left in place: browsers differ in scroll anchoring.
@@ -1395,8 +1582,11 @@ function renderCards() {
   const before = tops();
   const answering = answeringCard();
   const hold = before.has(answering) ? answering : body.scrollTop > 0 ? [...before.keys()] : [];
+  dropUndos();
   renderDialogs();
   renderQuestions();
+  byId('inbox-decisions').hidden = !byId('dialogs-list').children.length && !byId('questions-list').children.length;
+  byId('inbox-tasks').hidden = !byId('tasks-list').children.length;
   const receipt = byId('inbox-receipt');
   receipt.hidden = !ui.receipt;
   if (receipt.textContent !== ui.receipt) receipt.textContent = ui.receipt;
@@ -1413,23 +1603,27 @@ function renderCards() {
 }
 
 function renderQuestions() {
-  const box = byId('questions-list');
+  const box = byId('questions-list'), taskBox = byId('tasks-list');
   const activeEl = document.activeElement;
   const activeKey = activeEl?.dataset?.askKey || '';
   const selStart = typeof activeEl?.selectionStart === 'number' ? activeEl.selectionStart : null;
   const selEnd = typeof activeEl?.selectionEnd === 'number' ? activeEl.selectionEnd : null;
 
-  const previous = previousCards(box);
-  const rows = [];
+  const previous = new Map([...previousCards(box), ...previousCards(taskBox)]);
+  const decisionRows = [], taskRows = [];
   const qs = collectQuestions();
   const run = clearing();
   let refocusInput = activeKey ? activeEl : null; // a kept card that moves loses the focus
-  for (const { boss, item } of qs) {
+  for (const t of qs) {
+    const { boss, closed, item } = t;
     const k = `${boss}/${item.id}`;
+    const rows = isDecision(item) ? decisionRows : taskRows;
+    const acts = taskButtons(boss, item), sending = ui.taskBusy.get(k), error = ui.taskErrors.get(k);
+    const held = !!run && (boss === 'manager' || closed && run.step !== 'proof'); // the Mac refuses a change of these lists
     const picked = run && item.clear_offer && run.offer === item.id;
     // Until the /clear the handoff would miss an answer, and the clear's end settles dev's offer: the Mac refuses both
     const busy = ui.pendingAnswer.has(k) || !!run && (item.clear_offer || run.step !== 'proof');
-    const state = JSON.stringify([item, busy, picked && run.started]);
+    const state = JSON.stringify([item, closed, busy, picked && run.started, acts, sending, error, held]);
     const old = previous.get('ask:' + k);
     if (cardState.get(old) === state) {
       rows.push(old);
@@ -1460,9 +1654,10 @@ function renderQuestions() {
 
     const card = el('article', { id: `card-ask-${boss}-${item.id}`, class: 'qcard' + (ho ? ' handon' : ''), 'data-key': 'ask:' + k },
       el('div', { class: 'qhead' },
-        el('span', { class: 'tag ' + (ho ? 'act' : boss === 'manager' ? 'ok' : '') },
-          ho ? `Przekazanie → ${ho.target_boss}` : boss === 'manager' ? 'Pytanie managera' : boss),
+        el('span', { class: 'tag ' + (ho ? 'act' : '') }, ho ? `Przekazanie → ${ho.target_boss}` : boss),
         el('span', { class: 'tag' }, `#${item.id}`),
+        item.overdue && el('span', { class: 'tag wait' }, 'Po terminie'),
+        closed && el('span', { class: 'tag' }, boss === 'manager' ? 'Manager zamknięty' : 'Boss zamknięty'),
         ho && el('span', { class: 'tag' }, `wersja ${ho.revision || 1}`),
         ho?.approval_id && el('span', { class: 'tag ok' }, 'Zatwierdzone'),
         draft && el('span', { class: 'tag wait' }, 'Szkic, nie wysłano'),
@@ -1484,7 +1679,19 @@ function renderQuestions() {
         o.detail && el('span', { class: 'opt-desc' }, o.detail)))
       ),
       picked && el('p', { class: 'hint' }, `Wybrano czyszczenie o ${formatTime(run.started)}. Karta zniknie, gdy manager będzie wyczyszczony. Jeśli się nie uda, zostanie z powodem.`),
-      opts.length > 0 ? customForm : [
+      opts.length > 0 ? customForm : acts.length > 0 ? [
+        item.doing && el('p', { class: 'qctx' }, whyWaits(item)),
+        closed && boss !== 'manager' && acts.includes('back') && el('p', { class: 'qctx' }, 'Po oddaniu manager otworzy tego bossa na nowo.'),
+        error && el('p', { class: 'banner err', role: 'alert' }, error),
+        el('div', { class: 'task-acts' }, acts.map(act => el('button', {
+          type: 'button',
+          class: 'btn',
+          disabled: !!sending || held,
+          'data-task-btn': k,
+          'aria-label': `${taskLabel(act, t)}: ${item.text}`,
+          onclick: settled(() => taskAct(t, act)),
+        }, sending === act ? 'Zapisuję…' : taskLabel(act, t)))),
+      ] : [
         el('p', { class: 'qctx' }, whyWaits(item)),
         el('button', { type: 'button', class: 'btn', onclick: () => setView('board') }, 'Otwórz tablicę'),
       ]
@@ -1493,7 +1700,9 @@ function renderQuestions() {
     if (old) ui.cardsLaidAt = Date.now(); // its options may have moved within it
     rows.push(card);
   }
-  placeCards(box, rows);
+  placeStrips(taskRows, previous);
+  placeCards(box, decisionRows);
+  placeCards(taskBox, taskRows);
   if (refocusInput?.isConnected && refocusInput !== document.activeElement) {
     refocusInput.focus({ preventScroll: true });
     if (selStart !== null && selEnd !== null) {

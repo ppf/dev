@@ -961,12 +961,23 @@ body.lb-open, body.drawer-open {
 /* Inbox: what waits on the user, a column from 1280 px, a drawer below it */
 .inbox { width: 372px; flex: none; min-height: 0; display: flex; flex-direction: column; background: var(--sidebar); border-left: 1px solid var(--edge); }
 .inbox-head { flex: none; display: flex; align-items: center; gap: 8px; min-height: 52px; padding: 4px 8px 4px 16px; border-bottom: 1px solid var(--edge); }
-.inbox-head h2 { flex: 1; min-width: 0; margin: 0; font: 600 16px/1.3 var(--f-head); }
+.inbox-titles { flex: 1; min-width: 0; padding: 8px 0; }
+.inbox-split { margin: 0; font-size: 13px; line-height: 1.4; color: var(--ink2); font-variant-numeric: tabular-nums; }
+.inbox-head h2 { margin: 0; font: 600 16px/1.3 var(--f-head); }
 .inbox-head h2:focus { outline: none; }
 .inbox-x { flex: none; width: 44px; height: 44px; border: 0; border-radius: 8px; background: transparent; color: var(--ink2); font-size: 16px; }
 @media (hover: hover) { .inbox-x:hover { background: var(--well); } }
 .inbox-body { flex: 1; min-height: 0; overflow-y: auto; overflow-anchor: none; overscroll-behavior: contain; padding: 12px 12px calc(16px + env(safe-area-inset-bottom)); }
-.inbox-body > .stack:not(:empty) + .stack:not(:empty) { margin-top: 12px; }
+.inbox-group > .stack:not(:empty) + .stack:not(:empty) { margin-top: 12px; }
+.inbox-group:not([hidden]) ~ .inbox-group { margin-top: 20px; }
+.inbox-group h3 { margin: 0 4px 8px; font: 600 14.5px/1.4 var(--f-ui); }
+.task-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+.task-acts .btn { flex: 1 1 auto; padding: 6px; white-space: nowrap; }
+.qcard.undo { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; background: var(--well); box-shadow: none; }
+.undo-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; overflow-wrap: anywhere; }
+.undo .btn { flex: none; }
+.inbox .qcard .banner { margin: 0; }
+.inbox .inbox-foot { margin: 16px 4px 0; }
 .inbox .qcard { padding: 14px; border-radius: 12px; }
 .inbox .opt-btn, .inbox .custom-reply input, .inbox .btn { min-height: 44px; }
 .inbox .custom-reply input { background: var(--surface); }

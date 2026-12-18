@@ -278,7 +278,7 @@ func readStatus(ctx context.Context, c *tmux.Client, now time.Time) statusData {
 	}
 	d.lists, d.closedAt = l.shown, l.closedAt
 	for _, bl := range l.all {
-		d.hidden += len(waitingItems(bl))
+		d.hidden += len(waitingItems(bl, now))
 		if bl.Error != "" {
 			d.incomplete = true
 			d.errs = append(d.errs, bl.Boss+": nie odczytano listy ("+plain(bl.Error)+")")
@@ -288,7 +288,7 @@ func readStatus(ctx context.Context, c *tmux.Client, now time.Time) statusData {
 		}
 	}
 	for _, bl := range l.shown {
-		d.hidden -= len(waitingItems(bl))
+		d.hidden -= len(waitingItems(bl, now))
 	}
 	if len(l.all) > 0 && l.all[0].Source == "disk" {
 		d.errs = append(d.errs, "tmux nie działa: listy z plików, wszyscy bossowie pokazani jako zamknięci")
@@ -302,7 +302,7 @@ func readStatus(ctx context.Context, c *tmux.Client, now time.Time) statusData {
 		failed("nie odczytano pytań z terminala, któreś może czekać na Ciebie", err)
 	}
 	// A dialog an ask hidden from the caller stands for is counted with it
-	d.dialogs = loosePromptsKept(l, d.dialogs)
+	d.dialogs = loosePromptsKept(l, d.dialogs, now)
 	d.agents, err = agents()
 	if d.agentsOK = err == nil; !d.agentsOK {
 		failed("nie odczytano stanu sesji", err)
@@ -320,9 +320,9 @@ func readStatus(ctx context.Context, c *tmux.Client, now time.Time) statusData {
 }
 
 // loosePromptsKept is dialogs without those only an item of l hidden from the caller stands for.
-func loosePromptsKept(l statusLists, dialogs []serve.LiveDialog) []serve.LiveDialog {
-	loose := loosePrompts(l.all, dialogs)
-	held := loosePrompts(l.shown, dialogs)
+func loosePromptsKept(l statusLists, dialogs []serve.LiveDialog, now time.Time) []serve.LiveDialog {
+	loose := loosePrompts(l.all, dialogs, now)
+	held := loosePrompts(l.shown, dialogs, now)
 	return slices.DeleteFunc(slices.Clone(dialogs), func(d serve.LiveDialog) bool {
 		same := func(o serve.LiveDialog) bool { return o.Session == d.Session && o.Nonce == d.Nonce }
 		return slices.ContainsFunc(held, same) && !slices.ContainsFunc(loose, same)
@@ -441,7 +441,7 @@ func buildStatus(d statusData, now time.Time) statusReport {
 			if todo.OnBoss(it.On, it.Session) && !it.Scheduled(now) && !putOff.MatchString(it.Text) {
 				b.OwnNotPutOff++
 			}
-			if !it.WaitsOnUser() {
+			if it.Assignee.Kind != sidebar.AssigneeYou && !it.WaitsOnUser(now) {
 				if date, ok := statusDateOf(it, now); ok {
 					b.Dates = append(b.Dates, date)
 				}
@@ -548,7 +548,7 @@ func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 		n.Items = append(n.Items, need)
 	}
 	for _, bl := range d.lists {
-		for _, it := range waitingItems(bl) {
+		for _, it := range waitingItems(bl, now) {
 			need := statusNeed{Boss: plain(bl.Boss), BossClosed: bl.Closed, ID: it.ID, Text: plain(it.Text)}
 			if at := it.Deadline(); at != 0 {
 				t := time.Unix(at, 0)
@@ -573,7 +573,7 @@ func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 			add(kind, need)
 		}
 	}
-	for _, dialog := range loosePrompts(d.lists, d.dialogs) {
+	for _, dialog := range loosePrompts(d.lists, d.dialogs, now) {
 		add(needPrompt, statusNeed{Session: plain(dialog.Session), Text: plain(cmp.Or(dialog.Title, dialog.Tool))})
 	}
 	slices.SortStableFunc(n.Items, func(a, b statusNeed) int {

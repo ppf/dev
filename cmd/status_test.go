@@ -69,6 +69,7 @@ func overdueDay() statusData {
 		todo.Shown{ID: 7, Text: "Zatwierdź program\x1b[2J kursu\u202e", Until: clockAt(18, 0, 0).Unix(), Overdue: true},
 		todo.Shown{ID: 9, Text: "Odpisz prowadzącej", Until: clockAt(18, 12, 0).Unix()},
 		todo.Shown{ID: 10, Text: "Kiedyś", Until: clockAt(20, 0, 0).Unix()},
+		todo.Shown{ID: 11, Text: "Od jutra", StartAt: clockAt(19, 0, 0).Unix(), Due: clockAt(18, 20, 0).Unix()},
 		todo.Shown{ID: 12, Text: "Przypomnienie", On: todo.Boss, Until: clockAt(18, 15, 30).Unix()})
 	mapa := statusList("boss-mapa", true, nil, todo.Shown{ID: 1, Text: "Legenda", On: todo.Boss})
 	rest := func(name, by string, boss bool, state string, since time.Time) control.Agent {
@@ -113,7 +114,7 @@ Bossowie
     blog-szukanie  bezczynny od 6:20        #17 Szybsze szukanie, opus medium
   boss-sklep  bezczynny od 5:58 · otwarty, bo wątek m204 do managera jest niezamknięty
               1 własna nieodłożona pozycja
-  boss-kurs   zamknięty od wczoraj 19:49 · 4 otwarte pozycje; #12 odhaczy się sama dziś o 15:30
+  boss-kurs   zamknięty od wczoraj 19:49 · 5 otwartych pozycji; #12 odhaczy się sama dziś o 15:30
 
 Bez bossa
   obok  stan nieznany  opus medium
@@ -500,7 +501,7 @@ func TestManagerMCPStatusKeepsOpenBotAsksOut(t *testing.T) {
 func TestStatusHiddenAskHoldsDialog(t *testing.T) {
 	held := statusList("boss-x", false, nil, todo.Shown{ID: 1, Text: "Q", Options: []string{"A"}, Asking: true})
 	dialogs := []serve.LiveDialog{{Session: sidebar.Manager, Tool: agent.AskUserQuestion}, {Session: "w", Tool: "Bash"}}
-	if got := loosePromptsKept(statusLists{all: []bossList{held}}, dialogs); len(got) != 1 || got[0].Session != "w" {
+	if got := loosePromptsKept(statusLists{all: []bossList{held}}, dialogs, statusNow); len(got) != 1 || got[0].Session != "w" {
 		t.Errorf("kept %+v", got)
 	}
 }

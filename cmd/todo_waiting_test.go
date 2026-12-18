@@ -145,7 +145,7 @@ func TestWaitingItems(t *testing.T) {
 		{Name: "w2", Agent: agent.Claude, State: agent.Working},
 	}})
 	var ids []int
-	for _, it := range waitingItems(bossList{Boss: "boss-a", List: l}) {
+	for _, it := range waitingItems(bossList{Boss: "boss-a", List: l}, time.Now()) {
 		ids = append(ids, it.ID)
 	}
 	if !slices.Equal(ids, []int{1, 3, 4}) {
@@ -185,7 +185,7 @@ func TestWaitingCountAsPage(t *testing.T) {
 	if err := json.Unmarshal(raw, &board); err != nil {
 		t.Fatal(err)
 	}
-	loose := loosePrompts(board.Lists, board.Dialogs)
+	loose := loosePrompts(board.Lists, board.Dialogs, time.Now())
 	var sessions []string
 	for _, d := range loose {
 		sessions = append(sessions, d.Session)
@@ -195,7 +195,7 @@ func TestWaitingCountAsPage(t *testing.T) {
 	}
 	n := len(loose)
 	for _, bl := range board.Lists {
-		n += len(waitingItems(bl))
+		n += len(waitingItems(bl, time.Now()))
 	}
 	if n != board.Count {
 		t.Errorf("%d wait, want %d", n, board.Count)
