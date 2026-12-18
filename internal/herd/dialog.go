@@ -2,6 +2,7 @@ package herd
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -174,6 +175,9 @@ func parseDialog(capture string) (dialog, bool) {
 		}
 		return d, true
 	}
+	if asks, ok := asked(capture, d); ok {
+		plain = slices.Concat(plain[:d.titleAt-len(asks)], steady(asks, screenWidth(capture)), plain[d.titleAt:])
+	}
 	var what []string
 	for ; i >= 0 && i > first-maxWhat && !isTopRule(plain[i]); i-- {
 		if !isRule(plain[i]) {
@@ -281,7 +285,7 @@ func ParseDialogView(capture string) (DialogView, bool) {
 	}
 	// sig has the last maxWhat lines of what it asks and no option's wrapped rest
 	if asks, ok := asked(capture, d); ok {
-		out.Key += "\x00" + strings.Join(asks, "\n")
+		out.Key += "\x00" + strings.Join(steady(asks, screenWidth(capture)), "\n")
 	}
 	for _, o := range d.opts {
 		out.Key += "\x00" + strings.Join(o.rest, "\n")

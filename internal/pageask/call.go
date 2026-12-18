@@ -1,6 +1,6 @@
-// Package pageask lets the manager page answer a Claude's AskUserQuestion: the hook that runs before the question's
-// dialog (Hold) keeps the call open on a unix socket of dev serve (Broker) until a device answers it. Question texts stay
-// in the two processes' memory: no file, no log.
+// Package pageask lets the manager page answer a Claude's AskUserQuestion, or a Codex approval of a shell command: the
+// hook that runs before the call's dialog (Hold) keeps it open on a unix socket of dev serve (Broker) until a device
+// answers it. Question and command texts stay in the two processes' memory: no file, no log.
 package pageask
 
 import (
@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -20,7 +21,7 @@ import (
 // Call is one AskUserQuestion call, or one Codex approval of a shell command.
 type Call struct {
 	ID       string
-	Digest   string // of ID and the call's input: an answer names it, so it counts for this very call only
+	Digest   string // of ID and the call's input, and of a held approval's Cwd: an answer names it, so it counts for this very call only
 	Asks     []Ask
 	Approval *Approval
 	input    map[string]json.RawMessage
@@ -32,6 +33,8 @@ type Approval struct {
 	Command string `json:"command"`
 	Reason  string `json:"reason"`
 	Sandbox string `json:"sandbox"`
+	// Cwd is the folder the command runs in, as its hook says; ParseApproval alone doesn't know it.
+	Cwd string `json:"cwd"`
 }
 
 // DeniedOnPage is the message for a denied Codex approval.
@@ -71,6 +74,29 @@ func Parse(id string, input json.RawMessage) (Call, error) {
 	if err := dec.Decode(&c.Asks); err != nil || len(c.Asks) == 0 {
 		return c, errors.New("the call's questions have a form dev doesn't know")
 	}
+	// Of a repeated key the last one wins here, and encoding/json takes a key in another case for the same field: the
+	// page would show another text than Claude's own window
+	var asks []json.RawMessage
+	if err := json.Unmarshal(c.input["questions"], &asks); err != nil {
+		return c, err
+	}
+	objects := append([]json.RawMessage{input}, asks...)
+	for _, ask := range asks {
+		var a struct {
+			Options []json.RawMessage `json:"options"`
+		}
+		if err := json.Unmarshal(ask, &a); err != nil {
+			return c, err
+		}
+		objects = append(objects, a.Options...)
+	}
+	for _, o := range objects {
+		if dup, err := repeatedKeyIn(o, true); err != nil {
+			return c, err
+		} else if dup != "" {
+			return c, fmt.Errorf(`%q is repeated`, dup)
+		}
+	}
 	seen := map[string]bool{}
 	for _, a := range c.Asks {
 		// Claude takes the answers by the question's text
@@ -109,6 +135,9 @@ func digest(id string, input json.RawMessage) (string, error) {
 // Answers is the picks as Claude takes them, by question; an error for any question left out or answered in a way its
 // dialog wouldn't allow.
 func (c Call) Answers(picks []Pick) (map[string]string, error) {
+	if c.Approval != nil {
+		return nil, errors.New("an approval takes no answers") // none for no questions would read as allowed
+	}
 	if len(picks) != len(c.Asks) {
 		return nil, fmt.Errorf("%d answers for %d questions", len(picks), len(c.Asks))
 	}
@@ -140,6 +169,9 @@ func (c Call) Answers(picks []Pick) (map[string]string, error) {
 
 // Output is what the hook prints to answer the call: its input as it was, with the answers.
 func (c Call) Output(answers map[string]string) ([]byte, error) {
+	if c.Approval != nil {
+		return nil, errors.New("an approval's output is its Decision")
+	}
 	input := make(map[string]any, len(c.input)+1)
 	for k, v := range c.input {
 		input[k] = v
@@ -229,7 +261,7 @@ func HookCall(input []byte) (id string, toolInput json.RawMessage, ok bool) {
 }
 
 // ParseApproval parses a Codex approval of a shell command. A field it doesn't know is an error: the card couldn't show
-// the whole input.
+// the whole input. Its digest isn't the held one, which names the folder too (Hold, Held).
 func ParseApproval(id string, input json.RawMessage) (Call, error) {
 	c := Call{ID: id}
 	if strings.TrimSpace(id) == "" {
@@ -332,8 +364,37 @@ func ParseApproval(id string, input json.RawMessage) (Call, error) {
 	return c, nil
 }
 
+// kindApproval is the kind of a hold that asks for an approval; a question's has none.
+const kindApproval = "approval"
+
+// parse is the call a hold of kind asks: a question as Parse reads it, or an approval as ParseApproval does, of a
+// command that runs in cwd. The approval's digest names that folder too.
+func parse(kind, id string, input json.RawMessage, cwd string) (Call, error) {
+	if kind == "" {
+		return Parse(id, input)
+	}
+	if kind != kindApproval {
+		return Call{ID: id}, errors.New("the call is of a kind dev doesn't know")
+	}
+	c, err := ParseApproval(id, input)
+	if err != nil {
+		return c, err
+	}
+	if !filepath.IsAbs(cwd) || !utf8.ValidString(cwd) || strings.ContainsRune(cwd, utf8.RuneError) {
+		return c, errors.New("the approval's folder isn't an absolute path of valid text")
+	}
+	sum := sha256.Sum256([]byte(c.Digest + "\n" + cwd)) // the digest before is of a fixed length
+	c.Digest, c.Approval.Cwd = hex.EncodeToString(sum[:]), cwd
+	return c, nil
+}
+
 // repeatedKey walks an object's own keys with json.Decoder and returns the first duplicate, if any.
 func repeatedKey(obj json.RawMessage) (string, error) {
+	return repeatedKeyIn(obj, false)
+}
+
+// repeatedKeyIn is repeatedKey; with fold a key that differs from an earlier one only in case is a duplicate too.
+func repeatedKeyIn(obj json.RawMessage, fold bool) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(obj))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return "", errors.New("not a JSON object")
@@ -350,6 +411,13 @@ func repeatedKey(obj json.RawMessage) (string, error) {
 		}
 		if seen[key] {
 			return key, nil
+		}
+		if fold {
+			for prev := range seen {
+				if strings.EqualFold(prev, key) {
+					return key, nil
+				}
+			}
 		}
 		seen[key] = true
 	}
