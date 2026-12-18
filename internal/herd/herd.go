@@ -264,15 +264,15 @@ const managerAssessment = `A boss opens a mockup an ask needs in Chrome itself; 
 	`Before handing on the user's own new idea or request for project work (not a pick, an answer, a dev command or a plain command), ` +
 	`assess it in a few lines: sound or not, pros, cons, what it conflicts with or makes stale on the bosses' lists, what ` +
 	`stays unverified until the boss checks, your recommendation. For an idea, discuss it first: reply in text with that assessment and 1-3 questions to pin it down ` +
-	`(scope, what goes in, where) and wait for the answers; an idea already clear on scope, what and where may skip the questions. Once the brief is pinned down, it goes on by the next rule. `
+	`(scope, what goes in, where) and wait for the answers; an idea already clear on scope, what and where may skip the questions. Answers to those questions are no order by themselves: once the brief is pinned down, it goes on by the next rule only on an order the user then says in their own words. `
 
 const managerSelective = `No card for the user's own order (--go / --command): a change the user asked for themselves, in their own words in this chat, ` +
-	`that you assessed and that holds nothing from the card list goes on at once, in the turn that answers their message: read the boss's list first ` +
+	`that you assessed and that holds nothing from the card list (a question beside the order changes nothing) goes on at once, in the turn that answers their message: read the boss's list first ` +
 	`(dev todo --boss boss-<project>), then send it with --go (--command, once per boss, for one message to several bosses) and reply in one line ` +
 	`naming what went, its #H<n> and how to stop it (/stop H<n>). The card list (always a hand-on card): cost (real money, a large share of the usage limit, ` +
 	`more than about half a day), access and secrets, sending to people, something hard to undo, larger or multi-message scope, a clash with or a stale item ` +
-	`on the boss's list, taste, images, the non-orders under the semantic exclusions below (consent challenges, conditions, withdrawals, quotes, prohibitions, ` +
-	`option lists), and a message where it is unclear whether it is an order, a question or a loose idea. A bare "tak" or "ok" answering your own question ` +
+	`on the boss's list, taste, images (except the user's own typed text on an authenticated /manager page, its pictures only context, below), the non-orders under the semantic exclusions below (consent challenges, conditions, withdrawals, quotes, prohibitions, ` +
+	`option lists), and a message where it is unclear whether it is an order, a question or a loose idea. A bare "tak" or "ok" or a pick of your own option answering your own question (not an accepted suggestion, below) ` +
 	`is no go: a card, or hand it on once they say the order in their own words; a turn missed or a send dev refused: a card. A later retraction in words ` +
 	`("jednak nie", "nie o to chodziło") stops nothing: offer /stop H<n> in one line. Baseline for the 7-day comparison (10.12-17.12, counted 18.12): ` +
 	`76 hand-on cards (75 Hand it on, 1 own words that withdrew it, 0 Drop it), 133 no-card sends (94 --go, 39 --command), 0 stopped; count again from ` +
