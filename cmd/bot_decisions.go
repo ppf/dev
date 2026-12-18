@@ -184,10 +184,11 @@ func newBotDecisionsProposeCmd() *cobra.Command {
 				return botFailure(cmd, 1, err)
 			}
 			out, err := st.Propose(ratingbatch.ProposeRequest{
-				Project:   proj,
-				By:        by,
-				RequestID: requestID,
-				Items:     payload.Items,
+				Project:             proj,
+				By:                  by,
+				RequestID:           requestID,
+				Items:               payload.Items,
+				CheckProjectAllowed: checkBotDecisionProject,
 			}, time.Now())
 			if err != nil {
 				return botDecisionError(cmd, err)

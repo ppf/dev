@@ -47,7 +47,8 @@ type ChatRatingInput struct {
 	BatchID           string
 	BatchHash         string
 	Mode              string // "batch" | "individual"
-	Bot               string
+	Bot               string // the applying bot's signature
+	ProposedBy        string // the proposing bot's signature
 	Proposed          string
 	UserQuote         string
 	ConfirmQuote      string
@@ -465,6 +466,7 @@ func (s Store) RateFromChatBatch(in ChatRatingInput, now time.Time) (ChatRatingR
 				BatchHash:    in.BatchHash,
 				Mode:         in.Mode,
 				Bot:          in.Bot,
+				ProposedBy:   in.ProposedBy,
 				Proposed:     cmp.Or(in.Proposed, in.Verdict),
 				UserQuote:    in.UserQuote,
 				ConfirmQuote: in.ConfirmQuote,

@@ -85,7 +85,6 @@ const (
 // Machine-readable error codes shared with cmd/bot.go.
 const (
 	CodeRequestIDConflict = "request_id_conflict"
-	CodeForbiddenBot      = "forbidden_bot"
 	CodeForbiddenProject  = "forbidden_project"
 )
 
@@ -184,6 +183,8 @@ type ProposeRequest struct {
 	By        string
 	RequestID string
 	Items     []ProposeItemInput
+	// CheckProjectAllowed, when non-nil, re-verifies under the batch lock that the project is still opted in.
+	CheckProjectAllowed func(project string) error
 }
 
 // BatchCounts counts frozen items by group.
@@ -297,6 +298,7 @@ type StatusOutput struct {
 	CreatedAt        time.Time        `json:"created_at"`
 	ExpiresAt        time.Time        `json:"expires_at"`
 	Counts           BatchCounts      `json:"counts"`
+	AppliedBy        string           `json:"applied_by,omitempty"`
 	ApplyRequestID   string           `json:"apply_request_id,omitempty"`
 	UserReply        string           `json:"user_reply,omitempty"`
 	ConfirmReply     string           `json:"confirm_reply,omitempty"`
@@ -347,6 +349,7 @@ type ApplyTarget struct {
 
 // ApplyRecord stores the write-ahead and completed apply receipt reconstructed from the append-only log.
 type ApplyRecord struct {
+	By            string                   `json:"by"`
 	RequestID     string                   `json:"request_id"`
 	PayloadHash   string                   `json:"payload_hash"`
 	Selection     normalizedApplySelection `json:"selection"`

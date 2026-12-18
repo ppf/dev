@@ -363,12 +363,12 @@ bot_decision_ratings = true
 		t.Fatalf("status item handoff %s unexpected: %+v", h1.ID, stByRef[h1.ID])
 	}
 
-	// Cross-bot ownership refusal on status and apply (OtherBot is allowed globally but does not own rb1).
-	if out, _, err := runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "OtherBot"); exitCode(err) != 3 || !strings.Contains(out, `"code":"forbidden_bot"`) {
+	// Another signature reads the batch; a second apply is refused because it is applied, not by signature.
+	if out, _, err := runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "OtherBot"); err != nil {
 		t.Fatalf("cross-bot status: code=%d err=%v out=%s", exitCode(err), err, out)
 	}
 	if out, _, err := runRootCLI(string(applyBody), "bot", "decisions", "apply",
-		"--batch", prop.BatchID, "--batch-hash", prop.BatchHash, "--by", "OtherBot", "--request-id", "e2e-apply-other", "--input", "-"); exitCode(err) != 3 || !strings.Contains(out, `"code":"forbidden_bot"`) {
+		"--batch", prop.BatchID, "--batch-hash", prop.BatchHash, "--by", "OtherBot", "--request-id", "e2e-apply-other", "--input", "-"); exitCode(err) != 3 || !strings.Contains(out, "already applied") {
 		t.Fatalf("cross-bot apply: code=%d err=%v out=%s", exitCode(err), err, out)
 	}
 
@@ -574,8 +574,9 @@ func TestServeRatingScrubAndStreamVersionUpgrade(t *testing.T) {
 	}
 }
 
-func TestBotDecisionsAnySignatureOwnBatchOnly(t *testing.T) {
-	// Any signature may propose; a batch is applied and read under the signature that froze it (a guard against mix-ups).
+func TestBotDecisionsAnySignatureAppliesOthersBatch(t *testing.T) {
+	// The signature opens nothing: a batch proposed under one signature is read and applied under another,
+	// and history keeps the proposer and the applier apart.
 	toml := `[[project]]
 name = "dev"
 path = "/tmp/dev"
@@ -614,15 +615,26 @@ bot_decision_ratings = true
 	}
 	applyIn := fmt.Sprintf(`{"approve_green":true,"confirmed_refs":[%q],"user_reply":"ok","confirm_reply":"tak"}`, ref)
 	stdout, _, err = runRootCLI(applyIn, "bot", "decisions", "apply", "--batch", prop.BatchID, "--batch-hash", prop.BatchHash, "--by", "Rater One", "--request-id", "req-cli-other-a", "--input", "-")
-	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
-		t.Fatalf("apply by Rater One: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
+	if err != nil {
+		t.Fatalf("apply by Rater One: exit=%d err=%v stdout=%s", exitCode(err), err, stdout)
 	}
-	stdout, _, err = runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Rater One")
-	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
-		t.Fatalf("status by Rater One: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
+	var app ratingbatch.ApplyOutput
+	if err := json.Unmarshal([]byte(stdout), &app); err != nil || app.Summary.Applied != 1 {
+		t.Fatalf("apply by Rater One: %+v, %v", app, err)
 	}
-	if stdout, _, err = runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Planista"); err != nil {
-		t.Fatalf("status by Planista: %v stdout=%s", err, stdout)
+	for _, by := range []string{"Rater One", "Planista"} {
+		stdout, _, err = runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", by)
+		var st ratingbatch.StatusOutput
+		if err != nil || json.Unmarshal([]byte(stdout), &st) != nil || st.Status != ratingbatch.StatusApplied || st.By != "Planista" || st.AppliedBy != "Rater One" {
+			t.Fatalf("status by %s: err=%v stdout=%s, want applied, by Planista, applied_by Rater One", by, err, stdout)
+		}
+	}
+	recs, err = ds.ReadDecisions(todo.DecisionReadOptions{}, time.Now().Add(time.Minute))
+	if err != nil || len(recs) != 1 || recs[0].Rating == nil {
+		t.Fatalf("rating after apply: %+v, %v", recs, err)
+	}
+	if r := recs[0].Rating; r.Bot != "Rater One" || r.Actor != "bot:Rater One" || r.ProposedBy != "Planista" {
+		t.Fatalf("rating attribution: bot=%q actor=%q proposed_by=%q, want applier Rater One, proposer Planista", r.Bot, r.Actor, r.ProposedBy)
 	}
 }
 
