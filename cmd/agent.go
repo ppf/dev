@@ -890,10 +890,10 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
 			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil {
 				// Before the wait and any later failure: the session runs from here
-				if missing != nil {
+				if missing != nil && !errors.Is(openErr, open.ErrTaken) {
 					logStart(cmd, entry, sel, agentCmd, start)
+					markItem(cmd, c, session, pane, boss, item)
 				}
-				markItem(cmd, c, session, pane, boss, item)
 			}
 			if openErr != nil {
 				return openErr
@@ -1359,7 +1359,7 @@ func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took c
 		return control.Agent{}, fmt.Errorf("a session %s was opened again meanwhile, not by this takeover", took.Session)
 	}
 	openErr := openProject(cmd, project, took.Name, true, true, marker(c, pane, boss), agentCmd, boss, start)
-	if _, gone := c.Run("has-session", "-t", target); gone == nil {
+	if _, gone := c.Run("has-session", "-t", target); gone == nil && !errors.Is(openErr, open.ErrTaken) {
 		opened()
 	}
 	if openErr != nil {

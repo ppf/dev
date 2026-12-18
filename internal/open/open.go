@@ -26,6 +26,27 @@ import (
 // ErrShown wraps failures Run already printed (and paused on); the caller exits 1 without printing again.
 var ErrShown = errors.New("open failed")
 
+// ErrTaken is returned by Run when a start that saw no session finds one by now (another start made it meanwhile).
+var ErrTaken = errors.New("session was opened by someone else during the start")
+
+// takenErr wraps ErrTaken with the session name and additional hint, preserving its text for error.Is checks.
+type takenErr struct {
+	session string
+}
+
+func (e takenErr) Error() string {
+	return fmt.Sprintf("session %s was opened by someone else during the start: run it again to use that one", e.session)
+}
+
+func (e takenErr) Is(target error) bool {
+	return errors.Is(target, ErrTaken)
+}
+
+// TakenErrForTest creates a takenErr with the given session name for testing purposes.
+func TakenErrForTest(session string) error {
+	return takenErr{session: session}
+}
+
 // Options select the session to open.
 type Options struct {
 	Path     string // project directory, ~ already expanded
@@ -111,7 +132,7 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 	}
 	if found && (opts.Mark != nil || opts.New) {
 		// The caller saw none: neither its worker nor checked for its agent
-		return fmt.Errorf("session %s was opened by someone else during the start: run it again to use that one", session)
+		return takenErr{session: session}
 	}
 	rules := ""
 	if opts.Agent == agent.Codex && !found {

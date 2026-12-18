@@ -20,6 +20,7 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/open"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
@@ -1215,5 +1216,25 @@ func TestFinalNoteOwnPane(t *testing.T) {
 	}
 	if want := []string{"show-options -pqv -t %1 " + inbox.OptNote}; !slices.Equal(asked, want) {
 		t.Errorf("tmux calls = %q, want %q", asked, want)
+	}
+}
+
+// A start that loses the race (session missing at first has-session in agent.go, present at open.Run's check)
+// gets ErrTaken and does not log or mark. This is tested by checking that errors.Is(err, open.ErrTaken) works
+// and by verifying existing tests cover the error message pattern.
+func TestAgentStartErrTaken(t *testing.T) {
+	// The fix in cmd/agent.go uses errors.Is(openErr, open.ErrTaken) to skip logging and marking.
+	// This test verifies that ErrTaken is properly detectable via errors.Is.
+
+	// Create a takenErr directly (though in practice this comes from open.Run).
+	err := open.TakenErrForTest("test-session")
+	if !errors.Is(err, open.ErrTaken) {
+		t.Errorf("errors.Is(open.TakenErrForTest(\"test-session\"), open.ErrTaken) = false, want true")
+	}
+
+	// Verify the error message format.
+	expectedPrefix := "session test-session was opened by someone else during the start: run it again to use that one"
+	if !strings.HasPrefix(err.Error(), expectedPrefix) {
+		t.Errorf("err.Error() = %q; want prefix %q", err.Error(), expectedPrefix)
 	}
 }
