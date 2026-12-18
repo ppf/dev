@@ -582,18 +582,33 @@ func TestHalfStartedSession(t *testing.T) {
 	}
 }
 
-// A task its target read just before it was taken back goes on, and its run is followed to its end.
-func TestTaskReadBeforeTakenBack(t *testing.T) {
+// A task that can't be taken back goes on, its run with it: one its closed target read just before, and one an open
+// target holds in its own inbox, which is followed to its end.
+func TestTaskNotTakenBack(t *testing.T) {
+	id := "routine morning 2026-12-18"
 	w := newWorld(t)
 	w.now = warsaw(t, "2026-12-18 09:00")
 	w.mustTick()
-	w.unread["routine morning 2026-12-18"], w.drained = true, true
+	w.unread[id], w.drained = true, true
+	delete(w.sessions, "boss-demo")
 	_ = w.store.Withdraw("morning")
 	w.now = w.now.Add(time.Minute)
 	w.mustTick()
-	if r := w.runsNow()[0]; !r.open() || len(w.unsent) != 0 {
-		t.Fatalf("%+v, unsent %q", r, w.unsent)
+	if r := w.runsNow()[0]; !r.open() || len(w.unsent) != 0 || len(w.warned) != 0 {
+		t.Fatalf("read just before: %+v, unsent %q", r, w.unsent)
 	}
+
+	w = newWorld(t)
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.mustTick()
+	w.unread[id] = true
+	_ = w.store.TurnOff()
+	w.now = w.now.Add(time.Minute)
+	w.mustTick()
+	if r := w.runsNow()[0]; !r.open() || len(w.unsent) != 0 {
+		t.Fatalf("an open target: %+v, unsent %q", r, w.unsent)
+	}
+	w.unread[id] = false
 	w.sessions["boss-demo"].Since = w.now
 	w.now = w.now.Add(restFor)
 	w.mustTick()

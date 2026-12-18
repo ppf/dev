@@ -432,9 +432,9 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 	if err == nil {
 		s, err = t.Host.Look(run.Target, *run.Deliver)
 	}
-	// past ends the run at its 24 hour limit; a task still unread is taken back
+	// past ends the run at its 24 hour limit; a task its closed target hasn't read is taken back
 	past := func(why string) error {
-		if waiting {
+		if waiting && !s.Open {
 			return t.unsend(run, why)
 		}
 		return t.end(run, why)
@@ -445,7 +445,8 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 		}
 		return err
 	}
-	if waiting {
+	// Only from a closed target: an open one holds the task in its own inbox too, and gets it there
+	if waiting && !s.Open {
 		if why, err := t.stopped(run); err != nil {
 			return err
 		} else if why != "" {
@@ -457,7 +458,7 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 		case !waiting:
 			return t.end(run, "its session closed before dev saw it finish")
 		case expired:
-			return t.unsend(run, run.Target+" closed before reading the task, and stayed closed")
+			return past(run.Target + " closed before reading the task")
 		case !s.Open:
 			return t.reopen(ctx, run)
 		}

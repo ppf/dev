@@ -93,4 +93,4 @@ starts a new history. `tick.log` there holds warnings and errors.
 
 `dev routines off` stops all routines at once, also for an agent. `dev routines on` needs your own
 terminal. `withdraw` works while a run is due or starting. Both take back a task its closed boss or manager
-hasn't read, within a minute. Neither takes back one already in an open session's inbox: stop it there.
+hasn't read, within a minute. Neither takes back one an open session has, read or not: stop it there.
