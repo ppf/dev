@@ -3,6 +3,7 @@ package serve
 import (
 	"compress/gzip"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -23,9 +24,18 @@ func acceptsGzip(r *http.Request) bool {
 	for _, v := range r.Header.Values("Accept-Encoding") {
 		for _, t := range strings.Split(v, ",") {
 			name, params, _ := strings.Cut(strings.TrimSpace(t), ";")
-			if strings.EqualFold(strings.TrimSpace(name), "gzip") && !strings.Contains(strings.ReplaceAll(params, " ", ""), "q=0") {
-				return true
+			if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+				continue
 			}
+			for _, p := range strings.Split(params, ";") {
+				k, val, _ := strings.Cut(strings.TrimSpace(p), "=")
+				if strings.EqualFold(strings.TrimSpace(k), "q") {
+					if q, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil && q == 0 {
+						return false
+					}
+				}
+			}
+			return true
 		}
 	}
 	return false
@@ -35,6 +45,7 @@ func acceptsGzip(r *http.Request) bool {
 // The type is judged at the first write, so a stream (text/event-stream) passes through and keeps flushing.
 func withGzip(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Accept-Encoding")
 		if !acceptsGzip(r) || r.Header.Get("Range") != "" {
 			next.ServeHTTP(w, r)
 			return
@@ -60,7 +71,6 @@ func (g *gzipWriter) WriteHeader(code int) {
 	g.started = true
 	h := g.Header()
 	if compressible(h.Get("Content-Type")) {
-		h.Add("Vary", "Accept-Encoding")
 		if code == http.StatusOK && h.Get("Content-Encoding") == "" {
 			h.Set("Content-Encoding", "gzip")
 			h.Del("Content-Length")
@@ -85,15 +95,17 @@ func (g *gzipWriter) Write(p []byte) (int, error) {
 	return g.zw.Write(p)
 }
 
-// Flush also flushes the compressor, so a compressed chunk isn't held back.
-func (g *gzipWriter) Flush() {
+// FlushError also flushes the compressor, so a compressed chunk isn't held back; a failed flush is reported, as events.go's send needs.
+func (g *gzipWriter) FlushError() error {
 	if g.zw != nil {
-		_ = g.zw.Flush()
+		if err := g.zw.Flush(); err != nil {
+			return err
+		}
 	}
-	if f, ok := g.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
+	return http.NewResponseController(g.ResponseWriter).Flush()
 }
+
+func (g *gzipWriter) Flush() { _ = g.FlushError() }
 
 func (g *gzipWriter) close() {
 	if g.zw != nil {

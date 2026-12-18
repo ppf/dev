@@ -47,6 +47,9 @@ func TestBoardGzip(t *testing.T) {
 	if z.Header().Get("Content-Encoding") != "gzip" || z.Header().Get("Vary") != "Accept-Encoding" {
 		t.Fatalf("headers %v", z.Header())
 	}
+	if plain.Header().Get("Vary") != "Accept-Encoding" {
+		t.Errorf("plain Vary %q", plain.Header().Get("Vary"))
+	}
 	if got := unzip(t, z); got != plain.Body.String() {
 		t.Errorf("gzip body differs from plain:\n%s\n%s", got, plain.Body)
 	}
@@ -56,9 +59,21 @@ func TestBoardGzip(t *testing.T) {
 	if n := gzGet(h, "/v1/board", map[string]string{"Accept-Encoding": "gzip", "If-None-Match": plain.Header().Get("ETag")}); n.Code != http.StatusNotModified || n.Body.Len() != 0 || n.Header().Get("Content-Encoding") != "" {
 		t.Errorf("conditional: %d %q enc %q, want empty 304", n.Code, n.Body, n.Header().Get("Content-Encoding"))
 	}
-	for _, ae := range []string{"gzip;q=0", "identity", "br"} {
+	for _, ae := range []string{"gzip;q=0", "gzip; Q=0.0", "identity", "br"} {
 		if w := gzGet(h, "/v1/board", map[string]string{"Accept-Encoding": ae}); w.Header().Get("Content-Encoding") != "" {
 			t.Errorf("Accept-Encoding %q got %q", ae, w.Header().Get("Content-Encoding"))
+		}
+	}
+}
+
+func TestAcceptsGzipQuality(t *testing.T) {
+	for ae, want := range map[string]bool{"gzip;q=0.8": true, "gzip; q=1": true, "br, gzip": true, "GZIP": true, "gzip;Q=0": false, "gzip;q=0.0": false, "identity": false, "": false} {
+		r := httptest.NewRequest(http.MethodGet, "/", nil)
+		if ae != "" {
+			r.Header.Set("Accept-Encoding", ae)
+		}
+		if got := acceptsGzip(r); got != want {
+			t.Errorf("%q: %v, want %v", ae, got, want)
 		}
 	}
 }
