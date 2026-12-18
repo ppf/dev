@@ -5,35 +5,89 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/ppf/dev/internal/config"
 )
 
-// GlobalRules reads only the optional canonical rules, independently of project memory sharing.
+const maxGlobalRules = 32 << 10
+
+// GlobalRules returns the canonical text even when project memory is disabled.
+// Missing or blank rules are optional. Unsafe or unreadable rules block startup.
 func GlobalRules() (string, error) {
 	root, err := config.MemoryDir()
 	if err != nil {
 		return "", err
 	}
+	return globalRules(root)
+}
+
+func globalRules(root string) (string, error) {
 	dir := filepath.Join(root, GlobalScope)
+	path := filepath.Join(dir, GlobalRulesFile)
+	fail := func(err error) (string, error) { return "", fmt.Errorf("global rules %s: %w", path, err) }
 	if err := checkRegularFile(dir, GlobalRulesFile, false); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return "", nil
 		}
-		return "", err
+		return fail(err)
 	}
 	if err := CheckScopeContained(root, GlobalScope); err != nil {
+		return fail(err)
+	}
+	data, err := readRulesFile(path, syscall.O_NOFOLLOW)
+	if err != nil {
+		return fail(err)
+	}
+	if len(data) > maxGlobalRules {
+		return fail(fmt.Errorf("exceeds %d bytes", maxGlobalRules))
+	}
+	if strings.TrimSpace(data) == "" {
+		return "", nil
+	}
+	if err := CheckSecrets(data); err != nil {
+		return fail(err)
+	}
+	return data, nil
+}
+
+func readRulesFile(path string, flags int) (string, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK|flags, 0)
+	if err != nil {
 		return "", err
 	}
-	data, err := os.ReadFile(filepath.Join(dir, GlobalRulesFile))
-	if strings.TrimSpace(string(data)) == "" {
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
 		return "", err
 	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("expected a regular file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxGlobalRules+1))
 	return string(data), err
+}
+
+// CodexLoadsGlobal compares effective native instructions with the validated snapshot.
+func CodexLoadsGlobal(home, global string) bool {
+	if home == "" || global == "" {
+		return false
+	}
+	override, err := readRulesFile(filepath.Join(home, "AGENTS.override.md"), 0)
+	if err == nil && strings.TrimSpace(override) != "" {
+		return override == global
+	}
+	return matchesRules(filepath.Join(home, "AGENTS.md"), global)
+}
+
+func matchesRules(path, global string) bool {
+	text, err := readRulesFile(path, 0)
+	return err == nil && text == global
 }
 
 // DoctorOptions configures Diagnose.
@@ -59,6 +113,7 @@ type GlobalRulesStatus struct {
 	CodexRulesPath         string   `json:"codex_rules_path"`
 	CodexRulesExists       bool     `json:"codex_rules_exists"`
 	CodexStatus            string   `json:"codex_status"`
+	CodexDelivery          string   `json:"codex_delivery"`
 	GeminiConfigAgents     string   `json:"gemini_config_agents"`
 	GeminiAgentsExists     bool     `json:"gemini_agents_exists"`
 	GeminiRootRules        string   `json:"gemini_root_rules"`
@@ -159,13 +214,25 @@ func diagnoseGlobal(opts DoctorOptions) GlobalRulesStatus {
 	}
 
 	if opts.CodexDir != "" {
+		global, err := globalRules(opts.MemoryRoot)
+		switch {
+		case err != nil:
+			st.CodexDelivery = "blocked"
+			st.Warnings = append(st.Warnings, err.Error())
+		case global == "":
+			st.CodexDelivery = "none"
+		case CodexLoadsGlobal(opts.CodexDir, global):
+			st.CodexDelivery = "native"
+		default:
+			st.CodexDelivery = "dev"
+		}
 		st.CodexRulesPath = filepath.Join(opts.CodexDir, "AGENTS.md")
 		if info, err := os.Lstat(st.CodexRulesPath); err == nil {
 			st.CodexRulesExists = true
 			switch {
 			case info.Mode()&os.ModeSymlink != 0 && sameRealPath(st.CodexRulesPath, canonical):
 				st.CodexStatus = "linked"
-			case st.CanonicalExists && filesEqual(st.CodexRulesPath, canonical):
+			case global != "" && matchesRules(st.CodexRulesPath, global):
 				st.CodexStatus = "copy-identical"
 			default:
 				st.CodexStatus = "independent"

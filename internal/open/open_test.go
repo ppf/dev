@@ -444,13 +444,25 @@ func TestRunCodexRules(t *testing.T) {
 		t.Errorf("a worker's start = %v, rules asked for %q; want them for %s and their error", err, dirs, wt)
 	}
 	opts.CodexRules = func(string) (string, error) { return "/rules", nil }
-	// What fails after the typing, on a tmux that answers nothing, is not its subject
-	if err := Run(c, opts, &bytes.Buffer{}); !strings.Contains(typed, `"memory", "mcp", "x", "x-fix"`) {
+	if err := Run(c, opts, &bytes.Buffer{}); err != nil || !strings.Contains(typed, `"memory", "mcp", "x", "x-fix"`) {
 		t.Errorf("a worker's start = %v typed %q; want its memory server with project x", err, typed)
 	}
-	opts.Mark, typed = nil, ""
-	if err := Run(c, opts, &bytes.Buffer{}); !strings.Contains(typed, "developer_instructions=") || !strings.Contains(typed, "/rules") {
-		t.Errorf("the user's own start = %v, typed %q; want global rules", err, typed)
+	opts.Mark = nil
+	for _, file := range []string{"/rules", ""} {
+		dirs, typed = nil, ""
+		opts.CodexRules = func(dir string) (string, error) { dirs = append(dirs, dir); return file, nil }
+		if err := Run(c, opts, &bytes.Buffer{}); err != nil || !slices.Equal(dirs, []string{wt}) || !strings.Contains(typed, "codex") ||
+			strings.Contains(typed, "developer_instructions=") != (file != "") || !strings.Contains(typed, file) {
+			t.Errorf("plain start with %q: %v, dirs %q, typed %q", file, err, dirs, typed)
+		}
+	}
+	opts.CodexRules = func(string) (string, error) {
+		t.Fatal("reattach must not read rules")
+		return "", nil
+	}
+	found := tmux.NewFake(func(args []string) (string, error) { return "", nil })
+	if err := Run(found, opts, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
 	}
 }
 

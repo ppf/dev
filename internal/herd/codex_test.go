@@ -87,7 +87,7 @@ func TestCodexArgv(t *testing.T) {
 		}
 		return "/sock/dir/default\n", nil
 	})
-	argv, err := codexArgv(c, repo, prompt, "-m", "gpt-x")
+	argv, err := codexArgv(c, repo, prompt, nil, "-m", "gpt-x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestCodexArgv(t *testing.T) {
 	}
 	// Outside a repository: no git root
 	plain := t.TempDir()
-	if argv, err = codexArgv(c, plain, prompt); err != nil {
+	if argv, err = codexArgv(c, plain, prompt, nil); err != nil {
 		t.Fatal(err)
 	}
 	want[real] = "read"
@@ -168,7 +168,8 @@ func TestCodexCoordinatorGlobalRules(t *testing.T) {
 	if err := os.Symlink(prompt, path); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := codexCommand("boss-codex", prompt, ""); err == nil {
+	home := t.TempDir()
+	if _, err := codexCommand(nil, "boss-codex", prompt, "", &home); err == nil {
 		t.Fatal("accepted redirected global rules")
 	}
 	if err := os.Remove(path); err != nil {
@@ -179,7 +180,7 @@ func TestCodexCoordinatorGlobalRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, role := range []string{"boss-codex", "manager-codex"} {
-		argv, err := codexCommand(role, prompt, "dev")
+		argv, err := codexCommand(nil, role, prompt, "dev", &home)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -188,6 +189,23 @@ func TestCodexCoordinatorGlobalRules(t *testing.T) {
 		if _, decErr := toml.Decode("v = "+string(data), &got); err != nil || decErr != nil || got.V != global+"\n\nrole" {
 			t.Errorf("%s instructions = %q, %v, %v", role, got.V, err, decErr)
 		}
+	}
+	if err := os.Symlink(path, filepath.Join(home, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	c := tmux.NewFake(func([]string) (string, error) { return "/bin/sh\nCODEX_HOME=" + home, nil })
+	argv, err := codexCommand(c, "boss-codex", prompt, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(argv[3]); err != nil || string(data) != `"role"` {
+		t.Fatalf("native link: %q, %v", data, err)
+	}
+	if err := os.WriteFile(path, []byte("password = "+strings.Repeat("b", 24)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexCommand(c, "boss-codex", prompt, "", nil); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("native link bypassed secret scan: %v", err)
 	}
 }
 

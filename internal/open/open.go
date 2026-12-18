@@ -37,7 +37,7 @@ type Options struct {
 	// user's own and a reused one.
 	Mark             func(session string) error
 	WorkerGoTrimpath bool
-	// CodexRules writes the session's developer_instructions when dev needs to supply them.
+	// CodexRules returns a new session's TOML instructions file, or "" to keep Codex's own settings.
 	CodexRules     func(dir string) (file string, err error)
 	CodexWriteDirs []string    // additional writable directories for this worker
 	Boss           string      // dev agent start --boss: the boss session whose window sizes a new session
@@ -295,6 +295,7 @@ func (opts Options) agentCommand(session, dir, rules string) (string, error) {
 		return "", err
 	}
 	if kind == agent.Codex && rules != "" {
+		// Inline instructions can exceed the terminal's input limit.
 		cmd += ` -c "developer_instructions=$_dev_codex_rules"`
 		line := agent.Marked(kind, cmd, worker && opts.WorkerGoTrimpath)
 		return `_dev_codex_rules=$(command cat ` + tmux.ShellJoin(rules) + `) && ` + line +
