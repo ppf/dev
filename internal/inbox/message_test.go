@@ -2,8 +2,10 @@ package inbox
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -216,7 +218,7 @@ func TestMessagePrune(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	sent(t)(s.Post("boss-a", "boss-b", "old", false, now))
 	sent(t)(s.Post("boss-a", "boss-b", "kept", false, now))
-	sent(t)(s.Reply("boss-b", "m2", "recent", false, now.Add(2*24*time.Hour), nil))
+	sent(t)(s.Reply("boss-b", "m2", "recent", false, now.Add(20*time.Hour), nil))
 	later := now.Add(keepThreads + time.Hour)
 	// Gone from a read too, before any write prunes the file; a reply doesn't bring it back
 	if ts, _ := s.Threads("", later); len(ts) != 1 || ts[0].ID != "m2" {
@@ -229,6 +231,61 @@ func TestMessagePrune(t *testing.T) {
 	ts, _ := s.Threads("", later)
 	if msg.ID != "m4" || len(ts) != 2 || ts[0].ID != "m4" || ts[1].ID != "m2" {
 		t.Errorf("after prune: %s, %+v", msg.ID, ts)
+	}
+}
+
+// An open thread without a message for idleThreads closes by itself, unless its last message asks; summaries drop it.
+func TestMessageIdleClose(t *testing.T) {
+	s := messages(t)
+	now := time.Unix(1_700_000_000, 0)
+	old := now.Add(-idleThreads - time.Minute)
+	sent(t)(s.Post("boss-a", "boss-b", "Released v1.", false, old))                   // m1: idle, closes
+	sent(t)(s.Post("boss-a", "boss-b", "Is it released? ", false, old))               // m2: an open question stays
+	sent(t)(s.Post("boss-a", "boss-b", "Releasing now.", false, now.Add(-time.Hour))) // m3: fresh stays
+	sent(t)(s.Post("boss-a", "boss-b", "Can you check?", false, old))                 // m4: answered with --more, closes
+	sent(t)(s.Reply("boss-b", "m4", "Checking.", false, old, nil))
+	sent(t)(s.Post("boss-a", "boss-b", "Status", false, old)) // m6: a --more reply asking back stays
+	sent(t)(s.Reply("boss-b", "m6", "Which one?", false, old, nil))
+	sent(t)(s.Post("boss-a", "boss-b", "Started", false, now.Add(-30*time.Hour))) // m8: its last message counts, fresh stays
+	sent(t)(s.Reply("boss-b", "m8", "Noted.", false, now.Add(-10*time.Hour), nil))
+	block := "\n\n" + ListStateHeading + " boss-b's list at 10:00:\nOpen asks: none\nIn progress: "
+	sent(t)(s.Post("boss-a", "boss-b", "Can you take X?"+block+"none", false, old))                     // m10: asks before dev's list block, stays
+	sent(t)(s.Post("boss-a", "boss-b", "Take X."+block+"#3 Which port?", false, old))                   // m11: a "?" in the block asks nothing
+	sent(t)(s.Post("boss-a", "boss-b", "Update\n\n"+ListStateHeading+" Is staging ready?", false, old)) // m12: no block, asks
+	ts, err := s.Threads("", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, th := range ts {
+		got[th.ID] = th.State
+	}
+	want := map[string]string{"m1": ThreadIdle, "m2": ThreadOpen, "m3": ThreadOpen, "m4": ThreadIdle, "m6": ThreadOpen, "m8": ThreadOpen,
+		"m10": ThreadOpen, "m11": ThreadIdle, "m12": ThreadOpen}
+	if !maps.Equal(got, want) {
+		t.Errorf("states = %v, want %v", got, want)
+	}
+	m, err := s.read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var open []string
+	for _, th := range m.openThreads("boss-a", now) {
+		open = append(open, th.ID)
+	}
+	if !slices.Equal(open, []string{"m3", "m8", "m12", "m10", "m6", "m2"}) {
+		t.Errorf("open threads in summaries = %v, want m3 m8 m12 m10 m6 m2", open)
+	}
+	// A late reply to an idle thread opens it again
+	sent(t)(s.Reply("boss-b", "m1", "Late result.", false, now, nil))
+	if ts, _ := s.Threads("", now); ts[0].ID != "m1" || ts[0].State != ThreadOpen {
+		t.Errorf("after a late reply: %s %s, want m1 open", ts[0].ID, ts[0].State)
+	}
+	sent(t)(s.Reply("boss-b", "m2", "Yes.", true, now, nil))
+	// OpenBot threads never go idle: the user's request keeps its reply
+	bot := []Msg{{From: OpenBotPeer, To: "boss-a", Text: "Do it", At: old.Unix()}}
+	if st := threadState(bot, now); st != ThreadOpen {
+		t.Errorf("idle OpenBot thread = %s, want open", st)
 	}
 }
 

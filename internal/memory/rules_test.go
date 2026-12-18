@@ -11,6 +11,99 @@ import (
 	"github.com/ppf/dev/internal/config"
 )
 
+func TestGlobalRules(t *testing.T) {
+	const limit = 32 << 10
+	for _, tc := range []struct{ name, text, failure string }{
+		{"missing scope", "", ""}, {"missing file", "", ""}, {"blank", " \n\t", ""},
+		{"exact", "  keep spacing\n", ""}, {"limit", strings.Repeat("x", limit), ""},
+		{"oversize", strings.Repeat("x", limit+1), "32768"},
+		{"secret", "password = " + strings.Repeat("b", 24), "blocked"},
+		{"directory", "", "regular"}, {"file link", "", "symlink"},
+		{"scope link", "", "symlink"}, {"root link", "", "symlink"}, {"unreadable", "", "permission"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := t.TempDir()
+			t.Setenv("XDG_CONFIG_HOME", cfg)
+			root := filepath.Join(cfg, "dev/memory")
+			scope := filepath.Join(root, GlobalScope)
+			path := filepath.Join(scope, GlobalRulesFile)
+			check := func(err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.name == "root link" || tc.name == "scope link" {
+				link := root
+				if tc.name == "scope link" {
+					link = scope
+				}
+				check(os.MkdirAll(filepath.Dir(link), 0700))
+				check(os.Symlink(t.TempDir(), link))
+			}
+			if tc.name != "missing scope" {
+				check(os.MkdirAll(scope, 0700))
+			}
+			switch tc.name {
+			case "missing scope", "missing file":
+			case "directory":
+				check(os.Mkdir(path, 0700))
+			case "file link":
+				check(os.Symlink(scope, path))
+			case "unreadable":
+				if os.Geteuid() == 0 {
+					t.Skip("root can read mode 000")
+				}
+				check(os.WriteFile(path, nil, 0))
+			default:
+				check(os.WriteFile(path, []byte(tc.text), 0600))
+			}
+			got, err := GlobalRules()
+			if tc.failure != "" {
+				if err == nil || got != "" || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), tc.failure) || strings.Contains(err.Error(), "bbbbbbbb") {
+					t.Fatalf("want safe %q error with path, got %d bytes, %v", tc.failure, len(got), err)
+				}
+			} else if err != nil || got != tc.text && !(got == "" && strings.TrimSpace(tc.text) == "") {
+				t.Fatalf("got %d bytes, %v", len(got), err)
+			}
+		})
+	}
+}
+
+func TestCodexGlobalDelivery(t *testing.T) {
+	opts := DoctorOptions{MemoryRoot: t.TempDir(), CodexDir: t.TempDir()}
+	scope := filepath.Join(opts.MemoryRoot, GlobalScope)
+	if err := os.Mkdir(scope, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(dir, file, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, file), []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(status, delivery string) {
+		t.Helper()
+		got := diagnoseGlobal(opts)
+		if got.CodexStatus != status || got.CodexDelivery != delivery {
+			t.Fatalf("got %s/%s, want %s/%s", got.CodexStatus, got.CodexDelivery, status, delivery)
+		}
+	}
+	check("missing", "none")
+	write(scope, GlobalRulesFile, "canonical")
+	check("missing", "dev")
+	write(opts.CodexDir, "AGENTS.md", "personal")
+	check("independent", "dev")
+	write(opts.CodexDir, "AGENTS.md", "canonical")
+	check("copy-identical", "native")
+	write(opts.CodexDir, "AGENTS.override.md", "personal override")
+	check("copy-identical", "dev")
+	write(opts.CodexDir, "AGENTS.override.md", "  ")
+	check("copy-identical", "native")
+	write(scope, GlobalRulesFile, strings.Repeat("x", maxGlobalRules+1))
+	check("independent", "blocked")
+}
+
 func TestDiagnose(t *testing.T) {
 	base := t.TempDir()
 	claudeDir := filepath.Join(base, "claude")
@@ -101,7 +194,7 @@ func TestDiagnose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !rep.Global.CanonicalExists || !rep.Global.ClaudeImportsGlobal || !rep.Global.ClaudeAllowOK || rep.Global.CodexStatus != "linked" {
+	if !rep.Global.CanonicalExists || !rep.Global.ClaudeImportsGlobal || !rep.Global.ClaudeAllowOK || rep.Global.CodexStatus != "linked" || rep.Global.CodexDelivery != "native" {
 		t.Fatalf("unexpected Global status: %+v", rep.Global)
 	}
 

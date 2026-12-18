@@ -87,7 +87,7 @@ func TestCodexArgv(t *testing.T) {
 		}
 		return "/sock/dir/default\n", nil
 	})
-	argv, err := codexArgv(c, repo, prompt, "-m", "gpt-x")
+	argv, err := codexArgv(c, repo, prompt, nil, "-m", "gpt-x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,13 +142,70 @@ func TestCodexArgv(t *testing.T) {
 	}
 	// Outside a repository: no git root
 	plain := t.TempDir()
-	if argv, err = codexArgv(c, plain, prompt); err != nil {
+	if argv, err = codexArgv(c, plain, prompt, nil); err != nil {
 		t.Fatal(err)
 	}
 	want[real] = "read"
 	delete(want, gitDir)
 	if got := profile(argv); !maps.Equal(got, want) {
 		t.Errorf("outside a repository: %q, want %q", got, want)
+	}
+}
+
+func TestCodexCoordinatorGlobalRules(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	scope := filepath.Join(dir, "dev/memory/_global")
+	if err := os.MkdirAll(scope, 0700); err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(dir, "prompt")
+	if err := os.WriteFile(prompt, []byte("role"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(scope, "AGENTS.md")
+	if err := os.Symlink(prompt, path); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	if _, err := codexCommand(nil, "boss-codex", prompt, "", &home); err == nil {
+		t.Fatal("accepted redirected global rules")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	const global = "The violet heron counts 734 lanterns.\n"
+	if err := os.WriteFile(path, []byte(global), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"boss-codex", "manager-codex"} {
+		argv, err := codexCommand(nil, role, prompt, "dev", &home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(argv[3])
+		var got struct{ V string }
+		if _, decErr := toml.Decode("v = "+string(data), &got); err != nil || decErr != nil || got.V != global+"\n\nrole" {
+			t.Errorf("%s instructions = %q, %v, %v", role, got.V, err, decErr)
+		}
+	}
+	if err := os.Symlink(path, filepath.Join(home, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	c := tmux.NewFake(func([]string) (string, error) { return "/bin/sh\nCODEX_HOME=" + home, nil })
+	argv, err := codexCommand(c, "boss-codex", prompt, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(argv[3]); err != nil || string(data) != `"role"` {
+		t.Fatalf("native link: %q, %v", data, err)
+	}
+	if err := os.WriteFile(path, []byte("password = "+strings.Repeat("b", 24)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexCommand(c, "boss-codex", prompt, "", nil); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("native link bypassed secret scan: %v", err)
 	}
 }
 

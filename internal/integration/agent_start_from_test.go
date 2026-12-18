@@ -261,15 +261,23 @@ func TestAgentStartFromAgyTrust(t *testing.T) {
 	d.T("set-option", "-p", "-t", xPane, "@agent_cmd", "claude")
 	d.T("set-option", "-p", "-t", xPane, "@agent_state", "idle")
 	d.T("set-option", "-p", "-t", xPane, "@agent_session", "old-xover-id")
-	crossEnv := d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "crossRepo", crossRepo, "agy", "codex"))...)
+	configEnv := writeProjectWithAgents(t, "crossRepo", crossRepo, "agy", "codex")
+	crossEnv := d.scriptEnv(append(gitEnv, configEnv)...)
 	crossEnv = append(crossEnv, "TMUX_PANE="+coord)
 
 	codexHome := tempDir(t)
 	writeFile(t, filepath.Join(codexHome, "config.toml"), "broken")
 	d.T("set-environment", "-g", "CODEX_HOME", codexHome)
 	_, refused, code := devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "codex", "--timeout", "30s")
-	if _, err := d.Try("has-session", "-t", "=crossRepo-xover:"); err != nil || code != "1" || !strings.Contains(refused, "codex worker rules: codex config "+filepath.Join(codexHome, "config.toml")) {
+	if _, err := d.Try("has-session", "-t", "=crossRepo-xover:"); err != nil || code != "1" || !strings.Contains(refused, "codex rules: codex config "+filepath.Join(codexHome, "config.toml")) {
 		t.Fatalf("❌ --from codex with a broken config.toml: exit %s, worker gone %v: %s", code, err, refused)
+	}
+	writeFile(t, filepath.Join(codexHome, "config.toml"), "")
+	global := filepath.Join(strings.TrimPrefix(configEnv, "XDG_CONFIG_HOME="), "dev/memory/_global/AGENTS.md")
+	writeFile(t, global, strings.Repeat("x", 32769))
+	_, refused, code = devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "codex", "--timeout", "30s")
+	if _, err := d.Try("has-session", "-t", "=crossRepo-xover:"); err != nil || code != "1" || !strings.Contains(refused, global) {
+		t.Fatalf("unsafe global rules: exit %s, worker gone %v: %s", code, err, refused)
 	}
 	out, errOut, status := devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--json", "--timeout", "30s")
 	if status != "0" || !strings.Contains(errOut, "asks whether to trust "+crossWt) {

@@ -1,18 +1,71 @@
 package herd
 
 import (
+	"cmp"
+	"context"
 	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/worktree"
 )
+
+// CodexHome is the Codex home of the agent to start: $CODEX_HOME as tmux's default-shell has it, run as the
+// interactive login shell that starts the agent, with tmux's value as its panes get it; resolved as Codex does, unset
+// ~/.codex. A shell that gives no answer is warned about and tmux's value taken.
+func CodexHome(c *tmux.Client, warn io.Writer) (string, error) {
+	// One command: a server with no sessions exits after it
+	out, err := c.RunFromHome("start-server", ";", "show-option", "-gv", "default-shell", ";", "show-environment", "-g")
+	if err != nil {
+		return "", fmt.Errorf("reading tmux default-shell and environment: %w", err)
+	}
+	shell, env, _ := strings.Cut(out, "\n")
+	shell = strings.TrimSpace(shell)
+	dir := ""
+	for line := range strings.Lines(env) {
+		if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "CODEX_HOME="); ok {
+			dir = value
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const mark = "<dev-codex-home>"
+	ask := exec.CommandContext(ctx, shell, "-l", "-i", "-c", `printf '`+mark+`%s`+mark+`' "$CODEX_HOME"`)
+	// No terminal of its own to take over; a background job of its rc files may keep stdout open
+	ask.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	ask.WaitDelay = time.Second
+	ask.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
+	if dir != "" {
+		ask.Env = append(ask.Env, "CODEX_HOME="+dir)
+	}
+	answer, err := ask.Output()
+	if parts := strings.Split(string(answer), mark); len(parts) == 3 {
+		dir = parts[1]
+	} else {
+		fmt.Fprintf(warn, "⚠ CODEX_HOME not read from %s (%v): taking %s\n", shell, cmp.Or(err, errors.New("no answer")), cmp.Or(dir, "~/.codex"))
+	}
+	if dir != "" {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return real, nil
+		}
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".codex"), err
+}
 
 // OptAgent is the session option holding a boss's coordinator agent when it isn't Claude: agent.Codex.
 const OptAgent = "@dev_boss_agent"
@@ -135,8 +188,8 @@ func CodexManagerArgs(exe, models string, mcpArgs ...string) ([]string, error) {
 // shells, so its dev commands see TMUX and TMUX_PANE, and agent.MarkerEnv set there (which a policy's exclude can't
 // drop). Any -c makes codex run embedded, without the shared app server, so its hooks get the pane's environment and
 // codex queue reaches it.
-func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, error) {
-	argv, err := codexCommand("boss-codex", prompt, "", args...)
+func codexArgv(c *tmux.Client, dir, prompt string, home *string, args ...string) ([]string, error) {
+	argv, err := codexCommand(c, "boss-codex", prompt, "", home, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -152,12 +205,34 @@ func codexArgv(c *tmux.Client, dir, prompt string, args ...string) ([]string, er
 	return append(argv, "-c", `shell_environment_policy.inherit="all"`, "-c", "shell_environment_policy.set."+agent.MarkerEnv+"="+agent.Codex), nil
 }
 
-func codexCommand(role, prompt, exe string, args ...string) ([]string, error) {
+func codexCommand(c *tmux.Client, role, prompt, exe string, home *string, args ...string) ([]string, error) {
 	rules, err := os.ReadFile(prompt)
 	if err != nil {
 		return nil, err
 	}
-	file, err := CodexInstructions(role, string(rules))
+	global, err := memory.GlobalRules()
+	if err != nil {
+		return nil, err
+	}
+	if global != "" {
+		var dir string
+		switch {
+		case home == nil:
+			dir, err = CodexHome(c, os.Stderr)
+		case *home == "":
+			dir, err = os.UserHomeDir()
+			dir = filepath.Join(dir, ".codex")
+		default:
+			dir = *home
+		}
+		if err != nil {
+			return nil, err
+		}
+		if memory.CodexLoadsGlobal(dir, global) {
+			global = ""
+		}
+	}
+	file, err := CodexInstructions(role, global, string(rules))
 	if err != nil {
 		return nil, err
 	}
@@ -198,10 +273,11 @@ func codexProfile(roots []string) ([]string, error) {
 		"-c", "permissions.dev-boss.network.enabled=true"}, nil
 }
 
-// CodexInstructions writes text as a TOML value to a file named by role under the state directory, for
+// CodexInstructions joins nonblank blocks with a blank line and writes one TOML value for
 // codex -c "developer_instructions=$(cat <file>)".
-func CodexInstructions(role, text string) (string, error) {
-	value, err := agent.TOMLValue(text)
+func CodexInstructions(role string, blocks ...string) (string, error) {
+	blocks = slices.DeleteFunc(blocks, func(s string) bool { return strings.TrimSpace(s) == "" })
+	value, err := agent.TOMLValue(strings.Join(blocks, "\n\n"))
 	if err != nil {
 		return "", err
 	}

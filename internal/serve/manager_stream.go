@@ -300,6 +300,9 @@ type ManagerState struct {
 	ActiveBosses  int           `json:"active_bosses"`
 	Bosses        []RunningBoss `json:"bosses,omitempty"`
 	StreamVersion string        `json:"stream_version,omitempty"`
+	// DialogsVersion and DecisionsVersion change with the prompts and the decision journals: the page reads those only then
+	DialogsVersion   string `json:"dialogs_version,omitempty"`
+	DecisionsVersion string `json:"decisions_version,omitempty"`
 	// Context is the share of its context window in use, percent; nil when unknown
 	Context *int `json:"context,omitempty"`
 	// Clear is its latest clear, running or ended within a day; nil for none
@@ -633,6 +636,13 @@ func StreamVersionWithDecisions(base string, stamps []DecisionJournalStamp) stri
 		_, _ = fmt.Fprintf(h, "j:%s:%d:%d:%v|", s.Project, s.Size, s.ModTimeNano, s.BossRunning)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// DialogsVersion is a hash of the whole prompts list and whether it was read in full.
+func DialogsVersion(dialogs []LiveDialog, err error) string {
+	body, _ := json.Marshal(dialogs)
+	sum := sha256.Sum256(fmt.Appendf(body, "|%v", err != nil))
+	return hex.EncodeToString(sum[:8])
 }
 
 type rowParser func(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string) []ManagerMessage

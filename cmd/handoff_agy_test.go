@@ -172,7 +172,7 @@ func TestAgyManagerPageProvenanceGoCommandAndPriorHumans(t *testing.T) {
 	c := newAgyManagerFakeTmux(sock, transcript, convID, "agy", "agy")
 
 	// --go succeeds with SourcePage, deterministic <conv>:step:<n> UUID, PageMsgID, and #H<n> + /stop notice.
-	g, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "explicit /manager continuation", "boss-dev", "Dokończ pracę nad PR 1.", false)
+	g, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "explicit /manager continuation", "boss-dev", "Dokończ to: pracę nad PR 1.", false)
 	if err != nil {
 		t.Fatalf("agy --go from /manager = %v, want nil", err)
 	}
@@ -198,8 +198,8 @@ func TestAgyManagerPageProvenanceGoCommandAndPriorHumans(t *testing.T) {
 	}
 
 	// Replay of the same message is strictly refused.
-	if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "", "boss-dev", "Ponów pracę.", false); err == nil {
-		t.Fatal("replay of spent agy /manager --go succeeded, want refusal")
+	if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "", "boss-dev", "Dokończ to: ponów pracę.", false); err == nil || !strings.Contains(err.Error(), "used for a send already") {
+		t.Fatalf("replay of spent agy /manager --go = %v, want refused as used", err)
 	}
 
 	// 3. Batch --command from /manager: allowed once per boss, refused on second send to same boss.
@@ -454,7 +454,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		}
 		c := newAgyManagerFakeTmux(sock, transcript, convID, "agy", "agy")
 
-		g1, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ pracę.", false)
+		g1, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ to.", false)
 		if err != nil {
 			t.Fatalf("first agy --go = %v", err)
 		}
@@ -463,7 +463,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			t.Fatalf("g1.done(false) = %v", err)
 		}
 		// Clean retry succeeds and commits.
-		g2, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ pracę.", false)
+		g2, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ to.", false)
 		if err != nil {
 			t.Fatalf("retry after rollback = %v", err)
 		}
@@ -474,7 +474,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			t.Fatalf("g2.done(true) = %v", err)
 		}
 		// After committed send, another attempt is refused and does not reopen the spent claim.
-		if _, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ pracę.", false); err == nil {
+		if _, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ to.", false); err == nil {
 			t.Fatal("third attempt after committed send succeeded, want replay refusal")
 		}
 	})
@@ -607,7 +607,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		if err := os.WriteFile(transcript, []byte(agyTestUserRow(t, 0, time.Now(), delivered[0], nil)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		g, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "e2e", "boss-dev", "Dokończ pracę.", false)
+		g, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "e2e", "boss-dev", "Dokończ to.", false)
 		if err != nil {
 			t.Fatalf("e2e gateHandOnFull = %v, want nil", err)
 		}
@@ -645,7 +645,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			gGo, errGo = gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "go", "boss-a", "brief a", false)
+			gGo, errGo = gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "go", "boss-a", "Dokończ pracę: brief a", false)
 		}()
 		go func() {
 			defer wg.Done()
@@ -672,7 +672,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			t.Fatalf("concurrent --go and --command wins = %d (errGo=%v, errCmd=%v), want strictly 1", wins, errGo, errCmd)
 		}
 		// Winner's handoff is persisted; another attempt on the same turn is refused.
-		if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "", "boss-c", "brief c", false); err == nil {
+		if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "", "boss-c", "Dokończ pracę: brief c", false); err == nil {
 			t.Fatal("subsequent --go after concurrent race succeeded, want replay refusal")
 		}
 	})
@@ -806,7 +806,7 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				if err := os.WriteFile(transcript, []byte(row+rowReplay), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := gateHandOnFull(c, inbox.KindWork, "Napraw ten przycisk", "", "", "", "boss-other", "brief", false); err == nil || !strings.Contains(err.Error(), "replay refused") {
+				if _, err := gateHandOnFull(c, inbox.KindWork, "Napraw ten przycisk", "", "", "", "boss-other", "Napraw ten przycisk: brief", false); err == nil || !strings.Contains(err.Error(), "replay refused") {
 					t.Fatalf("replay err = %v, want replay refused", err)
 				}
 

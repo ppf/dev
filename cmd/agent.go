@@ -284,7 +284,7 @@ From the manager's coordinator pane --kind is needed (see dev agent handoffs): w
 --approval <id>, from the note of the user's "Hand it on" on a hand-on card (dev todo ask --hand-on), once, within 24 h and
 only with that card's brief unchanged (give its file on stdin); in a manager started before its questions were cards, also on
 their latest "Hand it on" pick in its dialog. Or, with --go '<the user's words>' (once per message) or --command '<the user's words>'
-(once per message and boss, for batch orders; brief carries the words, and without one they are the brief), selective card-skipping
+(once per message and boss, for batch orders; either way the brief carries the words, and without one they are the brief), selective card-skipping
 passes through dev's provenance gate: terminal typed/queued messages (including mid-turn or an earlier message of that turn when
 newer ones only lack the words and take nothing back), authenticated /manager web page messages (paired device with manager scope,
 exact text, non-picture, non-uncertain, bound to one transcript UUID), or an accepted suggestion (suggestion_accepted) immediately
@@ -317,9 +317,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				if dash && strings.TrimSpace(text) == "" {
 					return errors.New(`empty prompt: "-" reads it from stdin, which had no text`)
 				}
-				// The user's plain command is its own brief
-				if noBrief = command != "" && strings.TrimSpace(text) == ""; noBrief {
-					text = command
+				// The user's plain command or typed go is its own brief
+				if noBrief = command+words != "" && strings.TrimSpace(text) == ""; noBrief {
+					text = command + words
 				}
 			}
 			c := agentTmux()
@@ -335,7 +335,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				g.h.Delivery = "prompt"
 			}
 			if noBrief {
-				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the --command words are the brief")
+				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the quoted words are the brief")
 			}
 			if err := g.reserve(text, time.Now()); err != nil {
 				return err
@@ -1195,8 +1195,8 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 		}
 		// A config.toml dev can't read fails the start; its warnings come then. No worktree: TakeOver refuses
 		if _, wt, ok := worktree.SessionWorktree(a.Path); ok {
-			if _, err := codexWorkerRules(c, io.Discard, wt, a.Project); err != nil {
-				return fmt.Errorf("codex worker rules: %w", err)
+			if _, err := codexSessionRules(c, io.Discard, wt, a.Project); err != nil {
+				return fmt.Errorf("codex rules: %w", err)
 			}
 		}
 	case agent.Agy:
@@ -1454,7 +1454,7 @@ manager a boss of its that rested long enough with no workers and no open asks (
 boss still rests in that idle stretch (no prompt since), with no workers, no inbox note waiting, no open ask on its list, no question of
 its last turn unanswered, no open message thread it started that was active in the last 24 h, and no planned wait or
 rate-limit resume ahead. It prints the
-open message threads it leaves, those idle over 24 h only counted (--json: open_threads, all of them).`,
+open message threads it leaves, those quiet over 24 h (open questions) only counted (--json: open_threads, all of them).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if force && !local {

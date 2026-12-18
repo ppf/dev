@@ -92,7 +92,7 @@ func TestPlainPairPageSendClaimedWithManagerScope(t *testing.T) {
 			if err := os.WriteFile(transcript, append(row, '\n'), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			g, err := gateHandOnFull(c, inbox.KindWork, text, "", "", "", "boss-dev", "Usuń linie bez danych.", false)
+			g, err := gateHandOnFull(c, inbox.KindWork, text, "", "", "", "boss-dev", text+"\nUsuń linie bez danych.", false)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("gate err = %v, want %q", err, tc.wantErr)
