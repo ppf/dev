@@ -278,6 +278,7 @@ func TestDialogReplyCountedOut(t *testing.T) {
 	q.Command, q.Always = "rm -rf /tmp/ap13/work", ""
 	type unlooked func(*promptPane)
 	closed := func(p *promptPane) { p.screen = "\n" }
+	answered := func(p *promptPane) { p.screen, p.question = "\n", "" } // the hook cleared its question too
 	stopped := func(p *promptPane) {
 		p.screen = strings.Replace(p.screen, " ⚠ Claude Code will automatically block", " Claude Code would block", 1)
 	}
@@ -290,6 +291,7 @@ func TestDialogReplyCountedOut(t *testing.T) {
 		{"found gone by the reply itself, long after", []any{600 * time.Second, unlooked(closed)}, true},
 		{"gone a second before its time", []any{106 * time.Second, closed, 60 * time.Second}, false},
 		{"answered at the terminal, a late tap", []any{closed, 200 * time.Second}, false},
+		{"answered at the terminal and its question cleared, a late tap", []any{answered, 200 * time.Second}, false},
 		{"stopped by a key, then answered", []any{100 * time.Second, stopped, 20 * time.Second, closed}, false},
 		{"stopped by a key nobody saw, open after its time", []any{200 * time.Second, stopped, closed}, false},
 	} {

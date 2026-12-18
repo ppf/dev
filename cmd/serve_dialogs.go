@@ -148,7 +148,8 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 	socket := ""
 	for _, r := range rows {
 		socket = cmp.Or(socket, r.Socket)
-		if r.Question == "" {
+		if r.Question == "" { // no prompt any more: a countdown there is over
+			d.uncounted(r.Pane, "")
 			continue
 		}
 		v, ok, err := d.read(r.Pane, detailDir)

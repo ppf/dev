@@ -54,15 +54,9 @@ func ParsePermission(capture string) (Permission, bool) {
 	}
 	cursor := d.option(d.cursor)
 	p := Permission{Title: d.title, Typing: cursor < 0 || d.opts[cursor].desc != "" || d.opts[cursor].label != "Yes" && d.opts[cursor].label != "No"}
-	width := screenWidth(capture)
-	frame := func(l string) bool { return strings.HasPrefix(l, "╌") && isRule(l) && ansi.StringWidth(l) >= width }
-	if first := slices.IndexFunc(asks, frame); first < 0 {
+	if first, last := frameOf(asks, screenWidth(capture)); first < 0 {
 		p.Body = block(asks)
 	} else {
-		last := len(asks) - 1
-		for !frame(asks[last]) {
-			last--
-		}
 		p.Head, p.Note = block(asks[:first]), block(asks[last+1:])
 		// Only outside the frame: inside it is the command's or file's own text
 		for _, part := range []*string{&p.Head, &p.Note} {
@@ -89,9 +83,18 @@ func ParsePermission(capture string) (Permission, bool) {
 // countdown is the line of a prompt that Claude answers itself, with a No, when nobody does in time.
 var countdown = regexp.MustCompile(`^⚠ Claude Code will automatically block this request in (\d+):(\d\d)(?:, to avoid holding up an unattended session)?$`)
 
-// cutCountdown is text without its countdown line, which a narrow screen wraps, and the seconds left on it.
+// cutCountdown is text without its countdown line and the seconds left on it.
 func cutCountdown(text string) (rest string, left int, ok bool) {
 	lines := strings.Split(text, "\n")
+	i, j, left, ok := countdownAt(lines)
+	if !ok {
+		return text, 0, false
+	}
+	return block(slices.Delete(lines, i, j)), left, true
+}
+
+// countdownAt is where the countdown line is in lines, lines[i:j] as a narrow screen wraps it, and the seconds left on it.
+func countdownAt(lines []string) (i, j, left int, ok bool) {
 	for i := range lines {
 		for j := min(i+3, len(lines)); j > i; j-- {
 			words := strings.Join(strings.Fields(strings.Join(lines[i:j], " ")), " ")
@@ -101,11 +104,44 @@ func cutCountdown(text string) (rest string, left int, ok bool) {
 			}
 			minutes, _ := strconv.Atoi(m[1])
 			seconds, _ := strconv.Atoi(m[2])
-			return block(slices.Delete(lines, i, j)), minutes*60 + seconds, true
+			return i, j, minutes*60 + seconds, true
 		}
 	}
-	return text, 0, false
+	return 0, 0, 0, false
 }
+
+// frameOf is the first and the last ╌ rule in asks, a prompt's lines on a screen width wide: its command or file is
+// between them. first is -1 for none.
+func frameOf(asks []string, width int) (first, last int) {
+	frame := func(l string) bool { return strings.HasPrefix(l, "╌") && isRule(l) && ansi.StringWidth(l) >= width }
+	first = slices.IndexFunc(asks, frame)
+	for last = len(asks) - 1; last > first && !frame(asks[last]); last-- {
+	}
+	return first, last
+}
+
+// steady is asks, a whole prompt's lines above its title on a screen width wide, without the time left on its countdown
+// line: with it the same prompt would be another one each second, to a reply from the page and to the wait for a key to
+// take. Only outside the frame: inside it the time is the command's or file's own text, a part of what an answer allows.
+// With no frame nothing says whose text it is, and the time stays.
+func steady(asks []string, width int) []string {
+	first, last := frameOf(asks, width)
+	if first < 0 {
+		return asks
+	}
+	out := slices.Clone(asks)
+	for _, part := range [][]string{out[:first], out[last+1:]} {
+		if i, j, _, ok := countdownAt(part); ok {
+			for k := i; k < j; k++ {
+				part[k] = clockTime.ReplaceAllString(part[k], "")
+			}
+		}
+	}
+	return out
+}
+
+// clockTime is the time left, the only digits of a countdown line.
+var clockTime = regexp.MustCompile(`\d+:\d\d`)
 
 // asked is the lines of d, capture's dialog, from its top rule to its title; ok=false when some are off screen. The
 // rule starts at the left edge and is as wide as the screen: a line of a file's or command's own ─ is indented, and the

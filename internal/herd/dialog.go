@@ -2,6 +2,7 @@ package herd
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -174,22 +175,21 @@ func parseDialog(capture string) (dialog, bool) {
 		}
 		return d, true
 	}
+	if asks, ok := asked(capture, d); ok {
+		plain = slices.Concat(plain[:d.titleAt-len(asks)], steady(asks, screenWidth(capture)), plain[d.titleAt:])
+	}
 	var what []string
 	for ; i >= 0 && i > first-maxWhat && !isTopRule(plain[i]); i-- {
 		if !isRule(plain[i]) {
 			what = append([]string{squeeze(plain[i])}, what...)
 		}
 	}
-	d.what, d.top = countdownTick.ReplaceAllString(strings.Join(what, ""), "$1"), i+1
+	d.what, d.top = strings.Join(what, ""), i+1
 	if i >= 0 && isTopRule(plain[i]) {
 		d.top = i
 	}
 	return d, true
 }
-
-// countdownTick is the time left on a prompt's countdown, in a dialog's lines as they are or squeezed: with it the same
-// prompt would be another one each second, to a reply from the page and to the wait for a key to take.
-var countdownTick = regexp.MustCompile(`(⚠\s*Claude\s*Code\s*will\s*automatically\s*block\s*this\s*request\s*in)\s*\d+:\d\d`)
 
 // maxWhat bounds the lines above a dialog's options taken for what it asks.
 const maxWhat = 30
@@ -285,7 +285,7 @@ func ParseDialogView(capture string) (DialogView, bool) {
 	}
 	// sig has the last maxWhat lines of what it asks and no option's wrapped rest
 	if asks, ok := asked(capture, d); ok {
-		out.Key += "\x00" + countdownTick.ReplaceAllString(strings.Join(asks, "\n"), "$1")
+		out.Key += "\x00" + strings.Join(steady(asks, screenWidth(capture)), "\n")
 	}
 	for _, o := range d.opts {
 		out.Key += "\x00" + strings.Join(o.rest, "\n")

@@ -109,8 +109,41 @@ func TestParsePermissionCountdown(t *testing.T) {
 		// A second later it is the same prompt, wrapped too
 		now, _ := ParseDialogView(tt.capture)
 		then, _ := ParseDialogView(strings.Replace(tt.capture, "0:42", "0:41", 1))
-		if tt.want && now.Key != then.Key {
-			t.Errorf("%s: another key a second later", name)
+		if (now.Key == then.Key) != tt.want {
+			t.Errorf("%s: the same key a second later: %v", name, !tt.want)
+		}
+	}
+}
+
+// Only the time on Claude's own countdown line, outside the frame, is no part of a prompt's key and sig: in a command's or
+// file's own text it is another prompt, and so it is where no frame says which text is whose.
+func TestCountdownKey(t *testing.T) {
+	const line = "⚠ Claude Code will automatically block this request in 0:42, to avoid holding up an unattended session"
+	rule, frame := strings.Repeat("─", 120), strings.Repeat("╌", 120)
+	const opts = "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+	const create = "\n Do you want to create notes.txt?\n ❯ 1. Yes\n   2. No\n"
+	for name, tt := range map[string]struct {
+		capture string
+		same    bool
+	}{
+		"Claude's line under a command": {rule + "\n Bash command\n" + frame + "\n ls\n" + frame + "\n " + line + opts, true},
+		"Claude's line under an edit":   {rule + "\n Create file\n notes.txt\n" + frame + "\n  1 hi\n" + frame + "\n " + line + "\n" + create, true},
+		"a command's own words":         {rule + "\n Bash command\n" + frame + "\n echo x\n " + line + "\n" + frame + opts, false},
+		"an edit's own words":           {rule + "\n Create file\n notes.txt\n" + frame + "\n  1 " + line + "\n" + frame + create, false},
+		"both, the edit's time changed": {rule + "\n Create file\n notes.txt\n" + frame + "\n  1 " + line + "\n" + frame + "\n " + strings.Replace(line, "0:42", "1:30", 1) + "\n" + create, false},
+		"a frameless prompt":            {rule + "\n Bash command\n " + line + opts, false},
+		"a prompt with no top rule":     {" Bash command\n" + frame + "\n ls\n" + frame + "\n " + line + opts, false},
+		"a cut prompt":                  {rule + "\n Bash command\n" + frame + "\n ls\n" + frame + "\n " + line + opts + " ↓ 12 more lines\n", false},
+	} {
+		later := strings.Replace(tt.capture, "0:42", "0:41", 1)
+		now, ok := parseDialog(tt.capture)
+		then, _ := parseDialog(later)
+		if !ok || (now.sig() == then.sig()) != tt.same || changed(now, then, true) == tt.same {
+			t.Errorf("%s: %v, the same sig a second later: %v", name, ok, !tt.same)
+		}
+		view, _ := ParseDialogView(tt.capture)
+		if next, _ := ParseDialogView(later); (view.Key == next.Key) != tt.same {
+			t.Errorf("%s: the same key a second later: %v", name, !tt.same)
 		}
 	}
 }
