@@ -134,10 +134,10 @@ func formWhole(f opencode.Form) bool {
 			return false
 		}
 		keys[field.Key] = true
-		// Two labels the page would show alike are no choice
+		// Two labels the card shows alike are no choice
 		labels := map[string]bool{}
 		for _, o := range field.Options {
-			label := strings.TrimSpace(o.Label)
+			label := strings.Join(strings.Fields(markUnseen(o.Label)), " ")
 			if label == "" || o.Value != o.Label || labels[label] || long(o.Label, o.Description) {
 				return false
 			}
@@ -301,9 +301,12 @@ func (d *dialogs) answerForm(v dialogView, answer map[string]any) (res serve.Dia
 	return res, nil
 }
 
-// formOnPage reports that the user can answer f on /manager: a dev serve runs, a paired device has the right to
-// questions, they aren't switched off, and the card shows all of f, so it has buttons. Else its boss relays it, as any
-// question answered in the terminal.
+// pageServed is the dev serves that answer now, as formOnPage asks.
+var pageServed = func(dir string) ([]serve.Running, error) { return serve.Served(dir, ownIP, time.Second) }
+
+// formOnPage reports that the user can answer f on /manager: a dev serve of this tmux server answers, a paired device
+// has the right to questions, they aren't switched off, and the card shows all of f, so it has buttons. Else its boss
+// relays it, as any question answered in the terminal.
 func formOnPage(f opencode.Form) (bool, error) {
 	dir, err := authDir()
 	if err != nil {
@@ -312,8 +315,13 @@ func formOnPage(f opencode.Form) (bool, error) {
 	if off, err := pageask.Off(dir); off || err != nil {
 		return false, err
 	}
-	if alive, err := serve.AnyAlive(dir); !alive || err != nil {
+	live, err := pageServed(dir)
+	if err != nil && !errors.Is(err, serve.ErrNotRunning) {
 		return false, err
+	}
+	socket := agent.TmuxSocketFromEnv()
+	if !slices.ContainsFunc(live, func(r serve.Running) bool { return r.Socket == socket }) {
+		return false, nil
 	}
 	devices, err := serve.Devices(dir)
 	return formWhole(f) && slices.ContainsFunc(devices, func(d serve.PairedDeviceInfo) bool { return d.Questions || d.Answers }), err

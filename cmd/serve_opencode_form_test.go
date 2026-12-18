@@ -64,16 +64,18 @@ func TestOpenCodeFormCard(t *testing.T) {
 // Whole or no buttons: a form with anything dev doesn't show or know is read-only, and takes no answer.
 func TestOpenCodeFormNotWhole(t *testing.T) {
 	for name, change := range map[string][2]string{
-		"a field dev doesn't know":      {`"custom":true}`, `"custom":true,"secret":"x"}`},
-		"a form key dev doesn't know":   {`"title":"Questions"`, `"title":"Questions","footer":"x"`},
-		"another kind of form":          {`"kind":"question"`, `"kind":"login"`},
-		"another type of field":         {`"type":"string"`, `"type":"password"`},
-		"a value that isn't its label":  {`"value":"Code"`, `"value":"rm -rf"`},
-		"two options of one value":      {`"value":"Code","label":"Code"`, `"value":"Diff","label":"Diff"`},
-		"an option without a label":     {`"value":"Code","label":"Code"`, `"value":"","label":""`},
-		"a question without its text":   {`"description":"Which output style?"`, `"description":""`},
-		"a label of spaces":             {`"value":"Code","label":"Code"`, `"value":"  ","label":"  "`},
-		"two labels that look alike":    {`"value":"Code","label":"Code"`, `"value":"Diff ","label":"Diff "`},
+		"a field dev doesn't know":     {`"custom":true}`, `"custom":true,"secret":"x"}`},
+		"a form key dev doesn't know":  {`"title":"Questions"`, `"title":"Questions","footer":"x"`},
+		"another kind of form":         {`"kind":"question"`, `"kind":"login"`},
+		"another type of field":        {`"type":"string"`, `"type":"password"`},
+		"a value that isn't its label": {`"value":"Code"`, `"value":"rm -rf"`},
+		"two options of one value":     {`"value":"Code","label":"Code"`, `"value":"Diff","label":"Diff"`},
+		"an option without a label":    {`"value":"Code","label":"Code"`, `"value":"","label":""`},
+		"a question without its text":  {`"description":"Which output style?"`, `"description":""`},
+		"a label of spaces":            {`"value":"Code","label":"Code"`, `"value":"  ","label":"  "`},
+		"two labels that look alike":   {`"value":"Code","label":"Code"`, `"value":"Diff ","label":"Diff "`},
+		"two labels shown alike": {`{"value":"Diff","label":"Diff","description":"Show diff"},{"value":"Code","label":"Code","description":"Show code"}`,
+			`{"value":"Diff[U+200B]","label":"Diff[U+200B]","description":"Show diff"},{"value":"Diff\u200b","label":"Diff\u200b","description":"Show code"}`},
 		"two fields of one key":         {`"key":"q1"`, `"key":"q0"`},
 		"a field without a key":         {`"key":"q1"`, `"key":""`},
 		"an ID no reply is routed by":   {`"id":"frm_1"`, `"id":"form_1"`},
@@ -365,11 +367,16 @@ func TestFormOnPage(t *testing.T) {
 	if on, err := formOnPage(whole); on || err != nil {
 		t.Errorf("with no dev serve running = %v, %v", on, err)
 	}
-	alive, err := serve.Alive(dir)
-	if err != nil {
-		t.Fatal(err)
+	t.Setenv("TMUX", "/tmp/s,1,0")
+	served := pageServed
+	t.Cleanup(func() { pageServed = served })
+	pageServed = func(string) ([]serve.Running, error) { return []serve.Running{{Socket: "/tmp/other"}}, nil }
+	if on, err := formOnPage(whole); on || err != nil {
+		t.Errorf("with another tmux server's dev serve alone = %v, %v", on, err)
 	}
-	defer func() { _ = alive.Close() }()
+	pageServed = func(string) ([]serve.Running, error) {
+		return []serve.Running{{Socket: "/tmp/other"}, {Socket: "/tmp/s"}}, nil
+	}
 	if on, err := formOnPage(whole); !on || err != nil {
 		t.Errorf("a device with the right = %v, %v", on, err)
 	}
