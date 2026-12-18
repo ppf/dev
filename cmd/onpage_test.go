@@ -133,7 +133,8 @@ func TestTakesAnswers(t *testing.T) {
 	}
 }
 
-// Whatever leaves the card without buttons leaves the note as it was: someone asks the user.
+// Whatever leaves the card without buttons, or its pane out of the keys' reach, leaves the note as it was: someone asks
+// the user.
 func TestClaudeNotOnPage(t *testing.T) {
 	for _, tt := range []struct {
 		name, golden string
@@ -189,8 +190,8 @@ func TestClaudeNotOnPage(t *testing.T) {
 	}
 }
 
-// A hook dev sets nothing for keeps its input to the byte, but for the field: no agent's hook says the page answers,
-// whatever its prompt's card has.
+// A hook dev sets nothing for keeps its input to the byte, or loses the field if it came with one: the input's own
+// field never says the page answers, whatever the prompt's card has.
 func TestHookOnPageOthers(t *testing.T) {
 	setupRulesEnv(t)
 	withTerminal(t, true)

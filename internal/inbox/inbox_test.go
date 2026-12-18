@@ -1637,6 +1637,13 @@ func TestRemindManagerOnPage(t *testing.T) {
 		t.Errorf("an unread page: %+v, %v", notes, err)
 	}
 
+	// A pane closed since the round saw it has nobody to ask about
+	failing = errors.New("can't find pane: %1")
+	next.Key = "stuck\x004\x00handed"
+	if notes, err := remind(next); err != nil || len(notes) != 0 {
+		t.Errorf("a closed pane: %+v, %v", notes, err)
+	}
+
 	OnPageNow = nil
 	next.Key = "stuck\x003\x00handed"
 	if notes, err := remind(next); err != nil || len(notes) != 1 || !notes[0].OnPage {

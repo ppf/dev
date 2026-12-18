@@ -957,14 +957,15 @@ func checkPRs(c *tmux.Client, clk control.Clock, b Boss, due []paneRow) error {
 	return errors.Join(errs...)
 }
 
-// OnPageNow reports whether the prompt on pane has buttons on the /manager page now. The command sets it: the page's
-// cards are its to read. nil keeps what the hook found.
+// OnPageNow reports whether the user can answer the prompt on pane on the /manager page now. The command sets it: the
+// page's cards are its to read. nil keeps what the hook found.
 var OnPageNow func(c *tmux.Client, pane string) (bool, error)
 
 // remindManager queues in the Manager's inbox, once each, the stuck notes of decisions handed to it (handOver) that
 // still wait, and delivers them: it may have lost the first note to a /clear. Not while that first note still waits
-// there: the Manager would get the one dialog twice. A reminder says the page answers only while the prompt still has
-// its buttons in the worker's pane (OnPageNow); once it hasn't, one more has the Manager ask the user, the last one.
+// there: the Manager would get the one dialog twice. A reminder says the page answers only while the user can still
+// answer the worker's prompt there (OnPageNow); once they can't, or that can't be read, one more has the Manager ask
+// the user, the last one of that wait.
 func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, panes map[string]string, holding []Note) error {
 	directOnly := coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex
 	queued := false
@@ -977,12 +978,15 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, panes map[strin
 			offPage := n.Key + "\x00off the page"
 			told, err := m.Box.locked()
 			if err != nil {
-				return err
+				return errors.Join(append(errs, err)...)
 			}
 			if told.Last[n.Worker] == offPage {
 				continue
 			}
 			on, err := OnPageNow(c, panes[n.Worker])
+			if err != nil && strings.Contains(err.Error(), "can't find pane") {
+				continue // closed since this round saw it
+			}
 			errs = append(errs, err)
 			if !on || err != nil {
 				n.OnPage, n.Key = false, offPage
@@ -996,7 +1000,7 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, panes map[strin
 			}
 			return nil
 		}); err != nil {
-			return err
+			return errors.Join(append(errs, err)...)
 		}
 		queued = queued || added
 	}

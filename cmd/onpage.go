@@ -51,8 +51,9 @@ func hookOnPage(c *tmux.Client, pane string, hook agent.Hook, input []byte, clau
 }
 
 // cardOnPage reports that the user can answer the permission prompt on pane on /manager: a paired device has the
-// right, the prompt's card there has buttons now (dialogs.read) that dialogs.press wouldn't refuse, and a dev serve
-// shows it (pageServes). Anything less is false: a prompt nobody hears of is worse than one asked twice.
+// right, the prompt's card there has buttons now (dialogs.read), its pane would take the key (no tmux mode, no
+// synchronize-panes, which dialogs.press refuses; an OpenCode request needs no key) and a dev serve takes the answer
+// (pageServes). Anything less is false: a prompt nobody hears of is worse than one asked twice.
 func cardOnPage(c *tmux.Client, pane string) (bool, error) {
 	device, err := answersDevice()
 	if !device || err != nil {
@@ -69,7 +70,7 @@ func cardOnPage(c *tmux.Client, pane string) (bool, error) {
 	return pageServes(v.pane.Socket)
 }
 
-// pageServeWait is how long a hook waits for a dev serve to answer.
+// pageServeWait is how long a hook, or a watch round's second look (inbox.OnPageNow), waits for a dev serve to answer.
 const pageServeWait = time.Second
 
 // pageServes reports a dev serve that answers now, reads the tmux server on socket and takes the page's answers: one on
