@@ -122,11 +122,12 @@ func TestPageGzip(t *testing.T) {
 	h := Handler(Config{Guard: noGuard, Pair: http.NotFoundHandler(), Page: web.Handler()})
 	plain := gzGet(h, "/app.js", nil)
 	z := gzGet(h, "/app.js", map[string]string{"Accept-Encoding": "gzip"})
+	zlen := z.Body.Len()
 	if plain.Code != 200 || z.Header().Get("Content-Encoding") != "gzip" || unzip(t, z) != plain.Body.String() {
 		t.Fatalf("app.js: plain %d, gzip %q", plain.Code, z.Header().Get("Content-Encoding"))
 	}
-	if z.Body.Len() >= plain.Body.Len() {
-		t.Errorf("gzip %d bytes, plain %d", z.Body.Len(), plain.Body.Len())
+	if zlen >= plain.Body.Len() {
+		t.Errorf("gzip %d bytes, plain %d", zlen, plain.Body.Len())
 	}
 }
 
@@ -208,7 +209,7 @@ func TestGzipFlushesChunk(t *testing.T) {
 	t.Cleanup(func() { close(release) })
 	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
 	req.Header.Set("Accept-Encoding", "gzip")
-	res, err := (&http.Client{Transport: &http.Transport{DisableCompression: true}}).Do(req)
+	res, err := (&http.Client{Transport: &http.Transport{DisableCompression: true, ResponseHeaderTimeout: 3 * time.Second}}).Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
