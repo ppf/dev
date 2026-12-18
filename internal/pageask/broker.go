@@ -433,7 +433,19 @@ func (b *Broker) answer(id string, m message) (string, error) {
 	}
 	h.Answering = true
 	b.mu.Unlock()
-	if err := h.conn.say(m); err != nil {
+	// The look above may be old by the time the write has its lock, and letGo skips an answer on its way. An allow
+	// written just before the right goes counts as given before.
+	var gone string
+	err = h.conn.sayIf(m, func() bool {
+		if h.Approval != nil {
+			gone = b.refusal(true)
+		}
+		return gone == ""
+	})
+	if gone != "" {
+		return b.unsaid(h, gone), nil
+	}
+	if err != nil {
 		_ = h.conn.Close()
 		return Unknown, nil
 	}
@@ -449,6 +461,18 @@ func (b *Broker) answer(id string, m message) (string, error) {
 	default:
 		return Unknown, nil
 	}
+}
+
+// unsaid opens the dialog of h, whose answer wasn't written, in the terminal.
+func (b *Broker) unsaid(h *holding, why string) string {
+	b.mu.Lock()
+	if cur := b.held[h.ID]; cur == nil || cur == h { // nil: its hook has ended already
+		b.end(h, Terminal)
+	}
+	b.mu.Unlock()
+	_ = h.conn.say(message{Let: why})
+	_ = h.conn.Close()
+	return Terminal
 }
 
 // took ends h as its hook says: the answer reached the agent, or the dialog opens in the terminal instead.
@@ -526,7 +550,10 @@ func (c *conn) Close() error {
 	return c.Conn.Close()
 }
 
-func (c *conn) say(m message) error {
+func (c *conn) say(m message) error { return c.sayIf(m, nil) }
+
+// sayIf is say unless ok, asked under the write lock right before the write, says no: nothing is written then.
+func (c *conn) sayIf(m message, ok func() bool) error {
 	line, err := json.Marshal(m)
 	if err != nil {
 		return err
@@ -536,6 +563,9 @@ func (c *conn) say(m message) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if ok != nil && !ok() {
+		return nil
+	}
 	_ = c.SetWriteDeadline(time.Now().Add(sayWait))
 	_, err = c.Write(append(line, '\n'))
 	return err

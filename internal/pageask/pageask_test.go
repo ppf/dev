@@ -7,6 +7,7 @@ import (
 	"net"
 	"os"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1086,6 +1087,225 @@ func TestApprovalRightCheckFails(t *testing.T) {
 		t.Errorf("held: %+v", h)
 	} else if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
 		t.Errorf("hook, asked while it fails: %+v", o)
+	}
+}
+
+// noRecheck leaves the rights to the looks an answer takes, for the rest of the test.
+func noRecheck(t *testing.T) {
+	every := recheck
+	recheck = time.Hour
+	t.Cleanup(func() { recheck = every })
+}
+
+// allowing allows the approval h in the background, and gives what the answer came to.
+func allowing(b *Broker, h Held) <-chan string {
+	got := make(chan string, 1)
+	go func() {
+		g, _ := b.AnswerApproval(h.ID, h.Digest, true)
+		got <- g
+	}()
+	return got
+}
+
+// looking is approvals whose check fails while failing is set, and nothing looks at the rights but an answer. arm gives
+// a channel closed at the check's next look.
+func looking(t *testing.T) (b *Broker, right, failing *atomic.Bool, arm func() <-chan struct{}) {
+	t.Helper()
+	noRecheck(t)
+	right, failing = new(atomic.Bool), new(atomic.Bool)
+	right.Store(true)
+	var next atomic.Pointer[chan struct{}]
+	b, _, _ = brokerWith(t, func(b *Broker) {
+		b.AllowedApprovals = func() (bool, error) {
+			ok, err := right.Load(), error(nil)
+			if failing.Load() {
+				ok, err = true, errors.New("the devices can't be read")
+			}
+			if looked := next.Swap(nil); looked != nil {
+				close(*looked)
+			}
+			return ok, err
+		}
+	})
+	return b, right, failing, func() <-chan struct{} {
+		looked := make(chan struct{})
+		next.Store(&looked)
+		return looked
+	}
+}
+
+// allowLate allows the approval h while its connection's write lock is taken, and runs gone once the answer has looked
+// at the rights, before it can write. It returns what the answer came to.
+func allowLate(b *Broker, h Held, arm func() <-chan struct{}, gone func()) string {
+	b.mu.Lock()
+	c := b.held[h.ID].conn
+	b.mu.Unlock()
+	c.mu.Lock()
+	looked := arm()
+	got := allowing(b, h)
+	<-looked
+	gone()
+	c.mu.Unlock()
+	return <-got
+}
+
+// The answers right goes while the answer's look at the rights waits on the questions' check: no allow is written.
+func TestApprovalRightGoesWhileRecheckWaits(t *testing.T) {
+	noRecheck(t)
+	var answers, looked, steer atomic.Bool
+	answers.Store(true)
+	waiting, resume := make(chan struct{}), make(chan struct{})
+	b, _, _ := brokerWith(t, func(b *Broker) {
+		b.AllowedApprovals = func() (bool, error) {
+			looked.Store(true)
+			return answers.Load(), nil
+		}
+		b.Allowed = func() (bool, error) {
+			if steer.Load() && looked.Load() {
+				waiting <- struct{}{}
+				<-resume
+			}
+			return true, nil
+		}
+	})
+	q, asked := ask(t, b, "toolu_1")
+	// Which kind an answer looks at first is open: one that began with the questions is sent, and the next is tried.
+	for try := 0; ; try++ {
+		if try == 64 {
+			t.Fatal("the approvals' check never came first")
+		}
+		h, done := mustApproval(t, b, "turn-"+strconv.Itoa(try))
+		looked.Store(false)
+		steer.Store(true)
+		got := allowing(b, h)
+		select {
+		case <-got:
+			steer.Store(false)
+			<-done
+			continue
+		case <-waiting:
+		}
+		answers.Store(false)
+		steer.Store(false)
+		resume <- struct{}{}
+		if g := <-got; g != Terminal {
+			t.Errorf("answer: %q", g)
+		}
+		if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
+			t.Errorf("hook: %+v", o)
+		}
+		break
+	}
+	if l := b.List(); len(l) != 1 || l[0].ID != q.ID {
+		t.Errorf("held: %+v", l)
+	}
+	_, _ = b.ToTerminal(q.ID, q.Digest)
+	<-asked
+}
+
+// The right, the switch or the check goes while the allow waits for the connection's write lock: nothing is written.
+func TestApprovalGoneBeforeTheWrite(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		gone func(b *Broker, right, failing *atomic.Bool) error
+		let  string
+	}{
+		{"the right goes", func(_ *Broker, right, _ *atomic.Bool) error { right.Store(false); return nil }, LetNobody},
+		{"the check fails", func(_ *Broker, _, failing *atomic.Bool) error { failing.Store(true); return nil }, LetNobody},
+		{"the switch goes off", func(b *Broker, _, _ *atomic.Bool) error { return Switch(b.Dir, false) }, LetOff},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b, right, failing, arm := looking(t)
+			h, done := mustApproval(t, b, "turn-1")
+			got := allowLate(b, h, arm, func() {
+				if err := tt.gone(b, right, failing); err != nil {
+					t.Error(err)
+				}
+			})
+			if got != Terminal {
+				t.Errorf("answer: %q", got)
+			}
+			if o := <-done; o.answered || o.let != tt.let || o.out != "" {
+				t.Errorf("hook: %+v", o)
+			}
+			if l := b.List(); len(l) != 0 {
+				t.Errorf("still held: %+v", l)
+			}
+		})
+	}
+}
+
+// An allow refused at the write has sent the call to the terminal: an answer after it sends nothing, the right back or not.
+func TestApprovalSecondAnswerAfterRefusal(t *testing.T) {
+	b, right, _, arm := looking(t)
+	h, done := mustApproval(t, b, "turn-1")
+	if got := allowLate(b, h, arm, func() { right.Store(false) }); got != Terminal {
+		t.Errorf("answer: %q", got)
+	}
+	for _, back := range []bool{false, true} {
+		right.Store(back)
+		if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Terminal || err != nil {
+			t.Errorf("a second answer, the right back %v: %q %v", back, got, err)
+		}
+	}
+	if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
+		t.Errorf("hook: %+v", o)
+	}
+}
+
+// The hook ends while the allow's last look runs, and the right goes: the call ends once, as gone to the terminal.
+func TestApprovalHookEndsBeforeTheWrite(t *testing.T) {
+	noRecheck(t)
+	var right, armed atomic.Bool
+	var looks atomic.Int32
+	right.Store(true)
+	last, resume := make(chan struct{}), make(chan struct{})
+	b, _, _ := brokerWith(t, func(b *Broker) {
+		b.AllowedApprovals = func() (bool, error) {
+			if armed.Load() && looks.Add(1) == 2 { // the first is the look an answer begins with
+				close(last)
+				<-resume
+			}
+			return right.Load(), nil
+		}
+	})
+	ctx, end := context.WithCancel(context.Background())
+	defer end()
+	held, done := make(chan struct{}), make(chan outcome, 1)
+	go func() {
+		var o outcome
+		o.answered, o.let, _ = Hold(ctx, Waiting{Dir: b.Dir, Pane: "%1", ID: "turn-1", Input: json.RawMessage(lsApproval), Approval: true, Cwd: approvalCwd,
+			OnHeld: func() { close(held) }, Take: func(out []byte) error { o.out = string(out); return nil }})
+		done <- o
+	}()
+	<-held
+	h := b.List()[0]
+	b.mu.Lock()
+	c := b.held[h.ID].conn
+	b.mu.Unlock()
+	armed.Store(true)
+	got := allowing(b, h)
+	select {
+	case <-last:
+	case g := <-got:
+		t.Fatalf("answered without a last look: %q", g)
+	}
+	end()
+	<-c.closed // its serve has ended, and dropped the call
+	right.Store(false)
+	close(resume)
+	if g := <-got; g != Terminal {
+		t.Errorf("answer: %q", g)
+	}
+	if o := <-done; o.answered || o.out != "" {
+		t.Errorf("hook: %+v", o)
+	}
+	right.Store(true)
+	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Terminal || err != nil {
+		t.Errorf("a second answer: %q %v", got, err)
+	}
+	if l := b.List(); len(l) != 0 {
+		t.Errorf("still held: %+v", l)
 	}
 }
 
