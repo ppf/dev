@@ -127,9 +127,33 @@ func TestReadFableCache(t *testing.T) {
 		t.Errorf("an unparsable kept file = %+v; want unknown", f)
 	}
 	// Another account has no figure of this one
+	writeTestFile(t, dir, claudeFableFile, `{"":{"used_pct":24,"at":"`+now.Format(time.RFC3339)+`"}}`)
+	if f := ReadFable(context.Background(), dir, now.Add(7*time.Minute), false); f.Meter == nil {
+		t.Fatalf("this account = %+v; want its figure", f)
+	}
 	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	if f := ReadFable(context.Background(), dir, now.Add(7*time.Minute), false); f.Meter != nil {
 		t.Errorf("another account = %+v; want unknown", f)
+	}
+}
+
+// A figure that can't be kept is still used, and the note says claude is asked every time.
+func TestReadFableUnsaved(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, claudeFableFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	asked := stubFableUsage(t, fableUsageText)
+	want := "Claude on Fable, its week 24% used; claude-fable.json can't be written, so claude is asked at every pick"
+	for range 2 {
+		if f := ReadFable(context.Background(), dir, now, true); f.Out || f.Meter == nil || f.Note != want {
+			t.Errorf("ReadFable = %+v; want note %q", f, want)
+		}
+	}
+	if *asked != 2 {
+		t.Errorf("asked %d times, want 2", *asked)
 	}
 }
 

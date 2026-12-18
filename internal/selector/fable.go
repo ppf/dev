@@ -33,7 +33,8 @@ type FableMeter struct {
 	UsedPct float64   `json:"used_pct"`
 	Resets  string    `json:"resets,omitempty"` // in /usage's words
 	At      time.Time `json:"at"`
-	// Asked is when claude was last asked, and Error why that gave no figure: one that fails isn't asked at every pick
+	// Asked is when claude was last asked, and Error why that gave no figure ("" when it did): one that fails isn't
+	// asked at every pick
 	Asked time.Time `json:"asked,omitzero"`
 	Error string    `json:"error,omitempty"`
 }
@@ -50,7 +51,8 @@ type Fable struct {
 	Meter *FableMeter `json:"meter,omitempty"` // nil when unknown: never read, or read over paceFreshTTL ago
 }
 
-// Subagent is the model a Claude worker on model gives its subagents: Fable for a Fable worker while f is on, else "".
+// Subagent is the model a Claude worker on model gives its subagents: Fable for a Fable worker while f is on and not
+// out, else "".
 func (f *Fable) Subagent(model string) string {
 	if f == nil || f.Out || !isFable(model) {
 		return ""
@@ -95,7 +97,7 @@ var fableUsage = func(ctx context.Context) (string, error) {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
 	}
-	cmd.Dir = os.TempDir()
+	cmd.Dir, cmd.WaitDelay = os.TempDir(), time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return "", cmp.Or(ctx.Err(), err)
@@ -134,12 +136,12 @@ func readFableMeters(path string) map[string]FableMeter {
 }
 
 // ReadFable is the claude_on_fable state at now by the account's meter kept in stateDir. With refresh, claude is asked
-// again when it was last asked over quotaCacheTTL ago, or before a Fable session's limit hit. A meter that can't be
-// read leaves Fable on with the meter unknown and the note saying why: no figure is ever made up.
+// again when it was last asked over quotaCacheTTL ago, or before a Fable session's limit hit. With no figure of the
+// last paceFreshTTL, Fable stays on with the meter unknown and the note saying why: no figure is ever made up.
 func ReadFable(ctx context.Context, stateDir string, now time.Time, refresh bool) *Fable {
 	path, account := filepath.Join(stateDir, claudeFableFile), claudeAccount()
 	all := readFableMeters(path)
-	m, hit := all[account], latestFableHit(stateDir)
+	m, hit, unsaved := all[account], latestFableHit(stateDir), false
 	if age := now.Sub(m.Asked); refresh && (m.Asked.IsZero() || age > quotaCacheTTL || age < -time.Minute || hit.After(m.Asked)) {
 		m.Asked, m.Error = now, ""
 		text, err := fableUsage(ctx)
@@ -156,9 +158,7 @@ func ReadFable(ctx context.Context, stateDir string, now time.Time, refresh bool
 			all = map[string]FableMeter{}
 		}
 		all[account] = m
-		if err := writeState(path, all); err != nil && m.Error == "" {
-			m.Error = "its figure can't be kept, so claude is asked at every pick"
-		}
+		unsaved = writeState(path, all) != nil
 	}
 	f := &Fable{}
 	if age := now.Sub(m.At); !m.At.IsZero() && age <= paceFreshTTL && age >= -time.Minute {
@@ -177,6 +177,9 @@ func ReadFable(ctx context.Context, stateDir string, now time.Time, refresh bool
 	if f.Meter == nil && m.Error != "" {
 		f.Note += " (" + m.Error + ")"
 	}
+	if unsaved {
+		f.Note += "; " + claudeFableFile + " can't be written, so claude is asked at every pick"
+	}
 	return f
 }
 
@@ -192,7 +195,7 @@ func ConfiguredFable(ctx context.Context, cfg config.SelectorConfig, now time.Ti
 	return ReadFable(ctx, dir, now, refresh), nil
 }
 
-// latestFableHit is when a Claude session dev started on Fable last hit a limit, by selector.jsonl; zero for never.
+// latestFableHit is when a Claude session dev started on Fable last hit a limit, by selector.jsonl's tail; zero for none.
 func latestFableHit(stateDir string) time.Time {
 	return latestRateLimitEntry(stateDir, func(e Entry) bool {
 		return cmp.Or(e.Agent, agent.Claude) == agent.Claude && isFable(e.Model)

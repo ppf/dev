@@ -137,6 +137,15 @@ func TestWorkerSubagent(t *testing.T) {
 	}
 }
 
+func TestWorkerSubagentBadConfig(t *testing.T) {
+	path := withConfig(t, "[selector]\nclaude_on_fable = \"yes\"\n"+fableProject)
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if got, err := workerSubagent(cmd, path, "", agent.Start{Model: "fable"}); err == nil || got != "" {
+		t.Errorf("workerSubagent = %q, %v; want the config's error", got, err)
+	}
+}
+
 func TestManagerOnFable(t *testing.T) {
 	fakeClaudeUsage(t, "24")
 	withConfig(t, "[selector]\nclaude_on_fable = true\n"+fableProject)

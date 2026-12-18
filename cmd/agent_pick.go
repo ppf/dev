@@ -407,7 +407,8 @@ func checkProjectAllowed(cmd *cobra.Command, project, agentCmd string, start *ag
 	return cfg, nil
 }
 
-// bossOnFable puts a new Claude boss on Fable under claude_on_fable when start names no model and models allow it; says so on stderr.
+// bossOnFable puts a new Claude boss on Fable under claude_on_fable when start names no model, models allow it and
+// Fable isn't out; says which on stderr.
 func bossOnFable(cmd *cobra.Command, cfg config.SelectorConfig, models map[string][]string, kind string, start agent.Start) (agent.Start, error) {
 	notClaude := kind != "" && kind != agent.Claude
 	if notClaude || start.Model != "" || !cfg.ClaudeOnFable {
