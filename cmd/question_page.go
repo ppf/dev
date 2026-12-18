@@ -129,18 +129,14 @@ func approveOnPage(cmd *cobra.Command) {
 		warn(err)
 		return
 	}
-	h := agent.ParseHook(input)
-	answered := holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: call, Approval: true, Cwd: approval.Cwd}, "approval", func() error {
-		waits := h
-		waits.Event, waits.NotificationType = "Notification", agent.PermissionPrompt
+	// After the answer the pane stays waiting until Codex's next hook: another approval of it may still be open
+	holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: call, Approval: true, Cwd: approval.Cwd}, "approval", func() error {
+		h := agent.ParseHook(input)
+		h.Event, h.NotificationType = "Notification", agent.PermissionPrompt
 		// Each on its own: the approval waits on the page whatever fails here
 		return errors.Join(agent.SetUserAnswers(c, pane, id, strconv.Itoa(os.Getpid())),
-			agent.Record(c, pane, agent.Waiting, agent.Session{}, waits), notify.OnPage(c, pane, os.Getenv("__CFBundleIdentifier")))
+			agent.Record(c, pane, agent.Waiting, agent.Session{}, h), notify.OnPage(c, pane, os.Getenv("__CFBundleIdentifier")))
 	})
-	// Codex goes on after either decision, and after a deny none of its hooks says so before the turn ends
-	if answered {
-		warn(agent.Record(c, pane, agent.Working, agent.Session{}, h))
-	}
 }
 
 // hookCwd is the folder a hook's input names under the exact key, "" for none: a struct would take "CWD" for it too.
@@ -163,12 +159,12 @@ func approvalOnPage(a pageask.Approval) bool {
 
 // holdOnPage holds w, the hook cmd's question or approval (what names it in a warning), on the page and prints its
 // answer for the agent. onHeld records the pane as waiting once the page has it; c is the tmux server of w's pane.
-func holdOnPage(cmd *cobra.Command, c *tmux.Client, w pageask.Waiting, what string, onHeld func() error) (answered bool) {
+func holdOnPage(cmd *cobra.Command, c *tmux.Client, w pageask.Waiting, what string, onHeld func() error) {
 	warn := questionWarn(cmd)
 	socket, err := c.Run("display-message", "-p", "-t", w.Pane, "#{socket_path}")
 	if err != nil {
 		warn(err)
-		return false
+		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
@@ -184,19 +180,18 @@ func holdOnPage(cmd *cobra.Command, c *tmux.Client, w pageask.Waiting, what stri
 		_, err := cmd.OutOrStdout().Write(append(out, '\n'))
 		return err
 	}
-	answered, let, err := pageask.Hold(ctx, w)
+	_, let, err := pageask.Hold(ctx, w)
 	if !held {
 		if err != nil && !pageask.NoServe(err) {
 			warn(fmt.Errorf("the %s opens in the terminal: %w", what, err))
 		}
-		return answered
+		return
 	}
 	// No boss relays what the user took to the terminal; any other goes the way it did before the page had it
 	if let == pageask.LetTerminal {
 		warn(agent.SetUserAnswers(c, w.Pane, w.ID, agent.InTerminal))
 	}
 	warn(err)
-	return answered
 }
 
 // waitOnPage records pane as waiting on the user's answer to the call id, in the PreToolUse hook's input, on the page, as
