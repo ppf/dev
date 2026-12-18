@@ -290,6 +290,12 @@ const (
 	OptEndedTranscript = "@agent_ended_transcript"
 )
 
+// OptPromptAt is the pane option holding when its agent last took a prompt (unix seconds), a background task's end not counted.
+const OptPromptAt = "@agent_prompt_at"
+
+// optEndedBackground keeps @agent_background over a SessionEnd, for the session a /clear starts.
+const optEndedBackground = "@agent_ended_background"
+
 // prCommand is a gh command that opens a PR or changes its state, global flags (-R owner/repo) included.
 var prCommand = regexp.MustCompile(`\bgh(\s+-\S+(\s+[^-\s]\S*)?)*\s+pr\s+(create|merge|close|reopen|ready)\b`)
 
@@ -398,6 +404,8 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 				// Not a prompt: a planned wait no prompt came since moves its count along, so the boss's Watch keeps it
 				cmds = append(cmds, []string{"if-shell", "-F", "-t", pane, "#{==:#{" + wait.OptPrompts + "},#{e|-:#{@agent_prompts},1}}",
 					"set-option -pF -t " + pane + " " + wait.OptPrompts + " '#{@agent_prompts}'"})
+			} else {
+				cmds = append(cmds, set(OptPromptAt, stamp))
 			}
 		}
 		if state == Waiting {
@@ -430,8 +438,18 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 	switch h.Event {
 	case "Stop":
 		cmds = append(cmds, set("@agent_background", h.Background))
-	case "SessionStart", "UserPromptSubmit", "StopFailure", "SessionEnd":
+	case "UserPromptSubmit", "StopFailure":
 		cmds = append(cmds, unset("@agent_background"))
+	case "SessionEnd":
+		cmds = append(cmds, []string{"set-option", "-pF", "-t", pane, optEndedBackground, "#{@agent_background}"}, unset("@agent_background"))
+	case "SessionStart":
+		// A /clear starts no turn: what the last one left running is all there can be
+		if h.Source == "clear" {
+			cmds = append(cmds, []string{"set-option", "-pF", "-t", pane, "@agent_background", "#{" + optEndedBackground + "}"})
+		} else {
+			cmds = append(cmds, unset("@agent_background"))
+		}
+		cmds = append(cmds, unset(optEndedBackground))
 	}
 	if s.ID == "" {
 		cmds = append(cmds, unset("@agent_session"), unset("@agent_transcript"))

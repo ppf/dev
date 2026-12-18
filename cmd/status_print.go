@@ -64,6 +64,8 @@ var closeReasons = map[string]string{
 	"cannot check open PRs":                                    "nie odczytano PR z GitHuba",
 	"cannot check PRs for HEAD":                                "nie odczytano PR z GitHuba",
 	"cannot fetch or verify origin HEAD":                       "nie pobrano zmian ze zdalnego repozytorium",
+	"last prompt time unknown":                                 "nie wiadomo, kiedy dostał ostatnie polecenie",
+	"prompted after its last item was ticked":                  "dostał polecenie po odhaczeniu pozycji",
 }
 
 // closeReason is closelist's reason in Polish, its own words when there are none.

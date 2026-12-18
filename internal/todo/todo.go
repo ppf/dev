@@ -825,6 +825,15 @@ func Snapshot(c *tmux.Client, pane string, now time.Time) (List, error) {
 	return s.Read(now)
 }
 
+// Verified is Snapshot failing on a history of finished items it can't read, which Snapshot shows as none.
+func Verified(c *tmux.Client, pane string, now time.Time) (List, error) {
+	s, err := forPane(c, pane, false)
+	if err != nil {
+		return List{}, err
+	}
+	return s.readList(now, true)
+}
+
 func forPane(c *tmux.Client, pane string, migrate bool) (Store, error) {
 	s, err := paneSession(c, pane)
 	if err != nil {

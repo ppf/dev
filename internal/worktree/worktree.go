@@ -2,6 +2,7 @@
 package worktree
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -26,7 +28,8 @@ func Root(path string) (root string, ok bool) {
 // none outside a repository.
 func GitDirs(dir string) ([]string, error) {
 	// Codex's sandbox keeps a worktree's own one read-only unless it is named itself
-	cmd := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+	cmd, cancel := gitQuery(dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+	defer cancel()
 	cmd.Env = append(os.Environ(), "LC_ALL=C") // its message read below
 	out, err := cmd.Output()
 	if e, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -330,7 +333,9 @@ func Untracked(wt string) ([]string, error) {
 }
 
 func Ignored(wt, path string) (bool, error) {
-	err := exec.Command("git", "-C", wt, "check-ignore", "-q", "--", path).Run()
+	cmd, cancel := gitQuery(wt, "check-ignore", "-q", "--", path)
+	defer cancel()
+	err := cmd.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return false, nil
@@ -503,9 +508,22 @@ func gitCmd(dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// gitLimit is how long a git query may take: one that hangs (a stale lock, a dead mount) fails, not holds its caller.
+var gitLimit = time.Minute
+
+// gitQuery is git -C dir args, killed after gitLimit.
+func gitQuery(dir string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), gitLimit)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	// A child of git's may keep its output open
+	cmd.WaitDelay = time.Second
+	return cmd, cancel
+}
+
 // gitOutput returns git's stdout without trailing newlines, like $(...); stderr goes into the error.
 func gitOutput(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd, cancel := gitQuery(dir, args...)
+	defer cancel()
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

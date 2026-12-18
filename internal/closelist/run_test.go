@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 func TestTwoServersOneObservationAndNoClose(t *testing.T) {
@@ -173,5 +174,24 @@ func TestSameRest(t *testing.T) {
 		if got := h.sameRest(r, now); got != tt.want {
 			t.Errorf("%s: %v", tt.name, got)
 		}
+	}
+}
+
+// A tmux that never answers fails the round, so the lock both copies of serve wait on is let go.
+func TestHungTmuxFailsTheRound(t *testing.T) {
+	dir := isolate(t)
+	write(t, filepath.Join(dir, "bin", "tmux"), "#!/bin/sh\nexec sleep 60\n")
+	t.Setenv("PATH", filepath.Join(dir, "bin")+string(os.PathListSeparator)+os.Getenv("PATH"))
+	tmuxLimit = 100 * time.Millisecond
+	t.Cleanup(func() { tmuxLimit = 15 * time.Second })
+	start := time.Now()
+	if err := Tick(tmux.NewIsolated("close-list-hung", "/dev/null"), now); err == nil {
+		t.Error("a hung tmux passed for an empty server")
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("waited %s for a hung tmux", took)
+	}
+	if err := Tick(server(t), now); err != nil {
+		t.Errorf("the next round: %v", err)
 	}
 }

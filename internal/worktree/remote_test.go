@@ -1,8 +1,10 @@
 package worktree
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestRemoteMergedKeepsCheckoutUntouched(t *testing.T) {
@@ -21,5 +23,29 @@ func TestRemoteMergedKeepsCheckoutUntouched(t *testing.T) {
 	}
 	if _, err := gitOutput(clone, "cat-file", "-e", tip); err == nil {
 		t.Fatal("remote tip left in checkout")
+	}
+}
+
+// A git that never answers fails its query: the close list's check goes on to "check failed".
+func TestHungGitFails(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	gitLimit = 100 * time.Millisecond
+	t.Cleanup(func() { gitLimit = time.Minute })
+	start := time.Now()
+	if _, err := Head(dir); err == nil {
+		t.Error("Head answered")
+	}
+	if _, err := GitDirs(dir); err == nil {
+		t.Error("GitDirs answered")
+	}
+	if _, err := Ignored(dir, "RESULT.md"); err == nil {
+		t.Error("Ignored answered")
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("waited %s for a hung git", took)
 	}
 }

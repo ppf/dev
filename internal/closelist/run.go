@@ -178,14 +178,14 @@ func Tick(c *tmux.Client, now time.Time) error {
 }
 
 func (r observation) notice(now time.Time) string {
-	if r.silent || r.IdleSince.IsZero() || now.Sub(r.IdleSince) < Interval || r.Verdict != refused && r.Reason != unlinked {
+	if r.silent || r.IdleSince.IsZero() || now.Sub(r.IdleSince) < Interval || r.Verdict != refused && r.Reason != unlinked && r.Reason != reworked {
 		return ""
 	}
 	text := "since " + r.IdleSince.Format("2006-01-02 15:04") + ", " + r.Reason
 	switch {
 	case r.forgotten:
 		text += ": tick it or prompt the worker"
-	case r.Reason == unlinked:
+	case r.Reason == unlinked, r.Reason == reworked:
 		text += ": close it if it is done"
 	}
 	return text

@@ -198,7 +198,14 @@ func (c *Client) ServerDir() (string, error) {
 		return os.Readlink("/proc/" + pid + "/cwd")
 	}
 	// Absolute: popups and run-shell get the tmux server's PATH
-	out, err := exec.Command("/usr/sbin/lsof", "-a", "-p", pid, "-d", "cwd", "-Fn").Output()
+	ctx := context.Background()
+	if c.timeout > 0 {
+		// lsof waits on a dead mount as tmux does on a hung server
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	out, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-a", "-p", pid, "-d", "cwd", "-Fn").Output()
 	if err != nil {
 		if e, ok := errors.AsType[*exec.ExitError](err); ok {
 			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(e.Stderr)))

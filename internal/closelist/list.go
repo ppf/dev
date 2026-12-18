@@ -24,6 +24,7 @@ const (
 	Interval = bossclear.IdleLimit
 	// A list shows its ticked items for a day
 	unlinked = "no linked item in the last day"
+	reworked = "prompted after its last item was ticked"
 	would    = "would close"
 	later    = "not yet"
 	refused  = "refused"
@@ -36,6 +37,9 @@ const (
 	NoAgent     = "agent exited or not detected"
 	IdleShort   = "idle less than 30 minutes"
 )
+
+// tmuxLimit bounds each tmux call of a check: a hung server fails it, and the lock both copies of serve share is let go.
+var tmuxLimit = 15 * time.Second
 
 type Result struct {
 	Session   string    `json:"session"`
@@ -80,6 +84,7 @@ type pane struct {
 	Waiting    string `tmux:"@agent_waiting_for"`
 	Since      string `tmux:"@agent_since"`
 	Prompts    string `tmux:"@agent_prompts"`
+	PromptAt   string `tmux:"@agent_prompt_at"`
 	Background string `tmux:"@agent_background"`
 	Dead       string `tmux:"pane_dead"`
 	Attached   string `tmux:"session_attached"`
@@ -96,6 +101,9 @@ type scan struct {
 
 // inspect gives found each row once it is read.
 func inspect(c *tmux.Client, now time.Time, previous history, found func(Result)) ([]observation, error) {
+	if c.Timeout() == 0 {
+		c = c.WithTimeout(tmuxLimit)
+	}
 	sessions, err := tmux.Query[session](c, "list-sessions")
 	if tmux.IsNoServer(err) || err == nil && len(sessions) == 0 {
 		return []observation{}, nil
@@ -204,7 +212,8 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		r.recipient = sidebar.Manager
 		return refused, "supervising boss exited"
 	}
-	list, err := todo.Snapshot(s.c, owner.Pane, s.now)
+	// A damaged history would hide a finished item's open PR
+	list, err := todo.Verified(s.c, owner.Pane, s.now)
 	if err != nil {
 		return failed, "cannot read linked items"
 	}
@@ -212,7 +221,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 	if err != nil || start <= 0 {
 		return failed, "invalid session creation time"
 	}
-	linked, item, links := linkedItems(list, v.Name, start)
+	linked, item, ticked, links := linkedItems(list, v.Name, start)
 	if v.Attached != "0" || p.Attached != "0" {
 		r.silent = true
 		return refused, "user attached"
@@ -223,8 +232,8 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 			return refused, "has workers"
 		}
 	}
-	// Codex sends no count: a worker's is read off its screen (RestInput)
-	if p.Background == "" && (a.Boss || a.Label != "Codex") {
+	// Codex sends no count: its background terminals are read off its screen (RestInput)
+	if p.Background == "" && a.Label != "Codex" {
 		r.silent = true
 		return refused, "background count unknown"
 	}
@@ -277,6 +286,19 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 	}
 	if !a.Boss && !linked {
 		return report, unlinked
+	}
+	if !a.Boss && item == 0 {
+		// New work it got without an item of its own is not finished by the old tick
+		at, err := strconv.ParseInt(p.PromptAt, 10, 64)
+		switch {
+		case p.PromptAt == "":
+			r.silent = true
+			return refused, "last prompt time unknown"
+		case err != nil:
+			return failed, "invalid last prompt time"
+		case at > ticked:
+			return report, reworked
+		}
 	}
 	if s.now.Sub(r.IdleSince) < Interval {
 		return later, IdleShort
@@ -334,7 +356,8 @@ func (v session) notes(worker string) (string, error) {
 }
 
 // A tick from a previous session with the same name is no proof of completion.
-func linkedItems(list todo.List, name string, start int64) (linked bool, open int, links []string) {
+// ticked is when its last item was ticked.
+func linkedItems(list todo.List, name string, start int64) (linked bool, open int, ticked int64, links []string) {
 	for _, it := range list.Items {
 		// An open item naming it may have no session link (added before it started)
 		if it.Session == nil && it.On == name && !it.Done && open == 0 {
@@ -347,17 +370,20 @@ func linkedItems(list todo.List, name string, start int64) (linked bool, open in
 		if !it.Done && open == 0 {
 			open = it.ID
 		}
+		if it.Done {
+			ticked = max(ticked, it.DoneAt)
+		}
 		if it.PR() != 0 {
 			links = append(links, it.Link)
 		}
 	}
 	for _, it := range list.Finished {
 		if it.Assignee.Kind == sidebar.AssigneeWorker && it.Assignee.Name == name && it.DoneAt >= start {
-			linked = true
+			linked, ticked = true, max(ticked, it.DoneAt)
 			if (todo.Shown{Link: it.Link}).PR() != 0 {
 				links = append(links, it.Link)
 			}
 		}
 	}
-	return linked, open, links
+	return linked, open, ticked, links
 }

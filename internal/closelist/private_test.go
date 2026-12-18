@@ -54,7 +54,7 @@ func TestPrivateCloseList(t *testing.T) {
 	}
 	at := time.Now()
 	for _, name := range []string{"boss-test", "finished", "waiting", "limited", "manual"} {
-		for k, v := range map[string]string{"@agent_cmd": "sleep", "@agent_state": "idle", "@agent_since": strconv.FormatInt(at.Add(-time.Hour).Unix(), 10), "@agent_prompts": "1", "@agent_background": "0"} {
+		for k, v := range map[string]string{"@agent_cmd": "sleep", "@agent_state": "idle", "@agent_since": strconv.FormatInt(at.Add(-time.Hour).Unix(), 10), "@agent_prompts": "1", "@agent_prompt_at": strconv.FormatInt(at.Add(-2*time.Hour).Unix(), 10), "@agent_background": "0"} {
 			run("set-option", "-p", "-t", name, k, v)
 		}
 	}

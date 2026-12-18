@@ -27,7 +27,7 @@ var now = time.Unix(1800000000, 0)
 type fields map[string]string
 
 func sessionFields(name, id, starter string) fields {
-	return fields{"socket_path": socket, "session_name": name, "session_id": "$" + id, "session_created": "1799980000", "session_attached": "0", "window_index": "1", "pane_id": "%" + id, "pane_current_command": "claude", "@agent_cmd": "claude", "@agent_state": "idle", "@agent_since": "1799989000", "@agent_prompts": "3", "@dev_started_by": starter, "@agent_background": "0", "pane_dead": "0", "capture": blank}
+	return fields{"socket_path": socket, "session_name": name, "session_id": "$" + id, "session_created": "1799980000", "session_attached": "0", "window_index": "1", "pane_id": "%" + id, "pane_current_command": "claude", "@agent_cmd": "claude", "@agent_state": "idle", "@agent_since": "1799989000", "@agent_prompts": "3", "@agent_prompt_at": "1799985000", "@dev_started_by": starter, "@agent_background": "0", "pane_dead": "0", "capture": blank}
 }
 
 // Only read operations exist on this server. A kill, a state repair or a
@@ -225,6 +225,15 @@ func TestWorkerSafety(t *testing.T) {
 		{"branch PR", "", "", refused, "open PR"},
 		{"HEAD PR", "", "", refused, "open PR"},
 		{"gh failure", "", "", failed, "open PRs"},
+		{"damaged history", "", "", failed, "linked items"},
+		{"damaged list", "", "", failed, "linked items"},
+		{"new work", "@agent_prompt_at", "1800000000", report, "prompted after"},
+		{"prompt time unknown", "@agent_prompt_at", "", refused, "prompt time unknown"},
+		{"prompt time damaged", "@agent_prompt_at", "x", failed, "prompt time"},
+		{"self", "@dev_started_by", "$2", refused, "by itself"},
+		{"no agent", "pane_current_command", "zsh", report, NoAgent},
+		{"bad created", "session_created", "x", failed, "creation time"},
+		{"foreign PR", "", "", failed, "verify linked PR"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := isolate(t)
@@ -278,6 +287,12 @@ func TestWorkerSafety(t *testing.T) {
 			case "linked PR failure":
 				link(t, c, "%1", "w", true, "https://github.com/example/project/pull/1")
 				t.Setenv("GH_EXIT", "1")
+			case "foreign PR":
+				link(t, c, "%1", "w", true, "https://git.example.invalid/example/project/pull/1")
+			case "damaged history":
+				write(t, filepath.Join(dir, "todo", "done", config.ServerKey(socket)+"-boss-test.json"), "{")
+			case "damaged list":
+				write(t, filepath.Join(dir, "todo", config.ServerKey(socket)+"-boss-test.json"), "{")
 			case "named item":
 				store, err := todo.ForPane(c, "%1")
 				if err != nil {
@@ -355,8 +370,20 @@ func TestWorkerSafety(t *testing.T) {
 			t.Setenv("HEAD_PRS", fmt.Sprintf(`[{"number":1,"state":%q,"head":{"sha":%q},"base":{"ref":"other","repo":{"full_name":"example/project"}}}]`, state, sha))
 			check(t, c, "w", refused, "commits outside")
 		}
+		write(t, filepath.Join(wt, "RESULT.md"), "result")
+		write(t, filepath.Join(wt, ".git-exclude"), "RESULT.md\n")
+		git(t, wt, "config", "core.excludesFile", filepath.Join(wt, ".git-exclude"))
+		check(t, c, "w", refused, "unsaved ignored RESULT.md")
+		git(t, wt, "config", "--unset", "core.excludesFile")
+		for _, name := range []string{"RESULT.md", ".git-exclude"} {
+			if err := os.Remove(filepath.Join(wt, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
 		git(t, wt, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing"))
 		check(t, c, "w", failed, "origin")
+		git(t, wt, "remote", "remove", "origin")
+		check(t, c, "w", refused, "no origin")
 		if git(t, wt, "rev-parse", "HEAD") != sha {
 			t.Fatal("worker HEAD changed")
 		}
@@ -379,6 +406,9 @@ func TestBossSafety(t *testing.T) {
 		{"corrupt inbox", "", "", failed, "cannot read inbox"},
 		{"corrupt list", "", "", failed, "own list"},
 		{"corrupt threads", "", "", failed, "open threads"},
+		{"damaged history", "", "", failed, "linked items"},
+		{"codex", "pane_current_command", "codex", would, "finished"},
+		{"codex shell", "pane_current_command", "codex", refused, "background task"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := isolate(t)
@@ -389,8 +419,17 @@ func TestBossSafety(t *testing.T) {
 			if tt.name == "worker" {
 				rows = append(rows, sessionFields("child", "3", "boss-test"))
 			}
+			if tt.key == "pane_current_command" {
+				b["@agent_cmd"], b["@agent_background"] = "codex", ""
+				b["capture"] = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n"
+				if tt.name == "codex shell" {
+					b["capture"] = "  1 background terminal running · /ps to view\n" + b["capture"]
+				}
+			}
 			c := server(t, rows...)
 			switch tt.name {
+			case "damaged history":
+				write(t, filepath.Join(dir, "todo", "done", config.ServerKey(socket)+"-manager.json"), "{")
 			case "item":
 				link(t, c, "%1", "boss-test", false, "")
 			case "ask":
