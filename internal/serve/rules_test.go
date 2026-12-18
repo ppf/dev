@@ -43,14 +43,14 @@ func TestManagerRulesEndpoint(t *testing.T) {
 	}
 
 	answer = func(string) (ManagerRulesResponse, error) {
-		return ManagerRulesResponse{Rules: []ManagerRule{{Number: 7, Scope: "_all", State: "invalid"}}, Projects: []string{"shop"}, Damaged: true}, nil
+		return ManagerRulesResponse{Rules: []ManagerRule{{Number: "7", Scope: "_all", State: "invalid"}}, Projects: []string{"shop"}, Damaged: true}, nil
 	}
 	rec = get(h, "/v1/manager/rules?project=%20shop%20")
 	var got ManagerRulesResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if asked[len(asked)-1] != "shop" || !got.Damaged || len(got.Rules) != 1 || got.Rules[0].Number != 7 || rec.Header().Get("Cache-Control") != "no-cache" {
+	if asked[len(asked)-1] != "shop" || !got.Damaged || len(got.Rules) != 1 || got.Rules[0].Number != "7" || rec.Header().Get("Cache-Control") != "no-cache" {
 		t.Fatalf("asked %q, got %+v", asked, got)
 	}
 

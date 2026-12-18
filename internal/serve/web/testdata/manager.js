@@ -3934,7 +3934,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   // The rules' view: the list, a rule opened in it, a changed rule's difference, the empty list, a list that can't be read
   {
     const text = '---\ntype: work_order\npick: recommended\n---\n# Typos\nFix them <b>at once</b>.\n\n## Kiedy działa\nDocs only.\nUnder 10 lines.\n';
-    const rule = (number, scope, state, more) => ({ number, scope, name: 'Rule ' + number, type: 'work_order', pick: 'recommended', summary: 'Sum ' + number, state, text, ...more });
+    // A rule's number comes as a decimal string, and a rule without one has none
+    const rule = (number, scope, state, more) => ({ number: number ? String(number) : undefined, scope, name: 'Rule ' + number, type: 'work_order', pick: 'recommended', summary: 'Sum ' + number, state, text, ...more });
     const all = {
       projects: ['shop'],
       rules: [
@@ -4061,6 +4062,37 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       textOf(find(rows()[0], 'rl-sum')) === 'Błędna: approvals file is unavailable; no rule is active');
     await show({ rules: [], projects: [], damaged: true });
     check('damaged approvals and no rule read: the error, and no word that there are none', error().hidden === false && list().children.length === 0);
+
+    await show({ rules: [rule('9007199254740993', 'shop', 'active', { approved_at: '2026-12-10T14:02:00Z' })], projects: ['shop'] });
+    check('a number past what a JS number holds is shown and copied digit for digit', textOf(find(rows()[0], 'rl-num')) === '9007199254740993' &&
+      textOf(find(open(0), 'goto-code')) === 'dev rules withdraw 9007199254740993 --scope shop');
+
+    await show({ rules: [], projects: [] });
+    ctx.rules = 'down';
+    select().on.change();
+    await settle();
+    check('a failed read after an empty list is an error, and no word that there are no rules', error().hidden === false && error().textContent === 'Mac nie odpowiada, więc nie odczytałem reguł.' &&
+      list().children.length === 0);
+
+    // A device that lost its right keeps nothing it read before, and pairs again from here
+    await show(all);
+    open(1);
+    select().value = 'shop';
+    select().on.change();
+    await settle();
+    await show(403);
+    check('a denied read clears the rules read before, the filter and the opened rules', error().textContent.startsWith('To urządzenie nie ma prawa czytać reguł') && !error().textContent.includes('ostatnia') &&
+      list().children.length === 0 && select().children.length === 0 && !textOf(pane).includes('Rule 12') && !textOf(pane).includes('Fix them'));
+    check('the device is told to pair, and the button for it shows', run('ui.paired') === false && els['pair-toggle'].hidden === false);
+    els['pair-card'].hidden = true;
+    els['pair-toggle'].on.click();
+    check('“Pair device” beside the rules opens the form in the chat, ready for the code', pane.hidden === true && els['scroll-lane'].hidden === false &&
+      els['pair-card'].hidden === false && ctx.document.activeElement === els['pair-code']);
+    els['pair-toggle'].on.click();
+    check('in the chat the same button still closes the form', els['pair-card'].hidden === true);
+    run('ui.paired = true; renderInbox()');
+    await show(all);
+    check('rules read again after a denial start closed, with every project', rows().length === 11 && rows().every(li => li.children[1].hidden === true) && ctx.rulesAsked.at(-1) === '/v1/manager/rules');
 
     run(`setView('chat')`);
     ctx.wideMatch = false;

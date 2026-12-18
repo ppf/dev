@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ppf/dev/internal/herd"
@@ -66,12 +67,14 @@ func managerRulesFrom(store *rules.Store, project string) (serve.ManagerRulesRes
 // written out as a code.
 func managerRule(r rules.Rule, scrub func(string) string) serve.ManagerRule {
 	out := serve.ManagerRule{
-		Number:       r.Number,
 		State:        string(r.State),
 		ApprovedAt:   r.ApprovedAt,
 		WithdrawnAt:  r.WithdrawnAt,
 		PausedAt:     r.PausedAt,
 		PausedByKind: r.PausedVia == rules.PausedByKind,
+	}
+	if r.Number > 0 {
+		out.Number = strconv.Itoa(r.Number)
 	}
 	mark := func(s string) string {
 		s, found := herd.MarkUnseen(strings.ReplaceAll(s, "\r\n", "\n"))

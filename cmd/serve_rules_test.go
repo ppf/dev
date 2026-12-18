@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -58,7 +59,11 @@ func TestManagerRules(t *testing.T) {
 	}
 	by := map[int]serve.ManagerRule{}
 	for _, r := range res.Rules {
-		by[r.Number] = r
+		n, err := strconv.Atoi(r.Number)
+		if err != nil {
+			t.Fatalf("rule number %q: %v", r.Number, err)
+		}
+		by[n] = r
 	}
 	if len(res.Rules) != 8 || res.Damaged || strings.Join(res.Projects, ",") != "blog,shop" {
 		t.Fatalf("every rule: %d rules, damaged %v, projects %v", len(res.Rules), res.Damaged, res.Projects)
@@ -100,7 +105,7 @@ func TestManagerRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Rules) != 4 || res.Rules[0].Number != 7 || res.Rules[1].Number != 12 || strings.Join(res.Projects, ",") != "blog,shop" {
+	if len(res.Rules) != 4 || res.Rules[0].Number != "7" || res.Rules[1].Number != "12" || strings.Join(res.Projects, ",") != "blog,shop" {
 		t.Errorf("one project: %+v, projects %v; want its rule, the rule of all projects, and every project to pick from", res.Rules, res.Projects)
 	}
 	for _, bad := range []string{"../shop", "_old"} {
@@ -120,8 +125,8 @@ func TestManagerRules(t *testing.T) {
 			t.Fatalf("damaged approvals, project %q: %+v, %v", project, res, err)
 		}
 		for _, r := range res.Rules {
-			if r.State != "invalid" || (r.Number != 21 && r.Number != 40 && r.Number != 41 && r.Reason != "its approvals can't be read") {
-				t.Errorf("damaged approvals: rule %d is %s, reason %q; want invalid, without the file's path", r.Number, r.State, r.Reason)
+			if r.State != "invalid" || (r.Number != "21" && r.Number != "40" && r.Number != "41" && r.Reason != "its approvals can't be read") {
+				t.Errorf("damaged approvals: rule %s is %s, reason %q; want invalid, without the file's path", r.Number, r.State, r.Reason)
 			}
 		}
 	}
@@ -135,5 +140,23 @@ func TestManagerRules(t *testing.T) {
 	}
 	if res, err = managerRules(""); err == nil {
 		t.Errorf("a rules folder that is a file: %+v, want an error", res)
+	}
+}
+
+// A rule's number goes to the page as its digits: a JSON number past 2^53 would reach it as another rule's.
+func TestManagerRuleNumberIsText(t *testing.T) {
+	rulesDir, _ := setupRulesEnv(t)
+	writeTestRule(t, rulesDir, "shop", "9007199254740993.md", sampleRule("work_order", "Wielka", "Zdanie.", ""))
+	writeTestRule(t, rulesDir, "shop", "x.md", "no number\n")
+	res, err := managerRules("")
+	if err != nil || len(res.Rules) != 2 {
+		t.Fatalf("rules: %+v, %v", res.Rules, err)
+	}
+	raw, err := json.Marshal(res.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(raw); strings.Count(got, `"number"`) != 1 || !strings.Contains(got, `"number":"9007199254740993"`) {
+		t.Errorf("the rules' numbers: %s; want the big one as a string of its digits and none for the file without a number", got)
 	}
 }

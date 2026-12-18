@@ -10,7 +10,8 @@ import (
 // ManagerRule is one decision rule as the page shows it: what dev rules show prints, less the paused decision and the
 // proposal's text.
 type ManagerRule struct {
-	Number       int        `json:"number"`
+	// Number is the rule's number in digits, none for a file without one: a JSON number loses digits past 2^53.
+	Number       string     `json:"number,omitempty"`
 	Scope        string     `json:"scope"`
 	Name         string     `json:"name,omitempty"`
 	Type         string     `json:"type,omitempty"`
