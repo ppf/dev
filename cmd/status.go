@@ -388,7 +388,9 @@ func buildStatus(d statusData, now time.Time) statusReport {
 			if b.State == stateOnWorker {
 				b.WorkersWorking = a.AllWorking
 			}
-			b.Close = withoutManager(b.statusSession)
+			if b.Session == inbox.Manager {
+				b.Close = nil // it has rules of its own
+			}
 			bosses = append(bosses, b)
 			continue
 		}
@@ -401,21 +403,20 @@ func buildStatus(d statusData, now time.Time) statusReport {
 		workers[a.StartedBy] = append(workers[a.StartedBy], s)
 	}
 	for _, bl := range d.lists {
-		switch {
-		case running[bl.Boss]:
-		case bl.Closed:
-			b := statusBoss{statusSession: statusSession{Session: plain(bl.Boss), State: stateClosed}}
-			if at, ok := d.closedAt[bl.Boss]; ok {
-				b.Since = &at
-			}
-			bosses = append(bosses, b)
-		default:
-			state := stateNoAgent
-			if !d.agentsOK {
-				state = stateUnknown
-			}
-			bosses = append(bosses, statusBoss{statusSession: statusSession{Session: plain(bl.Boss), State: state}})
+		if running[bl.Boss] {
+			continue
 		}
+		s := statusSession{Session: plain(bl.Boss), State: stateNoAgent}
+		switch {
+		case bl.Closed:
+			s.State = stateClosed
+			if at, ok := d.closedAt[bl.Boss]; ok {
+				s.Since = &at
+			}
+		case !d.agentsOK:
+			s.State = stateUnknown
+		}
+		bosses = append(bosses, statusBoss{statusSession: s})
 	}
 	for i := range bosses {
 		b := &bosses[i]
@@ -467,14 +468,6 @@ func uncheckedLine(d statusData, closing map[string]closelist.Result, now time.T
 	return strings.Join(names, ", ") + ": nie sprawdzono, czy można zamknąć (" + d.unchecked + ")"
 }
 
-// withoutManager is s's close reason, none for the manager: it has rules of its own.
-func withoutManager(s statusSession) *statusClose {
-	if s.Session == inbox.Manager {
-		return nil
-	}
-	return s.Close
-}
-
 // bossRank puts the manager first and closed bosses last.
 func bossRank(b statusBoss) int {
 	switch {
@@ -523,11 +516,23 @@ func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 	n := &statusNeeds{OpenBot: d.hidden, Total: d.hidden, Incomplete: d.incomplete, Items: []statusNeed{}}
 	add := func(kind string, need statusNeed) {
 		n.Total++
-		*map[string]*int{needOverdue: &n.Overdue, needPrompt: &n.Prompts, needDecision: &n.Decisions, needStartLate: &n.StartLate, needToday: &n.Today, "": &n.Later}[kind]++
-		if kind != "" {
-			need.Kind = kind
-			n.Items = append(n.Items, need)
+		switch kind {
+		case needOverdue:
+			n.Overdue++
+		case needPrompt:
+			n.Prompts++
+		case needDecision:
+			n.Decisions++
+		case needStartLate:
+			n.StartLate++
+		case needToday:
+			n.Today++
+		default:
+			n.Later++
+			return
 		}
+		need.Kind = kind
+		n.Items = append(n.Items, need)
 	}
 	for _, bl := range d.lists {
 		for _, it := range waitingItems(bl) {
