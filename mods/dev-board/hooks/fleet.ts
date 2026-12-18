@@ -7,8 +7,8 @@ type Run = EngineInterface['process']['run']
 /** A tmux boss session's name without its `boss-` prefix, the project. */
 export const projectOf = (boss: string) => boss.replace(/^boss-/, '')
 
-/** How a button runs `dev` for the person's click: the board runs inside a Claude session, whose mark dev refuses (`agent.InAgent`), so the child gets it empty. */
-export const asPerson = { env: { CLAUDECODE: '', DEV_AGENT: '' } }
+/** How a button runs `dev` for the person's click: the board runs inside a Claude session, whose mark dev refuses (`agent.InAgent`), so the child gets every such mark empty. */
+export const asPerson = { env: { CLAUDECODE: '', DEV_AGENT: '', CODEX_THREAD_ID: '', CODEX_SANDBOX: '', ANTIGRAVITY_AGENT: '' } }
 
 /** The `dev todo answer` argv a board button runs (`asPerson`): `--question` guards a reused item number, `--` keeps a label starting with `-` an argument. */
 export const answerArgv = (bin: string, it: FleetItem, option: string) => [bin, 'todo', 'answer', '--question', it.text, '--', it.boss, String(it.id), option]

@@ -280,7 +280,7 @@ func startAutoManager(ctx context.Context, kind, model string, timeout time.Dura
 	return nil
 }
 
-// neutralWakeEnv strips agent/pane markers (TMUX_PANE, CLAUDECODE, DEV_AGENT, both bot markers) so a
+// neutralWakeEnv strips agent/pane markers (TMUX_PANE, CLAUDECODE, DEV_AGENT, both bot markers, agent.ToolMarkers) so a
 // wake spawned from inside a boss or a bot runs cleanly as a neutral background caller while
 // keeping the tmux server target (setting TMUX=<socket>,0,-1 when socket is provided).
 func neutralWakeEnv(base []string, socket string) []string {
@@ -291,6 +291,7 @@ func neutralWakeEnv(base []string, socket string) []string {
 			strings.HasPrefix(kv, agent.CodexManagerEnv+"=") ||
 			strings.HasPrefix(kv, agent.OpenBotMarkerEnv+"=") ||
 			strings.HasPrefix(kv, agent.BotMarkerEnv+"=") ||
+			agent.IsToolMarker(kv) ||
 			(socket != "" && strings.HasPrefix(kv, "TMUX="))
 	})
 	if socket != "" {

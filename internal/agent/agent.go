@@ -879,8 +879,22 @@ func Marked(kind, cmd string, trimpath bool) string {
 // VersionEnv holds, in a boss coordinator's environment, the version of the dev that started it and wrote its prompt.
 const VersionEnv = "DEV_BOSS_VERSION"
 
-// InAgent reports running under Claude Code, an agent dev started, or a bot.
-func InAgent() bool { return InBot() || InDevAgent() }
+// ToolMarkers are the variables Codex and Antigravity set in the shells of their tool calls, whoever started them:
+// Codex the thread's id in each and CODEX_SANDBOX in a sandboxed command, Antigravity its own in each. Neither app sets
+// them in the terminal it gives the user. Not every CODEX_*: CODEX_HOME and others are the user's own settings.
+var ToolMarkers = []string{"CODEX_THREAD_ID", "CODEX_SANDBOX", "ANTIGRAVITY_AGENT"}
+
+// IsToolMarker reports kv, a KEY=value of an environment, setting one of ToolMarkers.
+func IsToolMarker(kv string) bool {
+	k, _, _ := strings.Cut(kv, "=")
+	return slices.Contains(ToolMarkers, k)
+}
+
+// InAgent reports running under Claude Code, Codex or Antigravity, an agent dev started, or a bot. ToolMarkers count
+// here, not in InDevAgent: a bot built on Codex or Antigravity stays a BotCaller.
+func InAgent() bool {
+	return InBot() || InDevAgent() || slices.ContainsFunc(ToolMarkers, func(k string) bool { return os.Getenv(k) != "" })
+}
 
 // Claude is the agent kind whose sessions `dev state` records.
 const Claude = "claude"
