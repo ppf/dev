@@ -284,7 +284,7 @@ From the manager's coordinator pane --kind is needed (see dev agent handoffs): w
 --approval <id>, from the note of the user's "Hand it on" on a hand-on card (dev todo ask --hand-on), once, within 24 h and
 only with that card's brief unchanged (give its file on stdin); in a manager started before its questions were cards, also on
 their latest "Hand it on" pick in its dialog. Or, with --go '<the user's words>' (once per message) or --command '<the user's words>'
-(once per message and boss, for batch orders; brief carries the words, and without one they are the brief), selective card-skipping
+(once per message and boss, for batch orders; either way the brief carries the words, and without one they are the brief), selective card-skipping
 passes through dev's provenance gate: terminal typed/queued messages (including mid-turn or an earlier message of that turn when
 newer ones only lack the words and take nothing back), authenticated /manager web page messages (paired device with manager scope,
 exact text, non-picture, non-uncertain, bound to one transcript UUID), or an accepted suggestion (suggestion_accepted) immediately
@@ -317,9 +317,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				if dash && strings.TrimSpace(text) == "" {
 					return errors.New(`empty prompt: "-" reads it from stdin, which had no text`)
 				}
-				// The user's plain command is its own brief
-				if noBrief = command != "" && strings.TrimSpace(text) == ""; noBrief {
-					text = command
+				// The user's plain command or typed go is its own brief
+				if noBrief = command+words != "" && strings.TrimSpace(text) == ""; noBrief {
+					text = command + words
 				}
 			}
 			c := agentTmux()
@@ -335,7 +335,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				g.h.Delivery = "prompt"
 			}
 			if noBrief {
-				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the --command words are the brief")
+				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the quoted words are the brief")
 			}
 			if err := g.reserve(text, time.Now()); err != nil {
 				return err

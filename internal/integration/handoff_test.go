@@ -181,17 +181,20 @@ func TestManagerHandOnGate(t *testing.T) {
 		}
 	}
 	hook(map[string]any{"hook_event_name": "UserPromptSubmit", "prompt": "x", "session_id": "m1", "transcript_path": transcript}, "working")
+	// --go needs a brief quoting the user's words
+	goBrief := `"Tak, ruszaj" / "Tak ruszaj" / "start the release"` + "\nManager's lines (not the user's words):\n" + brief
 	goWork := func(words string) (string, string, error) {
-		return dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--go", words, brief)
+		return dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--go", words, goBrief)
 	}
-	refused("--go without --kind work", "--go goes with --kind work", "agent", "prompt", "boss-a", "--kind", "question", "--go", "Tak", brief)
+	refused("--go without --kind work", "--go goes with --kind work", "agent", "prompt", "boss-a", "--kind", "question", "--go", "Tak", goBrief)
+	refused("--go with a brief not quoting the words", "--go: the brief doesn't carry the user's words word for word", "agent", "prompt", "boss-a", "--kind", "work", "--go", "Tak, ruszaj", brief)
 	say("human", "typed", "Tak, ruszaj z tym dziś")
 	// A target whose list can't be read is refused, and the go is given back
-	refused("work to a session with no boss list", "reading plain's list for the brief", "agent", "prompt", "plain", "--kind", "work", "--go", "Tak, ruszaj", brief)
+	refused("work to a session with no boss list", "reading plain's list for the brief", "agent", "prompt", "plain", "--kind", "work", "--go", "Tak, ruszaj", goBrief)
 	if out, stderr, err := goWork("Tak, ruszaj"); err != nil || !strings.Contains(out, block) {
 		t.Fatalf("❌ work on a typed go, with dev's block: %q %v %s", out, err, stderr)
 	}
-	refused("work twice on one typed go", "used for a send already", "agent", "prompt", "boss-a", "--kind", "work", "--go", "Tak, ruszaj", brief)
+	refused("work twice on one typed go", "used for a send already", "agent", "prompt", "boss-a", "--kind", "work", "--go", "Tak, ruszaj", goBrief)
 	for _, c := range []struct{ what, origin, source, want string }{
 		{"an inbox batch", "peer", "system", "another session's (an inbox batch or a relayed message)"},
 		{"a relayed session message", "peer", "system", "another session's"},
@@ -213,19 +216,19 @@ func TestManagerHandOnGate(t *testing.T) {
 			text = "wait, not yet"
 		}
 		say(c.origin, c.source, text)
-		refused("a typed go followed by "+c.what, c.want, "agent", "prompt", "boss-a", "--kind", "work", "--go", "Tak ruszaj", brief)
+		refused("a typed go followed by "+c.what, c.want, "agent", "prompt", "boss-a", "--kind", "work", "--go", "Tak ruszaj", goBrief)
 	}
 	say("human", "typed", "Tak ruszaj")
-	refused("a typed go without the quoted words", `"start the release" is not in the user's latest message`, "agent", "prompt", "boss-a", "--kind", "work", "--go", "start the release", brief)
+	refused("a typed go without the quoted words", `"start the release" is not in the user's latest message`, "agent", "prompt", "boss-a", "--kind", "work", "--go", "start the release", goBrief)
 	// A send refused before it reached the boss gives the go back; a message passes on it too
 	if _, stderr, err := dev([]string{"TMUX_PANE=" + pane["boss-a"]}, `{"hook_event_name":"UserPromptSubmit","prompt":"x"}`, "state", "working"); err != nil {
 		t.Fatal(err, stderr)
 	}
-	refused("a typed go to a working boss with --wait", "wait for it first", "agent", "prompt", "boss-a", "--kind", "work", "--go", "Tak ruszaj", "--wait", brief)
+	refused("a typed go to a working boss with --wait", "wait for it first", "agent", "prompt", "boss-a", "--kind", "work", "--go", "Tak ruszaj", "--wait", goBrief)
 	if _, stderr, err := dev([]string{"TMUX_PANE=" + pane["boss-a"]}, `{"hook_event_name":"Stop"}`, "state", "idle"); err != nil {
 		t.Fatal(err, stderr)
 	}
-	if out, stderr, err := dev(manager, "", "agent", "message", "boss-a", "--kind", "work", "--go", "Tak ruszaj", brief); err != nil {
+	if out, stderr, err := dev(manager, "", "agent", "message", "boss-a", "--kind", "work", "--go", "Tak ruszaj", goBrief); err != nil {
 		t.Fatalf("❌ a message on the typed go given back: %q %v %s", out, err, stderr)
 	}
 	// A plain command: passes once with no pick, listed as a command; a question, an idea asked or words not in it are refused
@@ -242,7 +245,7 @@ func TestManagerHandOnGate(t *testing.T) {
 	}
 	// With no brief the command's words are it
 	say("human", "typed", "Odśwież cache CI")
-	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--command", "Odśwież cache CI"); err != nil || !strings.Contains(out, block) || !strings.Contains(stderr, "the --command words are the brief") {
+	if out, stderr, err := dev(manager, "", "agent", "prompt", "boss-a", "--kind", "work", "--command", "Odśwież cache CI"); err != nil || !strings.Contains(out, block) || !strings.Contains(stderr, "the quoted words are the brief") {
 		t.Fatalf("❌ a plain command with no brief: %q %v %s", out, err, stderr)
 	}
 	waitFor(t, "the command as the brief", func() bool {
@@ -303,8 +306,8 @@ func TestManagerHandOnGate(t *testing.T) {
 		!strings.HasSuffix(lines[6], ` command boss-a: Zrób PR z cache CI. (command: "zrób PR z cache CI") [#H5 · via typed]`) ||
 		!strings.HasSuffix(lines[7], ` command boss-a: Odśwież cache CI (command: "Odśwież cache CI") [#H4 · via typed]`) ||
 		!strings.HasSuffix(lines[8], ` command boss-a: Zrób PR z cache CI. (command: "zrób PR z cache CI") [#H3 · via typed]`) ||
-		!strings.HasSuffix(lines[9], ` typed go boss-a: Cache the CI builds. (go: "Tak ruszaj") [#H2 · via typed]`) ||
-		!strings.HasSuffix(lines[10], ` typed go boss-a: Cache the CI builds. (go: "Tak, ruszaj") [#H1 · via typed]`) ||
+		!strings.HasSuffix(lines[9], ` typed go boss-a: "Tak, ruszaj" / "Tak ruszaj" / "start the release" (go: "Tak ruszaj") [#H2 · via typed]`) ||
+		!strings.HasSuffix(lines[10], ` typed go boss-a: "Tak, ruszaj" / "Tak ruszaj" / "start the release" (go: "Tak, ruszaj") [#H1 · via typed]`) ||
 		!strings.HasSuffix(lines[11], " work boss-a: Cache the CI builds.") ||
 		!strings.HasSuffix(lines[12], " work boss-a: Cache the CI builds.") || !strings.HasSuffix(lines[13], " work boss-a: Cache the CI builds.") ||
 		!strings.HasSuffix(lines[14], " refused boss-b: Cache the CI builds.") || !strings.HasSuffix(lines[15], " refused boss-a: Cache the CI builds.") ||
