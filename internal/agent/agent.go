@@ -1376,6 +1376,25 @@ func CodexPane(c *tmux.Client, input []byte, envPane string) (pane string, ok bo
 	return pane, pane != "", nil
 }
 
+// CodexHookPane reports envPane, a hook's TMUX_PANE, as the pane of the Codex session whose hook runs in cwd: only when
+// that pane's own codex runs the hook (CodexBelow), never by CodexPane's match of directories, which two sessions can
+// share. An approval goes by it.
+func CodexHookPane(c *tmux.Client, cwd, envPane string) (bool, error) {
+	if envPane == "" {
+		return false, nil
+	}
+	below, err := CodexBelow(c, envPane)
+	if err != nil || !below {
+		return false, err
+	}
+	input, err := json.Marshal(map[string]string{"cwd": cwd})
+	if err != nil {
+		return false, err
+	}
+	pane, ok, err := CodexPane(c, input, envPane)
+	return ok && pane == envPane, err
+}
+
 // Pane is a pane as the sidebar lists it (list-panes -a).
 type Pane struct {
 	Session  string `tmux:"session_name"`

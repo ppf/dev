@@ -26,6 +26,27 @@ func TestQuestionHook(t *testing.T) {
 	}
 }
 
+// The Codex hook with no dev serve: nothing on stdout, where Codex reads a decision, and nothing to report.
+func TestCodexApprovalNoServe(t *testing.T) {
+	state, err := os.MkdirTemp("/tmp", "devq")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	t.Setenv("XDG_STATE_HOME", state)
+	own := true
+	h := codexHookTmux(t, &own)
+	if end := over(t, codexHook(t, "%1", codexHookInput(t, "/w", "ls", "Why"))); end.out != "" || end.errOut != "" || end.err != nil {
+		t.Errorf("no dev serve: %+v", end)
+	}
+	if asked := h.all(); !strings.Contains(asked, "#{socket_path}") || strings.Contains(asked, "set-option") {
+		t.Errorf("tmux was asked:\n%s", asked)
+	}
+	if _, errOut, err := execute(t, "", "question", "--codex", "--page"); err == nil {
+		t.Errorf("both hooks at once: %q", errOut)
+	}
+}
+
 // In a desktop app session the dialog goes to the session's hook file, read by dev desktop board.
 func TestQuestionHookDesktop(t *testing.T) {
 	state := t.TempDir()

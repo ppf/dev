@@ -17,7 +17,7 @@ import (
 )
 
 func newQuestionCmd() *cobra.Command {
-	var page bool
+	var page, codex bool
 	cmd := &cobra.Command{
 		Use:   "question",
 		Short: "Claude hook (PermissionRequest, PreToolUse of AskUserQuestion): record the dialog's question on its tmux pane (or a desktop app session's hook file)",
@@ -30,11 +30,21 @@ question dialogs is counted by kind (dev todo tally). It never decides: nothing 
 
 --page is the hook dev gives the workers, bosses and manager it starts (--settings), beside yours: it asks an AskUserQuestion on
 the manager page and prints your answer for Claude. With no dev serve, no device that may answer (dev serve questions), the
-questions switched off, after a day, or on any error it prints nothing, and the dialog opens in the terminal as without it.`,
+questions switched off, after a day, or on any error it prints nothing, and the dialog opens in the terminal as without it.
+
+--codex is a Codex hook (PermissionRequest) that no start command gives yet: it asks the approval of a shell command on the
+manager page and prints your decision, allow or deny, for Codex. It prints nothing, and Codex's own dialog opens in the
+terminal, for anything else Codex asks (a file change), for a command, a reason or a folder with a character you couldn't
+see, for a hook that the Codex of its own pane doesn't run, with no dev serve, no device that may answer approvals, the
+switch off, after a day, or on any error.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if page {
 				askOnPage(cmd)
+				return nil
+			}
+			if codex {
+				approveOnPage(cmd)
 				return nil
 			}
 			if os.Getenv("GROK_HOOK_EVENT") != "" { // As in dev state: Grok runs Claude's hooks too.
@@ -114,5 +124,7 @@ questions switched off, after a day, or on any error it prints nothing, and the 
 		},
 	}
 	cmd.Flags().BoolVar(&page, "page", false, "Claude hook (PreToolUse of AskUserQuestion): ask it on the manager page and wait for the answer")
+	cmd.Flags().BoolVar(&codex, "codex", false, "Codex hook (PermissionRequest): ask the approval of a shell command on the manager page and wait for the decision")
+	cmd.MarkFlagsMutuallyExclusive("page", "codex")
 	return cmd
 }
