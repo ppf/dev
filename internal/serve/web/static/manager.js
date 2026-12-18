@@ -3014,11 +3014,22 @@ async function fetchBoard() {
 }
 
 // boardOnTick reads the board one read at a time: a tick during one gets a single read after it.
-const boardOnTick = (() => {
-  let running = null, again = null;
-  const run = () => (running = fetchBoard().then(renderInbox).catch(() => {}).finally(() => { running = null; }));
-  return () => again || (running ? (again = running.then(() => { again = null; return run(); })) : run());
-})();
+let boardReading = null, boardReadNext = null;
+
+function readBoard() {
+  boardReading = fetchBoard().then(renderInbox).catch(() => {}).finally(() => { boardReading = null; });
+  return boardReading;
+}
+
+function boardOnTick() {
+  if (boardReadNext) return boardReadNext;
+  if (!boardReading) return readBoard();
+  boardReadNext = boardReading.then(() => {
+    boardReadNext = null;
+    return readBoard();
+  });
+  return boardReadNext;
+}
 
 // fetchDialogs is whether it read the whole list.
 async function fetchDialogs() {
@@ -3098,7 +3109,6 @@ async function fetchDecisions() {
   return false;
 }
 
-// refreshAll reads all the page shows; the board unchanged answers 304.
 function refreshAll(resetFeed = false) {
   return queueRefresh(true, resetFeed);
 }
@@ -3110,19 +3120,19 @@ function refreshManager() {
 
 // queueRefresh runs one refresh at a time: asked for during one, a single one more runs after it, all it was asked for.
 function queueRefresh(full, resetFeed) {
-  const next = ui.refreshNext;
-  if (next) {
-    next.full ||= full;
-    next.resetFeed ||= resetFeed;
-    return next.done;
+  const queued = ui.refreshNext;
+  if (queued) {
+    queued.full ||= full;
+    queued.resetFeed ||= resetFeed;
+    return queued.done;
   }
   if (!ui.refreshing) return startRefresh(full, resetFeed);
-  const n = ui.refreshNext = { full, resetFeed };
-  n.done = ui.refreshing.then(() => {
+  const next = ui.refreshNext = { full, resetFeed };
+  next.done = ui.refreshing.then(() => {
     ui.refreshNext = null;
-    return startRefresh(n.full, n.resetFeed);
+    return startRefresh(next.full, next.resetFeed);
   });
-  return n.done;
+  return next.done;
 }
 
 function startRefresh(full, resetFeed) {
@@ -3138,7 +3148,8 @@ async function runRefresh(full, resetFeed) {
     await fetchState();
     if (ui.paired) {
       const st = ui.managerState || {};
-      const dialogsKey = `${st.dialogs_version}${st.answers_prompts}`, decisionsKey = `${st.decisions_version}${st.may_rate}`;
+      const dialogsKey = `${st.dialogs_version}${st.answers_prompts}`;
+      const decisionsKey = `${st.decisions_version}${st.may_rate}`;
       const reads = [fetchMessages(resetFeed)];
       if (full) reads.push(fetchBoard());
       if (full || dialogsKey !== ui.dialogsKey) reads.push(fetchDialogs().then(ok => { ui.dialogsKey = ok ? dialogsKey : null; }));
