@@ -63,6 +63,9 @@ func (d Definition) validate() error {
 		}
 	}
 	for _, s := range []string{d.Task, d.Done} {
+		if strings.ContainsFunc(s, conjoiningJamo) {
+			return fmt.Errorf("task and done can't hold conjoining Hangul letters, which terminals draw wider than they count: use whole syllables")
+		}
 		if strings.TrimSpace(s) == "" || strings.IndexFunc(s, func(r rune) bool {
 			return r != '\n' && r != '\t' && (!unicode.IsPrint(r) || textcheck.Invisible(r) || r == '\U0001d159')
 		}) >= 0 {
@@ -81,6 +84,10 @@ func (d Definition) validate() error {
 		}
 	}
 	return nil
+}
+
+func conjoiningJamo(r rune) bool {
+	return r >= 0x1100 && r <= 0x11ff || r >= 0xa960 && r <= 0xa97f || r >= 0xd7b0 && r <= 0xd7ff
 }
 
 func (d Definition) Snapshot() string {

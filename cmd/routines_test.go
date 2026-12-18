@@ -378,8 +378,12 @@ done="Report everything"
 }
 
 func TestRoutineRowWidths(t *testing.T) {
-	if got := routineWidth(io.Discard); got != 80 {
-		t.Fatalf("fallback width %d", got)
+	if got, known := routineWidth(io.Discard); got != 80 || known {
+		t.Fatalf("fallback width %d %v", got, known)
+	}
+	// tmux draws each of these in 2 cells
+	if rows := strings.Count(routineRows(strings.Repeat("\u4dc0", 100), 80), "\n") + 1; rows < 3 {
+		t.Errorf("100 hexagrams take %d rows", rows)
 	}
 	for _, tc := range []struct{ text, want string }{
 		{"界界a界", "  | 界界\n  | a界"},
@@ -389,6 +393,36 @@ func TestRoutineRowWidths(t *testing.T) {
 	} {
 		if got := routineRows(tc.text, 9); got != tc.want {
 			t.Errorf("%q wrapped to %q, want %q", tc.text, got, tc.want)
+		}
+	}
+}
+
+func TestRoutineApproveNeedsWidth(t *testing.T) {
+	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	orig := hasTerminal
+	t.Cleanup(func() { hasTerminal = orig })
+	hasTerminal = func() bool { return true }
+	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		out  io.Writer
+		want string
+	}{
+		{io.Discard, "width"},
+		{routineTestTerminal(t, 39), "too narrow"},
+		{routineTestTerminal(t, 40), ""},
+	} {
+		root := newRootCmd()
+		root.SetArgs([]string{"routines", "approve", "thursday"})
+		root.SetIn(strings.NewReader("yes\n"))
+		root.SetOut(tc.out)
+		if err := root.Execute(); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Fatalf("want %q: %v", tc.want, err)
 		}
 	}
 }
