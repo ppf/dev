@@ -962,8 +962,8 @@ func checkPRs(c *tmux.Client, clk control.Clock, b Boss, due []paneRow) error {
 var OnPageNow func(c *tmux.Client, pane string) (bool, error)
 
 // remindManager queues in the Manager's inbox, once each, the stuck notes of decisions handed to it (handOver) that
-// still wait, and delivers them: it may have lost the first note to a /clear. Not while that first note still waits
-// there: the Manager would get the one dialog twice. A reminder says the page answers only while the user can still
+// still wait, and delivers them: it may have lost the first note to a /clear. Not while a note of that worker
+// still waits there: the Manager would get the one dialog twice. A reminder says the page answers only while the user can still
 // answer the worker's prompt there (OnPageNow); once they can't, or that can't be read, one more has the Manager ask
 // the user, the last one of that wait: a new one, or the note that still waits there (the first, or an earlier
 // reminder), which then says so itself.

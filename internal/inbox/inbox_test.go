@@ -1670,6 +1670,11 @@ func TestRemindManagerOnPage(t *testing.T) {
 	if notes, err := remind(next); err != nil || len(notes) != 0 {
 		t.Errorf("after the queued note said to ask: %+v, %v", notes, err)
 	}
+	// That holds for the one wait: the worker's next one is told of as any other
+	on, next.Key = false, "stuck\x006\x00handed"
+	if notes, err := remind(next); err != nil || len(notes) != 1 || notes[0].OnPage {
+		t.Errorf("the next wait: %+v, %v", notes, err)
+	}
 
 	OnPageNow = nil
 	next.Key = "stuck\x003\x00handed"
