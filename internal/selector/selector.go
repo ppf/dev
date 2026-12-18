@@ -249,6 +249,7 @@ type Request struct {
 	Quota                *QuotaSnapshot      // nil skips quota filtering
 	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
+	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model, see Fable.apply
 }
 
 // SkippedOption records a row option skipped because its quota pool is below the threshold.
@@ -269,6 +270,7 @@ type Result struct {
 	Skipped      []SkippedOption `json:"skipped,omitempty"`
 	Pools        []PoolState     `json:"pools,omitempty"`
 	Rule         string          `json:"rule,omitempty"`
+	Fable        string          `json:"fable,omitempty"` // under claude_on_fable: its state for the row's Claude option
 	PickReason   string          `json:"pick_reason,omitempty"`
 	QuotaNote    string          `json:"quota_note,omitempty"`
 	Change       string          `json:"change,omitempty"`
@@ -429,6 +431,7 @@ type ReviewRequest struct {
 	Quota                *QuotaSnapshot      // nil skips quota filtering
 	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
+	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model, see Fable.apply
 }
 
 // ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google", "local")
@@ -507,6 +510,10 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	if area != "" && change == Simple {
 		return Result{}, fmt.Errorf("sensitive area %q cannot be reviewed as --change simple; use --change normal or --change hard", area)
 	}
+	fableNote := ""
+	if r.Model == "" {
+		base, fableNote = r.Fable.apply(base, r.Models)
+	}
 	var opts []Option
 	for _, o := range base {
 		if authorFam == "local" && o.Agent == "opencode" {
@@ -543,6 +550,9 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	}
 	res.Change = change
 	res.Area = area
+	if slices.ContainsFunc(opts, func(o Option) bool { return o.Agent == "claude" }) {
+		res.Fable = fableNote
+	}
 	if res.Override == "" && slices.ContainsFunc(res.Skipped, func(sk SkippedOption) bool { return sk.Option == res.Start }) {
 		resetInfo := "reset time unknown"
 		if pool, at, ok := earliestReset(res.Skipped, now); ok {
@@ -771,6 +781,10 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 			codexEffort = changeEffort[r.Change]
 		}
 	}
+	fableNote := ""
+	if r.Model == "" {
+		row.Options, fableNote = r.Fable.apply(row.Options, r.Models)
+	}
 	allowed, err := Allowed(r.Agents)
 	if err != nil {
 		return Result{}, err
@@ -805,6 +819,9 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 
 	defaultPick := opts[0]
 	res := Result{Kind: r.Kind, Change: r.Change, Area: r.Area, Reason: r.Reason, Allowed: allowed, What: row.What}
+	if slices.ContainsFunc(opts, func(o Option) bool { return o.Agent == "claude" }) {
+		res.Fable = fableNote
+	}
 	skippedByIndex, healthy := applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, r.CodexCap, r.Now)
 	// Returned only once the flags are known to be right
 	var full error
@@ -1151,6 +1168,9 @@ func formatPickReason(r Result) string {
 	}
 	rule := cmp.Or(r.Rule, "table order")
 	s := fmt.Sprintf("%s (%s): picked %s — %s", r.Kind, qual, r.Start, rule)
+	if r.Fable != "" {
+		s += "; " + r.Fable
+	}
 	if len(r.Pools) > 0 {
 		s += " [pools: " + FormatPoolStates(r.Pools) + "]"
 	}

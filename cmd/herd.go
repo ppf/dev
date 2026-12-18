@@ -111,6 +111,10 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 			}
 			// A refused boss starts no dev serve: a detached one starts it once it exists, an attached one before the attach
 			if isManager {
+				var err error
+				if start, err = managerOnFable(cmd, c, kind, start); err != nil {
+					return err
+				}
 				if background {
 					if err := openManagerBackground(cmd, c, kind, start, timeout, autoStarted); err != nil {
 						return err
@@ -209,11 +213,15 @@ func prepareProjectBoss(cmd *cobra.Command, c *tmux.Client, p config.Project, di
 			checkKind = agent.Claude
 		}
 	}
-	if _, err := checkProjectAllowed(cmd, p.Name, checkKind, &effective, missing == nil); err != nil {
+	cfg, err := checkProjectAllowed(cmd, p.Name, checkKind, &effective, missing == nil)
+	if err != nil {
 		return nil, err
 	}
 	var fresh *agent.Start
 	if missing != nil {
+		if effective, err = bossOnFable(cmd, cfg, config.MergeModels(cfg.Models, p.Models), checkKind, effective); err != nil {
+			return nil, err
+		}
 		effective = herd.BossStart(kind, p.BossEffort, effective)
 		fresh = &effective
 	}
@@ -617,6 +625,22 @@ func checkCodexHooks(cmd *cobra.Command, c *tmux.Client, dir string) error {
 		return errors.New(unhooked + ": a Codex boss gets no inbox or start list without them")
 	}
 	return nil
+}
+
+// managerOnFable is bossOnFable for a manager still to be made: one that runs keeps the model it has.
+func managerOnFable(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start) (agent.Start, error) {
+	if _, missing := c.Run("has-session", "-t", tmux.SessionTarget(herd.Manager)); missing == nil {
+		return start, nil
+	}
+	path, err := config.DefaultPath()
+	if err != nil {
+		return start, err
+	}
+	cfg, err := config.Selector(path)
+	if err != nil {
+		return start, err
+	}
+	return bossOnFable(cmd, cfg, cfg.Models, kind, start)
 }
 
 func prepareManager(cmd *cobra.Command, c *tmux.Client, kind string) (string, *string, error) {

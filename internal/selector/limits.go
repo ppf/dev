@@ -220,6 +220,8 @@ type PoolLimits struct {
 	FiveHour  Limit      `json:"five_hour"`
 	Week      Limit      `json:"week"`
 	Error     string     `json:"error,omitempty"` // why its figures are old or missing
+	// Fable is Claude's pool under claude_on_fable: Fable's own week, with no Meter when unknown
+	Fable *Fable `json:"fable,omitempty"`
 }
 
 var poolNames = []struct{ pool, name string }{

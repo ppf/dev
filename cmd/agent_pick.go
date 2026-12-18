@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -63,6 +64,9 @@ resets. --change says how hard the task or reviewed change is (simple, normal, h
 			if res.Rule != "" {
 				fmt.Fprintf(out, "  rule: %s\n", res.Rule)
 			}
+			if res.Fable != "" {
+				fmt.Fprintf(out, "  fable: %s\n", res.Fable)
+			}
 			if len(res.Pools) > 0 {
 				fmt.Fprintf(out, "  pools: %s\n", selector.FormatPoolStates(res.Pools))
 			}
@@ -116,6 +120,7 @@ type selectorContext struct {
 	models       map[string][]string
 	minPct       float64
 	quota        *selector.QuotaSnapshot
+	fable        *selector.Fable
 }
 
 // listRunningAgents lists the live tmux agents; tests replace it.
@@ -214,7 +219,12 @@ func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (sel
 			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ agy quota not fully read: %v\n", err)
 		}
 	}
+	fable, err := selector.ConfiguredFable(cmd.Context(), cfg, time.Now(), true)
+	if err != nil {
+		return selectorContext{}, err
+	}
 	return selectorContext{
+		fable:        fable,
 		project:      p,
 		projectsPath: path,
 		cfg:          cfg,
@@ -269,6 +279,7 @@ func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuot
 	}
 	r.MinRemainingPct = ctx.minPct
 	r.Quota = ctx.quota
+	r.Fable = ctx.fable
 	r.Agents = ctx.project.Agents
 	res, err := selector.Resolve(r)
 	if err != nil {
@@ -289,7 +300,7 @@ func resolveReviewer(cmd *cobra.Command, project string, r selector.ReviewReques
 		}
 	}
 	r.Agents, r.Models, r.ModelsSource = ctx.project.Agents, ctx.models, ctx.projectsPath
-	r.MinRemainingPct, r.Quota = ctx.minPct, ctx.quota
+	r.MinRemainingPct, r.Quota, r.Fable = ctx.minPct, ctx.quota, ctx.fable
 	res, err := selector.ResolveReviewer(r)
 	if err != nil {
 		return selector.Result{}, fmt.Errorf("%s: %w", project, err)
@@ -394,6 +405,41 @@ func checkProjectAllowed(cmd *cobra.Command, project, agentCmd string, start *ag
 		return config.SelectorConfig{}, fmt.Errorf("%s: %w", project, err)
 	}
 	return cfg, nil
+}
+
+// bossOnFable puts a new Claude boss on Fable under claude_on_fable when start names no model and models allow it; says so on stderr.
+func bossOnFable(cmd *cobra.Command, cfg config.SelectorConfig, models map[string][]string, kind string, start agent.Start) (agent.Start, error) {
+	notClaude := kind != "" && kind != agent.Claude
+	if notClaude || start.Model != "" || !cfg.ClaudeOnFable {
+		return start, nil
+	}
+	if !selector.ModelAllowed(models, agent.Claude, selector.FableModel) {
+		fmt.Fprintln(cmd.ErrOrStderr(), "ℹ  fable is not on the allowed models list: the boss starts on its own model")
+		return start, nil
+	}
+	fable, err := selector.ConfiguredFable(cmd.Context(), cfg, time.Now(), true)
+	if err != nil {
+		return start, err
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", fable.Note)
+	if !fable.Out {
+		start.Model = selector.FableModel
+	}
+	return start, nil
+}
+
+// workerSubagent is the model a new Claude worker's subagents run under path's claude_on_fable, "" for sonnet. It
+// asks claude nothing: a pick just did, and a start without one goes by the figure dev last kept.
+func workerSubagent(cmd *cobra.Command, path, agentCmd string, start agent.Start) (string, error) {
+	if agentCmd != "" && agentCmd != agent.Claude {
+		return "", nil
+	}
+	cfg, err := config.Selector(path)
+	if err != nil {
+		return "", err
+	}
+	fable, err := selector.ConfiguredFable(cmd.Context(), cfg, time.Now(), false)
+	return fable.Subagent(start.Model), err
 }
 
 // logStart writes a start's (or takeover's) line to the selector log; a failed write only warns, the start stands.

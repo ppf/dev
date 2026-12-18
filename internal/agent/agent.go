@@ -1256,17 +1256,18 @@ func (s Start) CheckExisting(c *tmux.Client, session string) error {
 }
 
 // ResumeCommand is the shell command that restarts an agent of kind in session, without Remote Control
-// for a Claude worker (workerExe set, see ClaudeArgv), with start's args (Start.Args: for Claude, only --effort when resumed;
+// for a Claude worker (workerExe set, see ClaudeArgv; its subagents on subagent, see SubagentEnv), with start's args
+// (Start.Args: for Claude, only --effort when resumed;
 // for agy, --model and --effort even when resumed, and a worker's AgyWorktreeSettings for dir): resumed, its
 // conversation id when the id is safe to type and the conversation's transcript still exists, else a fresh agent.
-func ResumeCommand(kind, id, transcript, session, dir, workerExe string, start Start) (cmd string, resumed bool, err error) {
+func ResumeCommand(kind, id, transcript, session, dir, workerExe, subagent string, start Start) (cmd string, resumed bool, err error) {
 	switch kind {
 	case Claude:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil
 		cmd := tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...)
 		if workerExe != "" {
-			cmd = ClaudeSubagentModelEnv + "=" + SonnetSubagentModel + " " + cmd
+			cmd = SubagentEnv(subagent) + cmd
 		}
 		return cmd, resumed, nil
 	case Agy:

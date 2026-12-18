@@ -42,6 +42,8 @@ type Options struct {
 	CodexWriteDirs []string    // additional writable directories for this worker
 	Boss           string      // dev agent start --boss: the boss session whose window sizes a new session
 	Start          agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
+	// SubagentModel is the model a Claude worker's subagents run, "" for agent.SonnetSubagentModel.
+	SubagentModel string
 }
 
 // ensureSidebar makes sure an existing session shows its sidebar before it is attached.
@@ -290,7 +292,7 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 func (opts Options) agentCommand(session, dir, rules string) (string, error) {
 	kind := cmp.Or(opts.Agent, agent.Claude)
 	worker := opts.Mark != nil
-	cmd, err := bareCommand(kind, opts.Name, session, dir, worker, opts.Start, opts.CodexWriteDirs)
+	cmd, err := bareCommand(kind, opts.Name, session, dir, worker, opts.SubagentModel, opts.Start, opts.CodexWriteDirs)
 	if err != nil {
 		return "", err
 	}
@@ -311,7 +313,7 @@ func (opts Options) agentCommand(session, dir, rules string) (string, error) {
 // directory and the worktree's .git pointer file; codex with them and the marker set in its shells, which its
 // shell_environment_policy may filter, and the server saving to shared memory as project's (agent.CodexMemory), a
 // worker's also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval.
-func bareCommand(kind, project, session, dir string, worker bool, start agent.Start, writeDirs []string) (string, error) {
+func bareCommand(kind, project, session, dir string, worker bool, subagent string, start agent.Start, writeDirs []string) (string, error) {
 	switch kind {
 	case agent.Agy:
 		args := append([]string{agent.Agy}, start.Args(false)...)
@@ -381,7 +383,7 @@ func bareCommand(kind, project, session, dir string, worker bool, start agent.St
 		}
 		cmd := tmux.ShellJoin(argv...)
 		if worker {
-			cmd = agent.ClaudeSubagentModelEnv + "=" + agent.SonnetSubagentModel + " " + cmd
+			cmd = agent.SubagentEnv(subagent) + cmd
 		}
 		return cmd, nil
 	default:

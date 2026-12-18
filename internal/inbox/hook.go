@@ -954,7 +954,8 @@ func recordAsked(c *tmux.Client, pane string, w workerView, n Note, event string
 // logRateLimit writes a StopFailure at a rate limit, error raw, of session's agent pane r to the selector log; limited
 // reports one.
 func logRateLimit(session string, r paneRow, raw json.RawMessage) (limited bool, err error) {
-	entry := selector.Entry{Event: "rate_limit", Session: session, Project: r.Project, Agent: agent.Claude}
+	// Claude's model too: a Fable worker's hit ends claude_on_fable for a while
+	entry := selector.Entry{Event: "rate_limit", Session: session, Project: r.Project, Agent: agent.Claude, Model: r.Model}
 	switch {
 	case agent.AgyCommand(r.Command) && isRateLimitError(raw):
 		entry.Agent, entry.Model = agent.Agy, r.Model

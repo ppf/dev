@@ -298,11 +298,28 @@ func TestResumeCommand(t *testing.T) {
 			if tt.worker {
 				exe = "/bin/dev"
 			}
-			got, resumed, err := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", dir, exe, tt.start)
+			got, resumed, err := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", dir, exe, "", tt.start)
 			if got != tt.want || resumed != tt.resumed || (err == nil) != tt.ok {
 				t.Errorf("ResumeCommand = %q, %v, %v; want %q, %v, ok %v", got, resumed, err, tt.want, tt.resumed, tt.ok)
 			}
 		})
+	}
+}
+
+func TestResumeCommandSubagent(t *testing.T) {
+	transcript := filepath.Join(t.TempDir(), "s.jsonl")
+	if err := os.WriteFile(transcript, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ name, exe, subagent, wantPrefix string }{
+		{"a resumed worker's subagents on the model given", "/bin/dev", "fable", "CLAUDE_CODE_SUBAGENT_MODEL=fable 'claude' '--resume' 's' "},
+		{"none given: sonnet", "/bin/dev", "", "CLAUDE_CODE_SUBAGENT_MODEL=sonnet 'claude' '--resume' 's' "},
+		{"not a worker: no subagent model", "", "fable", "'claude' '--resume' 's' "},
+	} {
+		got, resumed, err := ResumeCommand(Claude, "s", transcript, "dev-x", t.TempDir(), tt.exe, tt.subagent, Start{Model: "fable"})
+		if err != nil || !resumed || !strings.HasPrefix(got, tt.wantPrefix) {
+			t.Errorf("%s: ResumeCommand = %q, %v, %v; want prefix %q", tt.name, got, resumed, err, tt.wantPrefix)
+		}
 	}
 }
 

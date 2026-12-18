@@ -519,6 +519,7 @@ func TestSelectorConfig(t *testing.T) {
 min_remaining_pct = 15
 max_codex_workers = 4
 max_codex_high = 2
+claude_on_fable = true
 
 [selector.order]
 scoped-code = ["agy:gemini-4-neon-medium", "codex:gpt-6.3-astra"]
@@ -531,6 +532,12 @@ agy = ["gemini-4-neon", "gemini-4-hydrogen"]
 	got, err := Selector(write(t, "valid.toml", valid))
 	if err != nil {
 		t.Fatalf("valid err = %v", err)
+	}
+	if !got.ClaudeOnFable {
+		t.Fatal("ClaudeOnFable = false, want true")
+	}
+	if off, err := Selector(write(t, "fable-off.toml", "[selector]\nmin_remaining_pct = 15\n"+project)); err != nil || off.ClaudeOnFable {
+		t.Fatalf("claude_on_fable left out = %v, %v; want false", off.ClaudeOnFable, err)
 	}
 	if got.MinRemainingPct == nil || *got.MinRemainingPct != 15 {
 		t.Fatalf("MinRemainingPct = %v, want 15", got.MinRemainingPct)
