@@ -238,13 +238,15 @@ func (m Model) refreshed(ok bool) (Model, tea.Cmd) {
 	}
 	again, seq := m.chain.Done()
 	if again {
-		return m, tea.Batch(append(cmds, m.refresh())...)
+		cmds = append(cmds, m.refresh())
+	} else {
+		d := pollInterval
+		if m.asleep {
+			d = sidebar.SleepInterval
+		}
+		cmds = append(cmds, tea.Tick(d, func(time.Time) tea.Msg { return tickMsg{seq} }))
 	}
-	d := pollInterval
-	if m.asleep {
-		d = sidebar.SleepInterval
-	}
-	return m, tea.Batch(append(cmds, tea.Tick(d, func(time.Time) tea.Msg { return tickMsg{seq} }))...)
+	return m, tea.Batch(cmds...)
 }
 
 // arm runs sidebar.ArmWake off the update loop.
