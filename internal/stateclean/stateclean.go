@@ -86,7 +86,6 @@ func Prune(now time.Time) (pass Pass, err error) {
 		return pass, fmt.Errorf("old files stay: %w", err)
 	}
 	var errs []error
-	kept := p.kept
 	again := dueTopics{topics: map[string]Topic{}, words: map[string][]string{}}
 	first := map[string]string{} // the live name of each moved key
 	for _, t := range p.due.live() {
@@ -96,7 +95,6 @@ func Prune(now time.Time) (pass Pass, err error) {
 			if !errors.Is(err, errChanged) {
 				errs = append(errs, err)
 			}
-			kept = append(kept, t.Name)
 			continue
 		}
 		key := Trash + "/" + after.Name
@@ -108,15 +106,19 @@ func Prune(now time.Time) (pass Pass, err error) {
 		return pass, errors.Join(errs...)
 	}
 
-	// Named while it moved, or by one that failed to move: back at once
-	srcs, err := sources(state)
+	// Named while it moved, by one that failed to move or by one made meanwhile: back at once
+	kept, live, _, err := byAge(state, now)
 	var taken []string
 	if err == nil {
-		taken, _, err = again.keep(state, srcs, kept)
+		kept = append(kept, slices.Sorted(maps.Keys(live.topics))...)
+		var srcs []source
+		if srcs, err = sources(state); err == nil {
+			taken, _, err = again.keep(state, srcs, kept)
+		}
 	}
 	if err != nil {
 		errs = append(errs, fmt.Errorf("moved old files go back: %w", err))
-		taken = slices.Sorted(maps.Keys(again.topics))
+		taken = slices.Sorted(maps.Keys(first))
 	}
 	back := map[string]bool{}
 	for _, key := range taken {
@@ -272,7 +274,7 @@ func (due dueTopics) keep(state string, srcs []source, kept []string) (taken, al
 		if _, err := os.Lstat(at); errors.Is(err, fs.ErrNotExist) { // gone meanwhile: nothing it says holds
 			continue
 		}
-		if err := readTopic(at, func(data []byte) { take(due.take(data, true)) }); err != nil {
+		if err := readTopic(state, at, func(data []byte) { take(due.take(data, true)) }); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -333,7 +335,7 @@ func byAge(state string, now time.Time) (kept []string, due dueTopics, dirIno ma
 			if err != nil {
 				return nil, due, nil, err
 			}
-			if (e.IsDir() || e.Type().IsRegular()) && plain.MatchString(e.Name()) && !strings.HasPrefix(e.Name(), ".") && now.Sub(t.Changed) > Keep {
+			if (e.IsDir() || e.Type().IsRegular()) && plain.MatchString(e.Name()) && !strings.HasPrefix(e.Name(), ".") && !movedSuffix.MatchString(e.Name()) && now.Sub(t.Changed) > Keep {
 				due.add(name, t)
 			} else {
 				kept = append(kept, name)
@@ -472,8 +474,9 @@ func readTree(path string, seen map[string]bool, read func([]byte)) error {
 	return nil
 }
 
-// readTopic hands read each file of the topic at path and where each symlink in it points, following none.
-func readTopic(path string, read func([]byte)) error {
+// readTopic hands read each file of the topic at path and where each symlink in it points, also as a path in state,
+// following none.
+func readTopic(state, path string, read func([]byte)) error {
 	return filepath.WalkDir(path, func(path string, e fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -486,6 +489,12 @@ func readTopic(path string, read func([]byte)) error {
 			var to string
 			to, err = os.Readlink(path)
 			data = []byte(to)
+			if !filepath.IsAbs(to) {
+				to = filepath.Join(filepath.Dir(path), to)
+			}
+			if rel, err := filepath.Rel(state, to); err == nil {
+				data = append(data, "\n"+filepath.ToSlash(rel)...)
+			}
 		}
 		if err == nil {
 			read(data)

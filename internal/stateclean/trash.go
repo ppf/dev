@@ -171,7 +171,8 @@ func (b *bin) move(t Topic, dirIno uint64, now time.Time) (Topic, error) {
 	return Topic{}, errChanged
 }
 
-// movedSuffix is what move adds to a name taken in the trash.
+// movedSuffix is what move adds to a name taken in the trash; a live topic named so stays, so a restore takes off
+// only what move added.
 var movedSuffix = regexp.MustCompile(`\.moved-\d{8}-\d{6}(-\d+)?$`)
 
 // restore moves trash entry name (<dir>/<name>) back to its first name, to <name>.restored-<time> when that is

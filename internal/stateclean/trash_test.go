@@ -76,6 +76,48 @@ func TestNamedWhileMoving(t *testing.T) {
 	}
 }
 
+// Codex review: a source read in the recheck names a moved topic, then one fails: every moved topic goes back.
+func TestRecheckNamedThenUnread(t *testing.T) {
+	_, state := fixture(t)
+	write(t, "x", state, "design", "a.md")
+	write(t, "x", state, "design", "b.md")
+	unread := filepath.Join(state, "todo", "b.json")
+	t.Cleanup(func() { _ = os.Chmod(unread, 0o600) })
+	hook(t, func(t2 Topic) {
+		if t2.Name == "design/b.md" {
+			write(t, "design/a.md", state, "todo", "a.json")
+			write(t, "{}", unread)
+			_ = os.Chmod(unread, 0)
+		}
+	})
+	p, err := Prune(later)
+	if err == nil || len(p.Moved) > 0 || names(p.Restored) != "design/a.md design/b.md" {
+		t.Errorf("moved %q, restored %q, %v", names(p.Moved), names(p.Restored), err)
+	}
+}
+
+// Codex review: a topic made during the pass that names a moved one brings it back.
+func TestRecheckNewTopic(t *testing.T) {
+	_, state := fixture(t)
+	result := write(t, "x", state, "results", "dev-a", "RESULT.md")
+	hook(t, func(Topic) { write(t, "see results/dev-a/RESULT.md", state, "design", "new.md") })
+	if p := pass(t, later); len(p.Moved) > 0 || names(p.Restored) != "results/dev-a" || !exists(result) {
+		t.Errorf("moved %q, restored %q", names(p.Moved), names(p.Restored))
+	}
+}
+
+// Codex review: a symlink beside a results topic keeps it; a name like one move gives stays where it is.
+func TestPruneSiblingLinkAndMovedName(t *testing.T) {
+	_, state := fixture(t)
+	write(t, "x", state, "results", "dev-a", "RESULT.md")
+	if err := os.Symlink("dev-a", filepath.Join(state, "results", "latest")); err != nil {
+		t.Fatal(err)
+	}
+	write(t, "x", state, "design", "report.moved-20261201-120000")
+	write(t, "x", state, "design", "old.md")
+	prune(t, later, "design/old.md")
+}
+
 // Nothing ever goes for good: a moved topic is still in the trash, whole, a year of passes later, even one named
 // after it moved or written into after it.
 func TestNeverRemoves(t *testing.T) {
