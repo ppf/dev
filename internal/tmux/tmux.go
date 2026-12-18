@@ -138,17 +138,31 @@ func (c *Client) Env() []string {
 
 // Run executes one tmux command (or a ";"-chained list) and returns its stdout.
 func (c *Client) Run(args ...string) (string, error) {
-	return c.runIn("", args)
+	return c.runIn("", c.env, args)
+}
+
+// ToolMarkers are the variables Codex and Antigravity set in the shells of their tool calls (agent.ToolMarkers).
+var ToolMarkers = []string{"CODEX_THREAD_ID", "CODEX_SANDBOX", "ANTIGRAVITY_AGENT"}
+
+// IsToolMarker reports kv, a KEY=value of an environment, setting one of ToolMarkers.
+func IsToolMarker(kv string) bool {
+	k, _, _ := strings.Cut(kv, "=")
+	return slices.Contains(ToolMarkers, k)
 }
 
 // RunFromHome is Run from the home directory, for commands that may start the server: it keeps the starting
-// client's directory, and once that is removed tmux 3.8 starts every pane in it, whatever -c says.
+// client's directory, and once that is removed tmux 3.8 starts every pane in it, whatever -c says. It keeps the
+// client's environment too, so ToolMarkers are left out: else each of the user's own panes would count as an agent's.
 func (c *Client) RunFromHome(args ...string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return c.runIn(home, args)
+	env := c.env
+	if env == nil {
+		env = os.Environ()
+	}
+	return c.runIn(home, slices.DeleteFunc(slices.Clone(env), IsToolMarker), args)
 }
 
 // ServerDir returns the tmux server's working directory: where it was started, or a pane's directory tmux 3.8
@@ -182,7 +196,7 @@ func (c *Client) ServerDir() (string, error) {
 	return "", fmt.Errorf("lsof on the tmux server (pid %s): no cwd in %q", pid, out)
 }
 
-func (c *Client) runIn(dir string, args []string) (string, error) {
+func (c *Client) runIn(dir string, env, args []string) (string, error) {
 	if c.socket == "" && !c.fake && testing.Testing() {
 		return "", ErrNoSocket
 	}
@@ -190,9 +204,9 @@ func (c *Client) runIn(dir string, args []string) (string, error) {
 	var stdout, stderr []byte
 	var err error
 	if !c.fake && c.timeout > 0 {
-		stdout, stderr, err = execTmuxTimeout(c.timeout, argv, c.env, dir)
+		stdout, stderr, err = execTmuxTimeout(c.timeout, argv, env, dir)
 	} else {
-		stdout, stderr, err = c.run(argv, c.env, dir)
+		stdout, stderr, err = c.run(argv, env, dir)
 	}
 	if err != nil {
 		return "", &Error{Args: argv, Stdout: string(stdout), Stderr: strings.TrimSpace(string(stderr)), Err: err}

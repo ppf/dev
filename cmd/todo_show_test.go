@@ -150,6 +150,7 @@ func TestPopupClearsAgentMarkers(t *testing.T) {
 		"-e", agent.MarkerEnv + "=",
 		"-e", agent.OpenBotMarkerEnv + "=",
 		"-e", agent.BotMarkerEnv + "=",
+		"-e", "CODEX_THREAD_ID=", "-e", "CODEX_SANDBOX=", "-e", "ANTIGRAVITY_AGENT=",
 		"--", "'/bin/dev' 'todo' 'show'",
 	}
 	if !slices.Equal(got, want) {

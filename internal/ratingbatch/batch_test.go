@@ -38,7 +38,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	tmp := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
-	for _, k := range []string{agent.MarkerEnv, "CLAUDECODE", agent.CodexManagerEnv, agent.VersionEnv, agent.BotMarkerEnv, agent.OpenBotMarkerEnv, "TMUX", "TMUX_PANE"} {
+	for _, k := range append([]string{agent.MarkerEnv, "CLAUDECODE", agent.CodexManagerEnv, agent.VersionEnv, agent.BotMarkerEnv, agent.OpenBotMarkerEnv, "TMUX", "TMUX_PANE"}, agent.ToolMarkers...) {
 		t.Setenv(k, "")
 	}
 	cfgDir := filepath.Join(tmp, "config", "dev")
