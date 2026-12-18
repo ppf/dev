@@ -704,6 +704,10 @@ func TestPromptWaitClearSlowHook(t *testing.T) {
 			if !errors.Is(err, tt.err) || tt.err == nil && st.Session != "s1" || tt.err == errClearing && errors.Is(err, ErrStalled) {
 				t.Errorf("session %q, err %v; want %v", st.Session, err, tt.err)
 			}
+			// Only the pane /clear left without a state is registered again
+			if got := strings.Contains(strings.Join(r.cmds, "\n"), "set-option -p -t %1 @agent_state idle"); got != (tt.err == errClearing) {
+				t.Errorf("pane registered idle = %v on %v: %q", got, tt.err, r.cmds)
+			}
 		})
 	}
 }

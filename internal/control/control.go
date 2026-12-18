@@ -35,7 +35,7 @@ var (
 	errNoState = errors.New("agent has no hook state (Codex without its hooks): use read")
 	// errGone: the hook state stopped being trusted mid-wait, as the agent left its pane.
 	errGone = errors.New("agent's hook state is gone: did it exit? read the pane")
-	// errClearing: /clear ended the conversation, but the next one's start hook didn't record it in time.
+	// errClearing: /clear ended the conversation, but the next one's start hook didn't record it in time; the pane is then recorded idle with no session.
 	errClearing = errors.New("/clear ran, but the new conversation's start hook isn't done")
 	// errNoAgentPane: the session exists but no agent registered in it (yet).
 	errNoAgentPane = errors.New("has no agent pane")
@@ -1099,7 +1099,8 @@ func promptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout tim
 			if !clearing(st) {
 				return false, errGone
 			}
-			return false, fmt.Errorf("%w within %s", errClearing, stall)
+			// SessionEnd unset the pane's state: without one no dev agent command finds the pane until a hook lands
+			return false, errors.Join(fmt.Errorf("%w within %s", errClearing, stall), agent.Record(c, pane, agent.Idle, agent.Session{}, agent.Hook{}))
 		}
 		if !running && elapsed >= stall {
 			return false, fmt.Errorf("%w within %s", ErrStalled, stall)

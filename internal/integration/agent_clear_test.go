@@ -19,7 +19,7 @@ import (
 // $STUB_DIR/start-<n>.json, transcript $STUB_DIR/s<n>.jsonl), an empty input box drawn before each SessionStart and
 // turn-end hook, and the files dev asks for copied from $STUB_DIR: save.md as the handoff, fix.md on a handoff fix,
 // proof.md as the proof, proof-fix.md on a proof fix (a missing source writes nothing); with $STUB_DIR/noclear there
-// it ignores /clear, with $STUB_DIR/slow its start hook comes 4 s late. On the save prompt it runs $STUB_DIR/on-save if there, on the proof prompt on-proof; with $STUB_DIR/decide there, a turn ends
+// it ignores /clear, with $STUB_DIR/slow its start hook comes 4 s late, with $STUB_DIR/nostart never. On the save prompt it runs $STUB_DIR/on-save if there, on the proof prompt on-proof; with $STUB_DIR/decide there, a turn ends
 // on a permission prompt. $STUB_DIR/given collects all it is given: prompts and its hooks' output.
 func clearStub(t *testing.T, dir string) string {
 	t.Helper()
@@ -42,7 +42,7 @@ while IFS= read -r line; do
 		n=$((n + 1))
 		box
 		[ -f "$STUB_DIR/slow" ] && sleep 4
-		hook idle SessionStart clear
+		[ -f "$STUB_DIR/nostart" ] || hook idle SessionStart clear
 		continue
 	fi
 	hook working UserPromptSubmit
@@ -296,6 +296,22 @@ func TestAgentClear(t *testing.T) {
 		if s, err := bossclear.ReadStatus("boss-stuck"); err != nil || s.State != bossclear.Failed || s.Step != bossclear.StepClear || s.Prompt == "" {
 			t.Errorf("❌ its status = %+v, %v", s, err)
 		}
+	})
+	t.Run("start hook never lands: the boss stays an agent pane and takes the proof prompt", func(t *testing.T) {
+		p, dir := boss("boss-late")
+		write(dir, "save.md", handoff(dir))
+		write(dir, "nostart", "")
+		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-late", "", "start hook isn't done within 2s", "the proof prompt to send by hand first")
+		if out, e, st := dev(manager, "agent", "list"); st != "0" || !strings.Contains(out, "boss-late") {
+			t.Errorf("❌ dev agent list lacks boss-late: exit %s: %s\n%s", st, e, out)
+		}
+		if _, e, st := dev(manager, "agent", "read", "boss-late"); st != "0" {
+			t.Errorf("❌ dev agent read: exit %s: %s", st, e)
+		}
+		if _, e, st := dev(manager, "agent", "prompt", "boss-late", "--kind", "own", "by hand"); st != "0" {
+			t.Fatalf("❌ dev agent prompt: exit %s: %s", st, e)
+		}
+		waitFor(t, "the prompt's hook records the new conversation", func() bool { return opt(p, "@agent_session") == "s1" })
 	})
 	t.Run("proof misses twice: cleared, paths and the proof prompt printed", func(t *testing.T) {
 		_, dir := boss("boss-lax")
