@@ -405,7 +405,7 @@ func TestBridgeResyncOnlySubagent(t *testing.T) {
 }
 
 // decide is the effect of rules on a resource, last match winning, as OpenCode matches: backslashes taken as
-// slashes, "*" any text, "?" any character, a trailing " *" also the bare command.
+// slashes, "*" any text, "?" any character, a trailing " *" also the bare command, the case ignored but for a shell command.
 func decide(rules []Rule, action, command string) string {
 	effect := ""
 	for _, r := range rules {
@@ -414,7 +414,11 @@ func decide(rules []Rule, action, command string) string {
 		if strings.HasSuffix(pattern, " .*") {
 			pattern = strings.TrimSuffix(pattern, " .*") + "( .*)?"
 		}
-		if (r.Action == "*" || r.Action == action) && regexp.MustCompile("(?s)^"+pattern+"$").MatchString(strings.ReplaceAll(command, `\`, "/")) {
+		flags := "(?s)"
+		if action != "shell" {
+			flags = "(?si)"
+		}
+		if (r.Action == "*" || r.Action == action) && regexp.MustCompile(flags+"^"+pattern+"$").MatchString(strings.ReplaceAll(command, `\`, "/")) {
 			effect = r.Effect
 		}
 	}
@@ -503,6 +507,7 @@ func TestLocalRulesFiles(t *testing.T) {
 	rules := RulesFor("local/test")
 	for path, want := range map[string]string{
 		"main.go": "allow", "internal/opencode/new.go": "allow", "scripts/lint.sh": "allow", "docs/environment.md": "allow", "/home/test/x.txt": "allow",
+		"docs/subagents.md": "allow", "docs/MYCLAUDE.md": "allow", "agents.md": "deny", "sub/Claude.md": "deny", ".ENV": "deny", "ID_RSA": "deny",
 		".git": "deny", ".git/config": "deny", "sub/.git/hooks/pre-commit": "deny", ".env": "deny", ".env.local": "deny", "sub/.env": "deny",
 		"id_rsa": "deny", "certs/server.pem": "deny", "x.key": "deny", ".ssh/config": "deny", "AGENTS.md": "deny", "sub/CLAUDE.md": "deny",
 		".claude/settings.json": "deny", "sub/.claude/x": "deny", ".github/workflows/ci.yml": "deny",
@@ -533,6 +538,11 @@ func TestLocalRulesShell(t *testing.T) {
 		"sudo -n true", "sudo", "/usr/bin/sudo -n true", "go install ./...", "go install", "go -C sub install ./...", "launchctl list", "tmux", "tmux kill-server", "/opt/homebrew/bin/tmux ls",
 		"cat .env", "cat sub/.env", "cat .env.local", "cat ~/.ssh/config", "cat /home/test/.aws/credentials", "ls ~/.ssh/", "cat id_rsa", "cat server.pem", "cat ~/.netrc",
 		"echo x >> AGENTS.md", "echo x > .git/config", "echo x > .github/workflows/ci.yml",
+		"echo x > .claude/settings.json", "echo x >> sub/CLAUDE.md", "echo K=V >.env", "cat ~/.config/gh/hosts.yml", "ls ~/.gnupg/", "cat server.key", "cat cert.p12",
+		"cat cert.pfx", "cat id_ed25519", "cat id_ecdsa", "cat id_dsa", "git push --branches origin", "git push --prune origin", "git -C sub push origin HEAD:main",
+		"git -C sub push origin refs/heads/x:refs/heads/main", "gh api repos/o/r/releases -F tag_name=v1", "gh api repos/o/r --field a=b", "gh api repos/o/r --raw-field a=b",
+		"cat \".env\"", "cat '.env'", "cat \"$PWD/.env\"", "cat \"certs/server.pem\"", "cat \"$HOME/.netrc\"", "grep -r TOKEN \".env.local\"",
+		"tar czf /tmp/k.tgz ~/.ssh", "cp -r ~/.aws /tmp/a", "ls ~/.ssh", "ls ~/.config/gh", "ls .gnupg", "ls \"$HOME/.ssh\"",
 	}
 	allow := []string{
 		"git push origin feature-x", "git push -u origin feature-x", "git push origin HEAD", "git push", "git push origin maintenance",
@@ -541,9 +551,10 @@ func TestLocalRulesShell(t *testing.T) {
 		"gh pr create --title x --body \"do not merge; release soon\"", "gh pr view 1", "gh api repos/o/r/pulls", "go test ./...", "go vet ./...", "go build ./...",
 		"./scripts/lint.sh", "git grep x", "wc -l", "rm y", "echo hi > out.txt", "cat main.go", "ls -la", "git diff main", "git log --oneline -3 -- AGENTS.md", "cat AGENTS.md",
 		"echo sudo tmux launchctl", "git add docs/tmux.md", "go test -run TestInstall ./...", "git checkout -b main-fix",
+		"cat .envrc", "git add .gitignore", "ssh-keygen -l", "cat docs/aws.md",
 		// not expressible in the rules: each of these runs (README)
 		"FOO=1 git push origin main", "command git push origin main", "git push origin ma\\in", "sh -c \"git push origin main\"", "git push origin $(echo main)",
-		"env sudo -n true", "Sudo -n true", "eval \"sudo -n true\"", "git push -vnuf origin x", "cat .e*", "cat .en''v", "rm -f /home/test/x", "tee -a sub/CLAUDE.md",
+		"git  push origin main", "env sudo -n true", "Sudo -n true", "eval \"sudo -n true\"", "git push -vnuf origin x", "cat .e*", "cat .en''v", "rm -f /home/test/x", "tee -a sub/CLAUDE.md",
 	}
 	for want, commands := range map[string][]string{"deny": deny, "allow": allow} {
 		for _, command := range commands {
