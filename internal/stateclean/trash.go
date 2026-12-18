@@ -1,22 +1,19 @@
 package stateclean
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
 	sysunix "golang.org/x/sys/unix"
 )
 
-// Trash is the folder of the state directory that holds moved topics, as <dir>/<name>, and their index.
+// Trash is the folder of the state directory that holds moved topics, as <dir>/<name>. dev never empties it.
 const Trash = ".old-files"
-
-const indexFile = "index.json"
 
 // errBusy: another pass holds the trash.
 var errBusy = errors.New("another cleanup of old files is running")
@@ -27,35 +24,11 @@ var beforeRename func(Topic)
 // errChanged: the topic is not the one checked.
 var errChanged = errors.New("changed meanwhile")
 
-type held struct {
-	Size    int64     `json:"size"`
-	Changed time.Time `json:"changed"` // last change before the move
-	Moved   time.Time `json:"moved"`
-	Passes  int       `json:"passes"`
-	Counted time.Time `json:"counted"` // the last pass that counted
-	// After is the topic just after the move: a change from it means someone still uses it
-	AfterSize    int64     `json:"after_size"`
-	AfterChanged time.Time `json:"after_changed"`
-	AfterIno     uint64    `json:"after_ino"`
-	// Purging: its removal began, so it is never restored
-	Purging bool `json:"purging,omitempty"`
-}
-
-func (h *held) same(t Topic) bool {
-	return h.AfterSize == t.Size && h.AfterChanged.Equal(t.Changed) && h.AfterIno == t.ino
-}
-
-// ready: held for Hold and Passes, and unchanged for Keep and Hold before now.
-func (h *held) ready(now time.Time) bool {
-	return now.Sub(h.Moved) >= Hold && h.Passes >= Passes && now.Sub(h.Changed) > Keep+Hold
-}
-
 // bin is the locked trash with handles to the state directory and the trash, so a path swapped for a symlink later
 // can't redirect a move.
 type bin struct {
 	state       string
 	stateFd, fd int
-	index       map[string]*held
 }
 
 // openBin opens and locks the trash, making it when it is missing; wait: wait for another pass, else errBusy.
@@ -66,8 +39,8 @@ func openBin(state string, wait bool) (_ *bin, err error) {
 			b.close()
 		}
 	}()
-	if b.stateFd, err = sysunix.Open(state, sysunix.O_RDONLY|sysunix.O_DIRECTORY|sysunix.O_CLOEXEC, 0); err != nil {
-		return nil, &fs.PathError{Op: "open", Path: state, Err: err}
+	if b.stateFd, err = openState(state); err != nil {
+		return nil, err
 	}
 	if b.fd, err = sub(b.stateFd, Trash, true); err != nil {
 		return nil, fmt.Errorf("%s: %w", filepath.Join(state, Trash), err)
@@ -78,13 +51,35 @@ func openBin(state string, wait bool) (_ *bin, err error) {
 	}
 	if err = sysunix.Flock(b.fd, how); errors.Is(err, sysunix.EWOULDBLOCK) {
 		return nil, errBusy
-	} else if err != nil {
-		return nil, err
 	}
-	if b.index, err = readIndex(state); err != nil {
-		return nil, err
+	return b, err
+}
+
+// openState opens the state directory, its last part not through a symlink, and checks its path leads there too, so
+// what a pass reads by path is what it moves.
+func openState(state string) (int, error) {
+	parent, err := sysunix.Open(filepath.Dir(state), sysunix.O_RDONLY|sysunix.O_DIRECTORY|sysunix.O_CLOEXEC, 0)
+	if err != nil {
+		return -1, &fs.PathError{Op: "open", Path: filepath.Dir(state), Err: err}
 	}
-	return b, nil
+	defer func() { _ = sysunix.Close(parent) }()
+	fd, err := sub(parent, filepath.Base(state), false)
+	if err != nil {
+		return -1, fmt.Errorf("%s must be a real directory: %w", state, err)
+	}
+	var opened, at sysunix.Stat_t
+	err = sysunix.Fstat(fd, &opened)
+	if err == nil {
+		err = sysunix.Lstat(state, &at)
+	}
+	if err == nil && (opened.Ino != at.Ino || opened.Dev != at.Dev) {
+		err = errChanged
+	}
+	if err != nil {
+		_ = sysunix.Close(fd)
+		return -1, &fs.PathError{Op: "open", Path: state, Err: err}
+	}
+	return fd, nil
 }
 
 func (b *bin) close() {
@@ -107,61 +102,28 @@ func sub(dirFd int, name string, create bool) (int, error) {
 	return fd, err
 }
 
-func readIndex(state string) (map[string]*held, error) {
-	index := map[string]*held{}
-	data, err := os.ReadFile(filepath.Join(state, Trash, indexFile))
-	if errors.Is(err, fs.ErrNotExist) {
-		return index, nil
-	}
-	if err == nil {
-		err = json.Unmarshal(data, &index)
-	}
-	return index, err
-}
+// stamp is the time a name taken in the trash or the state directory gets after it.
+const stamp = "20060102-150405"
 
-func (b *bin) save() error {
-	data, err := json.MarshalIndent(b.index, "", "  ")
-	if err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(filepath.Join(b.state, Trash), indexFile+".*")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.Remove(f.Name()) }()
-	if _, err = f.Write(data); err == nil {
-		err = f.Sync()
-	}
-	if err := errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	return os.Rename(f.Name(), filepath.Join(b.state, Trash, indexFile))
-}
-
-// entries are the names of the topics in the trash, as <dir>/<name>.
-func (b *bin) entries() ([]string, error) {
-	var names []string
-	for _, dir := range dirs {
-		list, err := os.ReadDir(filepath.Join(b.state, Trash, dir))
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
+// renameFree renames from in fromFd to to in toFd or, when that is taken, to <to>.<what>-<time>[-<n>]; it returns
+// the name it got.
+func renameFree(fromFd int, from string, toFd int, to, what string, now time.Time) (string, error) {
+	at := to
+	err := renameExcl(fromFd, from, toFd, at)
+	for n := 1; errors.Is(err, sysunix.EEXIST) && n < 100; n++ {
+		at = to + "." + what + "-" + now.Format(stamp)
+		if n > 1 {
+			at += fmt.Sprintf("-%d", n)
 		}
-		if err != nil {
-			return nil, err
-		}
-		for _, e := range list {
-			if strings.HasPrefix(e.Name(), ".") { // .DS_Store and the like: no topic
-				continue
-			}
-			names = append(names, dir+"/"+e.Name())
-		}
+		err = renameExcl(fromFd, from, toFd, at)
 	}
-	return names, nil
+	return at, err
 }
 
 // move moves topic t into the trash if it is still the one checked, its folder the inode dirIno (errChanged if not),
-// and returns it as it is there.
-func (b *bin) move(t Topic, dirIno uint64) (Topic, error) {
+// and returns it as it is there, Name its path in the trash: <dir>/<name>, or <name>.moved-<time> when one of its
+// name is there already.
+func (b *bin) move(t Topic, dirIno uint64, now time.Time) (Topic, error) {
 	dir, name, _ := strings.Cut(t.Name, "/")
 	from, err := sub(b.stateFd, dir, false)
 	if err != nil {
@@ -193,80 +155,42 @@ func (b *bin) move(t Topic, dirIno uint64) (Topic, error) {
 	if beforeRename != nil {
 		beforeRename(t)
 	}
-	if err := renameExcl(from, name, to, name); err != nil {
+	at, err := renameFree(from, name, to, name, "moved", now)
+	if err != nil {
 		return Topic{}, fmt.Errorf("move %s to %s: %w", t.Name, Trash, err)
 	}
 	// Changed between the check and the rename, or unreadable there: back. Content's time, as a rename sets the ctime
-	after, err := stat(b.state, Trash+"/"+t.Name)
+	after, err := stat(b.state, Trash+"/"+dir+"/"+at)
 	if err == nil && after.ino == t.ino && after.Size == t.Size && after.modified.Equal(t.modified) {
+		after.Name = dir + "/" + at
 		return after, nil
 	}
-	if back := renameExcl(to, name, from, name); back != nil {
-		return Topic{}, fmt.Errorf("%s changed while it moved; it stays in %s and goes back next pass: %w", t.Name, Trash, back)
+	if back := renameExcl(to, at, from, name); back != nil {
+		return Topic{}, fmt.Errorf("%s changed while it moved; it is in %s as %s/%s: %w", t.Name, Trash, dir, at, back)
 	}
 	return Topic{}, errChanged
 }
 
-// restore moves topic name back from the trash, to <name>.restored-<date>-<time> when its place is taken, and
-// returns where.
+// movedSuffix is what move adds to a name taken in the trash.
+var movedSuffix = regexp.MustCompile(`\.moved-\d{8}-\d{6}(-\d+)?$`)
+
+// restore moves trash entry name (<dir>/<name>) back to its first name, to <name>.restored-<time> when that is
+// taken, and returns where.
 func (b *bin) restore(name string, now time.Time) (string, error) {
 	dir, base, _ := strings.Cut(name, "/")
 	from, err := sub(b.fd, dir, false)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("restore %s: %w", name, err)
 	}
 	defer func() { _ = sysunix.Close(from) }()
 	to, err := sub(b.stateFd, dir, true)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("restore %s: %w", name, err)
 	}
 	defer func() { _ = sysunix.Close(to) }()
-	at := base
-	err = renameExcl(from, base, to, at)
-	if errors.Is(err, sysunix.EEXIST) {
-		at = base + ".restored-" + now.Format("20060102-150405")
-		err = renameExcl(from, base, to, at)
-	}
+	at, err := renameFree(from, base, to, movedSuffix.ReplaceAllString(base, ""), "restored", now)
 	if err != nil {
 		return "", fmt.Errorf("restore %s: %w", name, err)
 	}
-	delete(b.index, name)
 	return dir + "/" + at, nil
-}
-
-// purge removes topic name from the trash for good, never outside it.
-func (b *bin) purge(name string) error {
-	root, err := os.OpenRoot(filepath.Join(b.state, Trash))
-	if err != nil {
-		return err
-	}
-	defer func() { _ = root.Close() }()
-	var pinned, opened sysunix.Stat_t
-	if err := sysunix.Fstat(b.fd, &pinned); err != nil {
-		return err
-	}
-	f, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	err = sysunix.Fstat(int(f.Fd()), &opened)
-	_ = f.Close()
-	if err != nil {
-		return err
-	}
-	if pinned.Ino != opened.Ino || pinned.Dev != opened.Dev {
-		return fmt.Errorf("%s: %w", Trash, errChanged)
-	}
-	if h := b.index[name]; !h.Purging {
-		h.Purging = true
-		if err := b.save(); err != nil {
-			h.Purging = false
-			return err
-		}
-	}
-	if err := root.RemoveAll(name); err != nil {
-		return fmt.Errorf("%s perhaps removed in part, again next pass: %w", name, err)
-	}
-	delete(b.index, name)
-	return nil
 }

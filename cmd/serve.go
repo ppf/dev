@@ -38,6 +38,7 @@ import (
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/serve/web"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/stateclean"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -1248,7 +1249,7 @@ func listenAndServe(ctx context.Context, stop func(), ln net.Listener, cfg serve
 		startScreenshotCleanup(base, screenshotPruneInterval, time.Now, func(err error) {
 			fmt.Fprintf(os.Stderr, "⚠ dev serve: prune screenshots: %v\n", err)
 		})
-		go cleanState(base, screenshotPruneInterval, time.Now, os.Stderr)
+		go cleanState(base, screenshotPruneInterval, time.Now, stateclean.SinceBoot, os.Stderr)
 	}
 	var drainerDone chan struct{}
 	if cfg.ManagerDrainer != nil {

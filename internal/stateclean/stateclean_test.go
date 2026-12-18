@@ -78,7 +78,7 @@ func moveDue(t *testing.T, state string, due []Topic) (n int, err error) {
 	var errs []error
 	for _, d := range due {
 		dir, _, _ := strings.Cut(d.Name, "/")
-		if _, err := b.move(d, dirIno[dir]); err == nil {
+		if _, err := b.move(d, dirIno[dir], later); err == nil {
 			n++
 		} else if !errors.Is(err, errChanged) {
 			errs = append(errs, err)

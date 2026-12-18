@@ -1,5 +1,5 @@
-// Package stateclean removes the old files agents leave in dev's state directory: briefs and reports (design), closed
-// workers' files (results) and clear handoffs (handoff).
+// Package stateclean moves the old files agents leave in dev's state directory, briefs and reports (design), closed
+// workers' files (results) and clear handoffs (handoff), to a trash there that only the user empties.
 package stateclean
 
 import (
@@ -25,15 +25,6 @@ import (
 // Keep is how long a topic stays after the last change of anything in it; then a pass moves it to Trash.
 const Keep = 30 * 24 * time.Hour
 
-// Hold is how long a topic waits in Trash before a pass removes it for good.
-const Hold = 7 * 24 * time.Hour
-
-// Passes is how many hourly passes a topic waits in Trash too, so a clock set ahead can't remove it early.
-const Passes = 151
-
-// passGap is the least time between two passes that count.
-const passGap = 50 * time.Minute
-
 const results = "results"
 
 var dirs = []string{"design", results, "handoff"}
@@ -55,25 +46,25 @@ func Due(now time.Time) ([]Topic, error) {
 	if err != nil {
 		return nil, err
 	}
-	index, err := readIndex(state)
+	fd, err := openState(state)
+	if errors.Is(err, sysunix.ENOENT) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	p, err := check(state, now, index)
-	if err != nil {
-		return nil, err
-	}
-	return p.due.live(), nil
+	_ = sysunix.Close(fd)
+	p, err := check(state, now)
+	return p.due.live(), err
 }
 
-// Pass is what one pass did; Restored are where the topics went back to.
+// Pass is what one pass did: Moved are the topics it moved, Restored where those named meanwhile went back to.
 type Pass struct {
-	Moved, Restored, Purged []Topic
+	Moved, Restored []Topic
 }
 
-// Prune runs a pass at now: it moves the topics Due to Trash and removes for good those held there for Hold and
-// Passes, unchanged and named by nothing; a held topic that changed or is named goes back, as does one in Trash that
-// its index lacks. Another pass running: Prune does nothing.
+// Prune runs a pass at now: it moves the topics Due to Trash and at once back those a source names by then. It never
+// removes a file. Another pass running: Prune does nothing.
 func Prune(now time.Time) (pass Pass, err error) {
 	state, err := config.StateDir()
 	if err != nil {
@@ -90,95 +81,17 @@ func Prune(now time.Time) (pass Pass, err error) {
 		return pass, fmt.Errorf("old files stay: %w", err)
 	}
 	defer b.close()
-	var errs []error
-	restored := map[string]string{}
-	restore := func(name string) {
-		at, err := b.restore(name, now)
-		if err != nil {
-			errs = append(errs, err)
-			return
-		}
-		restored[name] = at
-		pass.Restored = append(pass.Restored, Topic{Name: at})
-	}
-	purge := func(name string) {
-		h := b.index[name]
-		if err := b.purge(name); err != nil {
-			errs = append(errs, err)
-			return
-		}
-		pass.Purged = append(pass.Purged, Topic{Name: name, Size: h.Size, Changed: h.Changed})
-	}
-	inBin, err := b.entries()
+	p, err := check(state, now)
 	if err != nil {
 		return pass, fmt.Errorf("old files stay: %w", err)
 	}
-	for _, name := range inBin {
-		if b.index[name] == nil { // a pass stopped between the move and the index
-			restore(name)
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(b.index)) {
-		if !slices.Contains(inBin, name) {
-			delete(b.index, name)
-		} else if h := b.index[name]; h.Purging {
-			// Still whole: its removal never began, so it is checked again like any other
-			if t, err := stat(state, Trash+"/"+name); err == nil && h.same(t) {
-				h.Purging = false
-			} else {
-				purge(name)
-			}
-		}
-	}
-	p, err := check(state, now, b.index)
-	if err != nil {
-		return pass, errors.Join(append(errs, fmt.Errorf("old files stay: %w", err), b.save())...)
-	}
-	for _, key := range p.taken {
-		if name, ok := strings.CutPrefix(key, Trash+"/"); ok {
-			restore(name)
-		}
-	}
-	for _, key := range slices.Sorted(maps.Keys(p.due.topics)) {
-		name, ok := strings.CutPrefix(key, Trash+"/")
-		if !ok {
-			continue
-		}
-		h := b.index[name]
-		if !h.same(p.due.topics[key]) {
-			restore(name)
-			continue
-		}
-		// One count an hour, however many dev serve processes run passes and restart
-		if now.Before(h.Counted) { // a clock set back: count from now
-			h.Counted = now
-		}
-		if now.Sub(h.Counted) >= passGap {
-			h.Passes++
-			h.Counted = now
-		}
-		if h.ready(now) {
-			purge(name)
-		}
-	}
-
-	// Stays: what was not moved, what came back
-	var kept []string
-	for _, key := range p.kept {
-		if name, ok := strings.CutPrefix(key, Trash+"/"); !ok {
-			kept = append(kept, key)
-		} else if at, ok := restored[name]; ok {
-			kept = append(kept, at)
-		}
-	}
+	var errs []error
+	kept := p.kept
 	again := dueTopics{topics: map[string]Topic{}, words: map[string][]string{}}
+	first := map[string]string{} // the live name of each moved key
 	for _, t := range p.due.live() {
 		dir, _, _ := strings.Cut(t.Name, "/")
-		var after Topic
-		err := errChanged
-		if b.index[t.Name] == nil { // else one of its name waits in Trash
-			after, err = b.move(t, p.dirIno[dir])
-		}
+		after, err := b.move(t, p.dirIno[dir], now)
 		if err != nil {
 			if !errors.Is(err, errChanged) {
 				errs = append(errs, err)
@@ -186,19 +99,16 @@ func Prune(now time.Time) (pass Pass, err error) {
 			kept = append(kept, t.Name)
 			continue
 		}
-		b.index[t.Name] = &held{Size: t.Size, Changed: t.Changed, Moved: now, AfterSize: after.Size, AfterChanged: after.Changed, AfterIno: after.ino}
-		after.Name = t.Name
-		again.add(Trash+"/"+t.Name, after)
+		key := Trash + "/" + after.Name
+		after.Name, first[key] = t.Name, t.Name // as texts name it
+		again.add(key, after)
 		pass.Moved = append(pass.Moved, t)
-	}
-	if err := b.save(); err != nil {
-		return pass, errors.Join(append(errs, err)...)
 	}
 	if len(again.topics) == 0 {
 		return pass, errors.Join(errs...)
 	}
 
-	// Named while it moved: back at once
+	// Named while it moved, or by one that failed to move: back at once
 	srcs, err := sources(state)
 	var taken []string
 	if err == nil {
@@ -210,103 +120,95 @@ func Prune(now time.Time) (pass Pass, err error) {
 	}
 	back := map[string]bool{}
 	for _, key := range taken {
-		name := strings.TrimPrefix(key, Trash+"/")
-		back[name] = true
-		restore(name)
+		at, err := b.restore(strings.TrimPrefix(key, Trash+"/"), now)
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		back[first[key]] = true
+		pass.Restored = append(pass.Restored, Topic{Name: at})
 	}
 	pass.Moved = slices.DeleteFunc(pass.Moved, func(t Topic) bool { return back[t.Name] })
-	return pass, errors.Join(append(errs, b.save())...)
+	return pass, errors.Join(errs...)
 }
 
-// Restore moves topic name (as <dir>/<name>) back from Trash and returns where it went: to
-// <name>.restored-<date>-<time> when its place is taken.
+// Restore moves trash entry name (as <dir>/<name>) back and returns where it went: to <name>.restored-<time> when
+// its place is taken.
 func Restore(name string, now time.Time) (string, error) {
 	state, err := config.StateDir()
 	if err != nil {
 		return "", err
+	}
+	dir, base, ok := strings.Cut(name, "/")
+	if !ok || !slices.Contains(dirs, dir) || base == "" || strings.Contains(base, "/") || base == "." || base == ".." {
+		return "", fmt.Errorf("%s is no entry of %s: <%s>/<name>", name, filepath.Join(state, Trash), strings.Join(dirs, "|"))
 	}
 	b, err := openBin(state, true)
 	if err != nil {
 		return "", err
 	}
 	defer b.close()
-	if h := b.index[name]; h != nil && h.Purging {
-		return "", fmt.Errorf("%s is being removed", name)
-	}
-	inBin, err := b.entries()
-	if err != nil {
-		return "", err
-	}
-	if !slices.Contains(inBin, name) {
-		return "", fmt.Errorf("%s is not in %s", name, filepath.Join(state, Trash))
-	}
-	at, err := b.restore(name, now)
-	if err != nil {
-		return "", err
-	}
-	return at, b.save()
+	return b.restore(name, now)
 }
 
-// Entry is a topic in Trash: Changed is its last change before the move.
+// Entry is a topic in Trash, Name as there; Moved is when it got there.
 type Entry struct {
 	Topic
-	Moved  time.Time
-	Passes int
+	Moved time.Time
 }
 
-// Held are the topics in Trash by its index.
+// Held are the topics in Trash.
 func Held() ([]Entry, error) {
 	state, err := config.StateDir()
 	if err != nil {
 		return nil, err
 	}
-	index, err := readIndex(state)
-	if err != nil {
-		return nil, err
-	}
 	var held []Entry
-	for _, name := range slices.Sorted(maps.Keys(index)) {
-		h := index[name]
-		held = append(held, Entry{Topic{Name: name, Size: h.Size, Changed: h.Changed}, h.Moved, h.Passes})
-	}
-	return held, nil
-}
-
-// plan: due are the topics, live and in Trash (as Trash/<dir>/<name>), that nothing names; taken the due ones named,
-// kept every topic that stays, taken included; dirIno the inode of each of dirs.
-type plan struct {
-	due         dueTopics
-	taken, kept []string
-	dirIno      map[string]uint64
-}
-
-func check(state string, now time.Time, index map[string]*held) (p plan, err error) {
-	p.kept, p.due, p.dirIno, err = byAge(state, now)
-	if err != nil {
-		return p, err
-	}
-	for name, h := range index {
-		if h.Purging {
-			continue
-		}
-		t, err := stat(state, Trash+"/"+name)
+	for _, dir := range dirs {
+		list, err := os.ReadDir(filepath.Join(state, Trash, dir))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
 		if err != nil {
-			return p, err
+			return nil, err
 		}
-		t.Name = name
-		p.due.add(Trash+"/"+name, t)
+		for _, e := range list {
+			if strings.HasPrefix(e.Name(), ".") { // .DS_Store and the like: no topic
+				continue
+			}
+			name := dir + "/" + e.Name()
+			t, err := stat(state, Trash+"/"+name)
+			if err != nil {
+				return nil, err
+			}
+			var st sysunix.Stat_t
+			if err := sysunix.Lstat(filepath.Join(state, Trash, name), &st); err != nil {
+				return nil, err
+			}
+			t.Name = name
+			held = append(held, Entry{t, time.Unix(st.Ctim.Unix())}) // a move sets the ctime
+		}
 	}
-	if len(p.due.topics) == 0 {
-		return p, nil
+	return held, nil
+}
+
+// plan: due are the live topics that nothing names, kept every topic that stays; dirIno the inode of each of dirs.
+type plan struct {
+	due    dueTopics
+	kept   []string
+	dirIno map[string]uint64
+}
+
+func check(state string, now time.Time) (p plan, err error) {
+	p.kept, p.due, p.dirIno, err = byAge(state, now)
+	if err != nil || len(p.due.topics) == 0 {
+		return p, err
 	}
 	srcs, err := sources(state)
 	if err != nil {
 		return p, err
 	}
-	p.taken, p.kept, err = p.due.keep(state, srcs, p.kept)
+	_, p.kept, err = p.due.keep(state, srcs, p.kept)
 	return p, err
 }
 
