@@ -223,7 +223,7 @@ type PoolLimits struct {
 }
 
 var poolNames = []struct{ pool, name string }{
-	{"claude", "Claude"}, {"codex", "Codex"}, {"agy-gemini", "Gemini (agy)"}, {"agy-claude", "Claude/GPT (agy)"},
+	{"claude", "Claude"}, {"codex", "Codex"}, {"agy-gemini", "Gemini (agy)"},
 	{"opencode", "Gemini (OpenCode, Ultra plan)"},
 }
 
