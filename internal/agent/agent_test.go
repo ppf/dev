@@ -266,7 +266,7 @@ func TestResumeCommand(t *testing.T) {
 	if err := os.WriteFile(transcript, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings := `{"hooks":{"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
+	settings := `{"env":{"BASH_MAX_OUTPUT_LENGTH":"12000"},"hooks":{"PreToolUse":[{"hooks":[{"command":"'/bin/dev' 'question' '--page'","statusMessage":"The question waits on the manager page (dev)","timeout":86460,"type":"command"}],"matcher":"AskUserQuestion"}],"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
 	noRC := tmux.ShellJoin("--settings", settings)
 	both := Start{Model: "sonnet", Effort: "medium"}
 	dir := t.TempDir()
@@ -281,12 +281,12 @@ func TestResumeCommand(t *testing.T) {
 		{"transcript gone", Claude, "s", transcript + ".gone", false, Start{}, `'claude' '--remote-control=dev-x'`, false, true},
 		{"no id", Claude, "", transcript, false, Start{}, `'claude' '--remote-control=dev-x'`, false, true},
 		{"id unsafe to type", Claude, "s; rm -rf ~", transcript, false, Start{}, `'claude' '--remote-control=dev-x'`, false, true},
-		{"a worker resumes without Remote Control", Claude, "s", transcript, true, Start{}, `'claude' '--resume' 's' ` + noRC, true, true},
-		{"a fresh worker too", Claude, "", transcript, true, Start{}, `'claude' ` + noRC, false, true},
+		{"a worker resumes without Remote Control", Claude, "s", transcript, true, Start{}, `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--resume' 's' ` + noRC, true, true},
+		{"a fresh worker too", Claude, "", transcript, true, Start{}, `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' ` + noRC, false, true},
 		{"unknown kind", "codex", "s", transcript, false, Start{}, "", false, false},
-		{"a resume keeps the model itself, so only the effort", Claude, "s", transcript, true, both, `'claude' '--resume' 's' '--effort' 'medium' ` + noRC, true, true},
+		{"a resume keeps the model itself, so only the effort", Claude, "s", transcript, true, both, `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--resume' 's' '--effort' 'medium' ` + noRC, true, true},
 		{"a resume started with a model alone", Claude, "s", transcript, false, Start{Model: "sonnet"}, `'claude' '--resume' 's' '--remote-control=dev-x'`, true, true},
-		{"a fresh agent gets the model too", Claude, "s", transcript + ".gone", true, both, `'claude' '--model' 'sonnet' '--effort' 'medium' ` + noRC, false, true},
+		{"a fresh agent gets the model too", Claude, "s", transcript + ".gone", true, both, `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--model' 'sonnet' '--effort' 'medium' ` + noRC, false, true},
 		{"a model is typed as one argument", Claude, "", transcript, false, Start{Model: "claude-opus-5-5[1m]"}, `'claude' '--model' 'claude-opus-5-5[1m]' '--remote-control=dev-x'`, false, true},
 		{"agy resumes with model and effort", Agy, "conv-1", transcript, true, Start{Model: "gemini-4-neon-medium", Effort: "medium"}, `'agy' '--resume' 'conv-1' '--model' 'gemini-4-neon-medium' '--effort' 'medium'`, true, true},
 		{"agy transcript gone starts fresh", Agy, "conv-1", transcript + ".gone", true, Start{Model: "gemini-4-neon-medium"}, `'agy' '--model' 'gemini-4-neon-medium'`, false, true},
@@ -298,11 +298,28 @@ func TestResumeCommand(t *testing.T) {
 			if tt.worker {
 				exe = "/bin/dev"
 			}
-			got, resumed, err := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", dir, exe, tt.start)
+			got, resumed, err := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", dir, exe, "", tt.start)
 			if got != tt.want || resumed != tt.resumed || (err == nil) != tt.ok {
 				t.Errorf("ResumeCommand = %q, %v, %v; want %q, %v, ok %v", got, resumed, err, tt.want, tt.resumed, tt.ok)
 			}
 		})
+	}
+}
+
+func TestResumeCommandSubagent(t *testing.T) {
+	transcript := filepath.Join(t.TempDir(), "s.jsonl")
+	if err := os.WriteFile(transcript, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ name, exe, subagent, wantPrefix string }{
+		{"a resumed worker's subagents on the model given", "/bin/dev", "fable", "CLAUDE_CODE_SUBAGENT_MODEL=fable 'claude' '--resume' 's' "},
+		{"none given: sonnet", "/bin/dev", "", "CLAUDE_CODE_SUBAGENT_MODEL=sonnet 'claude' '--resume' 's' "},
+		{"not a worker: no subagent model", "", "fable", "'claude' '--resume' 's' "},
+	} {
+		got, resumed, err := ResumeCommand(Claude, "s", transcript, "dev-x", t.TempDir(), tt.exe, tt.subagent, Start{Model: "fable"})
+		if err != nil || !resumed || !strings.HasPrefix(got, tt.wantPrefix) {
+			t.Errorf("%s: ResumeCommand = %q, %v, %v; want prefix %q", tt.name, got, resumed, err, tt.wantPrefix)
+		}
 	}
 }
 
@@ -934,6 +951,49 @@ func TestClaudeArgvProofEnv(t *testing.T) {
 	}
 }
 
+func TestClaudeArgvWorkerOutputLimit(t *testing.T) {
+	argv := ClaudeArgv("dev-x", "/bin/dev")
+	settingsIdx := -1
+	for i, arg := range argv {
+		if arg == "--settings" {
+			settingsIdx = i
+			break
+		}
+	}
+	if settingsIdx < 0 || settingsIdx+1 >= len(argv) {
+		t.Fatalf("ClaudeArgv(%q, %q) has no --settings argument", "dev-x", "/bin/dev")
+	}
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(argv[settingsIdx+1]), &settings); err != nil {
+		t.Fatalf("json.Unmarshal of settings: %v", err)
+	}
+	env, ok := settings["env"].(map[string]any)
+	if !ok {
+		t.Fatalf("settings has no env object or it isn't a map")
+	}
+	bashLimit, ok := env["BASH_MAX_OUTPUT_LENGTH"]
+	if !ok {
+		t.Fatalf("env has no BASH_MAX_OUTPUT_LENGTH")
+	}
+	if bashLimit != WorkerBashOutputLimit {
+		t.Errorf("env.BASH_MAX_OUTPUT_LENGTH = %q, want %q", bashLimit, WorkerBashOutputLimit)
+	}
+	if _, ok := settings["remoteControlAtStartup"]; !ok || settings["remoteControlAtStartup"] != false {
+		t.Error("settings.remoteControlAtStartup is not false")
+	}
+	if _, ok := settings["hooks"]; !ok {
+		t.Error("settings.hooks is missing")
+	}
+
+	t.Setenv(ProofEnv, "")
+	argvNoWorker := ClaudeArgv("dev-x", "")
+	for _, arg := range argvNoWorker {
+		if arg == "--settings" {
+			t.Errorf("ClaudeArgv(%q, %q) under %s=\"\" has --settings argument: %v", "dev-x", "", ProofEnv, argvNoWorker)
+		}
+	}
+}
+
 // Any agent dev knows marks its pane: Claude Code's own variable, or the marker dev sets for the rest; a bot marker
 // counts too.
 func TestInAgent(t *testing.T) {
@@ -1362,5 +1422,26 @@ func TestCodexWorkerMemory(t *testing.T) {
 		if got, err := CodexWorkerMemory(tc.project, tc.session); err != nil || got != nil {
 			t.Errorf("CodexWorkerMemory(%q, %q) = %q, %v; want nil", tc.project, tc.session, got, err)
 		}
+	}
+}
+
+func TestCodexApprovalHook(t *testing.T) {
+	// The exact value from the task background for /opt/dev
+	const wantValue = `hooks.PermissionRequest=[{hooks=[{type="command",command="'/opt/dev' 'question' '--codex'",timeout=86460}]}]`
+	tests := []struct {
+		name, exe string
+		want      []string
+	}{
+		{"/opt/dev", "/opt/dev", []string{"-c", wantValue}},
+		{"/a b/dev", "/a b/dev", []string{"-c", `hooks.PermissionRequest=[{hooks=[{type="command",command="'/a b/dev' 'question' '--codex'",timeout=86460}]}]`}},
+		{`/a"b/dev`, `/a"b/dev`, []string{"-c", `hooks.PermissionRequest=[{hooks=[{type="command",command="'/a\"b/dev' 'question' '--codex'",timeout=86460}]}]`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := CodexApprovalHook(tt.exe)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("CodexApprovalHook(%q) = %v, want %v", tt.exe, got, tt.want)
+			}
+		})
 	}
 }

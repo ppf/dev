@@ -795,7 +795,7 @@ agents = ["opencode"]
 		{"pilot", "scoped-code (normal): agy gemini-4-neon-medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
 			"  rule: table order (agy-gemini meter unknown)\n" +
 			"  pools: agy-gemini 90% (unknown pace), codex (unknown), claude (unknown)\n" +
-			"  alternative: codex gpt-6.3-astra medium\n  alternative: claude sonnet medium\n  alternative: agy gemini-4-hydrogen-medium\n  pilot allows claude, codex, agy\n"},
+			"  alternative: codex gpt-6.3-astra medium\n  alternative: claude sonnet medium\n  alternative: agy gemini-helium-medium\n  pilot allows claude, codex, agy\n"},
 	} {
 		if out, _, err := execute(t, "", "agent", "pick", tt.project, "--kind", "scoped-code"); err != nil || out != tt.want {
 			t.Errorf("pick %s = %q, %v; want %q", tt.project, out, err, tt.want)
@@ -818,7 +818,7 @@ agents = ["opencode"]
 	wantLow := "scoped-code (normal): codex gpt-6.3-astra medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
 		"  rule: fallback (skipped agy-gemini 3% < 10%); table order (codex meter unknown)\n" +
 		"  pools: agy-gemini 3% (skipped), codex (unknown), claude (unknown)\n" +
-		"  alternative: claude sonnet medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 3% < 10%)\n  skipped: agy gemini-4-hydrogen-medium (agy-gemini 3% < 10%)\n  pilot allows claude, codex, agy\n"
+		"  alternative: claude sonnet medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 3% < 10%)\n  skipped: agy gemini-helium-medium (agy-gemini 3% < 10%)\n  pilot allows claude, codex, agy\n"
 	if err != nil || outLow != wantLow {
 		t.Errorf("pick low quota = %q, %v; want %q", outLow, err, wantLow)
 	}
@@ -997,7 +997,7 @@ max_codex_high = 1
 
 [selector.models]
 codex = ["gpt-6.3-astra", "gpt-99-experimental"]
-agy = ["gemini-4-neon", "gemini-4-hydrogen"]
+agy = ["gemini-4-neon", "gemini-helium"]
 
 [[project]]
 name = "pilot"
@@ -1005,11 +1005,11 @@ path = %q
 agents = ["codex", "agy"]
 
 [[project]]
-name = "hydrogen"
+name = "helium"
 path = %q
 agents = ["codex", "agy"]
 [project.models]
-agy = ["gemini-4-hydrogen"]
+agy = ["gemini-helium"]
 `, t.TempDir(), t.TempDir()))
 
 	// Unknown model in [selector.models] warns on stderr without stopping.
@@ -1018,9 +1018,9 @@ agy = ["gemini-4-hydrogen"]
 		t.Fatalf("pick with unknown model = %q, stderr=%q, err=%v", out, stderr, err)
 	}
 	// Per-project [project.models] overrides global agy list: neon filtered out, picks codex astra.
-	outH, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code")
+	outH, _, err := execute(t, "", "agent", "pick", "helium", "--kind", "scoped-code")
 	if err != nil || !strings.HasPrefix(outH, "scoped-code (normal): codex gpt-6.3-astra medium ") || strings.Contains(outH, "gemini-4-neon") {
-		t.Fatalf("pick hydrogen = %q, %v; want codex gpt-6.3-astra medium without neon", outH, err)
+		t.Fatalf("pick helium = %q, %v; want codex gpt-6.3-astra medium without neon", outH, err)
 	}
 	// Start without --kind refuses off-list model and omitted model for restricted codex.
 	if _, _, err := execute(t, "", "agent", "start", "pilot", "w1", "--agent", "codex", "--model", "gpt-6.2-astra"); err == nil ||
@@ -1062,7 +1062,7 @@ agy = ["gemini-4-hydrogen"]
 	if !strings.Contains(stderrRev, "picked agy gemini-4-neon-high") || !strings.Contains(stderrRev, "pilot-a, pilot-b, pilot-c") {
 		t.Errorf("review over 3/3 cap stderr = %q; want fallback naming pilot-a, pilot-b, pilot-c", stderrRev)
 	}
-	if out, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-hydrogen-medium ") ||
+	if out, _, err := execute(t, "", "agent", "pick", "helium", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-helium-medium ") ||
 		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
 		t.Errorf("pick over 3/3 cap = %q, %v; want what start would take", out, err)
 	}
@@ -1166,5 +1166,54 @@ func TestPrintLeft(t *testing.T) {
 		if printLeft(&out, tt.open, "boss-a", now); out.String() != tt.want {
 			t.Errorf("%s: %q, want %q", tt.name, out.String(), tt.want)
 		}
+	}
+}
+
+func TestLocalSlotAcrossProjects(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	old := listRunningAgents
+	t.Cleanup(func() { listRunningAgents = old })
+	listRunningAgents = func(*tmux.Client) ([]control.Agent, error) {
+		return []control.Agent{{Session: "plan", Label: "OpenCode", Model: "gemini"}, {Session: "other-worker", Label: "OpenCode", Model: "local/other"}}, nil
+	}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if _, err := reserveLocal(cmd, nil, "", "local/test"); err == nil || !strings.Contains(err.Error(), "other-worker") {
+		t.Fatal(err)
+	}
+}
+
+// A worker's review line comes from its own pane alone: no boss is looked up, so a held inbox lock or another worker's
+// note file can't reach a close. One whose pane shows no finished note gets none.
+func TestFinalNoteOwnPane(t *testing.T) {
+	for _, note := range []string{"", "asks: Rebase or merge?", "waits: until 14:00"} {
+		// A nil client: tmux must not be reached
+		if got, err := finalNote(nil, control.Agent{Session: "w", Pane: "%1", Note: note}); got != "" || err != nil {
+			t.Errorf("finalNote with pane note %q = %q, %v; want none", note, got, err)
+		}
+	}
+	var calls []string
+	own := tmux.NewFake(func(args []string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return selector.ReviewLine + "\n", nil
+	})
+	got, err := finalNote(own, control.Agent{Session: "w", Pane: "%1", Note: inbox.Finished + ": PR 7 open."})
+	if rounds, notFixed, ok := selector.ReviewFields(got); err != nil || !ok || rounds != 2 || notFixed != 1 {
+		t.Errorf("finalNote of a finished worker = %q, %v; want %q", got, err, selector.ReviewLine)
+	}
+	if want := []string{"show-options -pqv -t %1 " + inbox.OptReview}; !slices.Equal(calls, want) {
+		t.Errorf("tmux calls = %q, want only %q", calls, want)
+	}
+	// An exited agent's note is read from its pane
+	var asked []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		asked = append(asked, strings.Join(args, " "))
+		return "asks: Rebase or merge?\n", nil
+	})
+	if got, err := finalNote(c, control.Agent{Session: "w", Pane: "%1", Exited: true}); got != "" || err != nil {
+		t.Errorf("finalNote of an exited agent that asked = %q, %v; want none", got, err)
+	}
+	if want := []string{"show-options -pqv -t %1 " + inbox.OptNote}; !slices.Equal(asked, want) {
+		t.Errorf("tmux calls = %q, want %q", asked, want)
 	}
 }

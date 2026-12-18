@@ -580,8 +580,7 @@ func TestPartB_DeliveryDropsStoppedHandoffAtBoundaries(t *testing.T) {
 				t.Fatalf("set-option %s: %v", opt[0], err)
 			}
 		}
-		// Give fakeClaude a moment to print its idle prompt line.
-		time.Sleep(100 * time.Millisecond)
+		awaitClaudeStub(t, c, pane)
 
 		box, err := Open(sock, sessionID)
 		if err != nil {

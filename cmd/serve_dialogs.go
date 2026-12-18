@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,6 +21,7 @@ import (
 	"github.com/ppf/dev/internal/desktop"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -28,19 +30,28 @@ import (
 // answersLog is the file in authDir with every answer sent, or refused, from the page: one JSON object a line.
 const answersLog = "answers.log"
 
-// optAnswered is the pane option with the nonce of the last prompt a key was sent to from the page: never a second one,
-// from another dev serve or after a restart neither.
+// optAnswered is the pane option with the nonce of the last prompt the page answered (a key, or for an OpenCode worker
+// a reply to its server): never a second one, from another dev serve or after a restart neither.
 const optAnswered = "@dev_answered"
 
-// dialogs reads the prompts open on c's panes for /manager, and answers Claude's permission prompts there.
+// dialogs reads the prompts open on c's panes for /manager, and answers Claude's and OpenCode's permission prompts there.
 type dialogs struct {
 	c   *tmux.Client
 	clk control.Clock
 	log string
+	// held is the questions waiting on the page; nil: none
+	held func() ([]pageask.Held, error)
 }
 
 func newDialogs(c *tmux.Client, log string) *dialogs {
 	return &dialogs{c: c, clk: control.Clock{Now: time.Now, Sleep: time.Sleep}, log: log}
+}
+
+// newHeldDialogs lists, for a command, the prompts and the questions the running dev serve holds.
+func newHeldDialogs(c *tmux.Client) *dialogs {
+	d := newDialogs(c, "")
+	d.held = heldElsewhere
+	return d
 }
 
 type dialogPane struct {
@@ -57,6 +68,9 @@ type dialogPane struct {
 	Answered  string `tmux:"@dev_answered"`
 	InMode    int    `tmux:"pane_in_mode"`
 	Synced    bool   `tmux:"pane_synchronized"`
+	// The last ones: an OpenCode worker's session and the request it waits on
+	OpenCode string `tmux:"@opencode_session"`
+	Ask      string `tmux:"@opencode_ask"`
 }
 
 // list is every open dialog, with an error too for the panes it couldn't read; read-only where /manager can't answer it; full commands of closed ones are dropped.
@@ -100,6 +114,19 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 	if detailDir != "" && socket != "" {
 		_ = agent.PruneQuestionDetails(detailDir, socket, active)
 	}
+	if d.held != nil {
+		held, err := d.held()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the questions on the page: %w", err))
+		}
+		for _, h := range held {
+			if i := slices.IndexFunc(rows, func(r dialogPane) bool { return r.Pane == h.Pane && r.Socket == h.Socket }); i >= 0 {
+				dlg := heldDialog(h, rows[i])
+				dlg.Boss = startedBy(rows, rows[i].StartedBy)
+				out = append(out, dlg)
+			}
+		}
+	}
 	return out, errors.Join(errs...)
 }
 
@@ -122,6 +149,8 @@ type dialogView struct {
 	pane    dialogPane
 	capture string
 	shown   bool // the pane's question is the one on screen
+	// ask is set for an OpenCode worker's request: answered through its server, not with a key
+	ask *openCodeAsk
 }
 
 // look is pane and its screen, read in one tmux command: nothing can change between the two.
@@ -135,6 +164,9 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	r, capture, err := d.look(pane)
 	if err != nil {
 		return v, false, err
+	}
+	if r.Ask != "" && agent.OpenCodeCommand(r.Command) && agent.Trusted(agent.OpenCode, r.StateCmd, r.Command) != "" {
+		return d.readOpenCode(r, capture)
 	}
 	q, ok := agent.ParseQuestion(r.Question)
 	if !ok {
@@ -257,12 +289,12 @@ type answerEntry struct {
 
 // nothingSent is the refusal for a failure before the key: what dev couldn't do, err only in the server's output.
 func nothingSent(what string, err error) error {
-	log.Printf("dev serve: answer to a permission prompt, nothing was sent: %s: %v", what, err)
+	log.Printf("dev serve: an answer, nothing was sent: %s: %v", what, err)
 	return serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: " + what)}
 }
 
-// reply answers the prompt req was shown with the option picked there. The prompt on screen is read again right before
-// the key: any difference (nonce, dialog or command) sends nothing. Every reply that comes here is logged, a refused one
+// reply answers the prompt req was shown with the option picked there. The prompt on screen (an OpenCode worker's: on
+// its server) is read again right before the key: any difference (nonce, dialog or command) sends nothing. Every reply that comes here is logged, a refused one
 // too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it; may
 // checks the device's right again after that wait.
 func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
@@ -348,6 +380,9 @@ func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry)
 		if !req.Confirmed {
 			return refuse(http.StatusBadRequest, "this option allows more than this one call: confirm it first")
 		}
+	}
+	if v.ask != nil {
+		return d.answerOpenCode(v, req)
 	}
 	switch {
 	case v.pane.InMode > 0: // a count

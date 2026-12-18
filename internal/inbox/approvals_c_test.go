@@ -212,7 +212,7 @@ func TestPartC_RevokedApprovalDroppedAtDeliveryBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		time.Sleep(100 * time.Millisecond)
+		awaitClaudeStub(t, c, pane)
 
 		box, err := Open(sock, sessionID)
 		if err != nil {
@@ -612,4 +612,23 @@ func TestRecheck1138_Minor_UncertainPendingDeliverySurvivesPruning(t *testing.T)
 	if droppedAny || len(filtered.Notes) != 1 || filtered.Notes[0].ApprovalID != a1.ID {
 		t.Fatalf("uncertain pending delivery was silently lost after pruning: droppedAny=%v filtered=%+v", droppedAny, filtered.Notes)
 	}
+}
+
+// awaitClaudeStub waits until pane runs the stub named claude and shows its prompt: until then the pane is no agent pane.
+func awaitClaudeStub(t *testing.T, c *tmux.Client, pane string) {
+	t.Helper()
+	var command, shown string
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		var err error
+		if command, err = c.Run("display-message", "-p", "-t", pane, "#{pane_current_command}"); err != nil {
+			t.Fatal(err)
+		}
+		if shown, err = c.Run("capture-pane", "-p", "-t", pane); err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(command) == "claude" && strings.Contains(shown, "❯") {
+			return
+		}
+	}
+	t.Fatalf("pane %s never ran the claude stub: command %q, screen:\n%s", pane, strings.TrimSpace(command), shown)
 }

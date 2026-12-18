@@ -27,14 +27,16 @@ The JSON output also includes Antigravity's Claude/GPT pool and OpenCode's Googl
 It asks no model and spends no tokens. Each figure has its source and age;
 "low" is below min_remaining_pct. Codex's and agy's are those dev agent pick picks by. Claude's come from its status line
 (dev statusline), so they are as old as the last change a session of this account saw, and picks don't go by them, only
-by a Claude limit hit in the last 15 minutes.
+by a Claude limit hit in the last 15 minutes. With claude_on_fable set under [selector], a line shows Fable's own week
+as claude's /usage gives it (asked when it was last asked over 5 minutes ago, or before a limit hit of a Fable session of this account;
+no model, no tokens).
 Codex and agy are asked when their last figures are over 5 minutes old or a session hit a limit since (Codex also when
 they are low); a limit hit counts itself when they don't answer. A window no source gave is unknown, one
 whose reset passed says when, and one Claude Code leaves out while it gives the other is "not reported by Claude now" (a
 figure it gave before stays until its reset). One agy has disabled has no figure either.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			r, err := limitsReader()
+			r, cfg, err := limitsConfig()
 			if err != nil {
 				return err
 			}
@@ -43,6 +45,15 @@ figure it gave before stays until its reset). One agy has disabled has no figure
 			snap, _ := selector.ReadQuota(cmd.Context(), r)
 			now := time.Now()
 			limits := snap.Limits(r.MinRemainingPct, now)
+			fable, err := selector.ConfiguredFable(cmd.Context(), cfg, now, true)
+			if err != nil {
+				return err
+			}
+			for i := range limits {
+				if limits[i].Pool == "claude" {
+					limits[i].Fable = fable
+				}
+			}
 			if asJSON {
 				return printJSON(cmd.OutOrStdout(), limits)
 			}
@@ -54,19 +65,25 @@ figure it gave before stays until its reset). One agy has disabled has no figure
 }
 
 func limitsReader() (selector.QuotaReader, error) {
+	r, _, err := limitsConfig()
+	return r, err
+}
+
+// limitsConfig is limitsReader with the [selector] section it was built from.
+func limitsConfig() (selector.QuotaReader, config.SelectorConfig, error) {
 	path, err := config.DefaultPath()
 	if err != nil {
-		return selector.QuotaReader{}, err
+		return selector.QuotaReader{}, config.SelectorConfig{}, err
 	}
 	cfg, err := config.Selector(path)
 	if err != nil {
-		return selector.QuotaReader{}, err
+		return selector.QuotaReader{}, cfg, err
 	}
 	dir, err := config.StateDir()
 	if err != nil {
-		return selector.QuotaReader{}, err
+		return selector.QuotaReader{}, cfg, err
 	}
-	return selector.QuotaReader{StateDir: dir, MinRemainingPct: cfg.QuotaThreshold()}, nil
+	return selector.QuotaReader{StateDir: dir, MinRemainingPct: cfg.QuotaThreshold()}, cfg, nil
 }
 
 func printLimits(out io.Writer, limits []selector.PoolLimits, now time.Time) error {
@@ -76,8 +93,27 @@ func printLimits(out io.Writer, limits []selector.PoolLimits, now time.Time) err
 			continue
 		}
 		fmt.Fprintf(w, "%s\t5h %s\tweek %s\t%s\n", p.Name, limitText(p.FiveHour, now), limitText(p.Week, now), limitNotes(p, now))
+		if p.Fable != nil {
+			fmt.Fprintf(w, "Fable (Claude)\t\tweek %s\t%s\n", fableText(p.Fable.Meter, now), p.Fable.Note)
+		}
 	}
 	return w.Flush()
+}
+
+// fableText is Fable's own week as claude's /usage gave it, "unknown" for no figure of the last half hour.
+func fableText(m *selector.FableMeter, now time.Time) string {
+	if m == nil {
+		return "unknown"
+	}
+	// Rounded as the note's "used", so the two add up
+	text := fmt.Sprintf("%.0f%% left", 100-math.Floor(m.UsedPct))
+	if m.Resets != "" {
+		text += ", resets " + m.Resets
+	}
+	if age := now.Sub(m.At); age >= time.Minute {
+		return text + fmt.Sprintf(" (/usage %s ago)", sidebar.AgeSpan(age))
+	}
+	return text + " (/usage just now)"
 }
 
 func limitText(l selector.Limit, now time.Time) string {

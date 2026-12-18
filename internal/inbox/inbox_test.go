@@ -362,9 +362,20 @@ func TestObserveDecisionHanded(t *testing.T) {
 	if want := plain + "; " + leaveToManager; got != want || len(holding) != 1 || !strings.HasSuffix(holding[0], leaveToManager) {
 		t.Errorf("handed = %q, holding %q; want %q", got, holding, want)
 	}
+	// One the user can answer on the page stays so in the reminder, whose Manager's copy says it
+	o.s.health("w").OnPage = true
+	notes := o.s.observe(o.now.Add(time.Second), map[string]bool{"w": true}, []sight{w})
+	if len(notes) != 1 || !notes[0].Handed || !notes[0].OnPage {
+		t.Fatalf("handed, on the page = %+v", notes)
+	}
+	copied := notes[0]
+	copied.Handed, copied.Of = false, "boss-a"
+	if got := copied.String(); !strings.Contains(got, onPage) || strings.Contains(got, "ask the user") {
+		t.Errorf("the Manager's reminder = %q, want it to say the page answers", got)
+	}
 	w.managed = false
-	if got, _ := o.round(time.Minute, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 4m, unanswered" {
-		t.Errorf("Manager gone = %q, want the plain note", got)
+	if got, _ := o.round(time.Minute, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 4m, unanswered" || o.s.health("w").OnPage {
+		t.Errorf("Manager gone = %q, on the page %v; want the plain note", got, o.s.health("w").OnPage)
 	}
 	w.managed = true
 	if got, holding := o.round(time.Minute, w); got != "" || len(holding) != 1 || strings.HasSuffix(holding[0], leaveToManager) {
@@ -478,10 +489,28 @@ func TestNoteHanded(t *testing.T) {
 		{"manager's", func(n Note) Note { n.Of = "boss-a"; return n },
 			"w (boss-a's worker) needs a decision: Bash; ask the user, then send-keys only their pick to w yourself (its boss leaves it to you)"},
 		{"outside", func(n Note) Note { n.Outside, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveIt},
+		{"on the page", func(n Note) Note { n.OnPage = true; return n },
+			"w needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question too"},
+		{"on the page, boss's", func(n Note) Note { n.OnPage, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveToManager},
+		{"on the page, manager's", func(n Note) Note { n.OnPage, n.Of = true, "boss-a"; return n },
+			"w (boss-a's worker) needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question too, and send-keys only a pick they give you to w yourself (its boss leaves it to you)"},
 	} {
 		if got := tt.note(n).String(); got != tt.want {
 			t.Errorf("%s = %q, want %q", tt.name, got, tt.want)
 		}
+	}
+}
+
+// Only the input dev marks so makes a note the user can answer on the page.
+func TestFromHookOnPage(t *testing.T) {
+	for field, want := range map[string]bool{`,"` + OnPageField + `":"1"`: true, "": false, `,"` + OnPageField + `":""`: false} {
+		n, ok := FromHook("w", []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"allow shell: ls"`+field+`}`))
+		if !ok || n.Kind != Decision || n.OnPage != want {
+			t.Errorf("note of %q = %+v, %v; want on the page %v", field, n, ok, want)
+		}
+	}
+	if n, _ := FromHook("w", []byte(`{"hook_event_name":"Stop","last_assistant_message":"done","dev_on_page":"1"}`)); n.OnPage {
+		t.Errorf("a finished turn's note = %+v", n)
 	}
 }
 
@@ -1499,5 +1528,21 @@ func TestCollectWaitTextAndDefaultReceipt(t *testing.T) {
 	}
 	if !f.Queued || f.Waits != "goes out within 2 minutes" {
 		t.Fatalf("default collect receipt: Fate = %+v, want Queued=true Waits=%q", f, "goes out within 2 minutes")
+	}
+}
+
+// A review line after a closing question hides the question, so the worker rules keep it off such a note.
+func TestReviewLineKeepsQuestion(t *testing.T) {
+	stop := func(last string) string {
+		in, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": last})
+		return string(in)
+	}
+	for last, want := range map[string]string{
+		"Cap reached.\nreview: rounds=3 not_fixed=2\n\nMerge PR 7 or one more round?": Asks,
+		"Cap reached. Merge PR 7 or one more round?\n\nreview: rounds=3 not_fixed=2":  Finished,
+	} {
+		if n, ok := FromHook("w", []byte(stop(last))); !ok || n.Kind != want {
+			t.Errorf("FromHook(%q) = %q, %v; want %q", last, n.Kind, ok, want)
+		}
 	}
 }

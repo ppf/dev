@@ -107,8 +107,8 @@ func TestServeRatesRight(t *testing.T) {
 		t.Errorf("serve rates output = %q, err = %v", out, err)
 	}
 	if out, _, err := execute(t, "", "serve", "devices"); err != nil ||
-		!strings.Contains(out, mac+"  answers=no  rates=yes  paired ") ||
-		!strings.Contains(out, bot+"  answers=no  rates=no  paired ") {
+		!strings.Contains(out, mac+"  answers=no  questions=no  rates=yes  paired ") ||
+		!strings.Contains(out, bot+"  answers=no  questions=no  rates=no  paired ") {
 		t.Errorf("serve devices output = %q, err = %v", out, err)
 	}
 

@@ -103,7 +103,7 @@ func listDevices(out io.Writer) error {
 		return err
 	}
 	for _, d := range devices {
-		if _, err := fmt.Fprintf(out, "%s  answers=%s  rates=%s  paired %s\n", d.Device, yesNo(d.Answers), yesNo(d.Rates), d.Paired.Format("2006-01-02 15:04")); err != nil {
+		if _, err := fmt.Fprintf(out, "%s  answers=%s  questions=%s  rates=%s  paired %s\n", d.Device, yesNo(d.Answers), yesNo(d.Questions), yesNo(d.Rates), d.Paired.Format("2006-01-02 15:04")); err != nil {
 			return err
 		}
 	}

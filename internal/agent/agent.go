@@ -761,7 +761,8 @@ func AgyPermission(c *tmux.Client, pane, since, prompts, active, tool, what, tit
 	if what == "" {
 		fallbackTool = "dialog"
 	}
-	q = Question{Tool: cmp.Or(tool, fallbackTool), Description: cut(title)}
+	truncated := len([]rune(what)) > maxDetail || len([]rune(title)) > maxDetail
+	q = Question{Tool: cmp.Or(tool, fallbackTool), Truncated: truncated, Description: cut(title)}
 	if what != "" && (strings.Contains(strings.ToLower(title), "file") || tool == "File access") {
 		q.File = cut(what)
 	} else {
@@ -903,18 +904,22 @@ const (
 	OpenCode = "opencode"
 )
 
+// WorkerBashOutputLimit is the BASH_MAX_OUTPUT_LENGTH a worker's Bash tool runs with: command results longer
+// than this are saved to a file; the worker gets their start and the path.
+const WorkerBashOutputLimit = "12000"
+
 // ClaudeArgv is claude's argv with args, its Remote Control session named session. Not --name: that pins
 // the pane title to the name, leaving the sidebar and previews no task title. Joined with =, as the name
 // is optional: a name starting with - would be taken for a flag. A worker (a new session dev agent start
 // opens from a pane; workerExe is its dev, "" for any other claude) starts without Remote Control, session unused, even
 // under remoteControlAtStartup: --settings outranks the user's settings. Every claude under DEV_PROOF (a proof or test
-// run) starts the same way. A worker also gets CompactHook, which brings back its standing rules.
+// run) starts the same way. A worker also gets Hooks.
 func ClaudeArgv(session, workerExe string, args ...string) []string {
 	argv := append([]string{Claude}, args...)
 	proof := os.Getenv(ProofEnv) != ""
 	switch {
 	case workerExe != "":
-		data, err := json.Marshal(map[string]any{"hooks": CompactHook(workerExe), "remoteControlAtStartup": false})
+		data, err := json.Marshal(map[string]any{"hooks": Hooks(workerExe), "remoteControlAtStartup": false, "env": map[string]string{"BASH_MAX_OUTPUT_LENGTH": WorkerBashOutputLimit}})
 		if err != nil {
 			panic(err) // maps of strings, bools and ints always marshal
 		}
@@ -927,10 +932,32 @@ func ClaudeArgv(session, workerExe string, args ...string) []string {
 	return append(argv, "--remote-control="+session)
 }
 
-// CompactHook is the hooks setting running exe's dev state after a compaction, which the user's own hooks don't match.
-func CompactHook(exe string) map[string]any {
-	hook := map[string]any{"type": "command", "command": tmux.ShellJoin(exe, "state", "idle"), "timeout": 5}
-	return map[string]any{"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": []any{hook}}}}
+// pageHookTimeout, in seconds, outlasts the day a question waits on the page at most (pageask.Limit).
+const pageHookTimeout = 24*60*60 + 60
+
+// Hooks is the hooks setting of a Claude dev starts, beside the user's own hooks: exe's dev state after a compaction, which
+// brings back its standing rules or a boss's list, and dev question --page, which asks its questions on the manager page.
+func Hooks(exe string) map[string]any {
+	on := func(matcher string, hook map[string]any) []any {
+		hook["type"] = "command"
+		return []any{map[string]any{"matcher": matcher, "hooks": []any{hook}}}
+	}
+	return map[string]any{
+		"SessionStart": on("compact", map[string]any{"command": tmux.ShellJoin(exe, "state", "idle"), "timeout": 5}),
+		"PreToolUse": on(AskUserQuestion, map[string]any{"command": tmux.ShellJoin(exe, "question", "--page"), "timeout": pageHookTimeout,
+			"statusMessage": "The question waits on the manager page (dev)"}),
+	}
+}
+
+// CodexApprovalHook returns the -c flag value for a Codex approval hook. The text is trusted by its hash, so a change needs
+// the user's trust again.
+func CodexApprovalHook(exe string) []string {
+	command := tmux.ShellJoin(exe, "question", "--codex")
+	// TOML basic string: first every \ becomes \\, then every " becomes \"
+	tomlCommand := strings.ReplaceAll(command, `\`, `\\`)
+	tomlCommand = strings.ReplaceAll(tomlCommand, `"`, `\"`)
+	value := `hooks.PermissionRequest=[{hooks=[{type="command",command="` + tomlCommand + `",timeout=` + strconv.Itoa(pageHookTimeout) + `}]}]`
+	return []string{"-c", value}
 }
 
 // Efforts are the levels claude's --effort takes.
@@ -1017,8 +1044,8 @@ const CodexMemoryWorkerEnv = "DEV_CODEX_MEMORY_WORKER"
 
 // CodexMemory are codex's args for an MCP server of session's own, dev memory mcp, that saves to shared memory without a
 // prompt: it runs outside Codex's sandbox, which keeps the folder closed. Codex gives a server few of its variables, so
-// the directories dev uses are passed. Short: a worker's command is typed, and a shell still starting loses a line of
-// over 1000 bytes on macOS. None for CodexNoSaveProject.
+// the directories dev uses are passed. Short: a worker's command is typed, and one over TypedMax goes through a start
+// file. None for CodexNoSaveProject.
 func CodexMemory(project, session string) ([]string, error) {
 	return codexMemory(project, session, false)
 }
@@ -1245,15 +1272,20 @@ func (s Start) CheckExisting(c *tmux.Client, session string) error {
 }
 
 // ResumeCommand is the shell command that restarts an agent of kind in session, without Remote Control
-// for a Claude worker (workerExe set, see ClaudeArgv), with start's args (Start.Args: for Claude, only --effort when resumed;
+// for a Claude worker (workerExe set, see ClaudeArgv; its subagents on subagent, see SubagentEnv), with start's args
+// (Start.Args: for Claude, only --effort when resumed;
 // for agy, --model and --effort even when resumed, and a worker's AgyWorktreeSettings for dir): resumed, its
 // conversation id when the id is safe to type and the conversation's transcript still exists, else a fresh agent.
-func ResumeCommand(kind, id, transcript, session, dir, workerExe string, start Start) (cmd string, resumed bool, err error) {
+func ResumeCommand(kind, id, transcript, session, dir, workerExe, subagent string, start Start) (cmd string, resumed bool, err error) {
 	switch kind {
 	case Claude:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil
-		return tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...), resumed, nil
+		cmd := tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...)
+		if workerExe != "" {
+			cmd = SubagentEnv(subagent) + cmd
+		}
+		return cmd, resumed, nil
 	case Agy:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil

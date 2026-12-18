@@ -83,6 +83,8 @@ type paneRow struct {
 	CodexLimit  string `tmux:"@dev_codex_limit"` // optCodexLimit
 	InboxOff    string `tmux:"@dev_boss_inbox"`  // "off" opts a boss out of manager supervision
 	StuckSince  string `tmux:"@dev_stuck_since"` // control.OptStuckSince
+	Question    string `tmux:"@agent_question"`
+	Answers     string `tmux:"@dev_user_answers"` // agent.OptUserAnswers
 }
 
 // teammates is the set of panes in rows that aren't their session's agent pane (agent.Detect, as dev agent
@@ -267,7 +269,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			h.WaitEnd = w.waitEnd
 		}
 		stuck := func(text, key string, handed bool) {
-			n := Note{Worker: w.Session, Kind: Stuck, Text: text, Key: Stuck + "\x00" + key, Outside: w.Outside != "", Handed: handed}
+			n := Note{Worker: w.Session, Kind: Stuck, Text: text, Key: Stuck + "\x00" + key, Outside: w.Outside != "", Handed: handed, OnPage: handed && h.OnPage}
 			if handed {
 				// The Manager gone later, the boss gets the plain note
 				n.Key += "\x00handed"
@@ -294,11 +296,13 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			}
 		case unix(w.Since) == 0:
 			// No stretch to time
+		case agent.Deciding(w.trusted, w.WaitingFor) && agent.UserAnswers(w.Answers, w.Question) != "":
+			// The user has it: notifyStuckDecisions reminds them, not the boss
 		case agent.Deciding(w.trusted, w.WaitingFor):
 			if held := now.Sub(since); held >= StuckDecision {
 				// Handed to the Manager, still there: it asks; else the boss relays it, and keeps it
 				if !w.managed && h.Handed == w.Since {
-					h.Handed = ""
+					h.Handed, h.OnPage = "", false
 				}
 				stuck("waiting on a decision for "+Span(held)+", unanswered", w.trusted+w.Since, w.managed && h.Handed == w.Since)
 			}
@@ -451,6 +455,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			continue
 		}
 		live[r.Session] = true
+		r.State, r.WaitingFor = agent.OnPageState(r.State, r.WaitingFor, r.Answers, r.Question)
 		w := sight{paneRow: r, trusted: agent.Trusted(r.State, r.StateCmd, r.Command), managed: managed}
 		if mates[r.Pane] || w.trusted == "" || retried[r.Pane] {
 			continue
@@ -1151,6 +1156,33 @@ func stillOpen(c *tmux.Client, pane, since string, st control.Status) (bool, err
 	// A deciding Codex too: it runs no hook on an approval, only once the command ends
 	return dialogShown(c, pane, deciding, codex)
 }
+
+// PermissionOpen reports whether pane shows a permission prompt, not a question, by st and its question record and, where
+// the hooks can't tell, its screen.
+func PermissionOpen(c *tmux.Client, pane, question string, st control.Status) (bool, error) {
+	q, recorded := agent.ParseQuestion(question)
+	deciding, working := agent.Deciding(st.Trusted(), st.WaitingFor), st.Trusted() == agent.Working
+	claude, codex := agent.ClaudeCommand(st.Command), agent.CodexCommand(st.Command)
+	switch {
+	case deciding && q.Tool == agent.AskUserQuestion:
+		return false, nil
+	case deciding && (claude || codex) && time.Since(time.Unix(unix(st.Since), 0)) > permissionGrace:
+		return dialogShown(c, pane, true, codex) // no hook tells of one declined, nor of one Codex runs
+	case working && agent.AgyCommand(st.Command): // none tells of its prompts
+		shot, err := c.Run("capture-pane", "-p", "-t", pane)
+		if err != nil {
+			return false, err
+		}
+		_, _, _, open := screen.AgyPermission(shot)
+		return open, nil
+	case working && (codex || claude && recorded && q.Tool != agent.AskUserQuestion): // Codex's hooks record no question
+		return dialogShown(c, pane, false, codex) // a tool run alongside may have ended meanwhile
+	}
+	return deciding, nil
+}
+
+// permissionGrace is how long a prompt counts as open by its record alone: its dialog may not be drawn yet.
+const permissionGrace = 2 * time.Second
 
 // dialogShown reports a decision's dialog open on the screen of a Claude or Codex pane, deciding by its state or not.
 func dialogShown(c *tmux.Client, pane string, deciding, codex bool) (bool, error) {

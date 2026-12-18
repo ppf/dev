@@ -97,6 +97,7 @@ const ctx = {
   recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false, wideMatch: false,
   decisions: [], decisionRatePosts: [], decisionRateStatus: 200, overrulePosts: [], overruleStatus: 200,
   bosses: [], answersPrompts: false, mayRateAllowed: true, replyPosts: [], onReply: null,
+  answersQuestions: false, questionsOff: false, askPosts: [], onAsk: null, switchPosts: [], onSwitch: null,
   managerStateName: 'idle', queue: [], queueWaitReason: '', queueOnSend: false, queueSeq: 0, queueDeletes: [], queueClears: [],
   stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
@@ -114,7 +115,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, may_rate: ctx.mayRateAllowed || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, answers_questions: ctx.answersQuestions || undefined, questions_off: ctx.questionsOff || undefined, may_rate: ctx.mayRateAllowed || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion });
     }
     if (p.startsWith('/v1/manager/queue/') && opts.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/v1/manager/queue/'.length));
@@ -225,6 +226,16 @@ const ctx = {
       if (reply === 'down') throw new TypeError('Failed to fetch');
       return res(...reply);
     }
+    if (p === '/v1/manager/questions/reply' && opts.method === 'POST') {
+      ctx.askPosts.push(JSON.parse(opts.body));
+      const reply = await ctx.onAsk();
+      if (reply === 'down') throw new TypeError('Failed to fetch');
+      return res(...reply);
+    }
+    if (p === '/v1/manager/questions/switch' && opts.method === 'POST') {
+      ctx.switchPosts.push(JSON.parse(opts.body));
+      return res(...ctx.onSwitch());
+    }
     if (p === '/v1/manager/transcribe' && opts.method === 'POST') {
       ctx.transcribePosts.push({ entries: opts.body?.entries || [], headers: opts.headers || {} });
       return res(ctx.transcribeStatus, ctx.transcribeBody);
@@ -267,6 +278,7 @@ const ctx = {
     }
     if (p === '/v1/manager/messages?limit=200' && ctx.olderMessages) return res(200, { messages: ctx.olderMessages, has_more: false, next_cursor: 'c2', session_id: 's1' });
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
+    if (p === '/v1/manager/push' && ctx.pushState) return res(200, ctx.pushState);
     return res(404, { error: 'not found' });
   },
   EventSource: class {
@@ -1079,6 +1091,22 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ctx.dialogsUnread = false;
     await run('refreshAll(false)');
     check('all read: nothing waits', els['inbox-empty'].hidden === false && els['inbox-unread'].hidden === true && els['inbox-bar'].hidden === true);
+    // An installed page that could notify and doesn't keeps the panel in reach: the button is at its bottom
+    ctx.navigator.standalone = true;
+    Object.assign(ctx, { PushManager: class {}, Notification: { permission: 'default' } });
+    ctx.navigator.serviceWorker = { getRegistration: async () => undefined };
+    ctx.pushState = { on: true, key: 'k', subscribed: false };
+    await run('push.at = 0; loadPush()');
+    check('with notifications to turn on the bar says so', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Powiadomienia są wyłączone' && els['inbox-bar'].classList.contains('calm') && els['push-row'].hidden === false && els['push-btn'].textContent === 'Włącz powiadomienia');
+    // Once it notifies, the panel stays in reach: the button that turns it off is there too
+    ctx.navigator.serviceWorker = { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({}) } }) };
+    ctx.pushState = { on: true, key: 'k', subscribed: true };
+    await run('push.at = 0; loadPush()');
+    check('with notifications on the bar says so', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Powiadomienia są włączone' && els['inbox-bar'].classList.contains('calm') && els['push-btn'].textContent === 'Wyłącz');
+    ctx.pushState = { on: false };
+    await run('push.at = 0; loadPush()');
+    check('and goes with the switch on the Mac', els['inbox-bar'].hidden === true && els['push-row'].hidden === true);
+    delete ctx.navigator.standalone;
     [ctx.lists, dialogsStatus, dialogsBody] = was;
     ctx.replyPosts = [];
     await run('refreshAll(false)');
@@ -3747,6 +3775,148 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     await run('refreshAll(false)');
     check('empty: no group, no strip', els['inbox-empty'].hidden === false && els['inbox-tasks'].hidden === true && els['inbox-decisions'].hidden === true && els['inbox-bar'].hidden === true);
     [ctx.lists, dialogsStatus, dialogsBody, ctx.fetch, ctx.boardEtag, ctx.wideMatch, ctx.clear] = was;
+  }
+
+  // Claude's questions answered on the page
+  {
+    const was = [dialogsStatus, dialogsBody, ctx.answersQuestions, ctx.questionsOff, ctx.onAsk, ctx.onSwitch];
+    const walk = (n, ok) => !n || typeof n !== 'object' ? [] : [...(ok(n) ? [n] : []), ...(n.children || []).flatMap(c => walk(c, ok))];
+    const box = els['dialogs-list'];
+    const ask = { session: 'w-claude', nonce: 'c1', key: 'k1', boss: 'manager', read_only: false, questions: [
+      { question: 'Which repos?', header: 'Scope', options: [{ label: 'core only', desc: 'least risk', recommended: true }, { label: 'all' }] },
+      { question: 'Add tests?', multi: true, options: [{ label: 'unit' }, { label: 'e2e' }] },
+      { question: 'Which name?', options: [{ label: 'a' }, { label: 'b' }] },
+    ] };
+    const id = 'w-claude\nc1\nk1\n';
+    const ctl = (i, name) => walk(box, n => n.attrs?.['data-dialog-btn'] === `${id}\n${i}.${name}`)[0];
+    const button = name => walk(box, n => n.attrs?.['data-dialog-btn'] === `${id}\n${name}`)[0];
+    const later = () => run('ui.cardsLaidAt = 0');
+    const pick = (i, n, on = true) => { const b = ctl(i, n); b.checked = on; b.on.change(); };
+    const type = (i, text) => { const b = ctl(i, 'own'); b.value = text; b.on.input(); };
+    const draft = () => JSON.stringify(run('ui.askDrafts.get(' + JSON.stringify(id) + ')'));
+    // Each time a card made new: the one before is gone first
+    const show = async (...d) => {
+      dialogsStatus = 200; dialogsBody = [];
+      run('ui.paired = true; ui.dialogResults = []; ui.askDrafts.clear()');
+      await run('refreshAll(false)');
+      dialogsBody = d;
+      await run('refreshAll(false)');
+      later();
+    };
+    const hint = () => walk(box, n => n.className?.includes('ask-hint'))[0];
+    ctx.answersQuestions = true;
+
+    // Three questions: send waits for every one
+    await show(ask);
+    check('a form: radios for one choice, checkboxes for several, a field for the user’s own',
+      walk(box, n => n.attrs?.type === 'radio').length === 4 && walk(box, n => n.attrs?.type === 'checkbox').length === 2 && walk(box, n => n.attrs?.type === 'text').length === 3);
+    check('nothing answered: send waits and says how many are left', button('send').disabled === true && hint().textContent === 'Bez odpowiedzi: 3 z 3' && textOf(button('send')) === 'Wyślij 3 odpowiedzi');
+    pick(0, 1);
+    check('one of three: still waits', button('send').disabled === true && hint().textContent === 'Bez odpowiedzi: 2 z 3');
+    pick(1, 0);
+    check('two of three: still waits', button('send').disabled === true && hint().textContent === 'Bez odpowiedzi: 1 z 3');
+    type(2, '   ');
+    check('spaces are no answer', button('send').disabled === true);
+    type(2, 'my own');
+    check('all three: send is on, no hint', button('send').disabled === false && hint().hidden === true);
+    type(2, '');
+    check('own text taken back: send waits again', button('send').disabled === true && hint().textContent === 'Bez odpowiedzi: 1 z 3');
+    pick(1, 0, false);
+    check('a box unchecked: its question is open again', hint().textContent === 'Bez odpowiedzi: 2 z 3');
+    run('ui.askDrafts.clear()');
+
+    // Picks and own text survive a redraw
+    await show(ask);
+    pick(0, 1); pick(1, 0); pick(1, 1); type(2, 'my own');
+    const before = box.children[0];
+    dialogsBody = [{ ...ask, note: 'now with a note' }];
+    await run('refreshAll(false)');
+    later();
+    check('the card was redrawn', box.children[0] !== before && textOf(box).includes('now with a note'));
+    check('picks and own text are where they were', ctl(0, 1).checked === true && ctl(0, 0).checked === false && ctl(1, 0).checked === true && ctl(1, 1).checked === true && ctl(2, 'own').value === 'my own' && button('send').disabled === false);
+
+    // Own text in a single-choice question clears its pick, and a pick its text; a multi-choice keeps both
+    await show(ask);
+    pick(0, 0);
+    type(0, 'something else');
+    check('own text clears the pick', ctl(0, 0).checked === false && JSON.parse(draft())[0].options.length === 0 && JSON.parse(draft())[0].text === 'something else');
+    pick(0, 1);
+    check('a pick clears the own text', ctl(0, 0).checked === false && ctl(0, 1).checked === true && ctl(0, 'own').value === '' && JSON.parse(draft())[0].text === '' && JSON.stringify(JSON.parse(draft())[0].options) === '[1]');
+    pick(1, 0);
+    type(1, 'and more');
+    check('a multi-choice keeps its boxes beside own text', ctl(1, 0).checked === true && JSON.stringify(JSON.parse(draft())[1].options) === '[0]' && JSON.parse(draft())[1].text === 'and more');
+
+    const answerAll = async () => { await show(ask); pick(0, 1); pick(1, 0); pick(1, 1); type(2, ' my own '); later(); };
+    const results = [
+      ['sent', [200, { result: 'sent' }], true, /^Wysłane.*w-claude.*Wybrane: all · unit, e2e · my own/],
+      ['late: it opened in the terminal first', [200, { result: 'terminal' }], true, /^Nie wysłane.*Pytanie otworzyło się wcześniej w terminalu na Macu\. Odpowiedz tam\./],
+      ['taken', [409, { result: 'taken' }], true, /^Nie wysłane.*Na to pytanie poszła już wcześniejsza odpowiedź/],
+      ['changed', [409, { result: 'changed' }], true, /^Nie wysłane.*Pytanie jest już inne niż to, na które odpowiadasz/],
+      ['gone', [409, { result: 'gone' }], true, /^Nie wysłane.*Tego pytania już nie ma/],
+      ['refused', [403, { error: 'this device may not answer' }], false, /^Nie wysłane.*this device may not answer/],
+      ['unknown', [500, {}], false, /^Nie wiadomo, czy wysłane.*Mac nie potwierdził/],
+      ['unknown, no answer', 'down', false, /^Nie wiadomo, czy wysłane.*Mac nie potwierdził/],
+    ];
+    for (const [name, reply, closes, text] of results) {
+      await answerAll();
+      ctx.askPosts = [];
+      ctx.onAsk = () => { if (closes) dialogsBody = []; return reply; };
+      button('send').on.click();
+      check(name + ': while it is on its way every control waits', walk(box, n => n.attrs?.['data-dialog-btn']).every(b => b.attrs.disabled === '') && textOf(box).includes('Wysyłam…'));
+      await settle();
+      check(name + ': the picks go once, as shown', JSON.stringify(ctx.askPosts) === JSON.stringify([{ session: 'w-claude', nonce: 'c1', key: 'k1',
+        picks: [{ options: [1], text: '' }, { options: [0, 1], text: '' }, { options: [], text: 'my own' }] }]));
+      check(name + ': its text: ' + textOf(box).slice(0, 80), text.test(textOf(box)));
+      if (closes) check(name + ': the card is gone, its draft too', walk(box, n => n.attrs?.['data-dialog-btn']).length === 0 && run('ui.askDrafts.size') === 0);
+      else check(name + ': the card and its draft stay', button('send') && ctl(0, 1).checked === true && ctl(1, 0).checked === true && ctl(1, 1).checked === true && ctl(2, 'own').value === ' my own ' && run('ui.askDrafts.size') === 1);
+    }
+
+    // To the terminal: no picks sent, whatever was picked
+    await show(ask);
+    pick(0, 0);
+    later();
+    ctx.askPosts = [];
+    ctx.onAsk = () => { dialogsBody = []; return [200, { result: 'terminal' }]; };
+    button('terminal').on.click();
+    await settle();
+    check('to the terminal: only that is sent, with no picks', JSON.stringify(ctx.askPosts) === JSON.stringify([{ session: 'w-claude', nonce: 'c1', key: 'k1', terminal: true }]));
+    check('to the terminal: its text', /^Oddane do terminala.*Pytanie otworzyło się w terminalu na Macu\. Tu już na nie nie odpowiesz\./.test(textOf(box)) && walk(box, n => n.attrs?.['data-dialog-btn']).length === 0);
+
+    // A device without the right sees the question and can't answer
+    for (const [name, d, text] of [['no right', { ...ask, read_only: true, no_right: true }, 'dev serve questions'], ['sent, not yet taken', { ...ask, read_only: true }, 'Wysłane, ale Claude jeszcze nie potwierdził']]) {
+      await show(d);
+      check(name + ': the questions are read, nothing to answer with', walk(box, n => n.tag === 'input' || n.attrs?.['data-dialog-btn'] && n.tag === 'button').length === 0 && ['Which repos?', 'core only', 'Which name?'].every(t => textOf(box).includes(t)) && textOf(box).includes(text));
+    }
+    await show({ ...ask, read_only: true, no_right: true, unseen: true });
+    check('unseen characters are warned of', textOf(box).includes('niewidoczne znaki'));
+
+    const row = els['ask-switch'], btn = els['ask-switch-btn'];
+    ctx.questionsOff = false;
+    await show();
+    check('with the right the switch row shows what is on', row.hidden === false && els['ask-switch-text'].textContent === 'Na pytania Claude odpowiadasz na tej stronie.' && btn.textContent === 'Wyłącz');
+    ctx.questionsOff = true;
+    await run('refreshAll(false)');
+    check('switched off: said, and offered back', row.hidden === false && els['ask-switch-text'].textContent === 'Pytania Claude otwierają się w terminalu.' && btn.textContent === 'Włącz na stronie');
+    ctx.switchPosts = [];
+    ctx.onSwitch = () => { ctx.questionsOff = false; return [200, { ok: true }]; };
+    btn.on.click();
+    await settle();
+    check('on is asked for, and the row follows', JSON.stringify(ctx.switchPosts) === JSON.stringify([{ on: true }]) && btn.textContent === 'Wyłącz' && btn.disabled === false);
+    ctx.onSwitch = () => [500, { error: 'dev serve is gone' }];
+    btn.on.click();
+    await settle();
+    check('a refusal is shown, and the row stays', JSON.stringify(ctx.switchPosts.at(-1)) === '{"on":false}' && btn.disabled === false && els['inbox-banner'].textContent.includes('dev serve is gone'));
+    ctx.answersQuestions = false;
+    await run('refreshAll(false)');
+    check('without the right there is no switch row', row.hidden === true);
+    ctx.answersQuestions = true;
+    run('ui.paired = false; renderAskSwitch()');
+    check('unpaired: none either', row.hidden === true);
+    run('ui.paired = true');
+
+    [dialogsStatus, dialogsBody, ctx.answersQuestions, ctx.questionsOff, ctx.onAsk, ctx.onSwitch] = was;
+    run('ui.dialogResults = []; ui.askDrafts.clear()');
+    await run('refreshAll(false)');
   }
 
   process.exit(0);

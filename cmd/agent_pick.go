@@ -5,12 +5,14 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -62,6 +64,9 @@ resets. --change says how hard the task or reviewed change is (simple, normal, h
 			if res.Rule != "" {
 				fmt.Fprintf(out, "  rule: %s\n", res.Rule)
 			}
+			if res.Fable != "" {
+				fmt.Fprintf(out, "  fable: %s\n", res.Fable)
+			}
 			if len(res.Pools) > 0 {
 				fmt.Fprintf(out, "  pools: %s\n", selector.FormatPoolStates(res.Pools))
 			}
@@ -90,9 +95,12 @@ resets. --change says how hard the task or reviewed change is (simple, normal, h
 	return cmd
 }
 
-const kindEffortHelp = `With --kind, --change scales all models by difficulty: simple (Sonnet/Haiku, gemini-4-hydrogen-low, Astra low),
-normal (default table), or hard (Opus high, Astra high, gemini-4-neon-high with gemini-4-carbon-medium fallback).
-The easy row defaults to simple. The hardest row stays at its tier. For --change hard give --reason "<why>" (logged on start).`
+const kindEffortHelp = `With --kind, --change scales all models by difficulty: simple (Sonnet/Haiku, gemini-helium-low, Astra low),
+normal (default table), or hard (Opus high, Astra high, gemini-4-neon-high, with a gemini-4-carbon-medium fallback
+on feature, scoped-code and easy).
+OpenCode, with no effort of its own, moves between plan models instead: gemini-helium for simple, gemini-4-neon
+(gemini-4-carbon on feature) for hard. The easy row defaults to simple. The hardest row stays at its tier, but for
+gemini-4-carbon-high on hard and no OpenCode option on simple. For --change hard give --reason "<why>" (logged on start).`
 
 func addChangeFlags(cmd *cobra.Command, change, reason, area *string) {
 	cmd.Flags().StringVar(reason, "reason", "", "short reason for --kind with --change hard (logged on start)")
@@ -115,6 +123,7 @@ type selectorContext struct {
 	models       map[string][]string
 	minPct       float64
 	quota        *selector.QuotaSnapshot
+	fable        *selector.Fable
 }
 
 // listRunningAgents lists the live tmux agents; tests replace it.
@@ -146,6 +155,29 @@ func readCodexCap(c *tmux.Client, cfg config.SelectorConfig, excludeSession stri
 		}
 	}
 	return cap, nil
+}
+
+func reserveLocal(cmd *cobra.Command, c *tmux.Client, exclude, model string) (func(), error) {
+	unlock, err := opencode.LockLocalStart(cmd.Context())
+	if err != nil {
+		return nil, err
+	}
+	agents, err := listRunningAgents(c)
+	if err != nil && !tmux.IsNoServer(err) && !tmux.IsNoSession(err) {
+		unlock()
+		return nil, fmt.Errorf("checking the local worker slot: %w", err)
+	}
+	for _, a := range agents {
+		if a.Session != exclude && a.Label == "OpenCode" && selector.Pool(agent.OpenCode, a.Model) == "local" {
+			unlock()
+			return nil, fmt.Errorf("local worker slot in use by %s: close it before starting another", a.Session)
+		}
+	}
+	if err := opencode.CheckLocal(cmd.Context(), model); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 // checkCodexCap refuses a new Codex worker without --kind (so with no row to fall back in) over the cap.
@@ -190,7 +222,12 @@ func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (sel
 			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ agy quota not fully read: %v\n", err)
 		}
 	}
+	fable, err := selector.ConfiguredFable(cmd.Context(), cfg, time.Now(), true)
+	if err != nil {
+		return selectorContext{}, err
+	}
 	return selectorContext{
+		fable:        fable,
 		project:      p,
 		projectsPath: path,
 		cfg:          cfg,
@@ -245,6 +282,7 @@ func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuot
 	}
 	r.MinRemainingPct = ctx.minPct
 	r.Quota = ctx.quota
+	r.Fable = ctx.fable
 	r.Agents = ctx.project.Agents
 	res, err := selector.Resolve(r)
 	if err != nil {
@@ -265,7 +303,7 @@ func resolveReviewer(cmd *cobra.Command, project string, r selector.ReviewReques
 		}
 	}
 	r.Agents, r.Models, r.ModelsSource = ctx.project.Agents, ctx.models, ctx.projectsPath
-	r.MinRemainingPct, r.Quota = ctx.minPct, ctx.quota
+	r.MinRemainingPct, r.Quota, r.Fable = ctx.minPct, ctx.quota, ctx.fable
 	res, err := selector.ResolveReviewer(r)
 	if err != nil {
 		return selector.Result{}, fmt.Errorf("%s: %w", project, err)
@@ -357,6 +395,9 @@ func checkProjectAllowed(cmd *cobra.Command, project, agentCmd string, start *ag
 			return cfg, nil
 		}
 		if list := models[agentCmd]; len(list) == 1 {
+			if selector.Pool(agentCmd, list[0]) == "local" {
+				return config.SelectorConfig{}, fmt.Errorf("local workers require --model %s", list[0])
+			}
 			start.Model = list[0]
 			if err := checkModelName(start.Model); err != nil {
 				return config.SelectorConfig{}, fmt.Errorf("%s: %w", project, err)
@@ -367,6 +408,42 @@ func checkProjectAllowed(cmd *cobra.Command, project, agentCmd string, start *ag
 		return config.SelectorConfig{}, fmt.Errorf("%s: %w", project, err)
 	}
 	return cfg, nil
+}
+
+// bossOnFable puts a new Claude boss on Fable under claude_on_fable when start names no model, models allow it and
+// Fable isn't out; says which on stderr.
+func bossOnFable(cmd *cobra.Command, cfg config.SelectorConfig, models map[string][]string, kind string, start agent.Start) (agent.Start, error) {
+	notClaude := kind != "" && kind != agent.Claude
+	if notClaude || start.Model != "" || !cfg.ClaudeOnFable {
+		return start, nil
+	}
+	if !selector.ModelAllowed(models, agent.Claude, selector.FableModel) {
+		fmt.Fprintln(cmd.ErrOrStderr(), "ℹ  fable is not on the allowed models list: the boss starts on its own model")
+		return start, nil
+	}
+	fable, err := selector.ConfiguredFable(cmd.Context(), cfg, time.Now(), true)
+	if err != nil {
+		return start, err
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "ℹ  %s\n", fable.Note)
+	if !fable.Out {
+		start.Model = selector.FableModel
+	}
+	return start, nil
+}
+
+// workerSubagent is the model a new Claude worker's subagents run under path's claude_on_fable, "" for sonnet. It
+// asks claude nothing: a pick just did, and a start without one goes by the figure dev last kept.
+func workerSubagent(cmd *cobra.Command, path, agentCmd string, start agent.Start) (string, error) {
+	if agentCmd != "" && agentCmd != agent.Claude {
+		return "", nil
+	}
+	cfg, err := config.Selector(path)
+	if err != nil {
+		return "", err
+	}
+	fable, err := selector.ConfiguredFable(cmd.Context(), cfg, time.Now(), false)
+	return fable.Subagent(start.Model), err
 }
 
 // logStart writes a start's (or takeover's) line to the selector log; a failed write only warns, the start stands.

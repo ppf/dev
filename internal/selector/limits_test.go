@@ -383,8 +383,8 @@ func TestClaudeDefaultAccount(t *testing.T) {
 	t.Setenv("HOME", home)
 	for dir, want := range map[string]string{"": "", filepath.Join(home, ".claude") + "/": "", "/work/": "/work"} {
 		t.Setenv("CLAUDE_CONFIG_DIR", dir)
-		if got := claudeAccount(); got != want {
-			t.Errorf("claudeAccount with %q = %q, want %q", dir, got, want)
+		if got := ClaudeAccount(); got != want {
+			t.Errorf("ClaudeAccount with %q = %q, want %q", dir, got, want)
 		}
 	}
 }

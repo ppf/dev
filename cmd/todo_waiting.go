@@ -52,14 +52,18 @@ func printWaiting(out, stderr io.Writer, c *tmux.Client) error {
 			warnings = append(warnings, "⚠ "+bl.Boss+": nie odczytano stanu workerów, któryś może czekać na Ciebie")
 		}
 	}
-	dialogs, err := newDialogs(c, "").list()
+	dialogs, err := newHeldDialogs(c).list()
 	if err != nil {
 		fmt.Fprintln(stderr, "⚠ dev todo: the terminal prompts not read: "+err.Error())
 		warnings = append(warnings, "⚠ nie odczytano pytań z terminala, któreś może czekać na Ciebie")
 	}
 	for _, d := range loosePrompts(all, dialogs, now) {
 		n++
-		lines = append(lines, fmt.Sprintf("- %s: pytanie z terminala: %s", d.Session, oneLine(cmp.Or(d.Title, d.Tool))))
+		where := "pytanie z terminala"
+		if len(d.Questions) > 0 {
+			where = "pytanie na stronie managera"
+		}
+		lines = append(lines, fmt.Sprintf("- %s: %s: %s", d.Session, where, oneLine(cmp.Or(d.Title, d.Tool))))
 	}
 	switch {
 	case n > 0:

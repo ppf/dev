@@ -35,6 +35,10 @@ const OptOff = "@dev_boss_inbox"
 // OptNote is the pane option holding a worker's latest note (Note.Summary), which the boss previews show.
 const OptNote = "@dev_boss_note"
 
+// OptReview is the pane option holding the review line (selector.ReviewLine's form) a worker's last finished turn
+// ended with, unset when it ended with none: a close reads it without the boss's inbox.
+const OptReview = "@dev_review_line"
+
 // Note kinds.
 const (
 	Finished = "finished"
@@ -124,6 +128,8 @@ type Note struct {
 	Of string `json:"of,omitempty"`
 	// DirectOnly marks a decision note for a Codex manager: point the user to dev goto or /manager, never answer or send-keys.
 	DirectOnly bool `json:"direct_only,omitempty"`
+	// OnPage marks a decision the user can answer on the /manager page (hookEvent.OnPage): no one relays it as a question.
+	OnPage bool `json:"on_page,omitempty"`
 	// At is when it was queued (unix seconds; 0, as for a note queued before notes had one: due at once).
 	At int64 `json:"at,omitempty"`
 	// Quiet marks a note that wakes no coordinator (quiet): it goes with the next batch or prompt.
@@ -166,6 +172,10 @@ const leaveIt = "started by a coordinator outside tmux: leave it to that coordin
 // leaveToManager ends a Handed note's line.
 const leaveToManager = "the manager asks the user: leave it to the manager"
 
+// onPage is what the line of a note the user can answer on the page says after its text, unless it is Outside, Handed
+// or DirectOnly.
+const onPage = "the user can answer it on the /manager page: don't ask it as a question too"
+
 // String is the note's line: "<worker> <kind>: <text>", then leaveIt when Outside, leaveToManager when Handed, or
 // for the Manager's copy "<worker> (<boss>'s worker) <kind>: <text>; <what to do>"; a Message's is "message <text>",
 // an Answered's "you answered <text>", a Start's "you were asked to start <text>", a ToDo's "to do <text>", a UserOn's
@@ -184,11 +194,16 @@ func (n Note) String() string {
 	case n.DirectOnly:
 		return fmt.Sprintf("%s %s; direct the user to dev goto %s or the already-authorised /manager page (never answer or send-keys yourself)",
 			n.Worker, n.Summary(), n.Worker)
+	case n.Of != "" && n.OnPage:
+		return fmt.Sprintf("%s (%s's worker) %s; %s, and send-keys only a pick they give you to %s yourself (its boss leaves it to you)",
+			n.Worker, n.Of, n.Summary(), onPage, n.Worker)
 	case n.Of != "":
 		return fmt.Sprintf("%s (%s's worker) %s; ask the user, then send-keys only their pick to %s yourself (its boss leaves it to you)",
 			n.Worker, n.Of, n.Summary(), n.Worker)
 	case n.Kind == AskAnswered:
 		return n.Worker + " " + n.Summary() + "; drop its question: don't ask or relay it"
+	case n.OnPage:
+		return n.Worker + " " + n.Summary() + "; " + onPage
 	}
 	return n.Worker + " " + n.Summary()
 }
@@ -224,7 +239,12 @@ type hookEvent struct {
 	ErrorDetails     string          `json:"error_details"`
 	Tool             string          `json:"tool_name"`
 	ToolInput        json.RawMessage `json:"tool_input"`
+	// OnPage is "1" in the input dev makes for a prompt the user can answer on the /manager page (OnPageField)
+	OnPage string `json:"dev_on_page"`
 }
+
+// OnPageField is the hook input field dev sets to "1" for a permission prompt the user can answer on the /manager page.
+const OnPageField = "dev_on_page"
 
 // Forget clears worker's last note key, so its next turn's note isn't taken for a repeat of the last one,
 // and the question its last turn ended on: its new prompt answers it.
@@ -264,13 +284,13 @@ func FromHook(worker string, input []byte) (Note, bool) {
 		}
 		n = Note{Kind: Failed, Text: clean(text)}
 	case e.Name == "Notification" && (e.NotificationType == "permission_prompt" || e.NotificationType == "elicitation_dialog"):
-		n = Note{Kind: Decision, Text: clean(e.Message)}
+		n = Note{Kind: Decision, Text: clean(e.Message), OnPage: e.OnPage == "1"}
 	case e.Name == "PermissionRequest": // Codex's; Claude's hooks report permissions as a Notification
 		var in struct {
 			Description string `json:"description"`
 		}
 		_ = json.Unmarshal(e.ToolInput, &in) // tool_input may be a string (a patch) without a description
-		n = Note{Kind: Decision, Text: cmp.Or(clean(in.Description), strings.TrimSpace("permission request "+e.Tool))}
+		n = Note{Kind: Decision, Text: cmp.Or(clean(in.Description), strings.TrimSpace("permission request "+e.Tool)), OnPage: e.OnPage == "1"}
 	default:
 		return Note{}, false
 	}
@@ -786,6 +806,7 @@ type health struct {
 	Full      bool   `json:"full,omitempty"`       // a high context note went out, until its use drops back
 	WaitEnd   int64  `json:"wait_end,omitempty"`   // when a planned wait it still worked through ended: its stuck clock starts there
 	Handed    string `json:"handed,omitempty"`     // the wait (@agent_since) whose decision went to the Manager (handOver)
+	OnPage    bool   `json:"on_page,omitempty"`    // Handed's decision is one the user can answer on the page (Note.OnPage)
 }
 
 // Box is one boss's inbox file; session is its tmux session key (<id>-<created>) when known.
@@ -1919,7 +1940,7 @@ func (b Box) unhand(worker string) error {
 	}
 	return b.update(func(s *state) error {
 		if h := s.Workers[worker]; h != nil {
-			h.Handed = ""
+			h.Handed, h.OnPage = "", false
 		}
 		return nil
 	})

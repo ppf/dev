@@ -23,6 +23,24 @@ func agentCommand(kind, project, session, dir string, worker bool, rules string,
 	return opts.agentCommand(session, dir, rules)
 }
 
+func TestWorkerSubagentModel(t *testing.T) {
+	mark := func(string) error { return nil }
+	for _, tt := range []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"a new worker's subagents on the model given", Options{Name: "app", Mark: mark, SubagentModel: "fable", Start: agent.Start{Model: "fable"}}, "CLAUDE_CODE_SUBAGENT_MODEL=fable "},
+		{"none given: sonnet", Options{Name: "app", Mark: mark, Start: agent.Start{Model: "fable"}}, "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "},
+		{"not a worker: no subagent model", Options{Name: "app", SubagentModel: "fable"}, ""},
+	} {
+		line, err := tt.opts.agentCommand("app", t.TempDir(), "")
+		if err != nil || strings.Contains(line, "CLAUDE_CODE_SUBAGENT_MODEL") != (tt.want != "") || !strings.Contains(line, tt.want) {
+			t.Errorf("%s: %q, %v; want %q", tt.name, line, err, tt.want)
+		}
+	}
+}
+
 func TestWorkerGoTrimpath(t *testing.T) {
 	dir := t.TempDir()
 	opts := Options{Name: "app", WorkerGoTrimpath: true}
@@ -434,6 +452,14 @@ func TestRunCodexRules(t *testing.T) {
 		}
 		if args[0] == "send-keys" {
 			typed += strings.Join(args, " ")
+			// A long line is typed as its start file
+			if file, ok := strings.CutPrefix(args[3], `eval "$(command cat '`); ok {
+				line, err := os.ReadFile(strings.TrimSuffix(file, `')"`))
+				if err != nil {
+					t.Error(err)
+				}
+				typed += string(line)
+			}
 		}
 		return "", nil
 	})
@@ -472,6 +498,67 @@ func TestCodexCommandVitayNoSaveServer(t *testing.T) {
 		got, err := agentCommand("codex", "vitay", "vitay-x", t.TempDir(), worker, "", agent.Start{})
 		if err != nil || !strings.Contains(got, "codex") || strings.Contains(got, "mcp_servers") {
 			t.Errorf("worker %t: %q, %v; want codex with no save server", worker, got, err)
+		}
+	}
+}
+
+func TestOpenCodeLayoutNetwork(t *testing.T) {
+	for model, want := range map[string]bool{"local/test": false, "gemini": true} {
+		launched := false
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "lazygit status") {
+				launched = true
+			}
+			return "", nil
+		})
+		opts := Options{Name: "proof", Agent: agent.OpenCode, Start: agent.Start{Model: model}}
+		if err := opts.createLayout(c, "proof-worker", t.TempDir(), "worker", 120, 40, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		if launched != want {
+			t.Errorf("%s: LazyGit started = %t", model, launched)
+		}
+	}
+}
+
+// A start line too long to type goes to a start file. It stays for the pane's shell once typed, also when a later
+// step fails, and is removed when the session or the typing fails.
+func TestLongStartFile(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	starts := filepath.Join(state, "dev", "starts")
+	long := "codex " + strings.Repeat("x", agent.TypedMax)
+	for _, tt := range []struct {
+		fail string
+		left bool
+	}{{"", true}, {"new-window", true}, {"send-keys", false}, {"new-session", false}} {
+		if err := os.RemoveAll(starts); err != nil {
+			t.Fatal(err)
+		}
+		typed := ""
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "send-keys" && typed == "" {
+				typed = args[3]
+			}
+			if args[0] == tt.fail {
+				return "", errors.New("no " + tt.fail)
+			}
+			return "", nil
+		})
+		err := Options{Name: "proof"}.createLayout(c, "proof", t.TempDir(), long, 120, 40, func(string) {})
+		if (err != nil) != (tt.fail != "") {
+			t.Fatalf("failing %q: %v", tt.fail, err)
+		}
+		files, err := filepath.Glob(filepath.Join(starts, "*"))
+		if err != nil || (len(files) == 1) != tt.left {
+			t.Fatalf("failing %q: start files %q, %v; want one left: %t", tt.fail, files, err, tt.left)
+		}
+		if !tt.left {
+			continue
+		}
+		line, err := os.ReadFile(files[0])
+		if typed != `eval "$(command cat '`+files[0]+`')"` || err != nil || !strings.HasSuffix(string(line), " && "+long+"\n") {
+			t.Errorf("failing %q: typed %q for %s holding %.80q, %v", tt.fail, typed, files[0], line, err)
 		}
 	}
 }

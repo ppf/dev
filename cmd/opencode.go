@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -21,10 +22,11 @@ import (
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/opencode"
+	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// openCodeLog is the file in dev's state directory that dev opencode-bridge's errors go to.
+// openCodeLog is the file in dev's state directory that dev opencode-bridge's errors and a worker's start problems go to.
 const openCodeLog = "opencode-bridge.log"
 
 func newOpenCodeRunCmd() *cobra.Command {
@@ -57,14 +59,26 @@ the OpenCode TUI on that session in its place. The bridge stops the server once 
 			// Its server is in no terminal's reach: closing the pane or Ctrl-C must end it from here until its bridge runs
 			ctx, reset := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer reset()
-			server, err := opencode.StartServer(ctx, path)
+			local, err := opencode.LoadLocal(model)
+			if err != nil {
+				return err
+			}
+			server, err := opencode.StartWorkerServer(ctx, path, local)
 			if err != nil {
 				return err
 			}
 			defer func() { err = errors.Join(err, server.Stop()) }()
 			api := opencode.NewFor(server)
-			if err := api.SignedIn(dir); err != nil {
-				return err
+			if local == nil {
+				if err := api.SignedIn(dir); err != nil {
+					return err
+				}
+			} else {
+				for _, key := range []string{"OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_AUTOUPDATE"} {
+					if err := os.Setenv(key, "1"); err != nil {
+						return err
+					}
+				}
 			}
 			id, err := openCodeSession(tmux.New(), api, pane, dir, model)
 			if err != nil {
@@ -96,6 +110,47 @@ the OpenCode TUI on that session in its place. The bridge stops the server once 
 	return cmd
 }
 
+// checkOpenCodeModel keeps start's plan model when opencode models lists it within timeout, or moves a start on
+// opencode.WorkerModel, named or by default, to opencode.FallbackModel, noted on stderr, while OpenCode lacks it
+// and allowed (the project's allowed models) takes the fallback; anything else is an error.
+func checkOpenCodeModel(cmd *cobra.Command, start *agent.Start, timeout time.Duration, allowed func(model string) error) error {
+	path, err := exec.LookPath(opencode.Command)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	defer cancel()
+	listed, err := opencode.PlanModels(ctx, path)
+	if err != nil {
+		return fmt.Errorf("checking --model: %w", err)
+	}
+	model, err := opencode.PlanModel(start.Model, listed)
+	if err != nil {
+		return err
+	}
+	if model != start.Model {
+		if err := allowed(model); err != nil {
+			return fmt.Errorf("opencode models lists no %s yet, and its stand-in can't start: %w", opencode.WorkerModel.ID, err)
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: opencode models lists no %s yet: the worker starts on %s\n", opencode.WorkerModel.ID, model)
+		start.Model = model
+	}
+	return nil
+}
+
+// planModelAllowed is checkOpenCodeModel's check of a fallback model against project's allowed models.
+func planModelAllowed(cmd *cobra.Command, project string) func(string) error {
+	return func(model string) error {
+		_, err := checkProjectAllowed(cmd, project, agent.OpenCode, &agent.Start{Model: model}, false)
+		return err
+	}
+}
+
+// openCodeStandIn reports an OpenCode worker that checkOpenCodeModel started on opencode.FallbackModel.
+func openCodeStandIn(a control.Agent) bool {
+	return strings.EqualFold(a.Label, agent.OpenCode) && a.Model == opencode.FallbackModel
+}
+
 // openCodeSession is the id of the session pane's TUI shows: the one it showed before, while the server still
 // has it, else a new one in dir.
 func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model string) (string, error) {
@@ -113,16 +168,50 @@ func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model stri
 			return id, nil
 		}
 	}
-	m := opencode.WorkerModel
-	if model != "" {
-		m.ID = model
-	}
-	id, err = api.CreateSession(opencode.NewSession{Title: name, Directory: dir, Model: m, Rules: opencode.Rules()})
+	id, logErr, err := newOpenCodeSession(api, pane, name, dir, model)
 	if err != nil {
 		return "", err
 	}
-	_, err = c.Run("set-option", "-p", "-t", pane, opencode.OptSession, id)
-	return id, err
+	// The pane names the session first: a start that fails on the log finds it again
+	if _, err := c.Run("set-option", "-p", "-t", pane, opencode.OptSession, id); err != nil {
+		return "", err
+	}
+	return id, logErr
+}
+
+// newOpenCodeSession creates the session of the worker in pane and writes to openCodeLog why it can't read its
+// own command output unasked, if it can't; logErr is that reason with why it wasn't written.
+func newOpenCodeSession(api *opencode.Client, pane, name, dir, model string) (id string, logErr, err error) {
+	id, unread, err := api.NewWorkerSession(name, dir, model)
+	if err != nil || unread == nil {
+		return id, nil, err
+	}
+	if err := logOpenCode(pane, id, unread); err != nil {
+		return id, errors.Join(unread, err), nil
+	}
+	return id, nil, nil
+}
+
+// logOpenCode adds err to openCodeLog, as dev opencode-bridge writes its own.
+func logOpenCode(pane, id string, err error) error {
+	log, logErr := openCodeLogFile()
+	if logErr != nil {
+		return logErr
+	}
+	_, logErr = fmt.Fprintf(log, "%s %s %s: %v\n", time.Now().Format(time.DateTime), pane, id, err)
+	return errors.Join(logErr, log.Close())
+}
+
+// openCodeLogFile opens openCodeLog in dev's state directory to add to it.
+func openCodeLogFile() (*os.File, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(dir, openCodeLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 }
 
 // startOpenCodeBridge starts dev opencode-bridge for session id in its own process group, its errors going to
@@ -132,14 +221,7 @@ func startOpenCodeBridge(id string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := config.StateDir()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	log, err := os.OpenFile(filepath.Join(dir, openCodeLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	log, err := openCodeLogFile()
 	if err != nil {
 		return err
 	}
@@ -357,8 +439,41 @@ func (fx *openCodeEffects) Asked(p opencode.Permission) error {
 	if _, err := fx.c.Run("set-option", "-p", "-t", fx.pane, opencode.OptAsk, p.SessionID+" "+p.ID); err != nil {
 		return err
 	}
-	return fx.record(agent.Waiting, map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
-		"title": "Needs approval", "message": q.Ask()}, true)
+	fields := map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
+		"title": "Needs approval", "message": q.Ask()}
+	onPage, err := fx.onPage(p)
+	if onPage {
+		fields[inbox.OnPageField] = "1"
+	}
+	return errors.Join(err, fx.record(agent.Waiting, fields, true))
+}
+
+// onPage reports that the user can answer p on /manager: a paired device has the right, and the page has all of p
+// to show, so its card has buttons. p is read from the server again, as the page does: its event has no edit's change.
+// Not whether dev serve runs.
+func (fx *openCodeEffects) onPage(p opencode.Permission) (bool, error) {
+	device, err := answersDevice()
+	if !device || err != nil {
+		return false, err
+	}
+	api := opencode.New(fx.session)
+	api.HTTP.Timeout = openCodePageWait
+	p, ok, err := api.PendingRequest(p.SessionID, p.ID)
+	if !ok || err != nil {
+		return false, err
+	}
+	card, err := openCodePrompt(api, p)
+	return card.whole, err
+}
+
+// answersDevice reports a paired device with the right to answer permission prompts on /manager.
+func answersDevice() (bool, error) {
+	dir, err := authDir()
+	if err != nil {
+		return false, err
+	}
+	devices, err := serve.Devices(dir)
+	return slices.ContainsFunc(devices, func(d serve.PairedDeviceInfo) bool { return d.Answers }), err
 }
 
 func (fx *openCodeEffects) Answered() error {

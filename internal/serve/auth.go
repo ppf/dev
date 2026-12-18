@@ -68,6 +68,9 @@ const (
 	// ScopeRates is the right to rate decisions/handoffs and overrule decisions. No pairing grants it, not even
 	// --scope all: the user gives it to a paired device (SetRates).
 	ScopeRates = "rates"
+	// ScopeQuestions is the right to answer Claude's own questions, which ScopeAnswers has too. No pairing grants it, not
+	// even --scope all: the user gives it to a paired device (SetQuestions), a browser on a Mac too.
+	ScopeQuestions = "questions"
 )
 
 // AllScopes lists every pairing scope in order.
@@ -416,10 +419,10 @@ func Unpair(dir, device string) ([]string, error) {
 		return nil, err
 	}
 	var kept []session
-	var dropped []string
+	var dropped, pairIDs []string
 	for _, s := range sessions {
 		if device == "" || s.Device == device || s.Device == stored {
-			dropped = append(dropped, s.Device)
+			dropped, pairIDs = append(dropped, s.Device), append(pairIDs, s.PairID)
 		} else {
 			kept = append(kept, s)
 		}
@@ -427,7 +430,14 @@ func Unpair(dir, device string) ([]string, error) {
 	if len(dropped) == 0 {
 		return nil, nil
 	}
-	return dropped, writeFile(dir, sessionFile, kept)
+	if err := writeFile(dir, sessionFile, kept); err != nil {
+		return dropped, err
+	}
+	// After the sessions: a subscription left behind gets nothing (PushTargets), while a device left paired keeps its whole access
+	if err := dropPushSubsLocked(dir, func(s PushSub) bool { return slices.Contains(pairIDs, s.PairID) }); err != nil {
+		return dropped, fmt.Errorf("unpaired, but the notification subscriptions weren't dropped: %w", err)
+	}
+	return dropped, nil
 }
 
 type PairedDeviceInfo struct {
@@ -435,6 +445,8 @@ type PairedDeviceInfo struct {
 	Paired  time.Time
 	Answers bool
 	Rates   bool
+	// Questions: it may answer Claude's own questions, by its own right or with Answers
+	Questions bool
 }
 
 func Devices(dir string) ([]PairedDeviceInfo, error) {
@@ -445,10 +457,11 @@ func Devices(dir string) ([]PairedDeviceInfo, error) {
 	var out []PairedDeviceInfo
 	for _, s := range sessions {
 		out = append(out, PairedDeviceInfo{
-			Device:  s.Device,
-			Paired:  time.Unix(s.Paired, 0),
-			Answers: slices.Contains(s.Scopes, ScopeAnswers),
-			Rates:   slices.Contains(s.Scopes, ScopeRates),
+			Device:    s.Device,
+			Paired:    time.Unix(s.Paired, 0),
+			Answers:   slices.Contains(s.Scopes, ScopeAnswers),
+			Rates:     slices.Contains(s.Scopes, ScopeRates),
+			Questions: sessionHasScope(s, ScopeQuestions),
 		})
 	}
 	return out, nil
@@ -520,6 +533,40 @@ func SetRates(dir, device string, on bool) error {
 			s.Scopes = []string{ScopeBoard}
 		}
 		s.Scopes = append(s.Scopes, ScopeRates)
+	}
+	return writeFile(dir, sessionFile, sessions)
+}
+
+// SetQuestions gives the paired device, named in full, the right to answer Claude's own questions, or takes it away.
+// Unlike SetAnswers it takes a browser on a Mac, so one that agents drive too then lets them answer. It holds for that
+// pairing: a new one, under the same name too, starts without.
+func SetQuestions(dir, device string, on bool) error {
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	sessions, err := readSessions(dir)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(sessions, func(s session) bool { return s.Device == device })
+	if i < 0 {
+		return fmt.Errorf("no paired device named %q: dev serve questions lists them", device)
+	}
+	s := &sessions[i]
+	has := slices.Contains(s.Scopes, ScopeQuestions)
+	switch {
+	case !on && slices.Contains(s.Scopes, ScopeAnswers):
+		return errors.New("it may answer permission prompts, and questions with them: take that away with dev serve answers off")
+	case on == has:
+		return nil
+	case !on:
+		s.Scopes = slices.DeleteFunc(s.Scopes, func(v string) bool { return v == ScopeQuestions })
+	case slices.ContainsFunc(AllScopes, func(scope string) bool { return !sessionHasScope(*s, scope) }):
+		return errors.New("it doesn't see /manager with its questions: pair it again with dev serve pair --scope all, then give it the right")
+	default:
+		s.Scopes = append(s.Scopes, ScopeQuestions)
 	}
 	return writeFile(dir, sessionFile, sessions)
 }
@@ -626,6 +673,10 @@ func (a *Auth) sessionGuard(scope string, allowLAN, cookieOnly bool) func(http.H
 				writeError(w, http.StatusForbidden, "this device has no right to answer permission prompts: dev serve answers in a terminal gives it")
 				return
 			}
+			if scope == ScopeQuestions && !sessionHasScope(sess, scope) {
+				writeError(w, http.StatusForbidden, "this device has no right to answer questions: dev serve questions in a terminal gives it")
+				return
+			}
 			if scope == ScopeRates && !sessionHasScope(sess, scope) {
 				writeError(w, http.StatusForbidden, "this device has no right to rate or overrule decisions: dev serve rates in a terminal gives it")
 				return
@@ -662,6 +713,22 @@ func (a *Auth) MayAnswer(r *http.Request) bool {
 	return strings.TrimSpace(r.Header.Get("Authorization")) == "" && a.HasScope(r, ScopeAnswers, false)
 }
 
+// MayAnswerQuestions reports whether QuestionsGuard's session guard would let r through: a browser's cookie, not a bearer token.
+func (a *Auth) MayAnswerQuestions(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get("Authorization")) == "" && a.HasScope(r, ScopeQuestions, false)
+}
+
+// AnyMayAnswerQuestions reports whether some paired device may answer Claude's own questions on this bind.
+func (a *Auth) AnyMayAnswerQuestions() (bool, error) {
+	if a.BindKind == LAN {
+		return false, nil
+	}
+	sessions, err := readSessions(a.Dir)
+	return slices.ContainsFunc(sessions, func(s session) bool {
+		return sessionHasScope(s, ScopeQuestions) && sessionHasScope(s, ScopeDialogs)
+	}), err
+}
+
 // MayRate reports whether ManagerRateGuard's session guard would let r through: a browser's cookie, not a bearer token.
 func (a *Auth) MayRate(r *http.Request) bool {
 	return strings.TrimSpace(r.Header.Get("Authorization")) == "" && a.HasScope(r, ScopeRates, false)
@@ -671,7 +738,7 @@ func sessionHasScope(s session, scope string) bool {
 	if len(s.Scopes) == 0 {
 		return scope == ScopeBoard
 	}
-	return slices.Contains(s.Scopes, scope)
+	return slices.Contains(s.Scopes, scope) || scope == ScopeQuestions && slices.Contains(s.Scopes, ScopeAnswers)
 }
 
 func requestToken(r *http.Request) string {
@@ -808,21 +875,28 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	scopes := slices.DeleteFunc(slices.Clone(p.Scopes), func(s string) bool { return s == ScopeAnswers || s == ScopeRates })
+	scopes := slices.DeleteFunc(slices.Clone(p.Scopes), func(s string) bool { return s == ScopeAnswers || s == ScopeRates || s == ScopeQuestions })
 	if a.BindKind == LAN {
 		scopes = []string{ScopeBoard}
 	} else if len(scopes) == 0 {
 		scopes = []string{ScopeBoard, ScopeManager}
 	}
 	kept := []session{{Device: device, Hash: hash(token), Paired: a.Now().Unix(), Scopes: scopes, PairID: p.Salt}}
+	var replaced []string
 	for _, s := range sessions {
 		if s.Device != device {
 			kept = append(kept, s)
+		} else {
+			replaced = append(replaced, s.PairID)
 		}
 	}
 	if err := writeFile(a.Dir, sessionFile, kept); err != nil {
 		a.fail(w, err)
 		return
+	}
+	// Else the device's push address stays taken by the pairing it replaced, and it can't subscribe again
+	if err := dropPushSubsLocked(a.Dir, func(s PushSub) bool { return slices.Contains(replaced, s.PairID) }); err != nil {
+		log.Printf("dev serve: the replaced pairing's notification subscription wasn't dropped: %v", err)
 	}
 	log.Printf("dev serve: paired device %q (scopes=%v)", device, scopes)
 	http.SetCookie(w, &http.Cookie{Name: cookieName(r), Value: token, Path: "/", MaxAge: int(cookieAge.Seconds()),

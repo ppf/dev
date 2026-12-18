@@ -41,7 +41,7 @@ func TestCreateSession(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"data":{"id":"ses_new","title":"dev-x"}}`)
 	})
-	id, err := c.CreateSession(NewSession{Title: "dev-x", Directory: "/wt", Model: WorkerModel, Rules: Rules()})
+	id, _, err := c.CreateSession(NewSession{Title: "dev-x", Directory: "/wt", Model: WorkerModel, Rules: Rules()})
 	if err != nil || id != "ses_new" {
 		t.Fatalf("CreateSession = %q, %v", id, err)
 	}
@@ -154,5 +154,56 @@ func TestChildrenAndUnsent(t *testing.T) {
 	srv.Close()
 	if err := c.Prompt("ses_x", "hi"); !Unsent(err) {
 		t.Errorf("no server: %v, want unsent", err)
+	}
+}
+
+// A request is read by its own ID, with an edit's change, and the tool call asking by the request's source.
+func TestPendingRequestAndAsking(t *testing.T) {
+	c := fakeServer(t, "pw", func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		switch r.URL.Path {
+		case "/api/session/ses_1/permission/per_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"per_1","sessionID":"ses_1","action":"edit","resources":["a.go"],"save":["*"],
+				"metadata":{"files":[{"file":"a.go","patch":"-a\n+b\n","status":"modified"}]},"source":{"type":"tool","messageID":"msg_1","id":"call_2"}}}`))
+		case "/api/session/ses_1/message/msg_1":
+			_, _ = w.Write([]byte(`{"data":{"id":"msg_1","content":[{"type":"text","text":"x"},
+				{"type":"tool","id":"call_1","name":"read","state":{"input":{"path":"b.go"}}},
+				{"type":"tool","id":"call_2","name":"shell","state":{"input":{"command":"ls | wc","workdir":"/w","timeout":5}}}]}}`))
+		case "/api/session/ses_1/permission/per_gone":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"_tag":"PermissionNotFoundError"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	p, ok, err := c.PendingRequest("ses_1", "per_1")
+	if err != nil || !ok || p.Action != "edit" || len(p.Metadata.Files) != 1 || p.Metadata.Files[0].Patch != "-a\n+b\n" || p.Source.ID != "call_2" {
+		t.Fatalf("request = %+v, %v, %v", p, ok, err)
+	}
+	if _, ok, err := c.PendingRequest("ses_1", "per_gone"); ok || err != nil {
+		t.Errorf("an answered request = %v, %v", ok, err)
+	}
+	call, ok, err := c.Asking(p)
+	if err != nil || !ok || call.Name != "shell" || call.Input.Command != "ls | wc" || call.Input.Workdir != "/w" {
+		t.Errorf("tool call = %+v, %v, %v", call, ok, err)
+	}
+	q := p
+	q.Source.ID = ""
+	if _, ok, err := c.Asking(q); ok || err != nil {
+		t.Errorf("no source: tool call found %v, %v", ok, err)
+	}
+	// One the server names and doesn't have is an error, not a request without a call
+	for name, change := range map[string]func(*Permission){
+		"another call":    func(p *Permission) { p.Source.ID = "call_9" },
+		"another message": func(p *Permission) { p.Source.MessageID = "msg_9" },
+	} {
+		q := p
+		change(&q)
+		if _, ok, err := c.Asking(q); ok || err == nil {
+			t.Errorf("%s: tool call found %v, %v; want an error", name, ok, err)
+		}
+	}
+	// A 404 that doesn't name the request is no answered request: the route is missing
+	if _, ok, err := c.PendingRequest("ses_2", "per_1"); ok || err == nil || Status(err) != http.StatusNotFound || !Unsent(err) {
+		t.Errorf("a missing route = %v, %v", ok, err)
 	}
 }

@@ -347,6 +347,12 @@ func TestSelectAgyModelForPool(t *testing.T) {
 	if got, err := selectAgyModelForPool(models, "agy-gemini"); err != nil || got != "gemini-4-neon-medium" {
 		t.Fatalf("agy-gemini pick = (%q, %v), want gemini-4-neon-medium", got, err)
 	}
+	if got, err := selectAgyModelForPool([]string{"gemini-4-hydrogen-high", "gemini-helium-low", "gemini-helium-high"}, "agy-gemini"); err != nil || got != "gemini-helium-high" {
+		t.Fatalf("agy-gemini pick without neon = (%q, %v), want gemini-helium-high", got, err)
+	}
+	if got, err := selectAgyModelForPool([]string{"gemini-4-hydrogen-low", "gemini-4-hydrogen-high"}, "agy-gemini"); err != nil || got != "gemini-4-hydrogen-high" {
+		t.Fatalf("agy-gemini pick of an agy without helium = (%q, %v), want gemini-4-hydrogen-high", got, err)
+	}
 	if _, err := selectAgyModelForPool(models, "agy-claude"); err == nil {
 		t.Fatal("expected error for disallowed agy-claude pool")
 	}

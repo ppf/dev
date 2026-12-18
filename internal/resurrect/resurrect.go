@@ -29,6 +29,7 @@ import (
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/ptywrap"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
@@ -574,6 +575,23 @@ func restartsClaude(procs string) bool {
 	return false
 }
 
+// workerFable is the claude_on_fable state by the figure dev last kept (a restore asks claude nothing), nil when off.
+func workerFable(c *tmux.Client) *selector.Fable {
+	path, err := config.DefaultPath()
+	var cfg config.SelectorConfig
+	if err == nil {
+		cfg, err = config.Selector(path)
+	}
+	var fable *selector.Fable
+	if err == nil {
+		fable, err = selector.ConfiguredFable(context.Background(), cfg, time.Now(), false)
+	}
+	if err != nil {
+		warn(c, "claude_on_fable skipped, workers' subagents stay on "+agent.SonnetSubagentModel+": "+err.Error())
+	}
+	return fable
+}
+
 func workerTrimpathRoots(c *tmux.Client, entries []entry) map[string]string {
 	path, err := config.DefaultPath()
 	var projects []config.Project
@@ -603,7 +621,7 @@ func workerTrimpathRoots(c *tmux.Client, entries []entry) map[string]string {
 	return roots
 }
 
-// resumeAgents types each saved agent's resume command into its restored pane, in a session the restore
+// resumeAgents types each saved agent's resume command (as agent.Typed has it) into its restored pane, in a session the restore
 // created; a pane back in another directory gets a fresh agent, as its conversation is stored by directory.
 // Nothing is restarted while resurrect restarts claude itself: two commands would be typed into one pane.
 // A worker (in startedBy) resumes without Remote Control, as it started, and each agent with its Start's args
@@ -634,8 +652,10 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, entries []entry, startedB
 		return &stepError{"dev executable", err}
 	}
 	var roots map[string]string
+	var fable *selector.Fable
 	if len(startedBy) > 0 {
 		roots = workerTrimpathRoots(c, entries)
+		fable = workerFable(c)
 	}
 	var errs []error
 	started := false
@@ -656,7 +676,7 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, entries []entry, startedB
 		if slices.ContainsFunc(startedBy, func(w startedByEntry) bool { return w.Session == a.Session }) {
 			workerExe = exe
 		}
-		cmd, resumed, err := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, path, workerExe, starts[a.Session])
+		cmd, resumed, err := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, path, workerExe, fable.Subagent(starts[a.Session].Model), starts[a.Session])
 		if err != nil {
 			warn(c, a.Session+":"+a.Pos+": "+err.Error()+", conversation "+a.ID+" not restarted")
 			continue
@@ -679,9 +699,15 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, entries []entry, startedB
 		}
 		root, optedIn := roots[a.Session]
 		trimpath := workerExe != "" && optedIn && (path == root || strings.HasPrefix(path, root+"/"))
-		line := agent.Marked(a.Kind, cmd, trimpath)
+		line, remove, err := agent.Typed(config.StateDir, agent.Marked(a.Kind, cmd, trimpath))
+		if err != nil {
+			err = &stepError{"start file " + a.Session + ":" + a.Pos, err}
+			warn(c, err.Error())
+			errs = append(errs, err)
+			continue
+		}
 		if _, err := c.Run("send-keys", "-t", pane, "-l", line, ";", "send-keys", "-t", pane, "Enter"); err != nil {
-			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, err}
+			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, errors.Join(err, remove())}
 			warn(c, err.Error())
 			errs = append(errs, err)
 		}

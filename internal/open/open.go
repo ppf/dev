@@ -16,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/ptywrap"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -42,6 +43,8 @@ type Options struct {
 	CodexWriteDirs []string    // additional writable directories for this worker
 	Boss           string      // dev agent start --boss: the boss session whose window sizes a new session
 	Start          agent.Start // dev agent start --model, --effort: what a new session's claude (agy or codex) starts with
+	// SubagentModel is the model a Claude worker's subagents run, "" for agent.SonnetSubagentModel.
+	SubagentModel string
 }
 
 // ensureSidebar makes sure an existing session shows its sidebar before it is attached.
@@ -113,9 +116,12 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 			return fmt.Errorf("codex rules: %w", err)
 		}
 	}
-	agentCmd, err := opts.agentCommand(session, path, rules)
-	if err != nil {
-		return err
+	// A session found keeps the agent it runs: no command to build, nor one to refuse
+	agentCmd := ""
+	if !found {
+		if agentCmd, err = opts.agentCommand(session, path, rules); err != nil {
+			return err
+		}
 	}
 	if found {
 		if err := opts.Start.CheckExisting(c, session); err != nil {
@@ -126,11 +132,11 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 		if found {
 			return nil
 		}
-		return createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height, notify)
+		return opts.createLayout(c, session, path, agentCmd, width, height, notify)
 	}
 	if found {
 		ensureSidebar(c, session)
-	} else if err := createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height, notify); err != nil {
+	} else if err := opts.createLayout(c, session, path, agentCmd, width, height, notify); err != nil {
 		return err
 	}
 	return attach(c, session, inTmux)
@@ -285,17 +291,17 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 	return err == nil, err
 }
 
-// agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv set for it alone: the
+// agentCommand is the line session's Agent pane runs to start kind (bareCommand; typed as agent.Typed has it), agent.MarkerEnv set for it alone: the
 // pane's shell runs user-only commands again once it exits or is suspended, and an alias for a bare codex applies.
 func (opts Options) agentCommand(session, dir, rules string) (string, error) {
 	kind := cmp.Or(opts.Agent, agent.Claude)
 	worker := opts.Mark != nil
-	cmd, err := bareCommand(kind, opts.Name, session, dir, worker, opts.Start, opts.CodexWriteDirs)
+	cmd, err := bareCommand(kind, opts.Name, session, dir, worker, opts.SubagentModel, opts.Start, opts.CodexWriteDirs)
 	if err != nil {
 		return "", err
 	}
 	if kind == agent.Codex && rules != "" {
-		// Inline instructions can exceed the terminal's input limit.
+		// Inline instructions would put every such start over agent.TypedMax.
 		cmd += ` -c "developer_instructions=$_dev_codex_rules"`
 		line := agent.Marked(kind, cmd, worker && opts.WorkerGoTrimpath)
 		return `_dev_codex_rules=$(command cat ` + tmux.ShellJoin(rules) + `) && ` + line +
@@ -311,7 +317,7 @@ func (opts Options) agentCommand(session, dir, rules string) (string, error) {
 // directory and the worktree's .git pointer file; codex with them and the marker set in its shells, which its
 // shell_environment_policy may filter, and the server saving to shared memory as project's (agent.CodexMemory), a
 // worker's also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval.
-func bareCommand(kind, project, session, dir string, worker bool, start agent.Start, writeDirs []string) (string, error) {
+func bareCommand(kind, project, session, dir string, worker bool, subagent string, start agent.Start, writeDirs []string) (string, error) {
 	switch kind {
 	case agent.Agy:
 		args := append([]string{agent.Agy}, start.Args(false)...)
@@ -379,10 +385,11 @@ func bareCommand(kind, project, session, dir string, worker bool, start agent.St
 		if err != nil {
 			return "", err
 		}
+		cmd := tmux.ShellJoin(argv...)
 		if worker {
-			return "CLAUDE_CODE_SUBAGENT_MODEL=sonnet " + tmux.ShellJoin(argv...), nil
+			cmd = agent.SubagentEnv(subagent) + cmd
 		}
-		return tmux.ShellJoin(argv...), nil
+		return cmd, nil
 	default:
 		return "", fmt.Errorf("unknown agent %q, want claude, codex, agy or opencode", kind)
 	}
@@ -390,7 +397,7 @@ func bareCommand(kind, project, session, dir string, worker bool, start agent.St
 
 // createLayout builds the default session: Agent (agentCmd | lazygit over a terminal, sidebar on the
 // left) and Files (nvim | two terminals), finishing on the agent pane; start is recorded on the session.
-func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark func(string) error, start agent.Start, width, height int, notify func(string)) error {
+func (opts Options) createLayout(c *tmux.Client, session, path, agentCmd string, width, height int, notify func(string)) error {
 	target := tmux.SessionTarget(session)
 	// A relative project path is the caller's, not the server's (started from home) or a pane's
 	path, err := filepath.Abs(path)
@@ -410,19 +417,27 @@ func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark 
 		return strings.TrimSpace(res)
 	}
 
+	// cd first: in a removed server directory tmux 3.8 starts panes there, ignoring -c
+	cd := "cd " + tmux.ShellJoin(path) + " && "
+	// Before the session: a start file that cannot be written leaves no session without its agent
+	typed, remove, err := agent.Typed(config.StateDir, cd+agentCmd)
+	if err != nil {
+		return fmt.Errorf("agent start file: %w", err)
+	}
+
 	// From home: with no server yet, this starts it
 	if _, err := c.RunFromHome("new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height),
 		"-s", session, "-c", path, "-n", "Agent"); err != nil {
-		return err
+		return errors.Join(err, remove())
 	}
-	if mark != nil {
-		if err := mark(session); err != nil {
+	if opts.Mark != nil {
+		if err := opts.Mark(session); err != nil {
 			// Run again, the start would take it for another's session and never mark it
 			_, killErr := c.Run("kill-session", "-t", target)
-			return errors.Join(fmt.Errorf("marking %s as a worker: %w", session, err), killErr)
+			return errors.Join(fmt.Errorf("marking %s as a worker: %w", session, err), killErr, remove())
 		}
 	}
-	run("set-option", "-t", target, "@project", project)
+	run("set-option", "-t", target, "@project", opts.Name)
 	if dir, err := c.ServerDir(); err != nil {
 		notify("⚠  Cannot check the tmux server directory: " + err.Error())
 	} else if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
@@ -430,15 +445,20 @@ func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark 
 	} else if err != nil {
 		notify("⚠  Cannot check the tmux server directory: " + err.Error())
 	}
-	if set := start.SetOptions(target); set != nil {
+	if set := opts.Start.SetOptions(target); set != nil {
 		run(set...)
 	}
-	// cd first: in a removed server directory tmux 3.8 starts panes there, ignoring -c
-	cd := "cd " + tmux.ShellJoin(path) + " && "
-	run("send-keys", "-t", target+"1", cd+agentCmd, "Enter")
+	run("send-keys", "-t", target+"1", typed, "Enter")
+	if err != nil {
+		// Not typed. Once typed the file stays for the pane's shell, also when a later step fails
+		return errors.Join(err, remove())
+	}
 	claude := run("display-message", "-t", target+"1.1", "-p", "#{pane_id}")
 	lazygit := run("split-window", "-t", claude, "-h", "-l", "50%", "-c", path, "-PF", "#{pane_id}")
-	run("send-keys", "-t", lazygit, cd+"lazygit status --screen-mode=half", "Enter")
+	// LazyGit checks for updates over the network on startup.
+	if opts.Agent != agent.OpenCode || !strings.HasPrefix(opts.Start.Model, "local/") {
+		run("send-keys", "-t", lazygit, cd+"lazygit status --screen-mode=half", "Enter")
+	}
 	shells := []string{run("split-window", "-t", lazygit, "-v", "-c", path, "-PF", "#{pane_id}")}
 
 	run("new-window", "-t", target+"2", "-c", path, "-n", "Files")

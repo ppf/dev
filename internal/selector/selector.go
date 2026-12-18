@@ -48,15 +48,15 @@ var Table = []Row{
 	{PeopleText, "text for people: analysis, review findings, comparison, report, mail, draft, a note for a client or a disputed one",
 		[]Option{{"claude", "opus", "medium"}}},
 	{Feature, "features, debugging, multi-PR work, anything unsure, flaky or integration tests",
-		[]Option{{"claude", "opus", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-neon-medium", ""}, {"agy", "gemini-4-hydrogen-medium", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
+		[]Option{{"claude", "opus", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-neon-medium", ""}, {"agy", "gemini-helium-medium", ""}, {"opencode", "gemini-helium", ""}}},
 	{Hardest, "migrations, architecture, long unattended runs",
-		[]Option{{"claude", "opus", "high"}, {"claude", "fable", "medium"}, {"codex", "gpt-6.3-astra", "high"}, {"agy", "gemini-4-carbon-medium", ""}}},
+		[]Option{{"claude", "opus", "high"}, {"claude", "fable", "medium"}, {"codex", "gpt-6.3-astra", "high"}, {"agy", "gemini-4-carbon-medium", ""}, {"opencode", "gemini-4-carbon", ""}}},
 	{ScopedCode, "a fix or tests against a clear spec, docs for existing code, release chores",
-		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-helium-medium", ""}, {"opencode", "gemini-helium", ""}}},
 	{Notes, "a call note for the team, a record of what a mail or record says",
-		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"opencode", "gemini-4-neon", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-helium-medium", ""}, {"opencode", "gemini-4-neon", ""}}},
 	{Easy, "find files, read logs, triage",
-		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.3-astra", "low"}, {"agy", "gemini-4-hydrogen-low", ""}, {"opencode", "gemini-3.5-flash-lite", ""}}},
+		[]Option{{"agy", "gemini-helium-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.3-astra", "low"}, {"opencode", "gemini-helium", ""}}},
 	// Claude only: the user's skills run only in Claude Code
 	{SkillRun, "a routine on Claude skills (pr-care, triage); a review skill run on opus",
 		[]Option{{"claude", "sonnet", "medium"}, {"claude", "opus", "medium"}}},
@@ -171,10 +171,20 @@ var knownExtraModels = []Option{
 	{Agent: "agy", Model: "gemini-4-carbon-low"},
 	{Agent: "agy", Model: "gemini-4-carbon-medium"},
 	{Agent: "agy", Model: "gemini-4-carbon-high"},
+	{Agent: "agy", Model: "gemini-helium-high"},
+	{Agent: "agy", Model: "gemini-helium-xhigh"},
+	{Agent: "agy", Model: "gemini-4-hydrogen-low"},
+	{Agent: "agy", Model: "gemini-4-hydrogen-medium"},
+	{Agent: "agy", Model: "gemini-4-hydrogen-high"},
+	{Agent: "agy", Model: "gemini-4-hydrogen-xhigh"},
+	{Agent: "opencode", Model: "gemini-4-hydrogen"},
 	{Agent: "codex", Model: "gpt-6.2-sol"},
 }
 
 func isKnownModel(table []Row, agentName, entry string) bool {
+	if Pool(agentName, entry) == "local" {
+		return true
+	}
 	for _, row := range table {
 		for _, o := range row.Options {
 			if o.Agent == agentName && modelMatches(entry, o.Model) {
@@ -246,6 +256,7 @@ type Request struct {
 	Quota                *QuotaSnapshot      // nil skips quota filtering
 	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
+	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model or --model fable, see Fable.apply
 }
 
 // SkippedOption records a row option skipped because its quota pool is below the threshold.
@@ -266,6 +277,7 @@ type Result struct {
 	Skipped      []SkippedOption `json:"skipped,omitempty"`
 	Pools        []PoolState     `json:"pools,omitempty"`
 	Rule         string          `json:"rule,omitempty"`
+	Fable        string          `json:"fable,omitempty"` // under claude_on_fable: its state for the row's Claude option
 	PickReason   string          `json:"pick_reason,omitempty"`
 	QuotaNote    string          `json:"quota_note,omitempty"`
 	Change       string          `json:"change,omitempty"`
@@ -389,26 +401,29 @@ func ValidateArea(area string) (string, error) {
 
 // ReviewOptions is the cross-model reviewer preference order for each of Changes, so a fallback keeps the level.
 var ReviewOptions = map[string][]Option{
-	Simple: reviewers(changeEffort[Simple], "low", false),
-	Normal: reviewers(changeEffort[Normal], "medium", false),
-	Hard:   reviewers(changeEffort[Hard], "medium", true),
+	Simple: reviewers(Simple, "low"),
+	Normal: reviewers(Normal, "medium"),
+	Hard:   reviewers(Hard, "medium"),
 }
 
 // Codex has an effort of its own: medium is enough for a review on gpt-6.3-astra.
-// Gemini 4 Carbon is included only for hard reviews as a Google fallback after Neon.
-func reviewers(effort, codexEffort string, hard bool) []Option {
+// agy's reviewer is Helium first on a simple change, Neon first on a normal one, and Neon with a Carbon
+// fallback, no Helium, on a hard one; OpenCode's, last at every level, is Helium.
+func reviewers(change, codexEffort string) []Option {
+	effort := changeEffort[change]
 	opts := []Option{
 		{"claude", "opus", effort},
 		{"codex", "gpt-6.3-astra", codexEffort},
-		{"agy", "gemini-4-neon-" + effort, ""},
 	}
-	if hard {
-		opts = append(opts, Option{"agy", "gemini-4-carbon-medium", ""})
+	switch change {
+	case Simple:
+		opts = append(opts, Option{"agy", "gemini-helium-low", ""}, Option{"agy", "gemini-4-neon-low", ""})
+	case Hard:
+		opts = append(opts, Option{"agy", "gemini-4-neon-high", ""}, Option{"agy", "gemini-4-carbon-medium", ""})
+	default:
+		opts = append(opts, Option{"agy", "gemini-4-neon-medium", ""}, Option{"agy", "gemini-helium-medium", ""})
 	}
-	return append(opts,
-		Option{"agy", "gemini-4-hydrogen-" + effort, ""},
-		Option{"opencode", "gemini-4-hydrogen", ""},
-	)
+	return append(opts, Option{"opencode", "gemini-helium", ""})
 }
 
 // ReviewRequest selects a cross-model reviewer for code authored by Author, respecting allowed agents, allowed models and quota pools.
@@ -426,9 +441,10 @@ type ReviewRequest struct {
 	Quota                *QuotaSnapshot      // nil skips quota filtering
 	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
+	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model or --model fable, see Fable.apply
 }
 
-// ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google")
+// ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google", "local")
 // so cross-model review never picks the same provider even when invoked via agy.
 func ModelFamily(o Option) string {
 	m := strings.ToLower(o.Model)
@@ -438,6 +454,9 @@ func ModelFamily(o Option) string {
 	case "codex":
 		return "openai"
 	case "opencode":
+		if Pool(o.Agent, o.Model) == "local" {
+			return "local"
+		}
 		return "google"
 	case "agy":
 		switch {
@@ -501,8 +520,15 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	if area != "" && change == Simple {
 		return Result{}, fmt.Errorf("sensitive area %q cannot be reviewed as --change simple; use --change normal or --change hard", area)
 	}
+	fableNote := ""
+	if r.Fable.takes(r.Model) {
+		base, fableNote = r.Fable.apply(base, r.Models)
+	}
 	var opts []Option
 	for _, o := range base {
+		if authorFam == "local" && o.Agent == "opencode" {
+			continue
+		}
 		if slices.Contains(allowed, o.Agent) && ModelFamily(o) != authorFam && ModelAllowed(r.Models, o.Agent, o.Model) {
 			opts = append(opts, o)
 		}
@@ -534,6 +560,9 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	}
 	res.Change = change
 	res.Area = area
+	if slices.ContainsFunc(opts, func(o Option) bool { return o.Agent == "claude" }) {
+		res.Fable = fableNote
+	}
 	if res.Override == "" && slices.ContainsFunc(res.Skipped, func(sk SkippedOption) bool { return sk.Option == res.Start }) {
 		resetInfo := "reset time unknown"
 		if pool, at, ok := earliestReset(res.Skipped, now); ok {
@@ -628,7 +657,7 @@ func lowerEffort(o Option, models map[string][]string) Option {
 			return o
 		}
 		switch o.Model[:i] {
-		case "gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen":
+		case "gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen":
 			level := steps[o.Model[i+1:]]
 			model := o.Model[:i+1] + level
 			if level != "" && level != "xhigh" && ModelAllowed(models, o.Agent, model) {
@@ -657,21 +686,36 @@ func optionEligible(kind, change string, o Option) bool {
 	return true
 }
 
+// isAgyGemini reports an agy Neon, Helium or Hydrogen slug: the ones --change moves between levels.
+func isAgyGemini(model string) bool {
+	return strings.HasPrefix(model, "gemini-4-neon-") || strings.HasPrefix(model, "gemini-helium-") || strings.HasPrefix(model, "gemini-4-hydrogen-")
+}
+
+// isPlanGemini reports one of the Google AI Ultra plan's models OpenCode runs that --change moves between.
+func isPlanGemini(model string) bool {
+	return slices.Contains([]string{"gemini-helium", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"}, model)
+}
+
 // applyChange scales a row's options for difficulty across all model families:
-//   - hardest: stays at its table tier (normalizing Codex entries to high effort)
-//   - simple: Claude opus->sonnet:medium / sonnet->sonnet:low / haiku->haiku, agy -> gemini-4-hydrogen-low, Codex -> low
+//   - hardest: stays at its table tier (normalizing Codex entries to high effort), but for two things: with simple
+//     it has no OpenCode option, with hard agy Carbon runs on gemini-4-carbon-high
+//   - simple: Claude opus->sonnet:medium / sonnet->sonnet:low / haiku->haiku, agy -> gemini-helium-low,
+//     OpenCode -> gemini-helium, Codex -> low
 //   - normal: table defaults (for easy with explicit --change normal, Codex -> medium)
-//   - hard: Claude opus/sonnet->opus:high / haiku->sonnet:medium, agy neon->neon-high (+ gemini-4-carbon-medium fallback
-//     for feature/scoped-code) / hydrogen->hydrogen-high, Codex -> high
+//   - hard: Claude opus/sonnet->opus:high / haiku->sonnet:medium, agy -> gemini-4-neon-high (+ gemini-4-carbon-medium
+//     fallback for feature/scoped-code/easy), OpenCode -> gemini-4-carbon for feature, else gemini-4-neon, Codex -> high
 func applyChange(kind, change string, opts []Option) []Option {
 	if kind == Hardest {
 		out := make([]Option, 0, len(opts))
 		for _, o := range opts {
-			if !optionEligible(kind, change, o) {
+			if !optionEligible(kind, change, o) || (change == Simple && Pool(o.Agent, o.Model) == "opencode") {
 				continue
 			}
 			if o.Agent == "codex" {
 				o.Effort = "high"
+			}
+			if change == Hard && isCarbonModel(o) {
+				o.Model = "gemini-4-carbon-high"
 			}
 			if !slices.Contains(out, o) {
 				out = append(out, o)
@@ -702,8 +746,12 @@ func applyChange(kind, change string, opts []Option) []Option {
 			case "codex":
 				o.Effort = "low"
 			case "agy":
-				if strings.HasPrefix(o.Model, "gemini-4-neon-") || strings.HasPrefix(o.Model, "gemini-4-hydrogen-") {
-					o.Model = "gemini-4-hydrogen-low"
+				if isAgyGemini(o.Model) {
+					o.Model = "gemini-helium-low"
+				}
+			case "opencode":
+				if isPlanGemini(o.Model) {
+					o.Model = "gemini-helium"
 				}
 			}
 			appendUnique(o)
@@ -720,12 +768,16 @@ func applyChange(kind, change string, opts []Option) []Option {
 			case "codex":
 				o.Effort = "high"
 			case "agy":
-				switch {
-				case strings.HasPrefix(o.Model, "gemini-4-neon-"):
+				if isAgyGemini(o.Model) {
 					o.Model = "gemini-4-neon-high"
-					addCarbon = kind == Feature || kind == ScopedCode
-				case strings.HasPrefix(o.Model, "gemini-4-hydrogen-"):
-					o.Model = "gemini-4-hydrogen-high"
+					addCarbon = kind == Feature || kind == ScopedCode || kind == Easy
+				}
+			case "opencode":
+				if isPlanGemini(o.Model) {
+					o.Model = "gemini-4-neon"
+					if kind == Feature {
+						o.Model = "gemini-4-carbon"
+					}
 				}
 			}
 			appendUnique(o)
@@ -762,6 +814,10 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 			codexEffort = changeEffort[r.Change]
 		}
 	}
+	fableNote := ""
+	if r.Fable.takes(r.Model) {
+		row.Options, fableNote = r.Fable.apply(row.Options, r.Models)
+	}
 	allowed, err := Allowed(r.Agents)
 	if err != nil {
 		return Result{}, err
@@ -774,6 +830,11 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 	}
 	if _, err := ValidateModels(r.Models, table); err != nil {
 		return Result{}, err
+	}
+	// Local is opt-in even when a custom order names it first.
+	row.Options = slices.DeleteFunc(slices.Clone(row.Options), func(o Option) bool { return Pool(o.Agent, o.Model) == "local" })
+	if Pool(r.Agent, r.Model) == "local" && (r.Kind == Easy || r.Kind == ScopedCode) {
+		row.Options = []Option{{Agent: r.Agent, Model: r.Model}}
 	}
 	var opts []Option
 	for _, o := range row.Options {
@@ -791,6 +852,9 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 
 	defaultPick := opts[0]
 	res := Result{Kind: r.Kind, Change: r.Change, Area: r.Area, Reason: r.Reason, Allowed: allowed, What: row.What}
+	if slices.ContainsFunc(opts, func(o Option) bool { return o.Agent == "claude" }) {
+		res.Fable = fableNote
+	}
 	skippedByIndex, healthy := applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, r.CodexCap, r.Now)
 	// Returned only once the flags are known to be right
 	var full error
@@ -942,7 +1006,7 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 	skippedByIndex := make(map[int]SkippedOption)
 	for idx, o := range opts {
 		pool := Pool(o.Agent, o.Model)
-		if useQuota {
+		if useQuota && pool != "local" {
 			if pct, known := quota.Remaining(pool, now); known && quotaLow(pool, pct, minPct) {
 				reason := fmt.Sprintf("%s %.0f%% < %.0f%%", pool, pct, minPct)
 				var resetAt *time.Time
@@ -1137,6 +1201,9 @@ func formatPickReason(r Result) string {
 	}
 	rule := cmp.Or(r.Rule, "table order")
 	s := fmt.Sprintf("%s (%s): picked %s — %s", r.Kind, qual, r.Start, rule)
+	if r.Fable != "" {
+		s += "; " + r.Fable
+	}
 	if len(r.Pools) > 0 {
 		s += " [pools: " + FormatPoolStates(r.Pools) + "]"
 	}
@@ -1290,9 +1357,6 @@ func poolAllowedByModels(models map[string][]string, agentName, pool string) boo
 	}
 	if len(list) == 0 {
 		return false
-	}
-	if agentName != "agy" {
-		return true
 	}
 	return slices.ContainsFunc(list, func(entry string) bool {
 		return Pool(agentName, entry) == pool

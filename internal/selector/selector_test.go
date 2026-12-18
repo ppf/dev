@@ -22,8 +22,8 @@ var (
 	codexAstraHigh = Option{"codex", "gpt-6.3-astra", "high"}
 	codexAstraLow  = Option{"codex", "gpt-6.3-astra", "low"}
 	agyNeonMed     = Option{"agy", "gemini-4-neon-medium", ""}
-	agyHydMed      = Option{"agy", "gemini-4-hydrogen-medium", ""}
-	agyHydLow      = Option{"agy", "gemini-4-hydrogen-low", ""}
+	agyHelMed      = Option{"agy", "gemini-helium-medium", ""}
+	agyHelLow      = Option{"agy", "gemini-helium-low", ""}
 	agyCarbonMed   = Option{"agy", "gemini-4-carbon-medium", ""}
 )
 
@@ -49,7 +49,7 @@ func TestResolvePick(t *testing.T) {
 		{Notes, both, agyNeonMed},
 		{Notes, []string{"codex"}, sonnetMedium},
 		{Easy, nil, haiku},
-		{Easy, both, agyHydLow},
+		{Easy, both, agyHelLow},
 		{Easy, []string{"codex"}, haiku},
 		{SkillRun, nil, sonnetMedium},
 		{SkillRun, both, sonnetMedium},
@@ -109,7 +109,7 @@ func TestResolveChoice(t *testing.T) {
 		{name: "codex alternative inside the row", req: Request{Kind: Feature, Agents: both, Agent: "codex"}, want: codexAstra},
 		{name: "codex alternative in hardest is astra high", req: Request{Kind: Hardest, Agents: both, Agent: "codex"}, want: codexAstraHigh},
 		{name: "codex alternative in easy is low for simple", req: Request{Kind: Easy, Change: Simple, Agents: both, Agent: "codex"}, want: codexAstraLow},
-		{name: "agy alternative inside the row (hydrogen)", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy", Model: "gemini-4-hydrogen-medium"}, want: agyHydMed},
+		{name: "agy alternative inside the row (helium)", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy", Model: "gemini-helium-medium"}, want: agyHelMed},
 		{name: "agy alternative inside the row defaults to row first agy", req: Request{Kind: ScopedCode, Agents: both, Agent: "agy"}, want: agyNeonMed},
 		{name: "claude alternative to the agy pick", req: Request{Kind: ScopedCode, Agents: both, Agent: "claude"}, want: sonnetMedium},
 		{name: "effort alone keeps the pick's agent", req: Request{Kind: Feature, Agents: both, Effort: "high"}, wantErr: "outside the feature row"},
@@ -125,8 +125,8 @@ func TestResolveChoice(t *testing.T) {
 		{name: "override fills the agent's row model", req: Request{Kind: ScopedCode, Agent: "claude", Effort: "high", Override: "fell short"},
 			want: Option{"claude", "sonnet", "high"}, override: true},
 		{name: "override with an agent the row lacks needs a model", req: Request{Kind: SkillRun, Agents: both, Agent: "agy", Override: "user asked"}, wantErr: "the skill-run row has no agy option"},
-		{name: "override with an agent the row lacks and a model", req: Request{Kind: SkillRun, Agents: both, Agent: "agy", Model: "gemini-4-hydrogen-high", Override: "user asked"},
-			want: Option{"agy", "gemini-4-hydrogen-high", ""}, override: true},
+		{name: "override with an agent the row lacks and a model", req: Request{Kind: SkillRun, Agents: both, Agent: "agy", Model: "gemini-helium-high", Override: "user asked"},
+			want: Option{"agy", "gemini-helium-high", ""}, override: true},
 		{name: "another agent's model without --agent", req: Request{Kind: Feature, Model: "gpt-6.3-astra", Override: "try it"}, wantErr: "--model gpt-6.3-astra is codex's, not claude's: pass --agent codex"},
 		{name: "another agent's model with --agent", req: Request{Kind: Feature, Agent: "claude", Model: "gpt-6.3-astra", Override: "try it"}, wantErr: "--model gpt-6.3-astra is codex's, not claude's"},
 		{name: "an extra known model without --agent", req: Request{Kind: Feature, Model: "gpt-6.2-sol", Override: "try it"}, wantErr: "--model gpt-6.2-sol is codex's, not claude's: pass --agent codex"},
@@ -691,7 +691,15 @@ func TestReviewChange(t *testing.T) {
 	for change, effort := range map[string]string{"": "medium", Simple: "low", Normal: "medium", Hard: "high"} {
 		codexEffort := strings.Replace(effort, "high", "medium", 1)
 		claude, codex := Option{"claude", "opus", effort}, Option{"codex", "gpt-6.3-astra", codexEffort}
-		neon, hydrogen := Option{"agy", "gemini-4-neon-" + effort, ""}, Option{"agy", "gemini-4-hydrogen-" + effort, ""}
+		neon, helium := Option{"agy", "gemini-4-neon-" + effort, ""}, Option{"agy", "gemini-helium-" + effort, ""}
+		// Google's first: Helium on a simple change, Neon above; a hard one has no Helium on agy
+		google, heliumOnly := neon, helium
+		switch change {
+		case Simple:
+			google = helium
+		case Hard:
+			heliumOnly = neon
+		}
 		solOnly := map[string][]string{"codex": {"gpt-6.2-sol"}}
 		for _, tt := range []struct {
 			name, author string
@@ -702,17 +710,17 @@ func TestReviewChange(t *testing.T) {
 			{"all full", "claude", out(""), nil, codex},
 			{"all full", "codex", out(""), nil, claude},
 			{"all full", "gemini", out(""), nil, claude},
-			{"codex out", "claude", out("codex"), nil, neon},
+			{"codex out", "claude", out("codex"), nil, google},
 			{"codex out", "codex", out("codex"), nil, claude},
 			{"codex out", "gemini", out("codex"), nil, claude},
 			{"gemini out", "claude", out("agy-gemini"), nil, codex},
 			{"gemini out", "codex", out("agy-gemini"), nil, claude},
 			{"gemini out", "gemini", out("agy-gemini"), nil, claude},
-			{"claude out", "codex", out("claude"), nil, neon},
+			{"claude out", "codex", out("claude"), nil, google},
 			{"claude out", "gemini", out("claude"), nil, codex},
-			{"only sol on the list", "claude", out(""), solOnly, neon},
+			{"only sol on the list", "claude", out(""), solOnly, google},
 			{"only astra on the list", "claude", out(""), map[string][]string{"codex": {"gpt-6.3-astra"}}, codex},
-			{"neon off the list", "claude", out("codex"), map[string][]string{"agy": {"gemini-4-hydrogen"}}, hydrogen},
+			{"only helium and neon-high on the list", "claude", out("codex"), map[string][]string{"agy": {"gemini-helium", "gemini-4-neon-high"}}, heliumOnly},
 			{"opus off the list", "codex", out(""), map[string][]string{"claude": {"haiku"}, "agy": {"gemini-4-neon"}}, neon},
 		} {
 			res, err := ResolveReviewer(ReviewRequest{Author: tt.author, Change: change, Agents: []string{"codex", "agy", "opencode"}, Quota: tt.quota, Models: tt.models, Now: now})
@@ -799,7 +807,7 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 	now := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC)
 	models := map[string][]string{
 		"codex": {"gpt-6.3-astra"},
-		"agy":   {"gemini-4-neon", "gemini-4-hydrogen"},
+		"agy":   {"gemini-4-neon", "gemini-helium"},
 	}
 
 	// Effort-suffix matching: gemini-4-neon covers -low to -xhigh, nothing else.
@@ -818,7 +826,7 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 		{"agy", "gemini-4-neon-xhigh", true},
 		{"agy", "gemini-4-neon-something", false},
 		{"agy", "gemini-4-neon-max", false},
-		{"agy", "gemini-4-hydrogen-medium", true},
+		{"agy", "gemini-helium-medium", true},
 		{"agy", "claude-opus-5-5-medium", false},
 		{"claude", "opus", true}, // not in models: open
 		{"claude", "fable", true},
@@ -879,8 +887,8 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 	}
 
 	// Options off the model list are skipped as if not in the row (pick, fallback, and review).
-	hydrogenOnly := map[string][]string{"agy": {"gemini-4-hydrogen"}, "codex": {"gpt-6.3-astra"}}
-	res, err := Resolve(Request{Kind: ScopedCode, Agents: both, Models: hydrogenOnly, ModelsSource: "/p.toml"})
+	heliumOnly := map[string][]string{"agy": {"gemini-helium"}, "codex": {"gpt-6.3-astra"}}
+	res, err := Resolve(Request{Kind: ScopedCode, Agents: both, Models: heliumOnly, ModelsSource: "/p.toml"})
 	if err != nil || res.Pick != codexAstra {
 		t.Fatalf("ScopedCode without neon = %+v, %v; want codex gpt-6.3-astra medium", res, err)
 	}
@@ -891,7 +899,7 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "no option") || !strings.Contains(err.Error(), "/p.toml") {
 		t.Fatalf("kind with no option left err = %v; want error naming no option and file", err)
 	}
-	// Fallback never picks an off-list model (agy claude-opus-5-5-medium filtered out by agy=[neon, hydrogen]).
+	// Fallback never picks an off-list model (agy claude-opus-5-5-medium filtered out by agy=[neon, helium]).
 	qClaudeOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"claude": {RemainingPct: 0, Known: true}}}
 	res, err = Resolve(Request{Kind: Feature, Agents: both, Models: models, Quota: qClaudeOut, Now: now})
 	if err != nil || res.Pick != codexAstra {
@@ -994,13 +1002,13 @@ func TestCapWithNothingLeft(t *testing.T) {
 
 // An override that names no model takes the row's, which the list binds too.
 func TestOverrideRowModelOffTheList(t *testing.T) {
-	models := map[string][]string{"agy": {"gemini-4-hydrogen"}}
+	models := map[string][]string{"agy": {"gemini-helium"}}
 	got, err := Resolve(Request{Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Override: "why", Models: models, ModelsSource: "/p.toml"})
 	if err == nil || !strings.Contains(err.Error(), "inside the feature row") {
 		t.Errorf("= %v, %v; want inside-row refusal", got.Start, err)
 	}
 	got, err = Resolve(Request{Kind: Hardest, Agents: []string{"agy"}, Agent: "agy", Override: "why", Models: models, ModelsSource: "/p.toml"})
-	if err == nil || !strings.Contains(err.Error(), "(gemini-4-hydrogen in /p.toml)") {
+	if err == nil || !strings.Contains(err.Error(), "(gemini-helium in /p.toml)") {
 		t.Errorf("= %v, %v; want refused by the list", got.Start, err)
 	}
 }
@@ -1015,7 +1023,7 @@ func TestNamedAgentsOtherOption(t *testing.T) {
 	}
 }
 
-// Feature defaults agy Gemini options to medium; neon-high and hydrogen-high stay reasoned overrides and hard review picks.
+// Feature defaults agy Gemini options to medium; neon-high and helium-high stay reasoned overrides and hard review picks.
 func TestFeatureGeminiMediumDefaultAndHighOverride(t *testing.T) {
 	idx := slices.IndexFunc(Table, func(r Row) bool { return r.Kind == Feature })
 	if idx < 0 {
@@ -1025,27 +1033,27 @@ func TestFeatureGeminiMediumDefaultAndHighOverride(t *testing.T) {
 		{"claude", "opus", "medium"},
 		{"codex", "gpt-6.3-astra", "medium"},
 		{"agy", "gemini-4-neon-medium", ""},
-		{"agy", "gemini-4-hydrogen-medium", ""},
-		{"opencode", "gemini-4-hydrogen", ""},
+		{"agy", "gemini-helium-medium", ""},
+		{"opencode", "gemini-helium", ""},
 	}
 	if !slices.Equal(Table[idx].Options, wantOpts) {
 		t.Fatalf("feature row = %v, want %v", Table[idx].Options, wantOpts)
 	}
 
-	// A project allowing only gemini-4-hydrogen picks medium for a feature start.
-	gotHyd, err := Resolve(Request{
+	// A project allowing only gemini-helium picks medium for a feature start.
+	gotHel, err := Resolve(Request{
 		Kind: Feature, Agents: []string{"codex", "agy"}, Agent: "agy",
-		Models: map[string][]string{"agy": {"gemini-4-hydrogen"}},
+		Models: map[string][]string{"agy": {"gemini-helium"}},
 	})
-	if err != nil || gotHyd.Start != agyHydMed {
-		t.Fatalf("feature hydrogen-only = %+v, %v; want %v", gotHyd, err, agyHydMed)
+	if err != nil || gotHel.Start != agyHelMed {
+		t.Fatalf("feature helium-only = %+v, %v; want %v", gotHel, err, agyHelMed)
 	}
 
 	if _, err := Resolve(Request{Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-4-neon-high"}); err == nil || !strings.Contains(err.Error(), "outside the feature row") {
 		t.Errorf("feature neon-high without override = %v, want outside-row error", err)
 	}
-	if _, err := Resolve(Request{Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-4-hydrogen-high"}); err == nil || !strings.Contains(err.Error(), "outside the feature row") {
-		t.Errorf("feature hydrogen-high without override = %v, want outside-row error", err)
+	if _, err := Resolve(Request{Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-helium-high"}); err == nil || !strings.Contains(err.Error(), "outside the feature row") {
+		t.Errorf("feature helium-high without override = %v, want outside-row error", err)
 	}
 	neonHigh := Option{"agy", "gemini-4-neon-high", ""}
 	got, err := Resolve(Request{
@@ -1055,21 +1063,21 @@ func TestFeatureGeminiMediumDefaultAndHighOverride(t *testing.T) {
 	if err != nil || got.Start != neonHigh || got.Override != "hard bug" {
 		t.Fatalf("feature neon-high with override = %+v, %v; want %v with override", got, err, neonHigh)
 	}
-	hydHigh := Option{"agy", "gemini-4-hydrogen-high", ""}
+	helHigh := Option{"agy", "gemini-helium-high", ""}
 	got, err = Resolve(Request{
-		Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-4-hydrogen-high", Override: "hard bug",
-		Models: map[string][]string{"agy": {"gemini-4-hydrogen"}},
+		Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-helium-high", Override: "hard bug",
+		Models: map[string][]string{"agy": {"gemini-helium"}},
 	})
-	if err != nil || got.Start != hydHigh || got.Override != "hard bug" {
-		t.Fatalf("feature hydrogen-high with override = %+v, %v; want %v with override", got, err, hydHigh)
+	if err != nil || got.Start != helHigh || got.Override != "hard bug" {
+		t.Fatalf("feature helium-high with override = %+v, %v; want %v with override", got, err, helHigh)
 	}
 	if _, err := Resolve(Request{
 		Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Model: "gemini-4-neon-high", Override: "hard bug",
-		Models: map[string][]string{"agy": {"gemini-4-hydrogen"}},
+		Models: map[string][]string{"agy": {"gemini-helium"}},
 	}); err == nil || !strings.Contains(err.Error(), "not on the allowed models list") {
 		t.Errorf("feature neon-high off allowed models = %v, want allowed-models error", err)
 	}
-	if warns, err := ValidateModels(map[string][]string{"agy": {"gemini-4-neon-high", "gemini-4-hydrogen-high"}}, nil); err != nil || len(warns) != 0 {
+	if warns, err := ValidateModels(map[string][]string{"agy": {"gemini-4-neon-high", "gemini-helium-high"}}, nil); err != nil || len(warns) != 0 {
 		t.Errorf("ValidateModels(gemini high models) = %v, %v; want no warnings or error", warns, err)
 	}
 	now := time.Date(2026, 12, 16, 16, 0, 0, 0, time.UTC)
@@ -1078,12 +1086,13 @@ func TestFeatureGeminiMediumDefaultAndHighOverride(t *testing.T) {
 	if err != nil || rev.Start != neonHigh {
 		t.Errorf("hard review fallback = %+v, %v; want %v", rev.Start, err, neonHigh)
 	}
-	revHyd, err := ResolveReviewer(ReviewRequest{
+	// A hard review has no Helium: with Neon off the list, Carbon is Google's reviewer
+	revCarbon, err := ResolveReviewer(ReviewRequest{
 		Author: "claude", Change: Hard, Agents: []string{"codex", "agy"}, Quota: codexOut, Now: now,
-		Models: map[string][]string{"agy": {"gemini-4-hydrogen"}},
+		Models: map[string][]string{"agy": {"gemini-helium", "gemini-4-carbon"}},
 	})
-	if err != nil || revHyd.Start != hydHigh {
-		t.Errorf("hard review hydrogen fallback = %+v, %v; want %v", revHyd.Start, err, hydHigh)
+	if err != nil || revCarbon.Start != agyCarbonMed {
+		t.Errorf("hard review without neon = %+v, %v; want %v", revCarbon.Start, err, agyCarbonMed)
 	}
 }
 
@@ -1158,8 +1167,8 @@ func TestOpenCodeLast(t *testing.T) {
 		}
 	}
 	res, err := Resolve(Request{Kind: Feature, Agents: agents, Agent: "codex", Quota: out("codex", "agy-gemini", "claude"), Now: now})
-	if err != nil || res.Start != (Option{"opencode", "gemini-4-hydrogen", ""}) {
-		t.Errorf("named codex, only opencode left = %v, %v; want opencode gemini-4-hydrogen", res.Start, err)
+	if err != nil || res.Start != (Option{"opencode", "gemini-helium", ""}) {
+		t.Errorf("named codex, only opencode left = %v, %v; want opencode gemini-helium", res.Start, err)
 	}
 }
 
@@ -1176,10 +1185,10 @@ func TestSharedModelName(t *testing.T) {
 }
 
 func TestOpenCodeOptionNoEffort(t *testing.T) {
-	if _, err := ParseOption("opencode:gemini-4-hydrogen:high"); err == nil {
+	if _, err := ParseOption("opencode:gemini-helium:high"); err == nil {
 		t.Error("opencode with an effort taken")
 	}
-	if o, err := ParseOption("opencode:gemini-4-hydrogen"); err != nil || o.Agent != "opencode" {
+	if o, err := ParseOption("opencode:gemini-helium"); err != nil || o.Agent != "opencode" {
 		t.Errorf("ParseOption = %v, %v", o, err)
 	}
 }
@@ -1191,6 +1200,19 @@ func TestReviewerOpenCode(t *testing.T) {
 	res, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: []string{"codex", "agy", "opencode"}, Quota: q, Now: now})
 	if err != nil || res.Start.Agent != "opencode" || res.Note == "" {
 		t.Fatalf("reviewer = %+v, %v; want OpenCode with a note", res, err)
+	}
+}
+
+// Local author (opencode:local/<id>) never gets an OpenCode reviewer unless explicitly named.
+func TestOpenCodeExcludedForLocalAuthor(t *testing.T) {
+	res, err := ResolveReviewer(ReviewRequest{Author: "opencode:local/test-id", Agents: []string{"claude", "opencode"}})
+	if err != nil || res.Start.Agent != "claude" {
+		t.Fatalf("reviewer for local author = %+v, %v; want claude", res, err)
+	}
+	for _, alt := range append([]Option{res.Pick}, res.Alternatives...) {
+		if alt.Agent == "opencode" {
+			t.Errorf("local-author reviewer offered opencode option %v", alt)
+		}
 	}
 }
 
@@ -1259,5 +1281,59 @@ func TestNeverPicksAgyClaude(t *testing.T) {
 		if got := NextFallback(from, append(slices.Clone(agents), "opencode"), nil, q, 10, now); got != "opencode" {
 			t.Errorf("NextFallback(%s, with opencode) = %q; want opencode", from, got)
 		}
+	}
+}
+
+func TestLocalExplicitOnly(t *testing.T) {
+	local := Option{"opencode", "local/test", ""}
+	if Pool(local.Agent, local.Model) != "local" || ModelFamily(local) != "local" {
+		t.Fatal(local)
+	}
+	for _, kind := range []string{Easy, ScopedCode} {
+		r := Request{Kind: kind, Agents: []string{"opencode"}, Agent: local.Agent, Model: local.Model, Models: map[string][]string{"opencode": {local.Model}}}
+		got, err := Resolve(r)
+		if err != nil || got.Start != local {
+			t.Fatal(got, err)
+		}
+		r.Agent, r.Model = "", ""
+		r.Table = []Row{{Kind: kind, Options: []Option{local, {"opencode", "gemini-4-neon", ""}, {"claude", "opus", "medium"}}}}
+		got, err = Resolve(r)
+		if err != nil || got.Start.Agent != "claude" {
+			t.Fatal(got, err)
+		}
+	}
+	for _, agent := range []string{"claude", "codex", "agy"} {
+		got, err := ResolveReviewer(ReviewRequest{Author: "opencode:local/test", Agents: []string{"codex", "agy", "opencode"}, Agent: agent})
+		if err != nil || got.Start.Agent != agent {
+			t.Fatal(got, err)
+		}
+	}
+}
+
+// poolAllowedByModels must check opencode the same way it checks agy: a project whose only OpenCode model is local
+// must not be offered the opencode pool as fallback in rate-limit notes.
+func TestPoolAllowedByModelsOpenCode(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// Case 1: project with opencode = ["local/<id>"] is not offered pool "opencode"
+	modelsLocalOnly := map[string][]string{"opencode": {"local/any-id"}}
+	qOpencodeOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{
+		"codex":      {RemainingPct: 0, Known: true},
+		"agy-gemini": {RemainingPct: 0, Known: true},
+		"claude":     {RemainingPct: 0, Known: true},
+	}}
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, modelsLocalOnly, qOpencodeOut, 10, now); got != "none (all allowed pools low)" {
+		t.Errorf("NextFallback with opencode restricted to local = %q, want none (all allowed pools low)", got)
+	}
+
+	// Case 2: one with a Google model in the list still is offered pool "opencode"
+	modelsWithGoogle := map[string][]string{"opencode": {"gemini-helium", "local/any-id"}}
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, modelsWithGoogle, qOpencodeOut, 10, now); got != "opencode" {
+		t.Errorf("NextFallback with opencode allowed gemini = %q, want opencode", got)
+	}
+
+	// Case 3: one without a models entry still is offered pool "opencode"
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, nil, qOpencodeOut, 10, now); got != "opencode" {
+		t.Errorf("NextFallback with no models restriction = %q, want opencode", got)
 	}
 }
