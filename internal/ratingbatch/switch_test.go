@@ -182,10 +182,75 @@ func TestApplyRevokedMidwayHidesQueue(t *testing.T) {
 		t.Fatalf("mid-apply revoke: got %v, want UncertainApply", err)
 	}
 	o := ua.Output
-	if o.Committed != nil || o.Summary.Applied != 1 || o.Summary.Errors != 1 || len(o.Results) != 2 || !strings.Contains(o.Error, "1 rating(s) were written") {
+	if o.Committed != nil || o.Summary.Applied != 1 || o.Summary.Errors != 1 || len(o.Results) != 2 || !strings.Contains(o.Error, "switched off during apply") {
 		t.Fatalf("partial-write report lost: %+v", o)
 	}
 	if len(o.RemainingRefs) != 0 || o.Summary.RemainingUnrated != 0 || o.Summary.RemainingSkippedSecrets != 0 {
 		t.Fatalf("queue details shown after revoke: remaining_refs=%v summary=%+v", o.RemainingRefs, o.Summary)
+	}
+}
+
+// lastCheckRevoked counts the switch checks of one call with the switch on, then returns a check that
+// revokes the switch at that call's last check.
+func lastCheckRevoked(t *testing.T, run func(check func(string) error) error) func(string) error {
+	t.Helper()
+	n := 0
+	if err := run(func(string) error { n++; return nil }); err != nil {
+		t.Fatalf("counting run: %v", err)
+	}
+	check, _ := switchAfter(n - 1)
+	return check
+}
+
+func TestSwitchRevokedAtLastCheckHidesQueueAndReceipts(t *testing.T) {
+	type env struct {
+		*testEnv
+		ref  string
+		prop ProposeOutput
+	}
+	// Each env points the process at its own state dir, so a twin env made first sizes the first apply.
+	setup := func() env {
+		e := newTestEnv(t)
+		ref := fmt.Sprintf("dev:%d", e.addBossDecision("Last D1?", e.now))
+		e.addBossDecision("Last unrelated?", e.now.Add(time.Second))
+		return env{e, ref, e.proposeGreen("req-last-p", ref)}
+	}
+	apply := func(e env, check func(string) error) (ApplyOutput, error) {
+		return e.store.Apply(ApplyRequest{
+			BatchID: e.prop.BatchID, BatchHash: e.prop.BatchHash, By: testBot, RequestID: "req-last-a", CheckProjectAllowed: check,
+			Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{e.ref}, UserReply: "ok", ConfirmReply: "tak"},
+		}, e.now.Add(time.Minute))
+	}
+	twin := setup()
+	check := lastCheckRevoked(t, func(c func(string) error) error { _, err := apply(twin, c); return err })
+
+	e := setup()
+	var ua UncertainApply
+	if _, err := apply(e, check); !errors.As(err, &ua) {
+		t.Fatalf("apply revoked at last check: got %v, want UncertainApply", err)
+	}
+	if o := ua.Output; o.Committed != nil || o.Summary.Applied != 1 || len(o.RemainingRefs) != 0 || o.Summary.RemainingUnrated != 0 {
+		t.Fatalf("apply revoked after queue read: %+v", o)
+	}
+	if strings.Contains(e.logBytes(), kindApplyDone) {
+		t.Fatal("apply_done written with the switch off")
+	}
+
+	// Resumed with the switch on it finishes; a replay revoked at its last check returns no receipt.
+	if out, err := apply(e, nil); err != nil || out.Committed == nil || !*out.Committed {
+		t.Fatalf("resumed apply: out=%+v err=%v", out, err)
+	}
+	check = lastCheckRevoked(t, func(c func(string) error) error { _, err := apply(e, c); return err })
+	if out, err := apply(e, check); !errors.Is(err, errSwitchOff) || out.BatchID != "" {
+		t.Fatalf("apply replay revoked: out=%+v err=%v", out, err)
+	}
+
+	propose := func(check func(string) error) error {
+		_, err := e.store.Propose(ProposeRequest{Project: "dev", By: testBot, RequestID: "req-last-p", CheckProjectAllowed: check,
+			Items: []ProposeItemInput{{Ref: e.ref, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}}}, e.now.Add(2*time.Second))
+		return err
+	}
+	if err := propose(lastCheckRevoked(t, propose)); !errors.Is(err, errSwitchOff) {
+		t.Fatalf("propose replay revoked: got %v", err)
 	}
 }

@@ -779,6 +779,9 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 		b := st.batches[usage.BatchID]
 		if usage.Kind == kindPropose && usage.ServerKey == s.serverKey && b != nil &&
 			b.Project == req.Project && b.By == req.By && b.ProposePayloadHash == payloadHash {
+			if err := recheckPolicy(); err != nil {
+				return ProposeOutput{}, err
+			}
 			return ProposeOutput{
 				BatchID:   b.ID,
 				BatchHash: b.BatchHash,
@@ -966,7 +969,11 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 					Err:  fmt.Errorf("request id %q was already used to apply batch %s with a different payload", req.RequestID, batch.ID),
 				}
 			}
-			return s.replayApplied(*batch, now)
+			out, rerr := s.replayApplied(*batch, now)
+			if perr := recheckPolicy(); perr != nil {
+				return ApplyOutput{}, perr
+			}
+			return out, rerr
 		}
 		return ApplyOutput{}, Refused{Err: fmt.Errorf("batch %s was already applied", batch.ID)}
 
@@ -1151,12 +1158,18 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 	}
 
 	// A switch revoked mid-apply keeps the partial-write report but shows nothing of the live queue.
-	if perr := recheckPolicy(); perr != nil {
-		out := newApplyOutput(*batch, batch.Status, false, summary, results, nil, "")
-		out.Error = fmt.Sprintf("switched off during apply after %d rating(s) were written: %v", summary.Applied, perr)
+	revoked := func(perr error) (ApplyOutput, error) {
+		out := newApplyOutput(*batch, StatusApplying, false, summary, results, nil, "")
+		out.Error = fmt.Sprintf("switched off during apply; results show which ratings are in history: %v", perr)
 		return out, UncertainApply{Output: out, Err: errors.New(out.Error)}
 	}
+	if perr := recheckPolicy(); perr != nil {
+		return revoked(perr)
+	}
 	remItems, _, remSecrets, _, _, remErr := s.loadLivePending(batch.Project, now, true)
+	if perr := recheckPolicy(); perr != nil {
+		return revoked(perr)
+	}
 	remRefs := make([]string, 0, len(remItems))
 	if remErr != nil {
 		if firstUnknownErr == nil {
