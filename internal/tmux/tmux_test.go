@@ -101,8 +101,8 @@ func TestRunFromHomeDropsToolMarkers(t *testing.T) {
 			t.Fatal(err)
 		}
 		env := (*calls)[0].env
-		if slices.ContainsFunc(env, IsToolMarker) {
-			t.Errorf("%s: the server gets a marker: %q", name, env)
+		if i := slices.IndexFunc(env, IsToolMarker); i >= 0 {
+			t.Errorf("%s: the server gets %s", name, env[i])
 		}
 		if !slices.Contains(env, "CODEX_HOME=/Users/me/.codex") {
 			t.Errorf("%s: the server lost CODEX_HOME", name)
