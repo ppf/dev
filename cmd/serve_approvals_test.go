@@ -72,6 +72,9 @@ func TestHeldApprovalCard(t *testing.T) {
 			t.Errorf("%s: the hook would hold what the card can't answer", name)
 		}
 	}
+	if d := card(with(func(a *pageask.Approval) { a.Command = "echo \u2714\ufe0f" }), false); !d.ReadOnly {
+		t.Errorf("an emoji's selector, which the hook doesn't hold: %+v", d)
+	}
 	long := with(func(a *pageask.Approval) { a.Command = strings.Repeat("a", maxOpenCodeBody+1) })
 	if d := card(long, false); !d.ReadOnly || d.Unseen || len(d.Body) > maxOpenCodeBody+len("…") {
 		t.Errorf("a command too long: read only %v, unseen %v, %d bytes", d.ReadOnly, d.Unseen, len(d.Body))

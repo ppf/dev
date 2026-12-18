@@ -258,7 +258,8 @@ any question of a session while one it started (for the manager: any other) show
 dev can't tell you from an agent in the same browser. The refusal of a Mac by dev serve answers goes by the device's
 name alone, which the browser picks: a guard against a slip, not against a program that sets out to act as you.
 
-switch off opens every question in the terminal, as before; switch on brings them back (the page has the same switch).
+switch off opens every question in the terminal, as before, and every Codex approval a hook (dev question --codex) would
+ask there; switch on brings them back (the page has the same switch).
 All but the list is refused in an agent's session and outside a terminal: only the user does it. Every answer is logged in
 $XDG_STATE_HOME/dev/serve/answers.log, without the texts.`,
 		Args: cobra.NoArgs,
