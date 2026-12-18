@@ -602,6 +602,22 @@ func Interrupted(c *tmux.Client, pane, since, prompts string) error {
 	return settle(c, pane, cond, Idle)
 }
 
+// Cleared records Idle with no session on a pane /clear left without a state, when the next conversation's start hook
+// is late: no dev agent command finds a pane without one. A pane a hook recorded meanwhile, or that command (the
+// agent's) no longer runs in, is left alone: the check and the writes run as one tmux command.
+func Cleared(c *tmux.Client, pane, command string) error {
+	stamp := strconv.FormatInt(now().Unix(), 10)
+	cond := "#{&&:#{==:#{@agent_state},},#{==:#{pane_current_command}," + strings.NewReplacer(",", "#,", "}", "#}").Replace(command) + "}}"
+	set := strings.Join([]string{
+		"set-option -p -t " + pane + " @agent_state " + Idle,
+		"set-option -p -t " + pane + " @agent_since " + stamp,
+		"set-option -p -t " + pane + " " + OptActive + " " + stamp,
+		"set-option -pF -t " + pane + " @agent_cmd '#{pane_current_command}'",
+	}, " ; ")
+	_, err := c.Run("if-shell", "-F", "-t", pane, cond, set)
+	return err
+}
+
 // AgyLastReply is the last reply of the turn agy's transcript (transcript_full.jsonl, path) ends on: its last model
 // response with text after the last user input; "" when it has none. Only the transcript's last agyTail bytes are read.
 func AgyLastReply(path string) (string, error) {

@@ -217,6 +217,25 @@ func TestInterrupted(t *testing.T) {
 	}
 }
 
+func TestCleared(t *testing.T) {
+	now = func() time.Time { return time.Unix(100, 0) }
+	t.Cleanup(func() { now = time.Now })
+	var calls [][]string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		calls = append(calls, args)
+		return "", nil
+	})
+	if err := Cleared(c, "%1", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"if-shell", "-F", "-t", "%1", "#{&&:#{==:#{@agent_state},},#{==:#{pane_current_command},claude}}",
+		"set-option -p -t %1 @agent_state idle ; set-option -p -t %1 @agent_since 100 ; set-option -p -t %1 @agent_active 100 ; " +
+			"set-option -pF -t %1 @agent_cmd '#{pane_current_command}'"}
+	if len(calls) != 1 || !slices.Equal(calls[0], want) {
+		t.Errorf("calls = %q, want one: %q", calls, want)
+	}
+}
+
 func TestAgyPermission(t *testing.T) {
 	now = func() time.Time { return time.Unix(100, 0) }
 	t.Cleanup(func() { now = time.Now })
