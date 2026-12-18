@@ -1454,7 +1454,7 @@ manager a boss of its that rested long enough with no workers and no open asks (
 boss still rests in that idle stretch (no prompt since), with no workers, no inbox note waiting, no open ask on its list, no question of
 its last turn unanswered, no open message thread it started that was active in the last 24 h, and no planned wait or
 rate-limit resume ahead. It prints the
-open message threads it leaves, those idle over 24 h only counted (--json: open_threads, all of them).`,
+open message threads it leaves, open questions quiet over 24 h only counted (--json: open_threads, all of them).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if force && !local {

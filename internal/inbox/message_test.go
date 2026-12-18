@@ -246,6 +246,11 @@ func TestMessageIdleClose(t *testing.T) {
 	sent(t)(s.Reply("boss-b", "m4", "Checking.", false, old, nil))
 	sent(t)(s.Post("boss-a", "boss-b", "Status", false, old)) // m6: a --more reply asking back stays
 	sent(t)(s.Reply("boss-b", "m6", "Which one?", false, old, nil))
+	sent(t)(s.Post("boss-a", "boss-b", "Started", false, now.Add(-30*time.Hour))) // m8: its last message counts, fresh stays
+	sent(t)(s.Reply("boss-b", "m8", "Noted.", false, now.Add(-10*time.Hour), nil))
+	block := "\n\n" + ListStateHeading + " boss-b's list at 10:00:\nOpen asks: none\nIn progress: "
+	sent(t)(s.Post("boss-a", "boss-b", "Can you take X?"+block+"none", false, old))   // m10: asks before dev's list block, stays
+	sent(t)(s.Post("boss-a", "boss-b", "Take X."+block+"#3 Which port?", false, old)) // m11: a "?" in the block asks nothing
 	ts, err := s.Threads("", now)
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +259,8 @@ func TestMessageIdleClose(t *testing.T) {
 	for _, th := range ts {
 		got[th.ID] = th.State
 	}
-	want := map[string]string{"m1": ThreadIdle, "m2": ThreadOpen, "m3": ThreadOpen, "m4": ThreadIdle, "m6": ThreadOpen}
+	want := map[string]string{"m1": ThreadIdle, "m2": ThreadOpen, "m3": ThreadOpen, "m4": ThreadIdle, "m6": ThreadOpen, "m8": ThreadOpen,
+		"m10": ThreadOpen, "m11": ThreadIdle}
 	if !maps.Equal(got, want) {
 		t.Errorf("states = %v, want %v", got, want)
 	}
@@ -266,8 +272,8 @@ func TestMessageIdleClose(t *testing.T) {
 	for _, th := range m.openThreads("boss-a", now) {
 		open = append(open, th.ID)
 	}
-	if !slices.Equal(open, []string{"m3", "m6", "m2"}) {
-		t.Errorf("open threads in summaries = %v, want m3 m6 m2", open)
+	if !slices.Equal(open, []string{"m3", "m8", "m10", "m6", "m2"}) {
+		t.Errorf("open threads in summaries = %v, want m3 m8 m10 m6 m2", open)
 	}
 	if _, err := s.Reply("boss-b", "m1", "late", false, now, nil); err == nil || !strings.Contains(err.Error(), "closed by itself after 24h") {
 		t.Errorf("reply to an idle thread = %v", err)

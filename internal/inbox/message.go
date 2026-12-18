@@ -43,7 +43,7 @@ const (
 	ThreadFYI  = "fyi"  // its first message was sent --fyi: it takes no reply
 	ThreadDone = "done" // a reply closed it (a reply without --more)
 	ThreadFull = "full" // it holds ThreadCap messages
-	ThreadIdle = "idle" // no message for idleThreads and its last one asks nothing (Asks): it closed by itself
+	ThreadIdle = "idle" // no message for idleThreads and its last one asks nothing (asks): it closed by itself
 )
 
 // answeredHint ends a batch holding an answer.
@@ -245,14 +245,24 @@ func threadState(msgs []Msg, now time.Time) string {
 		return ThreadDone
 	case len(msgs) >= ThreadCap:
 		return ThreadFull
-	case now.Sub(time.Unix(last.At, 0)) > idleThreads && !last.Asks() && first.From != OpenBotPeer && first.To != OpenBotPeer:
+	case now.Sub(time.Unix(last.At, 0)) > idleThreads && !last.asks() && first.From != OpenBotPeer && first.To != OpenBotPeer:
 		return ThreadIdle
 	}
 	return ThreadOpen
 }
 
-// Asks reports m a question: its text ends with "?". As a thread's last message it is unanswered, so the thread stays open.
-func (m Msg) Asks() bool { return strings.HasSuffix(strings.TrimSpace(m.Text), "?") }
+// ListStateHeading starts the list state dev appends to a brief of work (dev agent prompt/message/reply --kind work).
+const ListStateHeading = "--- dev:"
+
+// asks reports m a question: its text, without dev's list state block, ends with "?". As a thread's last message it is
+// unanswered, so the thread stays open.
+func (m Msg) asks() bool {
+	text := m.Text
+	if i := strings.LastIndex(text, "\n\n"+ListStateHeading); i >= 0 {
+		text = text[:i]
+	}
+	return strings.HasSuffix(strings.TrimSpace(text), "?")
+}
 
 // Threads are the threads viewer is in, the most recently active first; every thread for the Manager or viewer "".
 func (s Messages) Threads(viewer string, now time.Time) ([]Thread, error) {

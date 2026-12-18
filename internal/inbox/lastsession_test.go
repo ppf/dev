@@ -82,7 +82,7 @@ PR #335 · terminal#158
 ## Open threads
 Answer or close each on your turn: dev agent reply <id> "<text>" closes it (--more keeps it open); one waiting on the other boss: ask again or close it.
 - m840 with manager, your turn: Release when?
-1 idle over 24 h left out: dev agent messages lists them.
+1 open question(s) quiet over 24 h left out: dev agent messages lists them.
 
 ## Left from the session before, still open
 - #314 Finding: the board asks to pair
@@ -548,7 +548,7 @@ func TestManagerLastLineHandoff(t *testing.T) {
 		"Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one):\n- m3 from boss-dev (" +
 		at(11*time.Hour) + "): v0.116.0 live more\n" +
 		"Your open threads: m8 with boss-again, your turn: Still here; m6 with boss-c (closed), your turn: Old start; " +
-		"m5 with boss-a (closed), your turn: Fresh ask. Idle over 24 h and on your turn: m2 with boss-dev (closed), your turn: Stale ask?. " +
+		"m5 with boss-a (closed), your turn: Fresh ask. Open questions quiet over 24 h, on your turn: m2 with boss-dev (closed), your turn: Stale ask?. " +
 		answerOpenThreads + " Yours carry --kind; one with a closed boss waits for its next start."
 	if line != want {
 		t.Errorf("line =\n%s\nwant\n%s", line, want)
@@ -595,7 +595,7 @@ func TestManagerLastLineStaleOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	line, err := managerLastLine(c, time.Now())
-	if want := "Idle over 24 h and on your turn: m1 with boss-a (closed), your turn: Old?. " + answerOpenThreads +
+	if want := "Open questions quiet over 24 h, on your turn: m1 with boss-a (closed), your turn: Old?. " + answerOpenThreads +
 		" Yours carry --kind; one with a closed boss waits for its next start."; err != nil || line != want {
 		t.Errorf("line = %q, %v; want %q", line, err, want)
 	}
@@ -622,11 +622,11 @@ func TestManagerLastLineUnread(t *testing.T) {
 	}
 }
 
-// With every open thread idle past 24 h, the last-session file only counts them.
+// With every open thread an open question quiet past 24 h, the last-session file only counts them.
 func TestLastSessionTextStaleThreads(t *testing.T) {
 	open := []Thread{{ID: "m1", State: ThreadOpen, Messages: []Msg{{ID: "m1", From: Manager, To: "boss-x", Text: "Old", At: 1000}}}}
 	text := LastSessionText("boss-x", EndedClosed, todo.SessionFacts{Start: 1000, End: 1000 + 25*3600}, nil, nil, nil, open)
-	if want := "## Open threads\n1 idle over 24 h left out: dev agent messages lists them.\n\n## Left"; !strings.Contains(text, want) {
+	if want := "## Open threads\n1 open question(s) quiet over 24 h left out: dev agent messages lists them.\n\n## Left"; !strings.Contains(text, want) {
 		t.Errorf("text =\n%s\nwant %q", text, want)
 	}
 }
@@ -723,8 +723,8 @@ func TestManagerLastLineLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"not running now: boss-edge (", "): fyi edge\n", "Your open threads: m6 with boss-a (closed), your turn: just active. Idle",
-		"your turn: idle 3?; ", "your turn: idle 1?. ", "2 idle over 24 h left out",
+		"not running now: boss-edge (", "): fyi edge\n", "Your open threads: m6 with boss-a (closed), your turn: just active. Open questions quiet",
+		"your turn: idle 3?; ", "your turn: idle 1?. ", "2 open question(s) quiet over 24 h left out",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line lacks %q:\n%s", want, line)

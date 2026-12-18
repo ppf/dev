@@ -392,7 +392,7 @@ const managerEnd = `Claim nothing about a list, count or state before reading it
 const OwnLines = "Manager's lines (not the user's words):"
 
 // ListStateHeading starts the list state dev appends to a brief of work (dev agent prompt/message/reply --kind work).
-const ListStateHeading = "--- dev:"
+const ListStateHeading = inbox.ListStateHeading
 
 // SessionName is project's boss session.
 func SessionName(project string) string {
