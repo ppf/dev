@@ -123,7 +123,8 @@ type Config struct {
 	AnswersGuard func(http.Handler) http.Handler
 	// ManagerSendGuard wraps POST /v1/manager/send and /v1/manager/clear, and says who may ClearPick; defaults to ManagerGuard (or Guard) when nil.
 	ManagerSendGuard func(http.Handler) http.Handler
-	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate, POST /v1/manager/decisions/rate, and POST /v1/overrule
+	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate, POST /v1/manager/decisions/rate, POST /v1/overrule and
+	// POST /v1/manager/rules/withdraw
 	// (paired browser cookie session with ScopeRates); defaults to ManagerSendGuard when nil.
 	ManagerRateGuard func(http.Handler) http.Handler
 	// Pair answers POST /v1/pair, which needs no X-Dev-Page (the code guards it): Auth.Pair. Required.

@@ -17,7 +17,8 @@
   const APPROVE_ONLY = 'Agenci i ta strona nie mogą dać zgody.';
 
   // project is the filter asked for, shown the one view.data was read with; failed is why the last read gave no list
-  // said is what the last withdrawal from this page came to: { id, ok }
+  // said is what the last withdrawal from this page came to: { id, how }, how one of ok, moved (the rule was no longer
+  // what the page showed) or unknown (no answer, or an error after which the record may be written)
   const view = { project: '', shown: '', open: new Set(), data: null, failed: '', asked: 0, said: null };
   let lead, select, error, list; // the view's own nodes, once built
 
@@ -76,7 +77,10 @@
     lead.textContent = mayRate() ? 'Tu czytasz reguły decyzji i wycofujesz zgodę. Zgodę dajesz tylko w terminalu: agenci i ta strona nie mogą jej dać.'
       : 'Tu czytasz reguły decyzji. Zgodę dajesz i wycofujesz tylko w terminalu: agenci i ta strona nie mogą tego zrobić.';
     // A list that can't be read is said so, and never drawn as an empty one
+    // A rule that left the list can't say inside itself that nothing was withdrawn
+    const lost = !view.failed && view.said?.how === 'moved' && !data.rules.some(r => idOf(r) === view.said.id);
     error.textContent = view.failed ? view.failed + (data?.rules.length ? ' Poniżej ostatnia odczytana lista.' : '')
+      : lost ? 'Reguły, której zgodę chciałeś wycofać, nie ma już na liście, więc niczego nie zapisałem.'
       : data.damaged ? 'Zapisu zgód nie da się odczytać. Reguły, których dotyczy, nie działają i są poniżej oznaczone jako błędne. Sprawdź w terminalu: dev rules' : '';
     error.hidden = !error.textContent;
     if (!data) return list.replaceChildren();
@@ -221,7 +225,7 @@
       waiting: !r.reason && approve(''), // with a reason it waits on something that approving it doesn't change
       withdrawn: approve(' ją znów'),
     }[r.state];
-    const said = view.said?.id === idOf(r) && saidOf(r, view.said.ok);
+    const said = view.said?.id === idOf(r) && saidOf(r, view.said.how);
     if (!acts) return said ? el('div', { class: 'rl-acts' }, said) : null;
     const cmd = 'dev rules ' + acts[1];
     const copy = () => [
@@ -233,9 +237,19 @@
     return box;
   }
 
-  function saidOf(r, ok) {
-    if (!ok) return el('p', { class: 'rl-note wait', role: 'status' }, 'Reguła zmieniła się, zanim wycofałeś zgodę, więc niczego nie zapisałem. Poniżej jej obecny stan.');
-    return r.state === 'withdrawn' && r.withdrawn_at ? el('p', { class: 'rl-said', role: 'status' }, `Zgoda wycofana ${whenVia(r.withdrawn_at, r.withdrawn_via)}.`) : null;
+  // saidOf says what the withdrawal came to, over r as the list has it now; that list is an old one while view.failed
+  function saidOf(r, how) {
+    const note = (text, tone) => el('p', { class: 'rl-note' + tone, role: 'status' }, text);
+    const gone = r.state === 'withdrawn' && r.withdrawn_at;
+    if (how === 'moved') {
+      return note(gone ? 'Zgoda była już wycofana, więc niczego nie zapisałem.'
+        : 'Reguła zmieniła się, zanim wycofałeś zgodę, więc niczego nie zapisałem.' + (view.failed ? '' : ' Poniżej jej obecny stan.'), ' wait');
+    }
+    if (gone) return el('p', { class: 'rl-said', role: 'status' }, `Zgoda wycofana ${whenVia(r.withdrawn_at, r.withdrawn_via)}.`);
+    if (how === 'ok') return null;
+    return note(view.failed ? 'Nie wiem, czy zgoda została wycofana. Sprawdź stan reguły, gdy Mac odpowie, albo wycofaj zgodę w terminalu.'
+      : r.state === 'active' ? 'Nie udało się wycofać zgody: reguła nadal działa. Spróbuj jeszcze raz albo zrób to w terminalu.'
+      : 'Nie udało się wycofać zgody. Poniżej obecny stan reguły.', ' hot');
   }
 
   // withdrawOf puts into box the button that withdraws r's approval, after one confirmation. The request names the
@@ -259,13 +273,16 @@
       try {
         res = await api('POST', '/v1/manager/rules/withdraw', { scope: r.scope, number: r.number, approved_sha256: r.approved_sha256 });
       } catch {} // no answer: res stays null
-      if (res?.ok || res?.status === 409) {
-        view.said = { id: idOf(r), ok: res.ok };
-        return load();
+      // Only a refusal before the store is known to have written nothing; anything else is told by the list read anew
+      if (res && res.status >= 400 && res.status < 500 && res.status !== 409) {
+        return failed(res.status === 401 || res.status === 403 ? 'To urządzenie nie ma prawa wycofać zgody. Zrobisz to w terminalu.'
+          : 'Nie udało się wycofać zgody i niczego nie zapisałem. Spróbuj jeszcze raz albo zrób to w terminalu.');
       }
-      failed(!res ? 'Mac nie odpowiada, więc nie wiem, czy zgoda została wycofana. Sprawdź stan reguły albo wycofaj zgodę w terminalu.'
-        : res.status === 401 || res.status === 403 ? 'To urządzenie nie ma prawa wycofać zgody. Zrobisz to w terminalu.'
-        : 'Nie udało się wycofać zgody i niczego nie zapisałem. Spróbuj jeszcze raz albo zrób to w terminalu.');
+      view.said = { id: idOf(r), how: res?.ok ? 'ok' : res?.status === 409 ? 'moved' : 'unknown' };
+      // The list may not be read again at once: until then the rule is shown as the answer left it
+      if (res?.ok) Object.assign(r, { state: 'withdrawn', withdrawn_at: new Date().toISOString(), withdrawn_via: 'web' });
+      if (view.said.how !== 'unknown') delete r.approved_sha256;
+      load();
     }
     start();
   }

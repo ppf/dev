@@ -5,7 +5,9 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -136,7 +138,7 @@ func TestManagerWithdrawRuleEndpoint(t *testing.T) {
 		"another site":   send(h, http.MethodPost, path, body, "X-Dev-Page", "1", "Origin", "http://evil.example"),
 		"no page header": send(h, http.MethodPost, path, body),
 		"no digest":      send(h, http.MethodPost, path, `{"scope":"shop","number":"12"}`, "X-Dev-Page", "1"),
-		"no scope":       send(h, http.MethodPost, path, `{"number":12,"approved_sha256":"abc"}`, "X-Dev-Page", "1"),
+		"no scope":       send(h, http.MethodPost, path, `{"number":"12","approved_sha256":"abc"}`, "X-Dev-Page", "1"),
 		"no number":      send(h, http.MethodPost, path, `{"scope":"shop","approved_sha256":"abc"}`, "X-Dev-Page", "1"),
 		"a JSON number":  send(h, http.MethodPost, path, `{"scope":"shop","number":12,"approved_sha256":"abc"}`, "X-Dev-Page", "1"),
 		"no JSON":        send(h, http.MethodPost, path, `scope=shop`, "X-Dev-Page", "1"),
@@ -176,11 +178,24 @@ func TestNoRouteApprovesARule(t *testing.T) {
 	if got := strings.Join(fields, ","); got != "ManagerRules,ManagerWithdrawRule" {
 		t.Fatalf("the server's calls on rules are %s: want one that reads and one that withdraws, and none that approves", got)
 	}
-	wrote := 0
+	// Every route that writes under the rules, as the server registers them
+	src, err := os.ReadFile("serve.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var writes []string
+	for _, m := range regexp.MustCompile(`mux\.Handle\("([A-Z]+ [^"]*)"`).FindAllStringSubmatch(string(src), -1) {
+		if strings.Contains(m[1], "/rules") && !strings.HasPrefix(m[1], "GET ") {
+			writes = append(writes, m[1])
+		}
+	}
+	if got := strings.Join(writes, ","); got != "POST /v1/manager/rules/withdraw" {
+		t.Fatalf("the routes that write a rule are %q: want only the withdrawal", got)
+	}
 	h := Handler(Config{
 		Guard: TestGuard, ManagerGuard: TestGuard, ManagerRateGuard: TestGuard, Pair: http.NotFoundHandler(),
-		ManagerRules:        func(string) (ManagerRulesResponse, error) { wrote++; return ManagerRulesResponse{}, nil },
-		ManagerWithdrawRule: func(string, string, string, *openbot.Device) error { wrote++; return nil },
+		ManagerRules:        func(string) (ManagerRulesResponse, error) { return ManagerRulesResponse{}, nil },
+		ManagerWithdrawRule: func(string, string, string, *openbot.Device) error { return nil },
 	})
 	for _, path := range []string{"/v1/manager/rules", "/v1/manager/rules/approve", "/v1/manager/rules/12/approve", "/v1/manager/rules/propose", "/v1/rules/approve"} {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8417"+path, strings.NewReader(`{"scope":"shop","number":"12","approved_sha256":"abc","sha256":"abc"}`))
@@ -190,8 +205,5 @@ func TestNoRouteApprovesARule(t *testing.T) {
 		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s: %d %s, want no such route", path, rec.Code, rec.Body)
 		}
-	}
-	if wrote != 0 {
-		t.Errorf("a rule's call ran %d times on routes that don't exist", wrote)
 	}
 }

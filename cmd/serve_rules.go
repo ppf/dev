@@ -100,7 +100,8 @@ func managerRule(r rules.Rule, scrub func(string) string) serve.ManagerRule {
 		out.Proposed = mark(r.Proposal.Direction)
 	}
 	out.ApprovedVia = mark(r.ApprovedVia)
-	if r.State == rules.StateActive {
+	// A scope the page can't send back as it is leaves the withdrawal to the terminal
+	if r.State == rules.StateActive && out.Scope == r.Scope {
 		out.ApprovedSHA256 = r.ApprovedSHA256
 	}
 	out.WithdrawnVia = mark(r.WithdrawnVia)
@@ -122,7 +123,8 @@ var errRuleMoved = serve.Refused{Code: http.StatusConflict, Err: errors.New("the
 
 var errRuleInvalid = serve.Refused{Code: http.StatusBadRequest, Err: errors.New("invalid rule")}
 
-// managerWithdrawRule is dev rules withdraw --scope for the page's device with the rates right.
+// managerWithdrawRule is dev rules withdraw --scope from the page, but only of the active rule with the digest the page
+// showed; the route's guard checks the rates right.
 func managerWithdrawRule(scope, number, approvedSHA256 string, device *openbot.Device) error {
 	store, err := rules.DefaultStore()
 	if err != nil {

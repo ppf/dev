@@ -4104,6 +4104,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     {
       const sha = 'a'.repeat(64), day = { approved_at: '2026-12-10T14:02:00Z', approved_via: 'cli' };
       const active = { rules: [rule(12, 'shop', 'active', { ...day, approved_sha256: sha })], projects: ['shop'] };
+      const withdrawn = { rules: [rule(12, 'shop', 'withdrawn', { ...day, withdrawn_at: '2026-12-18T19:40:00Z', withdrawn_via: 'web' })], projects: ['shop'] };
       const acts = () => find(rows()[0], 'rl-acts'), lead = () => textOf(find(pane, 'rl-lead'));
       const button = (label, n = acts()) => n?.tag === 'button' && textOf(n) === label ? n : (n?.children || []).reduce((hit, c) => hit || button(label, c), null);
       const cmd = () => textOf(find(acts(), 'goto-code'));
@@ -4133,7 +4134,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
 
       button('Wycofaj zgodę').on.click();
       const yes = button('Wycofaj');
-      ctx.rules = { rules: [rule(12, 'shop', 'withdrawn', { ...day, withdrawn_at: '2026-12-18T19:40:00Z', withdrawn_via: 'web' })], projects: ['shop'] };
+      ctx.rules = withdrawn;
       yes.on.click();
       yes.on.click();
       await settle();
@@ -4156,16 +4157,55 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       check('a rule changed meanwhile: nothing was written, the page says so and shows the rule as it is now', asked() === 2 && rows()[0].children[1].hidden === false &&
         textOf(find(rows()[0], 'rl-state')) === 'Zmieniona po zgodzie' && textOf(acts()).includes('niczego nie zapisałem') && cmd() === 'dev rules approve 12');
 
-      for (const [answer, why] of [[403, 'To urządzenie nie ma prawa wycofać zgody.'], [500, 'Nie udało się wycofać zgody i niczego nie zapisałem.'], ['down', 'Mac nie odpowiada, więc nie wiem, czy zgoda została wycofana.']]) {
+      for (const [answer, why] of [[403, 'To urządzenie nie ma prawa wycofać zgody.'], [400, 'Nie udało się wycofać zgody i niczego nie zapisałem.']]) {
         await show(active);
         const read = ctx.rulesAsked.length;
         ctx.withdraw = answer;
         button('Wycofaj zgodę').on.click();
         await button('Wycofaj').on.click();
         await settle();
-        check('a withdrawal that fails says why and gives the command: ' + answer, textOf(find(acts(), 'rl-note hot')).startsWith(why) && cmd() === 'dev rules withdraw 12 --scope shop' &&
+        check('a withdrawal refused before the store says why and gives the command: ' + answer, textOf(find(acts(), 'rl-note hot')).startsWith(why) && cmd() === 'dev rules withdraw 12 --scope shop' &&
           !button('Wycofaj') && ctx.rulesAsked.length === read && textOf(find(rows()[0], 'rl-state')) === 'Aktywna');
       }
+
+      // No answer, or an error after which the record may be written: the list read anew tells, never a guess
+      const tap = async (answer, then) => {
+        await show(active);
+        ctx.withdraw = answer;
+        button('Wycofaj zgodę').on.click();
+        ctx.rules = then;
+        await button('Wycofaj').on.click();
+        await settle();
+      };
+      for (const answer of [500, 'down']) {
+        await tap(answer, active);
+        check('an unknown end, the rule read again as active: it still works, with the button to try again: ' + answer, textOf(find(acts(), 'rl-note hot')).startsWith('Nie udało się wycofać zgody: reguła nadal działa.') &&
+          !!button('Wycofaj zgodę') && !textOf(acts()).includes('niczego nie zapisałem'));
+        await tap(answer, withdrawn);
+        check('an unknown end, the rule read again as withdrawn: the page says that it is: ' + answer, textOf(find(acts(), 'rl-said')).startsWith('Zgoda wycofana ') && !find(acts(), 'rl-note hot') && !button('Wycofaj zgodę'));
+        await tap(answer, 'down');
+        check('an unknown end and no list either: the page says that it does not know: ' + answer, textOf(find(acts(), 'rl-note hot')).startsWith('Nie wiem, czy zgoda została wycofana.') &&
+          textOf(find(rows()[0], 'rl-state')) === 'Aktywna' && !textOf(acts()).includes('niczego nie zapisałem'));
+      }
+
+      await tap(200, 'down');
+      check('withdrawn, then the list can’t be read: the rule shows as withdrawn from this page, with no button', error().hidden === false && textOf(find(rows()[0], 'rl-state')) === 'Wycofana' &&
+        textOf(find(acts(), 'rl-said')).endsWith(', z tej strony.') && !button('Wycofaj zgodę') && cmd() === 'dev rules approve 12');
+      await tap(409, 'down');
+      check('refused as changed, then the list can’t be read: nothing was written, no word on a state nobody read, and no button', textOf(find(acts(), 'rl-note wait')) === 'Reguła zmieniła się, zanim wycofałeś zgodę, więc niczego nie zapisałem.' &&
+        !button('Wycofaj zgodę') && cmd() === 'dev rules withdraw 12 --scope shop');
+      await tap(409, withdrawn);
+      check('refused because the approval was withdrawn already: the page says that, not that the rule changed', textOf(find(acts(), 'rl-note wait')) === 'Zgoda była już wycofana, więc niczego nie zapisałem.' && !find(acts(), 'rl-said'));
+      await tap(409, { rules: [rule(13, 'shop', 'waiting')], projects: ['shop'] });
+      check('refused, and the rule is gone from the list: the page says so over the list', error().hidden === false && error().textContent.startsWith('Reguły, której zgodę chciałeś wycofać, nie ma już na liście') && rows().length === 1);
+
+      ctx.withdraw = 200;
+      await show({ rules: [rule(7, '_all', 'active', { ...day, approved_sha256: sha })], projects: [] });
+      if (rows()[0].children[1].hidden) rows()[0].children[0].on.click();
+      button('Wycofaj zgodę').on.click();
+      await button('Wycofaj').on.click();
+      await settle();
+      check('a rule of all projects is withdrawn under their scope', JSON.stringify(ctx.withdrawAsked.at(-1)[1]) === JSON.stringify({ scope: '_all', number: '7', approved_sha256: sha }));
       ctx.withdraw = 200;
       ctx.mayRateAllowed = false;
       await run('refreshAll(false)');

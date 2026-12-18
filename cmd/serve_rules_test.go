@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -177,6 +178,8 @@ func TestManagerWithdrawRule(t *testing.T) {
 	changed := approvedRule(t, store, rulesDir, "shop", 14, "Zmieniona")
 	deleted := approvedRule(t, store, rulesDir, "shop", 15, "Usunięta")
 	big := approvedRule(t, store, rulesDir, "shop", 9007199254740993, "Wielka")
+	every := approvedRule(t, store, rulesDir, rules.AllScope, 7, "Wszędzie")
+	hidden := approvedRule(t, store, rulesDir, "sh\u200bop", 17, "Ukryta")
 	writeTestRule(t, rulesDir, "shop", "13.md", sampleRule("work_order", "Czeka", "Zdanie.", ""))
 	writeTestRule(t, rulesDir, "shop", "14.md", sampleRule("work_order", "Zmieniona", "Inne zdanie.", ""))
 	if err := os.Remove(filepath.Join(rulesDir, "shop", "15.md")); err != nil {
@@ -239,7 +242,7 @@ func TestManagerWithdrawRule(t *testing.T) {
 		{"a number with more than digits", "shop", "12 ", sha, user, http.StatusBadRequest},
 		{"the number a JS number would round 9007199254740993 to", "shop", "9007199254740992", big, user, http.StatusConflict},
 		{"another text's digest", "shop", "12", changed, user, http.StatusConflict},
-		{"no digest at all", "shop", "12", "abc", user, http.StatusConflict},
+		{"a digest that is none", "shop", "12", "abc", user, http.StatusConflict},
 		{"the digest of another project's rule", "shop", "12", other, user, http.StatusConflict},
 		{"another project than the rule's", "blog", "12", sha, user, http.StatusConflict},
 		{"another project's rule under this project's name", "shop", "16", other, user, http.StatusConflict},
@@ -247,6 +250,7 @@ func TestManagerWithdrawRule(t *testing.T) {
 		{"a rule changed since its approval", "shop", "14", changed, user, http.StatusConflict},
 		{"a rule whose file is gone", "shop", "15", deleted, user, http.StatusConflict},
 		{"no such rule", "shop", "99", sha, user, http.StatusConflict},
+		{"a scope as the page writes a character nobody sees", "sh[U+200B]op", "17", hidden, user, http.StatusConflict},
 	} {
 		var ref serve.Refused
 		if err := managerWithdrawRule(tc.scope, tc.number, tc.sha, tc.device); !errors.As(err, &ref) || ref.Code != tc.code {
@@ -279,6 +283,12 @@ func TestManagerWithdrawRule(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, r := range res.Rules {
+		if r.Number == "17" {
+			if r.State != "active" || r.ApprovedSHA256 != "" || !r.Unseen {
+				t.Errorf("an active rule whose scope the page can't send back as it is: %+v, want no digest, so the command and no button", r)
+			}
+			continue
+		}
 		if (r.ApprovedSHA256 != "") != (r.State == "active") || (r.Scope == "blog" && r.ApprovedSHA256 != other) {
 			t.Errorf("rule %s of %s, %s, shows the digest %q: only an active rule has one to withdraw by", r.Number, r.Scope, r.State, r.ApprovedSHA256)
 		}
@@ -287,6 +297,12 @@ func TestManagerWithdrawRule(t *testing.T) {
 	// A number past 2^53 is withdrawn by its own digits
 	if err := managerWithdrawRule("shop", "9007199254740993", big, user); err != nil || state("shop", 9007199254740993).State != rules.StateWithdrawn {
 		t.Errorf("a rule with a number past 2^53: %v, state %s", err, state("shop", 9007199254740993).State)
+	}
+	before++
+
+	// A rule of all projects is withdrawn under their scope
+	if err := managerWithdrawRule(rules.AllScope, "7", every, user); err != nil || state(rules.AllScope, 7).State != rules.StateWithdrawn {
+		t.Errorf("a rule of all projects: %v, state %s", err, state(rules.AllScope, 7).State)
 	}
 	before++
 
@@ -381,5 +397,26 @@ func TestManagerRuleNumberIsText(t *testing.T) {
 	}
 	if got := string(raw); strings.Count(got, `"number"`) != 1 || !strings.Contains(got, `"number":"9007199254740993"`) {
 		t.Errorf("the rules' numbers: %s; want the big one as a string of its digits and none for the file without a number", got)
+	}
+}
+
+// Approving a rule stays in the terminal: nothing dev serve is built from approves one.
+func TestServeNeverApprovesARule(t *testing.T) {
+	files, err := filepath.Glob("serve*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("dev serve's files: %v %v", files, err)
+	}
+	approves := regexp.MustCompile(`\.Approve\w*\(`)
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		raw, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if found := approves.FindString(string(raw)); found != "" {
+			t.Errorf("%s calls %s: the page withdraws an approval and never gives one", f, found)
+		}
 	}
 }
