@@ -519,7 +519,7 @@ func TestWorkerRules(t *testing.T) {
 	if strings.Contains(claude, "invoke_subagent") || strings.Contains(claude, "200k tokens") || strings.Contains(claude, "spawn_agent") || strings.Contains(claude, "fork_turns") {
 		t.Errorf("Claude worker rules should not include agy or codex subagent rules:\n%s", claude)
 	}
-	for _, want := range []string{"do not call the advisor.", `Every subagent prompt you write says "Do not call the advisor."`, "Agent tool", "`model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "Never `fable` unless you run on Fable yourself or the project's rules name it.", "A review subagent runs on `opus`"} {
+	for _, want := range []string{"do not call the advisor.", `Every subagent prompt you write says "Do not call the advisor."`, "Agent tool", "`model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "pass the Agent tool no `model`: searching, reading and reviews run on Fable.", "Never `fable` unless the project's rules name it.", "(with no `model` when `printenv CLAUDE_CODE_SUBAGENT_MODEL` prints `fable`)", "A review subagent runs on `opus`"} {
 		if !strings.Contains(claude, want) {
 			t.Errorf("Claude WorkerRules missing %q:\n%s", want, claude)
 		}
