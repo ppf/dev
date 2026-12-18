@@ -285,7 +285,7 @@ func (st *logState) applyEntry(e logEntry, path string, lineNum int) error {
 			return fmt.Errorf("rating-batches log %s line %d: duplicate request_id %q", path, lineNum, e.RequestID)
 		}
 		ab := e.ApplyBegin
-		if ab.BatchHash != b.BatchHash || ab.By != b.By || len(ab.Targets) == 0 {
+		if ab.BatchHash != b.BatchHash || checkSignature(ab.By) != nil || len(ab.Targets) == 0 {
 			return fmt.Errorf("rating-batches log %s line %d: apply_begin mismatch for %s", path, lineNum, e.BatchID)
 		}
 		if hashApplyPayload(b.ID, b.BatchHash, ab.By, ab.Selection, ab.UserReply, ab.ConfirmReply) != ab.PayloadHash {
@@ -293,6 +293,7 @@ func (st *logState) applyEntry(e logEntry, path string, lineNum int) error {
 		}
 		b.Status = StatusApplying
 		b.Apply = &ApplyRecord{
+			By:           ab.By,
 			RequestID:    e.RequestID,
 			PayloadHash:  ab.PayloadHash,
 			Selection:    ab.Selection,
@@ -753,6 +754,15 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 	}
 	defer func() { _ = lock.Close() }()
 
+	recheckPolicy := func() error {
+		if req.CheckProjectAllowed != nil {
+			return req.CheckProjectAllowed(req.Project)
+		}
+		return nil
+	}
+	if err := recheckPolicy(); err != nil {
+		return ProposeOutput{}, err
+	}
 	st, err := s.loadLog()
 	if err != nil {
 		return ProposeOutput{}, err
@@ -827,6 +837,9 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 	}
 	batch.BatchHash = ComputeBatchHash(batch)
 
+	if err := recheckPolicy(); err != nil {
+		return ProposeOutput{}, err
+	}
 	if err := s.appendEntry(st, logEntry{
 		At:        createdAt,
 		Kind:      kindPropose,
@@ -897,27 +910,22 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 	}
 	defer func() { _ = lock.Close() }()
 
+	// Batches are only ever AllowedProject's: checked before the log is read, so a revoked switch shows no batch.
+	recheckPolicy := func() error {
+		if req.CheckProjectAllowed != nil {
+			return req.CheckProjectAllowed(AllowedProject)
+		}
+		return nil
+	}
+	if err := recheckPolicy(); err != nil {
+		return ApplyOutput{}, err
+	}
 	st, err := s.loadLog()
 	if err != nil {
 		return ApplyOutput{}, err
 	}
 	batch, err := s.lookupOwnedBatch(st, req.BatchID)
 	if err != nil {
-		return ApplyOutput{}, err
-	}
-	if batch.By != req.By {
-		return ApplyOutput{}, Refused{
-			Code: CodeForbiddenBot,
-			Err:  fmt.Errorf("batch %s belongs to %q, not %q", batch.ID, batch.By, req.By),
-		}
-	}
-	recheckPolicy := func() error {
-		if req.CheckProjectAllowed != nil {
-			return req.CheckProjectAllowed(batch.Project)
-		}
-		return nil
-	}
-	if err := recheckPolicy(); err != nil {
 		return ApplyOutput{}, err
 	}
 	if _, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now, true); err != nil {
@@ -978,6 +986,9 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 			return ApplyOutput{}, Refused{
 				Err: fmt.Errorf("batch %s expired at %s", batch.ID, time.Unix(batch.ExpiresAt, 0).UTC().Format(time.RFC3339)),
 			}
+		}
+		if err := recheckPolicy(); err != nil {
+			return ApplyOutput{}, err
 		}
 		if err := s.appendEntry(st, logEntry{
 			At:        now.UTC().Unix(),
@@ -1060,7 +1071,8 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 				BatchID:           batch.ID,
 				BatchHash:         batch.BatchHash,
 				Mode:              target.Mode,
-				Bot:               batch.By,
+				Bot:               req.By,
+				ProposedBy:        batch.By,
 				Proposed:          it.ProposedVerdict,
 				UserQuote:         userReply,
 				ConfirmQuote:      confirmReply,
@@ -1084,7 +1096,8 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 				BatchID:           batch.ID,
 				BatchHash:         batch.BatchHash,
 				Mode:              target.Mode,
-				Bot:               batch.By,
+				Bot:               req.By,
+				ProposedBy:        batch.By,
 				Proposed:          it.ProposedVerdict,
 				UserQuote:         userReply,
 				ConfirmQuote:      confirmReply,
@@ -1137,6 +1150,12 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 		results = append(results, itemRes)
 	}
 
+	// A switch revoked mid-apply keeps the partial-write report but shows nothing of the live queue.
+	if perr := recheckPolicy(); perr != nil {
+		out := newApplyOutput(*batch, batch.Status, false, summary, results, nil, "")
+		out.Error = fmt.Sprintf("switched off during apply after %d rating(s) were written: %v", summary.Applied, perr)
+		return out, UncertainApply{Output: out, Err: errors.New(out.Error)}
+	}
 	remItems, _, remSecrets, _, _, remErr := s.loadLivePending(batch.Project, now, true)
 	remRefs := make([]string, 0, len(remItems))
 	if remErr != nil {
@@ -1299,6 +1318,15 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 	}
 	defer func() { _ = lock.Close() }()
 
+	recheckPolicy := func() error {
+		if checkProject != nil {
+			return checkProject(AllowedProject)
+		}
+		return nil
+	}
+	if err := recheckPolicy(); err != nil {
+		return StatusOutput{}, err
+	}
 	st, err := s.loadLog()
 	if err != nil {
 		return StatusOutput{}, err
@@ -1306,17 +1334,6 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 	batch, err := s.lookupOwnedBatch(st, batchID)
 	if err != nil {
 		return StatusOutput{}, err
-	}
-	if checkBy && batch.By != by {
-		return StatusOutput{}, Refused{
-			Code: CodeForbiddenBot,
-			Err:  fmt.Errorf("batch %s belongs to %q, not %q", batch.ID, batch.By, by),
-		}
-	}
-	if checkProject != nil {
-		if err := checkProject(batch.Project); err != nil {
-			return StatusOutput{}, err
-		}
 	}
 
 	remItems, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now, checkBy)
@@ -1406,6 +1423,7 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 	}
 	if batch.Apply != nil {
 		out.ApplyRequestID = batch.Apply.RequestID
+		out.AppliedBy = batch.Apply.By
 		if checkBy {
 			if !ContainsSecret(batch.Apply.UserReply) {
 				out.UserReply = s.scrub(batch.Apply.UserReply)
@@ -1430,6 +1448,9 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 		} else {
 			out.UndoReason = batch.UndoReason
 		}
+	}
+	if err := recheckPolicy(); err != nil {
+		return StatusOutput{}, err
 	}
 	return out, nil
 }

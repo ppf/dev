@@ -29,6 +29,7 @@ type ratingData struct {
 	BatchHash     string `json:"batch_hash,omitempty"`
 	Mode          string `json:"mode,omitempty"`
 	Bot           string `json:"bot,omitempty"`
+	ProposedBy    string `json:"proposed_by,omitempty"`
 	Proposed      string `json:"proposed,omitempty"`
 	UserQuote     string `json:"user_quote,omitempty"`
 	ConfirmQuote  string `json:"confirm_quote,omitempty"`
@@ -67,6 +68,7 @@ type DecisionRating struct {
 	BatchID      string    `json:"batch_id,omitempty"`
 	Mode         string    `json:"mode,omitempty"`
 	Bot          string    `json:"bot,omitempty"`
+	ProposedBy   string    `json:"proposed_by,omitempty"`
 	UserQuote    string    `json:"user_quote,omitempty"`
 	ConfirmQuote string    `json:"confirm_quote,omitempty"`
 }
@@ -667,6 +669,7 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 				BatchID:      rt.BatchID,
 				Mode:         rt.Mode,
 				Bot:          rt.Bot,
+				ProposedBy:   rt.ProposedBy,
 				UserQuote:    rt.UserQuote,
 				ConfirmQuote: rt.ConfirmQuote,
 			}
