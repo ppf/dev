@@ -709,20 +709,28 @@ func TestHookApproval(t *testing.T) {
 	if !ok3 {
 		t.Fatal("want ok for input2")
 	}
-	if id3[5:26] == id[:26] {
+	if id3[5:21] == id[5:21] {
 		t.Error("another command has same hash")
 	}
-	_, _, ok = HookApproval([]byte(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`))
+	_, _, ok = HookApproval([]byte(`{"hook_event_name":"PreToolUse","turn_id":"t","tool_name":"Bash","tool_input":{"command":"ls"}}`))
 	if ok {
 		t.Error("PreToolUse ok")
 	}
-	_, _, ok = HookApproval([]byte(`{"turn_id":"t","tool_name":"Bash"}`))
+	_, _, ok = HookApproval([]byte(`{"hook_event_name":"PermissionRequest","turn_id":"t","tool_name":"Bash"}`))
 	if ok {
 		t.Error("no tool_input ok")
 	}
-	_, _, ok = HookApproval([]byte(`{"tool_input":{"command":"ls"}}`))
+	_, _, ok = HookApproval([]byte(`{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"command":"ls"}}`))
 	if ok {
 		t.Error("no turn_id ok")
+	}
+	_, _, ok = HookApproval([]byte(`{"hook_event_name":"PermissionRequest","turn_id":"t","tool_input":{"command":"ls"}}`))
+	if ok {
+		t.Error("no tool_name ok")
+	}
+	_, _, ok = HookApproval([]byte(`{"hook_event_name":"PermissionRequest","turn_id":"","tool_name":"Bash","tool_input":{"command":"ls"}}`))
+	if ok {
+		t.Error("empty turn_id ok")
 	}
 	_, _, ok = HookApproval([]byte(`not json`))
 	if ok {

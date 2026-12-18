@@ -184,16 +184,14 @@ func HookApproval(input []byte) (id string, call json.RawMessage, ok bool) {
 	if err := json.Unmarshal(toolInputRaw, &toolInput); err != nil || toolInput == nil {
 		return "", nil, false
 	}
-	if dup, _ := repeatedKey(input); dup != "" {
+	if dup, err := repeatedKey(input); err != nil || dup != "" {
 		return "", nil, false
 	}
 	callObj, err := json.Marshal(map[string]json.RawMessage{"tool_name": toolNameRaw, "tool_input": toolInputRaw})
 	if err != nil {
 		return "", nil, false
 	}
-	var hashInput bytes.Buffer
-	hashInput.Write(callObj)
-	sum := sha256.Sum256(hashInput.Bytes())
+	sum := sha256.Sum256(callObj)
 	hexSum := hex.EncodeToString(sum[:])
 	randomBytes := make([]byte, 4)
 	if _, err := rand.Read(randomBytes); err != nil {
