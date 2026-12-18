@@ -628,7 +628,6 @@ func TestBotTodoStart_PaneOwnerChangeRefusesForeignList(t *testing.T) {
 name = "dev"
 path = "/tmp/dev"
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 
 [[project]]
 name = "secret"

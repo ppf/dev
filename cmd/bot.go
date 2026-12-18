@@ -25,7 +25,6 @@ func (e botExit) Unwrap() error { return e.error }
 const (
 	botErrDisabled          = "disabled"
 	botErrForbiddenCaller   = "forbidden_caller"
-	botErrForbiddenBot      = "forbidden_bot"
 	botErrForbiddenProject  = "forbidden_project"
 	botErrRequestIDConflict = "request_id_conflict"
 )

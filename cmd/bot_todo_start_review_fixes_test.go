@@ -21,32 +21,20 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-func TestFinding2_SwitchOffUnderLockAndSzefOnly(t *testing.T) {
-	t.Run("only Szef passes even when bot_todo_start_agents lists another bot", func(t *testing.T) {
-		h := newBotStartHarness(t, `bot_todo_start_enabled = true
-
-[[project]]
-name = "dev"
-path = "/tmp/dev"
-bot_todo_start = true
-bot_todo_start_agents = ["Szef", "Planista"]
-`)
-		id := h.addCard(todo.Item{Text: "Szef only card", On: todo.Boss, Details: "d"})
+func TestFinding2_SwitchOffUnderLockAndOldKey(t *testing.T) {
+	t.Run("an old bot_todo_start_agents keeps both off and names the switch", func(t *testing.T) {
+		h := newBotStartHarness(t, botStartEnabledConfig)
+		id := h.addCard(todo.Item{Text: "Card", On: todo.Boss, Details: "d"})
 		sh := h.showCard(id)
-
-		// Planista must be refused on both show and start despite being listed in bot_todo_start_agents.
-		outShow, _, err := execute(t, "", "bot", "todo", "show", "dev", strconv.Itoa(id), "--by", "Planista")
-		decodeBotErrCode(t, outShow, err, 3, botErrForbiddenBot)
-
-		outStart, _, err := execute(t, "", "bot", "todo", "start", "dev", strconv.Itoa(id),
-			"--by", "Planista", "--hash", sh.ContentHash, "--quote", "go", "--request-id", "req-f2-planista")
-		decodeBotErrCode(t, outStart, err, 3, botErrForbiddenBot)
-
-		// Szef succeeds.
-		outOK, _, err := execute(t, "", "bot", "todo", "start", "dev", strconv.Itoa(id),
-			"--by", "Szef", "--hash", sh.ContentHash, "--quote", "go", "--request-id", "req-f2-szef")
-		if err != nil {
-			t.Fatalf("Szef start failed: %v\n%s", err, outOK)
+		withConfig(t, strings.Replace(botStartEnabledConfig, "bot_todo_start = true\n", "bot_todo_start = true\nbot_todo_start_agents = [\"Szef\"]\n", 1))
+		for _, args := range [][]string{
+			{"show", "dev", strconv.Itoa(id), "--by", "Szef"},
+			{"start", "dev", strconv.Itoa(id), "--by", "Szef", "--hash", sh.ContentHash, "--quote", "go", "--request-id", "req-f2-old"},
+		} {
+			out, _, err := execute(t, "", append([]string{"bot", "todo"}, args...)...)
+			if got := decodeBotErrCode(t, out, err, 3, botErrForbiddenProject); !strings.Contains(got, "old key bot_todo_start_agents: remove it and set bot_todo_start = true") {
+				t.Errorf("%s: %q", args[0], got)
+			}
 		}
 	})
 
@@ -162,7 +150,6 @@ func TestFinding3_CaseCollisionAndForeignListRefused(t *testing.T) {
 name = "dev"
 path = "/tmp/dev"
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 
 [[project]]
 name = "DEV"

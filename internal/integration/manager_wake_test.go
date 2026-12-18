@@ -411,7 +411,7 @@ done
 
 	cfg := tempDir(t)
 	writeFile(t, filepath.Join(cfg, "dev", "projects.toml"),
-		"bot_todo_done_agents = [\"Czyściciel\"]\nmanager_auto_start = true\n[[project]]\nname = \"dev\"\npath = \""+tempDir(t)+"\"\n")
+		"manager_auto_start = true\n[[project]]\nname = \"dev\"\nbot_todo_done = true\npath = \""+tempDir(t)+"\"\n")
 	stateDir := filepath.Join(d.tmp, "state")
 	t.Setenv("XDG_STATE_HOME", stateDir)
 

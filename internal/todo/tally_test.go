@@ -208,7 +208,7 @@ func TestAppendEventsAfterTruncatedFinalLine(t *testing.T) {
 		if _, err := ReadEvents(); err == nil || !strings.Contains(err.Error(), "line 2") {
 			t.Errorf("ReadEvents err = %v, want line 2", err)
 		}
-		if _, _, err := readEvents(map[string]bool{"boss-a": true}); err == nil || !strings.Contains(err.Error(), "line 2") {
+		if _, _, err := readEvents(func(list string) bool { return list == "boss-a" }); err == nil || !strings.Contains(err.Error(), "line 2") {
 			t.Errorf("readEvents(allowed) err = %v, want line 2", err)
 		}
 	})
@@ -405,5 +405,24 @@ func TestDecidedKind(t *testing.T) {
 		if got := tt.d.kind(); got != tt.want {
 			t.Errorf("%+v: %s, want %s", tt.d, got, tt.want)
 		}
+	}
+}
+
+// A filtered read's since is its first allowed event's time, 0 with none: another list's events give no time away.
+func TestReadEventsSinceOnlyAllowed(t *testing.T) {
+	store(t)
+	if err := appendEvents([]Event{
+		{At: 100, Boss: "boss-other", ID: 1, Hash: "aaaaaa", Kind: TallyBotAdded},
+		{At: 200, Boss: "boss-own", ID: 1, Hash: "bbbbbb", Kind: TallyBotAdded},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for list, want := range map[string]int64{"boss-own": 200, "boss-none": 0} {
+		if _, since, err := readEvents(func(l string) bool { return l == list }); err != nil || since != want {
+			t.Errorf("%s: since = %d, %v; want %d", list, since, err, want)
+		}
+	}
+	if _, since, err := readEvents(nil); err != nil || since != 100 {
+		t.Errorf("all: since = %d, %v; want 100", since, err)
 	}
 }

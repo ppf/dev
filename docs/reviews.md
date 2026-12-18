@@ -23,7 +23,7 @@ The rules of the recurring reviews of how `dev` is used and built, for the manag
 - No model reads raw transcripts: only the digest script does, and it redacts key-shaped strings and mail addresses. If it reports one left, fix the redaction first and read nothing before. From raw files a model gets only counts, timestamps and fixed type values that local commands produce, never text.
 - Session digests hold client data: their readers are Claude only. Digests stay in the session's scratch directory and are not copied anywhere shared.
 - No client names, person names, mail text or keys in a report, ask or card. Client-project sessions go by neutral labels; the mapping stays local.
-- A project marked as restricted: of its memory, from any source including the save log, only file names and dates reach an eligible Claude reader, and that project's boss checks the content; the worker of section 6, inside that project, reads it too. Its memory, files and session content go to no other provider; the one accepted exception is what the dev boss's list says about it to the bot named in [section 6](#6-stale-cards-and-old-decisions).
+- A project marked as restricted: of its memory, from any source including the save log, only file names and dates reach an eligible Claude reader, and that project's boss checks the content; the worker of section 6, inside that project, reads it too. Its memory, files and session content go to no other provider; the one accepted exception is what the dev boss's list says about it to bots that read that list ([section 6](#6-stale-cards-and-old-decisions)).
 
 **Quota and agents**
 - All reviews share the same subscription limits; moving a review to another agent saves nothing by itself.
@@ -107,4 +107,4 @@ Replaces the earlier proposal of a weekly bot review. The worker's whole text is
 - **Output:** `result.md`, `close.tsv` and `ask.tsv` of the run, and `checked.tsv` with the last check of each item, under `~/.local/state/dev/list-cleaner/<project>/`; the cost of the run in `result.md`.
 - **Done:** every item taken has a verdict with evidence, every closed one has its proof in `--result`, and there is at most one ask.
 
-The OpenBot bot Czyściciel, its settings and its rights stay as they are and are no part of this review. The user accepts that the dev boss's list, which it reads, can mention other projects, restricted ones too.
+Bots that close stale cards (`dev bot todo done`, `dev bot triage`) are no part of this review. What they may do is each project's `bot_todo_done` in `projects.toml`, off by default and the same for every bot. The user accepts that the dev boss's list, which any bot can read, can mention other projects, restricted ones too.

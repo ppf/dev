@@ -28,7 +28,6 @@ const botStartEnabledConfig = `bot_todo_start_enabled = true
 name = "dev"
 path = "/tmp/dev"
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 
 [[project]]
 name = "other"
@@ -328,7 +327,6 @@ func TestBotTodoStartKillSwitch(t *testing.T) {
 name = "dev"
 path = "/tmp/dev"
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 `)
 	id := h.addCard(todo.Item{Text: "Task 1", On: todo.Boss, Details: "d"})
 	fakeHash := strings.Repeat("a", 64)
@@ -339,13 +337,21 @@ bot_todo_start_agents = ["Szef"]
 	out, _, err = execute(t, "", "bot", "todo", "start", "dev", strconv.Itoa(id), "--by", "Szef", "--hash", fakeHash, "--quote", "Zacznij #1", "--request-id", "r1")
 	decodeBotErrCode(t, out, err, 3, botErrDisabled)
 
+	// The switch on, but not the project's: refused, named
+	withConfig(t, "bot_todo_start_enabled = true\n[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot_todo = true\n")
+	for _, args := range [][]string{{"show", "dev", strconv.Itoa(id), "--by", "Szef"}, {"start", "dev", strconv.Itoa(id), "--by", "Szef", "--hash", fakeHash, "--quote", "go", "--request-id", "r0"}} {
+		out, _, err := execute(t, "", append([]string{"bot", "todo"}, args...)...)
+		if got := decodeBotErrCode(t, out, err, 3, botErrForbiddenProject); !strings.Contains(got, `bot_todo_start is off for project "dev"`) {
+			t.Errorf("%s: %q", args[0], got)
+		}
+	}
+
 	// Explicitly false also blocks both.
 	withConfig(t, `bot_todo_start_enabled = false
 [[project]]
 name = "dev"
 path = "/tmp/dev"
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 `)
 	out, _, err = execute(t, "", "bot", "todo", "show", "dev", strconv.Itoa(id), "--by", "Szef")
 	decodeBotErrCode(t, out, err, 3, botErrDisabled)
@@ -353,17 +359,24 @@ bot_todo_start_agents = ["Szef"]
 	decodeBotErrCode(t, out, err, 3, botErrDisabled)
 }
 
-func TestBotTodoStartRefusedOtherBot(t *testing.T) {
+func TestBotTodoStartAnyBot(t *testing.T) {
 	h := newBotStartHarness(t, botStartEnabledConfig)
 	id := h.addCard(todo.Item{Text: "Task 1", On: todo.Boss, Details: "d"})
 	sh := h.showCard(id)
 
-	for i, other := range []string{"Planista", "Czyściciel", "szef"} {
-		out, _, err := execute(t, "", "bot", "todo", "show", "dev", strconv.Itoa(id), "--by", other)
-		decodeBotErrCode(t, out, err, 3, botErrForbiddenBot)
-
-		out, _, err = execute(t, "", "bot", "todo", "start", "dev", strconv.Itoa(id), "--by", other, "--hash", sh.ContentHash, "--quote", "start", "--request-id", fmt.Sprintf("r-other-%d", i))
-		decodeBotErrCode(t, out, err, 3, botErrForbiddenBot)
+	for i, by := range []string{"Planista", "Inny"} {
+		n := strconv.Itoa(h.addCard(todo.Item{Text: "Task of " + by, On: todo.Boss, Details: "d"}))
+		out, _, err := execute(t, "", "bot", "todo", "show", "dev", n, "--by", by)
+		var shown botTodoShowOutput
+		if err != nil || json.Unmarshal([]byte(out), &shown) != nil || !shown.Startable {
+			t.Fatalf("show as %s: %v\n%s", by, err, out)
+		}
+		out, _, err = execute(t, "", "bot", "todo", "start", "dev", n, "--by", by, "--hash", shown.ContentHash, "--quote", "start", "--request-id", fmt.Sprintf("r-any-%d", i))
+		var started botTodoStartOutput
+		// The day's limit counts every bot's starts
+		if err != nil || json.Unmarshal([]byte(out), &started) != nil || started.By != by || started.DailyUsed != i+1 {
+			t.Fatalf("start as %s: %v\n%s", by, err, out)
+		}
 	}
 	// Empty --by is exit 2.
 	out, _, err := execute(t, "", "bot", "todo", "start", "dev", strconv.Itoa(id), "--by", "", "--hash", sh.ContentHash, "--quote", "start", "--request-id", "r-empty")
@@ -735,7 +748,7 @@ func TestBotTodoStartBotAddedCardsAndNotificationAndHistory(t *testing.T) {
 	if len(entries) != 3 {
 		t.Fatalf("history entries = %d, want 3", len(entries))
 	}
-	if entries[0].Label != "start przez Szefa, niepotwierdzony przez dev" ||
+	if entries[0].Label != "start przez bota Szef, niepotwierdzony przez dev" ||
 		entries[0].Quote != "Zacznij kartę Planisty" ||
 		entries[0].AddedBy != "bot:Planista" ||
 		entries[0].VerifiedByDev {
@@ -1086,7 +1099,6 @@ manager_auto_start = false
 name = "dev"
 path = "/tmp/dev"
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 `)
 		id := h.addCard(todo.Item{Text: "Done closed card", On: todo.Boss, Details: "d"})
 		sh := h.showCard(id)
@@ -1110,7 +1122,6 @@ manager_auto_start = true
 name = "dev"
 path = "/tmp/dev"
 bot_todo_start = true
-bot_todo_start_agents = ["Szef"]
 `)
 		t.Setenv("DEV_MANAGER_AUTO_START", "1")
 		id := h.addCard(todo.Item{Text: "No tmux server card", On: todo.Boss, Details: "d"})
