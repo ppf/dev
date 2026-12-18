@@ -320,6 +320,17 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 	return tool, what, title, true
 }
 
+// AgyOnce reports whether an option label is one that approves only once; every other option counts as
+// one that keeps the approval. Case matters. Trims spaces at both ends before matching.
+func AgyOnce(label string) bool {
+	label = strings.TrimSpace(label)
+	switch label {
+	case "Yes, run command", "No, cancel", "Yes, allow access", "No, deny access", "Allow once", "Deny":
+		return true
+	}
+	return false
+}
+
 // agyDialogFooter reports agy's dialog footer at the bottom of plain: "esc to cancel" on the last line,
 // "↑/↓ navigate" (any case), or a confirm/esc hint in the last few lines.
 func agyDialogFooter(plain []string) bool {

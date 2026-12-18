@@ -706,3 +706,41 @@ func TestAgyModel(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyOnce(t *testing.T) {
+	tests := []struct {
+		name  string
+		label string
+		want  bool
+	}{
+		// The six "once" labels (true)
+		{"Yes, run command", "Yes, run command", true},
+		{"No, cancel", "No, cancel", true},
+		{"Yes, allow access", "Yes, allow access", true},
+		{"No, deny access", "No, deny access", true},
+		{"Allow once", "Allow once", true},
+		{"Deny", "Deny", true},
+		// With spaces around it (true)
+		{"Yes, run command with spaces", "  Yes, run command  ", true},
+		// Options that count as lasting (false)
+		{"option 2 from agy-permission.txt", "Yes, and always allow in this conversation for commands that start with 'echo'", false},
+		{"option 3 from agy-permission.txt", "Yes, and always allow for commands that start with 'echo' (Persist to settings.json)", false},
+		// Lower case (false)
+		{"lower case yes, run command", "yes, run command", false},
+		// Extended text (false)
+		{"Yes, run command and always allow", "Yes, run command and always allow", false},
+		// Just "Yes" (false)
+		{"Yes", "Yes", false},
+		// Empty string (false)
+		{"empty string", "", false},
+		// With zero-width space at end (false)
+		{"zero-width space", "Yes, run command\u200b", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := AgyOnce(tt.label); got != tt.want {
+				t.Errorf("AgyOnce(%q) = %v, want %v", tt.label, got, tt.want)
+			}
+		})
+	}
+}
