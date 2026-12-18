@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -83,6 +84,24 @@ func TestManagerDialogsUnread(t *testing.T) {
 		Config{ManagerDialogs: func() ([]LiveDialog, error) { return tt.dialogs, tt.err }}.managerDialogs(w, httptest.NewRequest(http.MethodGet, "/v1/manager/dialogs", nil))
 		if w.Code != tt.code || w.Header().Get(unreadHeader) != tt.unread || strings.Contains(w.Body.String(), `"session": "w"`) != (len(tt.dialogs) > 0) {
 			t.Errorf("%s: %d, unread %q, %s", tt.name, w.Code, w.Header().Get(unreadHeader), w.Body)
+		}
+	}
+}
+
+// Where the answer is given is said only to a device that can give it there.
+func TestManagerDialogsAnswerOn(t *testing.T) {
+	list := func() ([]LiveDialog, error) {
+		return []LiveDialog{{Session: "manager", ReadOnly: true, AnswerOn: []string{"w"}}, {Session: "w"}}, nil
+	}
+	for _, may := range []bool{true, false} {
+		w := httptest.NewRecorder()
+		Config{ManagerDialogs: list, MayAnswerDialogs: func(*http.Request) bool { return may }}.managerDialogs(w, httptest.NewRequest(http.MethodGet, "/v1/manager/dialogs", nil))
+		var got []LiveDialog
+		if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || len(got) != 2 {
+			t.Fatalf("may %v: %v, %s", may, err, w.Body)
+		}
+		if (len(got[0].AnswerOn) == 1) != may || got[1].ReadOnly == may || got[1].NoRight == may {
+			t.Errorf("may %v: %+v", may, got)
 		}
 	}
 }

@@ -114,6 +114,7 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 	if detailDir != "" && socket != "" {
 		_ = agent.PruneQuestionDetails(detailDir, socket, active)
 	}
+	pointRelays(out, rows)
 	if d.held != nil {
 		held, err := d.held()
 		if err != nil {

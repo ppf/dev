@@ -1546,3 +1546,40 @@ func TestReviewLineKeepsQuestion(t *testing.T) {
 		}
 	}
 }
+
+// The Manager's reminder says the page answers only while the prompt still has its buttons there.
+func TestRecheckOnPage(t *testing.T) {
+	orig := OnPageNow
+	t.Cleanup(func() { OnPageNow = orig })
+	notes := func() []Note {
+		return []Note{
+			{Worker: "on", Kind: Stuck, Handed: true, OnPage: true},
+			{Worker: "off", Kind: Stuck, Handed: true, OnPage: true},
+			{Worker: "unread", Kind: Stuck, Handed: true, OnPage: true},
+			{Worker: "asked", Kind: Stuck, Handed: true},
+			{Worker: "own", Kind: Stuck, OnPage: true},
+			{Worker: "new", Kind: Decision, Handed: true, OnPage: true},
+		}
+	}
+	panes := map[string]string{"on": "%1", "off": "%2", "unread": "%3", "asked": "%4", "own": "%5", "new": "%6"}
+	var read []string
+	OnPageNow = func(_ *tmux.Client, pane string) (bool, error) {
+		read = append(read, pane)
+		return pane == "%1" || pane == "%3", map[string]error{"%3": errors.New("boom")}[pane]
+	}
+	got := notes()
+	err := recheckOnPage(nil, panes, got)
+	if err == nil || !strings.Contains(err.Error(), "boom") || !slices.Equal(read, []string{"%1", "%2", "%3"}) {
+		t.Errorf("read %q, %v", read, err)
+	}
+	for i, want := range []bool{true, false, false, false, true, true} {
+		if got[i].OnPage != want {
+			t.Errorf("%s: on the page %v, want %v", got[i].Worker, got[i].OnPage, want)
+		}
+	}
+	OnPageNow = nil
+	got = notes()
+	if err := recheckOnPage(nil, panes, got); err != nil || !got[1].OnPage {
+		t.Errorf("nothing to read the page with: %v, %+v", err, got[1])
+	}
+}

@@ -637,7 +637,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	errs = append(errs, notifyStuckDecisions(c, sights, now))
 	if managed {
-		errs = append(errs, remindManager(c, clk, b, m, holding))
+		errs = append(errs, recheckOnPage(c, panes, holding), remindManager(c, clk, b, m, holding))
 	}
 	if b.Name == Manager && socket != "" {
 		// A note queued for it as closed while it started (after its start's drain) still reaches it
@@ -953,6 +953,28 @@ func checkPRs(c *tmux.Client, clk control.Clock, b Boss, due []paneRow) error {
 	}
 	if queued {
 		errs = append(errs, deliverPending(c, clk, b))
+	}
+	return errors.Join(errs...)
+}
+
+// OnPageNow reports whether the prompt on pane has buttons on the /manager page now. The command sets it: the page's
+// cards are its to read. nil keeps what the hook found.
+var OnPageNow func(c *tmux.Client, pane string) (bool, error)
+
+// recheckOnPage takes OnPage from the handed stuck notes in holding whose prompt has no buttons on the page any more, or
+// can't be read: the Manager's reminder then has it ask the user.
+func recheckOnPage(c *tmux.Client, panes map[string]string, holding []Note) error {
+	if OnPageNow == nil {
+		return nil
+	}
+	var errs []error
+	for i, n := range holding {
+		if n.Kind != Stuck || !n.Handed || !n.OnPage {
+			continue
+		}
+		on, err := OnPageNow(c, panes[n.Worker])
+		holding[i].OnPage = on && err == nil
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

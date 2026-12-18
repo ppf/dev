@@ -79,6 +79,8 @@ type LiveDialog struct {
 	Questions []LiveQuestion `json:"questions,omitempty"`
 	// Unseen: characters a reader can't see are written out in Questions, as [U+202E]
 	Unseen bool `json:"unseen,omitempty"`
+	// AnswerOn: this card relays a permission prompt of these sessions, whose own cards have the buttons for this device
+	AnswerOn []string `json:"answer_on,omitempty"`
 }
 
 type LiveQuestion struct {

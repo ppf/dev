@@ -650,6 +650,9 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	}
 	prompts, questions := cfg.mayAnswer(r), cfg.mayAnswerQuestions(r)
 	for i := range dialogs {
+		if !prompts {
+			dialogs[i].AnswerOn = nil
+		}
 		may := prompts
 		if len(dialogs[i].Questions) > 0 {
 			may = questions
