@@ -478,7 +478,7 @@ var spilled = regexp.MustCompile(`… \(whole note, \d+ characters: .+\)$`)
 // note's line, its whitespace collapsed, or for one spill put in a file the whole message with its line breaks, "" when
 // no file of the notes directory holds it.
 func (b Box) LastFinished(worker string) (string, error) {
-	s, err := b.read()
+	s, err := b.locked()
 	if err != nil {
 		return "", err
 	}
@@ -490,7 +490,7 @@ func (b Box) LastFinished(worker string) (string, error) {
 	if end == nil {
 		return text, nil
 	}
-	// The line's path may be quoted for a shell: the worker's files are read instead, the newest first
+	// The line's path may be quoted for a shell: the newest of the worker's files that starts as the line does is it
 	files, err := filepath.Glob(filepath.Join(b.notesDir(), unsafe.ReplaceAllString(worker, "_")+"-*.txt"))
 	if err != nil {
 		return "", err

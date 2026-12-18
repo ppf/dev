@@ -1166,17 +1166,25 @@ func checkCodexStart(start agent.Start, timeout time.Duration) error {
 }
 
 // finalNote is worker a's last finished note as its boss's inbox holds it, for the selector log; "" without a boss or
-// such a note, and with a warning when the inbox can't be read: the close goes on.
-func finalNote(cmd *cobra.Command, c *tmux.Client, a control.Agent) string {
+// such a note, or when a's own pane shows none: the inbox may still hold that of an earlier session of its name.
+func finalNote(c *tmux.Client, a control.Agent) (string, error) {
+	own := a.Note
+	if a.Exited {
+		// An exited agent's Agent carries no note
+		out, err := c.Run("show-options", "-pqv", "-t", a.Pane, inbox.OptNote)
+		if err != nil {
+			return "", err
+		}
+		own = strings.TrimSpace(out)
+	}
+	if !strings.HasPrefix(own, inbox.Finished) {
+		return "", nil
+	}
 	b, _, ok, err := inbox.BossOf(c, a.Pane)
-	var note string
-	if err == nil && ok {
-		note, err = b.Box.LastFinished(a.Session)
+	if err != nil || !ok {
+		return "", err
 	}
-	if err != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), "⚠ selector log: no rounds or not_fixed, "+a.Session+"'s final note can't be read: "+err.Error())
-	}
-	return note
+	return b.Box.LastFinished(a.Session)
 }
 
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,
@@ -1535,11 +1543,13 @@ open message threads it leaves, those quiet over 24 h (open questions) only coun
 				return err
 			}
 			// Before the close kills the pane that names its boss
-			note := finalNote(cmd, c, a)
+			note, noteErr := finalNote(c, a)
 			done, closeErr := control.Close(c, pane, a, local, force, func() error { return inbox.CheckFinished(c, a, stopped, time.Now()) })
 			if done.Killed {
 				e := selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Cost: a.CostUSD, Lost: done.Unpushed, PR: done.PR}
-				if rounds, notFixed, ok := selector.ReviewFields(note); ok {
+				if noteErr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ selector log: no rounds or not_fixed, %s's final note can't be read: %v\n", a.Session, noteErr)
+				} else if rounds, notFixed, ok := selector.ReviewFields(note); ok {
 					e.Rounds, e.NotFixed = &rounds, &notFixed
 				}
 				logEntry(cmd, e)

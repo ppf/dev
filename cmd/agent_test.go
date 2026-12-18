@@ -1182,3 +1182,25 @@ func TestLocalSlotAcrossProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A worker whose own pane shows no finished note gets none from the inbox, which may hold an earlier session's.
+func TestFinalNoteOwnPane(t *testing.T) {
+	for _, note := range []string{"", "asks: Rebase or merge?", "waits: until 14:00"} {
+		// A nil client: the inbox must not be reached
+		if got, err := finalNote(nil, control.Agent{Session: "w", Pane: "%1", Note: note}); got != "" || err != nil {
+			t.Errorf("finalNote with pane note %q = %q, %v; want none", note, got, err)
+		}
+	}
+	// An exited agent's note is read from its pane
+	var asked []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		asked = append(asked, strings.Join(args, " "))
+		return "asks: Rebase or merge?\n", nil
+	})
+	if got, err := finalNote(c, control.Agent{Session: "w", Pane: "%1", Exited: true}); got != "" || err != nil {
+		t.Errorf("finalNote of an exited agent that asked = %q, %v; want none", got, err)
+	}
+	if want := []string{"show-options -pqv -t %1 " + inbox.OptNote}; !slices.Equal(asked, want) {
+		t.Errorf("tmux calls = %q, want %q", asked, want)
+	}
+}
