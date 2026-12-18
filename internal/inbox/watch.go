@@ -269,7 +269,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			h.WaitEnd = w.waitEnd
 		}
 		stuck := func(text, key string, handed bool) {
-			n := Note{Worker: w.Session, Kind: Stuck, Text: text, Key: Stuck + "\x00" + key, Outside: w.Outside != "", Handed: handed}
+			n := Note{Worker: w.Session, Kind: Stuck, Text: text, Key: Stuck + "\x00" + key, Outside: w.Outside != "", Handed: handed, OnPage: handed && h.OnPage}
 			if handed {
 				// The Manager gone later, the boss gets the plain note
 				n.Key += "\x00handed"
@@ -302,7 +302,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			if held := now.Sub(since); held >= StuckDecision {
 				// Handed to the Manager, still there: it asks; else the boss relays it, and keeps it
 				if !w.managed && h.Handed == w.Since {
-					h.Handed = ""
+					h.Handed, h.OnPage = "", false
 				}
 				stuck("waiting on a decision for "+Span(held)+", unanswered", w.trusted+w.Since, w.managed && h.Handed == w.Since)
 			}

@@ -1043,7 +1043,8 @@ func handOver(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note) (
 		return false, err
 	}
 	return true, errors.Join(b.Box.update(func(s *state) error {
-		s.health(w.Session).Handed = w.Since
+		h := s.health(w.Session)
+		h.Handed, h.OnPage = w.Since, n.OnPage
 		return nil
 	}), Deliver(c, clk, m))
 }

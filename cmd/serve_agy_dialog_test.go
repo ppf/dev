@@ -112,7 +112,7 @@ func TestManagerDialogsAgyScopingAndStyledWrap(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			qJSON := mustJSON(tt.q)
 			c := tmux.NewFake(func(args []string) (string, error) {
-				row := tmux.FormatRow("dev-agy-w1", "$1", "%9", "dev", qJSON, "", "agy", "", "agy", "", "", "0", "0")
+				row := tmux.FormatRow("dev-agy-w1", "$1", "%9", "dev", qJSON, "", "agy", "", "agy", "", "", "0", "0", "", "")
 				switch args[0] {
 				case "list-panes":
 					return row, nil
