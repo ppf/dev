@@ -45,22 +45,25 @@ func TestApproval(t *testing.T) {
 	}
 	write(original + "\n# comment\n" + strings.Replace(original, "thursday", "another", 1))
 	get("approved")
-	for _, field := range []string{"Thu", "09:00", "opus", "500", "Report", "Ask", "claude"} {
-		changed := strings.NewReplacer("Thu", "Fri", "09:00", "09:01", "opus", "sonnet", "500", "501", "Report", "List", "Ask", "Tell", "claude", "agy").Replace(field)
+	for field, changed := range map[string]string{
+		"Thu": "Fri", "09:00": "09:01", "opus": "sonnet", "500": "501",
+		"Report": "List", "Ask": "Tell", "claude": "agy",
+	} {
 		write(strings.ReplaceAll(original, field, changed))
 		get("changed")
 	}
+	edited := strings.ReplaceAll(original, "claude", "agy")
+	write(edited)
 	pending := get("changed")
 	write("[broken")
 	if err := s.Withdraw("thursday"); err != nil {
 		t.Fatal(err)
 	}
-	write(strings.ReplaceAll(original, "claude", "agy"))
+	write(edited)
 	if s.Approve(pending) == nil {
 		t.Fatal("stale prompt undid withdrawal")
 	}
 	write(original)
-	get("withdrawn")
 	if err := s.Approve(get("withdrawn")); err != nil {
 		t.Fatal(err)
 	}

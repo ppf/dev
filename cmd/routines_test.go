@@ -1,0 +1,96 @@
+package cmd
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/ppf/dev/internal/agent"
+)
+
+func TestRoutinesCLI(t *testing.T) {
+	cfg, _ := setupChannelsEnv(t, `[[project]]
+name="demo"
+path="/demo"
+check_minutes=30
+[[project.channel]]
+name="mail"
+type="fake"
+check="private details"
+`)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, "Library", "LaunchAgents")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"dev.channels.plist", "com.storm.dev-history-copy.plist", "dev.serve.plist", "other.plist", "dev.ignore"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("private details"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(input string, args ...string) string {
+		t.Helper()
+		out, _, err := execute(t, input, append([]string{"routines"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	refuse := func(input, action string) {
+		t.Helper()
+		if _, _, err := execute(t, input, "routines", action, "thursday"); err == nil {
+			t.Fatalf("allowed %s", action)
+		}
+	}
+	out := run("", "list")
+	for _, want := range []string{"demo/mail  every 30m  waiting", "dev.channels.plist", "com.storm.dev-history-copy.plist", "dev.serve.plist"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+	if strings.Contains(out, "private") || strings.Contains(out, "other.plist") || strings.Contains(out, "dev.ignore") {
+		t.Fatal(out)
+	}
+	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filepath.Dir(cfg), "routines.toml")
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	withTerminal(t, false)
+	refuse("yes\n", "approve")
+	withTerminal(t, true)
+	refuse("no\n", "approve")
+	t.Setenv(agent.MarkerEnv, "codex")
+	refuse("yes\n", "approve")
+	t.Setenv(agent.MarkerEnv, "")
+	shown := run("", "show", "thursday")
+	for _, want := range []string{"[waiting]", "Thu 09:00 (local)", "manager", "claude", "opus", "USD 5.00", "Ask boss-dev", "Report the review", "SHA256"} {
+		if !strings.Contains(shown, want) {
+			t.Fatal(shown)
+		}
+	}
+	if out := run("yes\n", "approve", "thursday"); !strings.HasPrefix(out, shown) || !strings.Contains(out, "Approved routine thursday.") {
+		t.Fatal(out)
+	}
+	if out := run("", "list"); !strings.Contains(out, "thursday  Thu 09:00  manager  approved") {
+		t.Fatal(out)
+	}
+	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "500", "501", 1)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out := run("", "show", "thursday"); !strings.Contains(out, "[changed]") {
+		t.Fatal(out)
+	}
+	t.Setenv(agent.MarkerEnv, "codex")
+	refuse("", "withdraw")
+	t.Setenv(agent.MarkerEnv, "")
+	run("", "withdraw", "thursday")
+	if out := run("", "list"); !strings.Contains(out, "withdrawn") {
+		t.Fatal(out)
+	}
+}

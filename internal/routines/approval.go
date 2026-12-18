@@ -71,7 +71,7 @@ func readJournal(dir int) (journal, error) {
 		return journal{}, err
 	}
 	file := os.NewFile(uintptr(fd), approvals)
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	info, err := file.Stat()
 	if err != nil {
 		return journal{}, err
@@ -109,7 +109,7 @@ func (j journal) save(dir int) error {
 	if err != nil {
 		return err
 	}
-	defer unix.Unlinkat(dir, tmp, 0)
+	defer func() { _ = unix.Unlinkat(dir, tmp, 0) }()
 	f := os.NewFile(uintptr(fd), tmp)
 	_, err = f.Write(data)
 	if err == nil {
@@ -155,7 +155,7 @@ func (s Store) List() ([]Entry, error) {
 	var j journal
 	dir, err := unix.Open(s.StateDir, dirFlags, 0)
 	if err == nil {
-		defer unix.Close(dir)
+		defer func() { _ = unix.Close(dir) }()
 		j, err = readJournal(dir)
 		if err != nil {
 			return nil, err
@@ -228,7 +228,7 @@ func (s Store) update(change func(journal) (record, error)) error {
 	if err != nil {
 		return err
 	}
-	defer unix.Close(dir)
+	defer func() { _ = unix.Close(dir) }()
 	if err := unix.Flock(dir, unix.LOCK_EX); err != nil {
 		return err
 	}

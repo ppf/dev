@@ -1,0 +1,137 @@
+package cmd
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/routines"
+	"github.com/spf13/cobra"
+)
+
+func newRoutinesCmd() *cobra.Command {
+	root := &cobra.Command{Use: "routines", Short: "Review scheduled task definitions (no execution)"}
+	root.AddCommand(
+		&cobra.Command{Use: "list", Short: "List routines, channels and dev LaunchAgents", Args: cobra.NoArgs, RunE: listRoutines},
+		&cobra.Command{Use: "show <id>", Short: "Show the definition and approval state", Args: cobra.ExactArgs(1), RunE: reviewRoutine},
+		&cobra.Command{Use: "approve <id>", Short: "Approve the displayed definition in a terminal", Args: cobra.ExactArgs(1), RunE: reviewRoutine},
+		&cobra.Command{Use: "withdraw <id>", Short: "Withdraw a routine approval", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+			store, err := routines.DefaultStore()
+			if err != nil {
+				return err
+			}
+			if err := store.Withdraw(args[0]); err != nil {
+				return err
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Withdrew approval for routine %s.\n", args[0])
+			return err
+		}},
+	)
+	return root
+}
+
+func reviewRoutine(cmd *cobra.Command, args []string) error {
+	approve := cmd.Name() == "approve"
+	if approve && (agent.InAgent() || !hasTerminal()) {
+		return errors.New("approve a routine in a plain terminal outside an agent session")
+	}
+	store, err := routines.DefaultStore()
+	if err != nil {
+		return err
+	}
+	e, err := store.Find(args[0])
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	if _, err := fmt.Fprintf(out, "Routine    %s [%s]\nSchedule   %s (local)\nTarget     %s\n", e.ID, e.State, e.Schedule, e.Target); err != nil {
+		return err
+	}
+	if e.Project != "" {
+		if _, err := fmt.Fprintf(out, "Project    %s\n", e.Project); err != nil {
+			return err
+		}
+	}
+	if _, err := fmt.Fprintf(out, "Agent      %s\nModel      %s\nCost cap   USD %d.%02d per run\n\nTask\n%s\n\nDone when\n%s\n\nSHA256  %s\n",
+		e.Agent, e.Model, e.CostCapUSDCents/100, e.CostCapUSDCents%100, e.Task, e.Done, e.SHA256()); err != nil {
+		return err
+	}
+	if !approve || e.State == "approved" {
+		return nil
+	}
+	if _, err := fmt.Fprintf(out, "Type \"yes\" to approve routine %s: ", e.ID); err != nil {
+		return err
+	}
+	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	if strings.TrimSpace(line) != "yes" {
+		return fmt.Errorf("routine %s not approved", e.ID)
+	}
+	if err := store.Approve(e); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(out, "Approved routine %s.\n", e.ID)
+	return err
+}
+
+func listRoutines(cmd *cobra.Command, _ []string) error {
+	store, err := routines.DefaultStore()
+	if err != nil {
+		return err
+	}
+	entries, err := store.List()
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintln(out, "Routines (definitions only)")
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	for _, e := range entries {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", e.ID, e.Schedule, e.Target, e.State)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	channels, err := loadChannelStore(cmd)
+	if err != nil {
+		return err
+	}
+	jobs, err := channels.Load()
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	fmt.Fprintln(out, "\nChannels")
+	for _, job := range jobs {
+		fmt.Fprintf(tw, "%s/%s\tevery %dm\t%s\n", sanitizeTerminal(job.Project), sanitizeTerminal(job.Channel.Name), job.CheckMinutes, job.State)
+	}
+	if err := tw.Flush(); err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return err
+	}
+	files, err := os.ReadDir(filepath.Join(home, "Library", "LaunchAgents"))
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	fmt.Fprintln(out, "\nLaunchAgents (filenames only)")
+	for _, file := range files {
+		name := file.Name()
+		if file.IsDir() || !strings.HasSuffix(name, ".plist") {
+			continue
+		}
+		if strings.HasPrefix(name, "dev.") || strings.Contains(name, ".dev-") {
+			fmt.Fprintln(out, sanitizeTerminal(name))
+		}
+	}
+	return nil
+}

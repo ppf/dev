@@ -1,0 +1,32 @@
+# Routine definitions
+
+Use one `[[routine]]` table per task in `~/.config/dev/routines.toml` (under
+`$XDG_CONFIG_HOME/dev` when set). See the [Thursday example](../internal/routines/testdata/thursday.toml).
+Thursday at 09:00 and USD 5 per run are examples only. Nothing is installed or run.
+
+- Give each routine a unique `id`. Set `schedule` to `daily` or a three-letter
+  weekday (`Mon` through `Sun`), a space and local 24-hour `HH:MM`.
+- Use `target = "manager"` without a project, or pair `project = "demo"`
+  with `target = "boss-demo"`.
+- Choose `agent` (`claude`, `codex` or `agy`) and a `model`. Names start with
+  an ASCII letter or digit and may also contain dots, underscores and hyphens.
+  This checks syntax only. Project access and model availability are separate.
+- Write the literal task in `task` and completion criteria in `done`. Both
+  accept multiple lines. Use a positive integer for `cost_cap_usd_cents`.
+
+`dev routines list` shows definitions, configured channels with their check
+intervals, and matching filenames in `~/Library/LaunchAgents` (plists starting
+with `dev.` or containing `.dev-`). It neither reads plist contents nor checks
+whether launchd loaded them.
+
+Use `dev routines show thursday` to inspect the definition. In a plain terminal,
+run `dev routines approve thursday`, check the displayed fields and type `yes`.
+Approval binds the SHA-256 of that routine's parsed fields, including whitespace
+in task text. Comments and other routines do not affect it. A changed definition
+is unapproved. Restoring the approved fields restores the match unless you
+withdrew approval with `dev routines withdraw thursday`. Withdrawal also works
+after removing the definition. Agents cannot approve or withdraw.
+
+Approval history lives in `$XDG_STATE_HOME/dev/routines/approvals.json`
+(default `~/.local/state/dev/routines/approvals.json`). It records hashes,
+IDs, actions and timestamps without copying task text.
