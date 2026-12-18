@@ -324,17 +324,20 @@ func TestPushTest(t *testing.T) {
 			_, _ = io.WriteString(w, `{"reason":"BadJwtToken"}`)
 		},
 		"/tv-token": func(w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) },
+		"/car-token": func(w http.ResponseWriter) { // hangs up without an answer
+			if conn, _, err := w.(http.Hijacker).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		},
 		"/watch-token": func(w http.ResponseWriter) {
 			w.Header().Set("Location", elsewhere.URL)
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		},
 	})
-	down := httptest.NewServer(http.NotFoundHandler())
-	down.Close()
 	keys := map[string]pushDeviceKeys{}
 	var phone *http.Cookie
 	for device, endpoint := range map[string]string{"iPhone": stub.URL + "/phone-token", "iPad": stub.URL + "/pad-token", "Mac": stub.URL + "/mac-token",
-		"Watch": stub.URL + "/watch-token", "TV": stub.URL + "/tv-token", "Car": down.URL + "/car-token"} {
+		"Watch": stub.URL + "/watch-token", "TV": stub.URL + "/tv-token", "Car": stub.URL + "/car-token"} {
 		c := pairDevice(t, srv, dir, device, "manager")
 		if device == "iPhone" {
 			phone = c

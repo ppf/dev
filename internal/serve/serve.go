@@ -109,7 +109,7 @@ type Config struct {
 	QuestionsRun func(ctx context.Context)
 	// PushGuard wraps /v1/manager/push and the routes below it; nil refuses them all.
 	PushGuard func(http.Handler) http.Handler
-	// PushDir keeps the notifications' switch, key and subscriptions.
+	// PushDir keeps the notifications' switch, key and subscriptions; without it the routes refuse too.
 	PushDir string
 	// DialogsGuard wraps GET /v1/manager/dialogs; defaults to ManagerGuard when nil.
 	DialogsGuard func(http.Handler) http.Handler

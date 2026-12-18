@@ -131,6 +131,18 @@ const on = 'To urządzenie daje znać, gdy coś czeka. [Wyłącz, btn small]';
     await settle();
     want('refused ' + JSON.stringify(answer), 'Mac nie zapisał zgody. Sprawdź, czy działa, i spróbuj ponownie. [Włącz powiadomienia, btn small primary]');
   }
+  // A read refused while turning off must not leave the button stuck
+  answers['/v1/manager/push/subscribe'] = [200, { ok: true }];
+  els['push-btn'].on.click();
+  await settle();
+  els['push-btn'].on.click();
+  run('push.server = null');
+  await settle();
+  if (ctx.push?.busy || run('push.busy')) fail('turning off stayed busy after a refused read');
+  run('push.at = 0; renderPushRow()');
+  await settle();
+  want('read again after turning off', off);
+
   // Turning off without an answer keeps the row and says so
   answers['/v1/manager/push/subscribe'] = [200, { ok: true }];
   els['push-btn'].on.click();

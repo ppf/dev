@@ -82,9 +82,10 @@ async function pushTurnOn() {
     if (await asked === 'granted') {
       const reg = await navigator.serviceWorker.register('sw.js', { scope: '/' });
       await navigator.serviceWorker.ready;
+      const key = pushKeyBytes(push.server.key);
       // A subscription the browser kept may be one the push service dropped, or made for a key the Mac lost
       await (await reg.pushManager.getSubscription())?.unsubscribe();
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKeyBytes(push.server.key) });
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
       const res = await api('POST', '/v1/manager/push/subscribe', sub.toJSON(), REPLY_TIMEOUT_MS);
       if (res.ok) {
         push.server.subscribed = true;
@@ -108,7 +109,7 @@ async function pushTurnOff() {
     ok = (await api('POST', '/v1/manager/push/unsubscribe', null, REPLY_TIMEOUT_MS)).ok;
   } catch {} // no answer: said below
   if (ok) {
-    push.server.subscribed = false;
+    if (push.server) push.server.subscribed = false; // a read refused meanwhile took it away
     push.local = false;
     try { await (await pushSubscription())?.unsubscribe(); } catch {} // the Mac no longer sends, whatever the browser kept
   } else {
