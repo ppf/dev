@@ -154,7 +154,7 @@ func pushTest(ctx context.Context, out io.Writer, dir string, client *http.Clien
 		case status == http.StatusGone || status == http.StatusNotFound:
 			line = fmt.Sprintf("the push service no longer knows it (%d): subscription removed", status)
 			if err := serve.DropPushGone(dir, t.PushSub); err != nil {
-				return err
+				line = fmt.Sprintf("the push service no longer knows it (%d), and its subscription wasn't removed: %v", status, err)
 			}
 		default:
 			line = fmt.Sprintf("refused (%d)", status)

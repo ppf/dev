@@ -171,7 +171,7 @@ func Handler(cfg Config) http.Handler {
 		}
 	}
 	pushGuard := cfg.PushGuard
-	if pushGuard == nil { // no other guard stands in for it
+	if pushGuard == nil || cfg.PushDir == "" { // no other guard stands in for it, and no folder means the working directory
 		pushGuard = func(http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeError(w, http.StatusForbidden, "this server sends no notifications")

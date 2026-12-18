@@ -15,11 +15,12 @@ let answers = {}, permission = 'default', granted = 'granted', subscribed = null
 const sub = { toJSON: () => ({ endpoint: 'e', keys: { p256dh: 'p', auth: 'a' } }), async unsubscribe() { calls.push('browser unsubscribe'); subscribed = null; } };
 const reg = { pushManager: {
   async getSubscription() { return subscribed; },
-  async subscribe(o) { calls.push('subscribe ' + o.userVisibleOnly + ' ' + o.applicationServerKey.length + ' ' + o.applicationServerKey[0]); return subscribed = sub; },
+  async subscribe(o) { calls.push('subscribe ' + o.userVisibleOnly + ' ' + o.applicationServerKey.length + ' ' + [...o.applicationServerKey.slice(0, 5)]); return subscribed = sub; },
 } };
 const ctx = {
   console, Date, Uint8Array, atob, REPLY_TIMEOUT_MS: 1, ui: { paired: true },
   byId: id => els[id] ||= node(),
+  document: { getElementById: id => els[id] ||= node() },
   setInboxBanner: (msg, tone) => banners.push(tone + ': ' + msg),
   renderHeader: () => { headers++; },
   api: async (method, path, body) => {
@@ -42,7 +43,7 @@ const run = code => vm.runInContext(code, ctx);
 const settle = () => new Promise(r => setTimeout(r, 5));
 const row = () => els['push-row'].hidden ? 'hidden' : els['push-text'].textContent + ' [' + (els['push-btn'].hidden ? '' : els['push-btn'].textContent + (els['push-btn'].disabled ? ', disabled' : '') + ', ' + els['push-btn'].className) + ']';
 const want = (name, text) => { if (row() !== text) fail(name + ': ' + row() + '\nwant ' + text); };
-const key = 'BA' + 'A'.repeat(85);
+const key = 'BPv_-' + 'A'.repeat(82); // 65 bytes: 4, 0xfb, 0xff, 0xf8, then zeros
 const off = 'To urządzenie nie daje znać, gdy coś czeka. [Włącz powiadomienia, btn small primary]';
 const on = 'To urządzenie daje znać, gdy coś czeka. [Wyłącz, btn small]';
 
@@ -86,7 +87,7 @@ const on = 'To urządzenie daje znać, gdy coś czeka. [Wyłącz, btn small]';
   want('turning on', 'Włączam powiadomienia… [Włącz powiadomienia, disabled, btn small primary]');
   els['push-btn'].on.click(); // a second tap while it works does nothing
   await settle();
-  if (calls.join('; ') !== 'ask; register sw.js /; subscribe true 65 4; POST /v1/manager/push/subscribe {"endpoint":"e","keys":{"p256dh":"p","auth":"a"}}') fail('turning on did: ' + calls.join('; '));
+  if (calls.join('; ') !== 'ask; register sw.js /; subscribe true 65 4,251,255,248,0; POST /v1/manager/push/subscribe {"endpoint":"e","keys":{"p256dh":"p","auth":"a"}}') fail('turning on did: ' + calls.join('; '));
   want('subscribed', on);
   if (ctx.pushOffered()) fail('still offered once subscribed');
 
@@ -95,6 +96,25 @@ const on = 'To urządzenie daje znać, gdy coś czeka. [Wyłącz, btn small]';
   answers['/v1/manager/push'] = [200, { on: true, key, subscribed: true }];
   await settle();
   want('subscribed after a reload', on);
+
+  // A subscription the browser kept from before is dropped for a new one
+  run('push.server.subscribed = false');
+  calls.length = 0;
+  els['push-btn'].on.click();
+  await settle();
+  if (!calls.join('; ').startsWith('ask; register sw.js /; browser unsubscribe; subscribe true')) fail('subscribing anew did: ' + calls.join('; '));
+  want('subscribed anew', on);
+
+  // The Mac refuses the read (unpaired since, or its files broke): no row and no offer
+  answers['/v1/manager/push'] = [403, { error: 'x' }];
+  run('push.at = 0; renderPushRow()');
+  await settle();
+  want('a refused read', 'hidden');
+  if (ctx.pushOffered()) fail('offered after a refused read');
+  answers['/v1/manager/push'] = [200, { on: true, key, subscribed: true }];
+  run('push.at = 0; renderPushRow()');
+  await settle();
+  want('read again', on);
 
   // Off: the Mac first, then the browser
   calls.length = 0;

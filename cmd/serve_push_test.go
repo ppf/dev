@@ -323,31 +323,40 @@ func TestPushTest(t *testing.T) {
 			w.WriteHeader(http.StatusForbidden)
 			_, _ = io.WriteString(w, `{"reason":"BadJwtToken"}`)
 		},
+		"/tv-token": func(w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) },
 		"/watch-token": func(w http.ResponseWriter) {
 			w.Header().Set("Location", elsewhere.URL)
 			w.WriteHeader(http.StatusTemporaryRedirect)
 		},
 	})
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
 	keys := map[string]pushDeviceKeys{}
-	for device, path := range map[string]string{"iPhone": "/phone-token", "iPad": "/pad-token", "Mac": "/mac-token", "Watch": "/watch-token"} {
-		pairDevice(t, srv, dir, device, "manager")
+	var phone *http.Cookie
+	for device, endpoint := range map[string]string{"iPhone": stub.URL + "/phone-token", "iPad": stub.URL + "/pad-token", "Mac": stub.URL + "/mac-token",
+		"Watch": stub.URL + "/watch-token", "TV": stub.URL + "/tv-token", "Car": down.URL + "/car-token"} {
+		c := pairDevice(t, srv, dir, device, "manager")
+		if device == "iPhone" {
+			phone = c
+		}
 		keys[device] = newPushDeviceKeys(t)
-		sub := serve.PushSub{PairID: pairID(t, dir, device), Endpoint: stub.URL + path, P256dh: keys[device].p256dh(), Auth: keys[device].secret(), Origin: "https://mac.example.ts.net"}
+		sub := serve.PushSub{PairID: pairID(t, dir, device), Endpoint: endpoint, P256dh: keys[device].p256dh(), Auth: keys[device].secret(), Origin: "https://mac.example.ts.net"}
 		if err := serve.SetPushSub(dir, sub); err != nil {
 			t.Fatal(err)
 		}
 	}
 	before := time.Now()
 	out, err := run()
-	if err == nil || !strings.Contains(err.Error(), "3 of 4") {
-		t.Errorf("three devices missed it: %v", err)
+	if err == nil || !strings.Contains(err.Error(), "5 of 6") {
+		t.Errorf("five devices missed it: %v", err)
 	}
-	for _, want := range []string{"iPhone: sent\n", "iPad: the push service no longer knows it (410): subscription removed\n", "Mac: refused (403 BadJwtToken)\n", "Watch: refused (307)\n"} {
+	for _, want := range []string{"iPhone: sent\n", "iPad: the push service no longer knows it (410): subscription removed\n", "TV: the push service no longer knows it (404): subscription removed\n",
+		"Mac: refused (403 BadJwtToken)\n", "Watch: refused (307)\n", "Car: not sent: push: "} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "token") && !strings.Contains(out, "BadJwtToken") || strings.Contains(out, strings.TrimPrefix(stub.URL, "http://")) || strings.Count(out, "oken") != 1 {
+	if strings.Contains(strings.ReplaceAll(out, "BadJwtToken", ""), "token") || strings.Contains(out, strings.TrimPrefix(stub.URL, "http://")) {
 		t.Errorf("the output names an address:\n%s", out)
 	}
 	for device, k := range keys {
@@ -387,12 +396,30 @@ func TestPushTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(subs) != 3 {
-		t.Errorf("%d subscriptions left, want all but the pad's", len(subs))
+	if len(subs) != 4 {
+		t.Errorf("%d subscriptions left, want all but the pad's and the TV's", len(subs))
 	}
 	for _, s := range subs {
-		if strings.HasSuffix(s.Endpoint, "/pad-token") {
-			t.Error("the pad's subscription is still there")
+		if strings.HasSuffix(s.Endpoint, "/pad-token") || strings.HasSuffix(s.Endpoint, "/tv-token") {
+			t.Error("a subscription the push service no longer knows is still there")
+		}
+	}
+
+	// The key the page subscribes with is the one that signs
+	_, got := call(t, srv, http.MethodGet, "/v1/manager/push", "", func(r *http.Request) { r.AddCookie(phone); r.Header.Set("Origin", srv.URL) })
+	var st struct{ Key string }
+	if _, k, _ := strings.Cut(h.Get("Authorization"), ", k="); json.Unmarshal([]byte(got), &st) != nil || st.Key == "" || st.Key != k {
+		t.Errorf("the page gets another key than the one that signed: %s", got)
+	}
+
+	// The list names the devices that are still subscribed, and nothing of their subscriptions
+	list, _, err := execute(t, "", "serve", "push")
+	if err != nil || strings.Count(list, "\n") != 5 || !strings.HasPrefix(list, "phone notifications: on\n") || strings.Contains(list, "iPad") || strings.Contains(list, "token") {
+		t.Errorf("list: %v\n%s", err, list)
+	}
+	for _, device := range []string{"iPhone", "Mac", "Watch", "Car"} {
+		if !strings.Contains(list, device+"\n") {
+			t.Errorf("the list lacks %s:\n%s", device, list)
 		}
 	}
 

@@ -1,6 +1,7 @@
 'use strict';
-// The notifications row of the panel "Czeka na Ciebie", below the questions switch. Loaded after manager.js, whose api, byId,
-// ui and setInboxBanner it uses. The Mac shows it only after dev serve push on.
+// The notifications row of the panel "Czeka na Ciebie", below the questions switch. Loaded before manager.js, which calls it
+// from its first render on; its functions use manager.js's api, byId, ui, renderHeader and setInboxBanner. The Mac shows the
+// row only after dev serve push on.
 
 const PUSH_RECHECK_MS = 60000; // how soon the page sees dev serve push on or off
 const push = { server: null, local: false, at: 0, loading: false, busy: '', failed: false };
@@ -81,6 +82,8 @@ async function pushTurnOn() {
     if (await asked === 'granted') {
       const reg = await navigator.serviceWorker.register('sw.js', { scope: '/' });
       await navigator.serviceWorker.ready;
+      // A subscription the browser kept may be one the push service dropped, or made for a key the Mac lost
+      await (await reg.pushManager.getSubscription())?.unsubscribe();
       const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKeyBytes(push.server.key) });
       const res = await api('POST', '/v1/manager/push/subscribe', sub.toJSON(), REPLY_TIMEOUT_MS);
       if (res.ok) {
@@ -103,18 +106,19 @@ async function pushTurnOff() {
   let ok = false;
   try {
     ok = (await api('POST', '/v1/manager/push/unsubscribe', null, REPLY_TIMEOUT_MS)).ok;
-    if (ok) {
-      push.server.subscribed = false;
-      push.local = false;
-      await (await pushSubscription())?.unsubscribe();
-    }
-  } catch {} // the Mac no longer sends, whatever the browser kept
+  } catch {} // no answer: said below
+  if (ok) {
+    push.server.subscribed = false;
+    push.local = false;
+    try { await (await pushSubscription())?.unsubscribe(); } catch {} // the Mac no longer sends, whatever the browser kept
+  } else {
+    setInboxBanner('Mac nie potwierdził zmiany. Sprawdź, czy działa.', 'warn');
+  }
   push.busy = '';
-  if (!ok) setInboxBanner('Mac nie potwierdził zmiany. Sprawdź, czy działa.', 'warn');
   pushChanged();
 }
 
-byId('push-btn').addEventListener('click', () => {
+document.getElementById('push-btn').addEventListener('click', () => {
   if (push.busy) return;
   if (push.server?.subscribed && push.local) pushTurnOff();
   else pushTurnOn();

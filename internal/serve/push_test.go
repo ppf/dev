@@ -148,6 +148,21 @@ func TestUnpairDropsPush(t *testing.T) {
 	if got := targets(); got != "watch=watch" {
 		t.Errorf("after pad paired anew: %s", got)
 	}
+	// and the pad can subscribe with the address its browser kept
+	sessions, err = readSessions(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sess := range sessions {
+		if sess.Device == "pad" {
+			if err := SetPushSub(s.dir, PushSub{PairID: sess.PairID, Endpoint: "pad"}); err != nil {
+				t.Errorf("the pad subscribes anew: %v", err)
+			}
+		}
+	}
+	if got := targets(); got != "pad=pad watch=watch" {
+		t.Errorf("after pad subscribed anew: %s", got)
+	}
 	// A subscriptions file that can't be read doesn't keep a device paired
 	if err := os.WriteFile(filepath.Join(s.dir, pushFile), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
