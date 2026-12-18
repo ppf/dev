@@ -18,7 +18,6 @@ The last command covers every package with `integration`-tagged tests. It needs 
 Known failures, not yours to fix in an unrelated change:
 
 - `TestCallInputs` (`cmd`) always fails on macOS, where the temp dir is behind a symlink. It passes with `TMPDIR=/private/tmp`.
-- `TestPartC_RevokedApprovalDroppedAtDeliveryBoundaries` (`internal/inbox`) sometimes fails, in CI too. Rerun it once.
 
 Any other failure: rerun that test alone, and name it in the PR if it passes.
 
