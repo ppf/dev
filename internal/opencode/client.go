@@ -102,7 +102,7 @@ func (c *Client) call(method, path string, body, out any) error {
 		return fmt.Errorf("opencode: %s %s: %w", method, path, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		return unsent{fmt.Errorf("opencode: %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))}
+		return unsent{statusError{resp.StatusCode, fmt.Errorf("opencode: %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))}}
 	}
 	if out == nil || len(data) == 0 {
 		return nil
@@ -158,7 +158,7 @@ func (c *Client) CreateSession(s NewSession) (string, error) {
 // SessionExists reports whether the server still has session id.
 func (c *Client) SessionExists(id string) (bool, error) {
 	err := c.call(http.MethodGet, "/api/session/"+id, nil, nil)
-	if err != nil && strings.Contains(err.Error(), ": 404 ") {
+	if notFound(err) {
 		return false, nil
 	}
 	return err == nil, err
@@ -191,12 +191,23 @@ func (c *Client) Interrupt(id string) error {
 	return c.call(http.MethodPost, "/api/session/"+id+"/interrupt", nil, nil)
 }
 
-// Permission is a pending permission request: what it asks to do (action: edit, shell, subagent …) on what.
+// Permission is a pending permission request: what it asks to do (action: edit, shell, subagent …) on what. Resources
+// are a shell command's parts, an edit's files or a folder; Metadata has an edit's change, Source the tool call asking.
 type Permission struct {
 	ID        string   `json:"id"`
 	SessionID string   `json:"sessionID"`
 	Action    string   `json:"action"`
 	Resources []string `json:"resources"`
+	Metadata  struct {
+		Files []struct {
+			File  string `json:"file"`
+			Patch string `json:"patch"`
+		} `json:"files"`
+	} `json:"metadata"`
+	Source struct {
+		MessageID string `json:"messageID"`
+		ID        string `json:"id"`
+	} `json:"source"`
 }
 
 // Pending lists session id's pending permission requests.
@@ -205,6 +216,77 @@ func (c *Client) Pending(id string) ([]Permission, error) {
 	err := c.call(http.MethodGet, "/api/session/"+id+"/permission", nil, &out)
 	return out, err
 }
+
+// PendingRequest is session id's pending permission request req, as the server has it now; ok=false once it is
+// answered or gone, which the server says by name: another 404 (no such route) is an error.
+func (c *Client) PendingRequest(id, req string) (p Permission, ok bool, err error) {
+	err = c.call(http.MethodGet, "/api/session/"+id+"/permission/"+req, nil, &p)
+	if notFound(err) && strings.Contains(err.Error(), "PermissionNotFoundError") {
+		return Permission{}, false, nil
+	}
+	return p, err == nil && p.ID == req, err
+}
+
+// ToolCall is a tool call of the model: the tool and, of its input, what a permission request for it is about.
+type ToolCall struct {
+	Name  string
+	Input struct {
+		Command string `json:"command"`
+		Workdir string `json:"workdir"`
+		Path    string `json:"path"`
+	}
+}
+
+// Asking is the tool call p's request is for, whole: p's resources are only a shell command's parts; ok=false when
+// the server names none. One it names and doesn't have is an error.
+func (c *Client) Asking(p Permission) (call ToolCall, ok bool, err error) {
+	if p.Source.MessageID == "" || p.Source.ID == "" {
+		return call, false, nil
+	}
+	var msg struct {
+		Content []struct {
+			Type  string `json:"type"`
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			State struct {
+				Input json.RawMessage `json:"input"`
+			} `json:"state"`
+		} `json:"content"`
+	}
+	if err := c.call(http.MethodGet, "/api/session/"+p.SessionID+"/message/"+p.Source.MessageID, nil, &msg); err != nil {
+		return call, false, err
+	}
+	for _, part := range msg.Content {
+		if part.Type != "tool" || part.ID != p.Source.ID {
+			continue
+		}
+		call.Name = part.Name
+		if err := json.Unmarshal(part.State.Input, &call.Input); err != nil {
+			return call, false, fmt.Errorf("opencode: tool call %s: %w", part.ID, err)
+		}
+		return call, true, nil
+	}
+	return call, false, fmt.Errorf("opencode: message %s has no tool call %s", p.Source.MessageID, p.Source.ID)
+}
+
+// statusError is the server's refusal of a call, with its HTTP status.
+type statusError struct {
+	status int
+	error
+}
+
+func (e statusError) Unwrap() error { return e.error }
+
+// Status is the HTTP status the server refused a call with, 0 for an err that is none: a 5xx may come after it acted.
+func Status(err error) int {
+	var s statusError
+	if errors.As(err, &s) {
+		return s.status
+	}
+	return 0
+}
+
+func notFound(err error) bool { return Status(err) == http.StatusNotFound }
 
 // Event is one server event: its type and its data.
 type Event struct {
@@ -309,7 +391,8 @@ type unsent struct{ error }
 
 func (e unsent) Unwrap() error { return e.error }
 
-// Unsent reports err a call's the server didn't act on; any other may have reached it before it broke off.
+// Unsent reports err a call's the server didn't act on, or refused with a status (Status: a 5xx may come after it
+// acted); any other may have reached it before it broke off.
 func Unsent(err error) bool {
 	var u unsent
 	return errors.As(err, &u)

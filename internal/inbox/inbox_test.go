@@ -478,10 +478,28 @@ func TestNoteHanded(t *testing.T) {
 		{"manager's", func(n Note) Note { n.Of = "boss-a"; return n },
 			"w (boss-a's worker) needs a decision: Bash; ask the user, then send-keys only their pick to w yourself (its boss leaves it to you)"},
 		{"outside", func(n Note) Note { n.Outside, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveIt},
+		{"on the page", func(n Note) Note { n.OnPage = true; return n },
+			"w needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question too"},
+		{"on the page, boss's", func(n Note) Note { n.OnPage, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveToManager},
+		{"on the page, manager's", func(n Note) Note { n.OnPage, n.Of = true, "boss-a"; return n },
+			"w (boss-a's worker) needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question too, and send-keys only a pick they give you to w yourself (its boss leaves it to you)"},
 	} {
 		if got := tt.note(n).String(); got != tt.want {
 			t.Errorf("%s = %q, want %q", tt.name, got, tt.want)
 		}
+	}
+}
+
+// Only the input dev marks so makes a note the user can answer on the page.
+func TestFromHookOnPage(t *testing.T) {
+	for field, want := range map[string]bool{`,"` + OnPageField + `":"1"`: true, "": false, `,"` + OnPageField + `":""`: false} {
+		n, ok := FromHook("w", []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"allow shell: ls"`+field+`}`))
+		if !ok || n.Kind != Decision || n.OnPage != want {
+			t.Errorf("note of %q = %+v, %v; want on the page %v", field, n, ok, want)
+		}
+	}
+	if n, _ := FromHook("w", []byte(`{"hook_event_name":"Stop","last_assistant_message":"done","dev_on_page":"1"}`)); n.OnPage {
+		t.Errorf("a finished turn's note = %+v", n)
 	}
 }
 
