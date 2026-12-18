@@ -568,6 +568,7 @@ func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
 	if cfg.QuestionsOff != nil {
 		if st.QuestionsOff, err = cfg.QuestionsOff(); err != nil {
 			log.Printf("dev serve: the questions' switch: %v", err)
+			st.QuestionsOff = true // as the broker takes it
 		}
 	}
 	w.Header().Set("Cache-Control", "no-cache")

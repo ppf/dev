@@ -280,10 +280,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			}
 		}
 		since := time.Unix(unix(w.Since), 0)
-		userAnswers := agent.UserAnswers(w.Answers, w.Question)
 		switch {
-		case w.trusted == agent.Working && userAnswers == agent.OnPage:
-			// A tool run alongside its question ended: the question still waits
 		case w.trusted == agent.Working:
 			if w.screen != h.Screen {
 				h.Screen, h.ScreenAt = w.screen, now.Unix()
@@ -299,7 +296,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			}
 		case unix(w.Since) == 0:
 			// No stretch to time
-		case agent.Deciding(w.trusted, w.WaitingFor) && userAnswers != "":
+		case agent.Deciding(w.trusted, w.WaitingFor) && agent.UserAnswers(w.Answers, w.Question) != "":
 			// The user has it: notifyStuckDecisions reminds them, not the boss
 		case agent.Deciding(w.trusted, w.WaitingFor):
 			if held := now.Sub(since); held >= StuckDecision {
@@ -458,6 +455,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			continue
 		}
 		live[r.Session] = true
+		r.State, r.WaitingFor = agent.OnPageState(r.State, r.WaitingFor, r.Answers, r.Question)
 		w := sight{paneRow: r, trusted: agent.Trusted(r.State, r.StateCmd, r.Command), managed: managed}
 		if mates[r.Pane] || w.trusted == "" || retried[r.Pane] {
 			continue
@@ -1130,9 +1128,6 @@ func NoticeOpen(c *tmux.Client, pane string, failed bool) (bool, error) {
 	}
 	if rests {
 		return marks.Notified == "" || marks.Notified == st.Since, nil // Claude's idle reminder, if nothing came since
-	}
-	if agent.UserAnswers(st.Answers, st.Question) == agent.OnPage {
-		return true, nil // no dialog on its screen
 	}
 	deciding, codex := agent.Deciding(trusted, st.WaitingFor), agent.CodexCommand(st.Command)
 	if codex || !deciding && agent.ClaudeCommand(st.Command) {

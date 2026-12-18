@@ -330,14 +330,15 @@ func list(c *tmux.Client) (agents, without []Agent, err error) {
 			continue
 		}
 		p := byID[a.Pane.ID]
+		a.State, p.WaitingFor = agent.OnPageState(a.State, p.WaitingFor, p.Answers, p.Question)
 		s.Agent, s.State, s.CostUSD, s.HasCost, s.Conversation = a.Label, a.State, a.Cost, a.CostOK, p.Conversation
 		// As the sidebar reads them, so the roll-ups' counts agree
 		s.Deciding, s.Note, s.Resume, s.Wait = agent.Deciding(a.State, p.WaitingFor), p.Note, p.ResumeAt != "", wait.FromOptions(p.WaitUntil, p.WaitReason)
 		sessions = append(sessions, s)
 		ag.Pane, ag.Path, ag.Label, ag.State = a.Pane.ID, a.Pane.Path, a.Label, a.State
 		ag.ResumeAt, ag.Note = p.ResumeAt, p.Note
-		ag.Deciding = agent.Deciding(a.State, byID[a.Pane.ID].WaitingFor)
-		if p := byID[a.Pane.ID]; p.Question != "" {
+		ag.Deciding = agent.Deciding(a.State, p.WaitingFor)
+		if p.Question != "" {
 			if ag.Questions = dialogQuestions(a.State, p.WaitingFor, p.Question); ag.Questions != nil {
 				ag.UserAnswers = agent.UserAnswers(p.Answers, p.Question)
 			}
@@ -572,7 +573,8 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 	if err != nil {
 		return st, err
 	}
-	if agent.UserAnswers(st.Answers, st.Question) == agent.OnPage {
+	st.State, st.WaitingFor = agent.OnPageState(st.State, st.WaitingFor, st.Answers, st.Question)
+	if st.UserAnswers() == agent.OnPage {
 		return st, nil // no dialog on its screen
 	}
 	if agent.AgyCommand(st.Command) && st.Trusted() == agent.Working {

@@ -75,3 +75,18 @@ func TestTakenToTerminal(t *testing.T) {
 		})
 	}
 }
+
+func TestOnPageState(t *testing.T) {
+	const question = `{"tool":"AskUserQuestion","nonce":"c1","questions":[{"question":"Q?"}]}`
+	own := fmt.Sprintf("c1 %d", os.Getpid())
+	for _, tt := range []struct{ name, state, answers, want string }{
+		{"a tool ran alongside", Working, own, Waiting + " " + PermissionPrompt},
+		{"its hook gone", Working, "c1 999999999", Working + " "},
+		{"taken to the terminal", Working, "c1 terminal", Working + " "},
+		{"at rest", Idle, own, Idle + " "},
+	} {
+		if state, waitingFor := OnPageState(tt.state, "", tt.answers, question); state+" "+waitingFor != tt.want {
+			t.Errorf("%s: %s %s, want %s", tt.name, state, waitingFor, tt.want)
+		}
+	}
+}

@@ -36,6 +36,15 @@ func UserAnswers(v, question string) string {
 	return OnPage
 }
 
+// OnPageState is a pane's state and what it waits for, by its options: a question held on the page still waits when a
+// tool run alongside it recorded the pane working.
+func OnPageState(state, waitingFor, answers, question string) (string, string) {
+	if state == Working && UserAnswers(answers, question) == OnPage {
+		return Waiting, PermissionPrompt
+	}
+	return state, waitingFor
+}
+
 // SetUserAnswers records that the user answers the call id on pane themselves: where is InTerminal or the hook's pid.
 func SetUserAnswers(c *tmux.Client, pane, id, where string) error {
 	_, err := c.Run("set-option", "-p", "-t", pane, OptUserAnswers, id+" "+where)

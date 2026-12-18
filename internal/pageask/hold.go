@@ -99,7 +99,10 @@ func wait(ctx context.Context, c *conn, call Call, w Waiting, at time.Time) (ans
 				took = err == nil
 			}
 			_ = c.say(message{Took: &took}) // the answer counts either way; the page then says it doesn't know
-			return took, "", held, err
+			if !took {
+				return false, LetRefused, held, err // asked again, Claude could hear two answers
+			}
+			return true, "", held, err
 		}
 	}
 }
@@ -117,10 +120,16 @@ func take(call Call, picks []Pick, hand func(output []byte) error) error {
 	return hand(out)
 }
 
+// NoServe reports whether err is a dial's with no dev serve to take questions.
+func NoServe(err error) bool {
+	// The last: a path too long for a socket
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EINVAL)
+}
+
 // List is the questions the dev serve on dir holds; none without one.
 func List(dir string) ([]Held, error) {
 	c, err := dial(context.Background(), dir)
-	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.EINVAL) { // the last: a path too long for a socket
+	if NoServe(err) {
 		return nil, nil
 	}
 	if err != nil {

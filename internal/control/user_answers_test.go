@@ -83,7 +83,7 @@ func TestListUserAnswers(t *testing.T) {
 		line("other", "%4", "waiting", "permission_prompt", askCall, "c0 terminal") +
 		line("plain", "%5", "waiting", "permission_prompt", askCall, "") +
 		line("idle", "%6", "waiting", "idle_prompt", askCall, own) +
-		line("answered", "%7", "working", "", askCall, own) +
+		line("tool alongside", "%7", "working", "", askCall, own) +
 		line("bash", "%8", "waiting", "permission_prompt", `{"tool":"Bash","nonce":"c1","command":"ls"}`, own)
 	agents, err := List(tmux.NewFake(func([]string) (string, error) { return out, nil }))
 	if err != nil {
@@ -93,7 +93,7 @@ func TestListUserAnswers(t *testing.T) {
 	for _, a := range agents {
 		got[a.Session] = a.UserAnswers
 	}
-	want := map[string]string{"page": "page", "terminal": "terminal", "dead": "", "other": "", "plain": "", "idle": "", "answered": "", "bash": ""}
+	want := map[string]string{"page": "page", "terminal": "terminal", "dead": "", "other": "", "plain": "", "idle": "", "tool alongside": "page", "bash": ""}
 	if len(agents) != len(want) {
 		t.Fatalf("List = %d agents, want %d", len(agents), len(want))
 	}

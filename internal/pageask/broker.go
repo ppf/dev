@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"maps"
 	"net"
 	"os"
@@ -100,9 +101,13 @@ type Broker struct {
 	OnRun func()
 
 	mu    sync.Mutex
+	since time.Time // when Run began to hold
 	held  map[string]*holding
 	ended map[string]ended
 }
+
+// ErrStarting is an answer to a call not known yet: after a reload its hook comes back within reloadGrace.
+var ErrStarting = errors.New("dev serve has just started and doesn't have this question back yet: try again in a moment")
 
 // Timings; tests shorten them.
 var (
@@ -148,12 +153,17 @@ func (b *Broker) Run(ctx context.Context) error {
 		_ = ln.Close()
 		return err
 	}
+	b.mu.Lock()
+	b.since = time.Now()
+	b.mu.Unlock()
 	if b.OnRun != nil {
 		b.OnRun()
 	}
 	ctx, cancel := context.WithCancel(ctx)
+	var running sync.WaitGroup
+	defer running.Wait()
 	defer cancel()
-	go func() {
+	running.Go(func() {
 		<-ctx.Done()
 		_ = ln.Close() // removes the socket too
 		b.mu.Lock()
@@ -161,8 +171,8 @@ func (b *Broker) Run(ctx context.Context) error {
 		for _, h := range b.held {
 			_ = h.conn.Close()
 		}
-	}()
-	go b.watch(ctx)
+	})
+	running.Go(func() { b.watch(ctx) })
 	for {
 		c, err := ln.Accept()
 		if ctx.Err() != nil {
@@ -215,10 +225,18 @@ func (b *Broker) Recheck() {
 
 // refusal is why no question is held now; "" when they are.
 func (b *Broker) refusal() string {
-	if off, err := Off(b.Dir); off || err != nil {
+	off, err := Off(b.Dir)
+	if err != nil {
+		log.Printf("dev serve: questions open in the terminal: the switch: %v", err)
+	}
+	if off || err != nil {
 		return LetOff
 	}
-	if ok, err := b.Allowed(); !ok || err != nil {
+	ok, err := b.Allowed()
+	if err != nil {
+		log.Printf("dev serve: questions open in the terminal: the devices: %v", err)
+	}
+	if !ok || err != nil {
 		return LetNobody
 	}
 	return ""
@@ -361,10 +379,14 @@ func (b *Broker) find(id, digest string) (*holding, string) {
 
 // Answer gives the call id, shown with digest, the picks: once, the first one wins. An error is the picks' own.
 func (b *Broker) Answer(id, digest string, picks []Pick) (string, error) {
+	b.Recheck() // the switch or the last right may have gone since the last look
 	b.mu.Lock()
 	h, why := b.find(id, digest)
 	if h == nil {
-		b.mu.Unlock()
+		defer b.mu.Unlock()
+		if why == Gone && time.Since(b.since) < reloadGrace {
+			return "", ErrStarting
+		}
 		return why, nil
 	}
 	if _, err := h.call.Answers(picks); err != nil {
@@ -379,20 +401,30 @@ func (b *Broker) Answer(id, digest string, picks []Pick) (string, error) {
 	}
 	select {
 	case took := <-h.took:
-		result, how := Sent, Sent
-		if !took {
-			result, how = Changed, Gone
-		}
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		if b.held[id] == h {
-			b.end(h, how)
-		}
-		return result, nil
+		return b.took(h, took), nil
 	case <-h.conn.closed:
 	case <-time.After(ackWait):
 	}
-	return Unknown, nil
+	select {
+	case took := <-h.took: // its hook says so and ends at once
+		return b.took(h, took), nil
+	default:
+		return Unknown, nil
+	}
+}
+
+// took ends h as its hook says: the answer reached Claude, or the dialog opens in the terminal instead.
+func (b *Broker) took(h *holding, took bool) string {
+	how := Sent
+	if !took {
+		how = Terminal
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if cur := b.held[h.ID]; cur == nil || cur == h { // nil: its hook has ended already
+		b.end(h, how)
+	}
+	return how
 }
 
 // ToTerminal opens the dialog of the call id, shown with digest, in the terminal.

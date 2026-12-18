@@ -421,6 +421,10 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
 	questions := newPageQuestions(tmux.New(), dir, dialogs.log, auth.AnyMayAnswerQuestions)
 	dialogs.held = questions.list
+	questionsRun := questions.run
+	if kind == serve.LAN { // no device may answer here: leave the questions to another dev serve
+		questionsRun = nil
+	}
 	dialogsFn := dialogs.list
 	drainer := newManagerDrainer(tmux.New())
 	stateWithLimitFn := managerStateWithLimitAndDrainerFn(tmux.New(), listsFn, dialogsFn, drainer)
@@ -473,7 +477,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		QuestionReply:         questions.reply,
 		QuestionsOff:          func() (bool, error) { return pageask.Off(dir) },
 		QuestionsSwitch:       questions.flip,
-		QuestionsRun:          questions.run,
+		QuestionsRun:          questionsRun,
 		ManagerSendGuard:      mgrGuard,
 		ManagerRateGuard:      rateGuard,
 		Pair:                  http.HandlerFunc(auth.Pair),

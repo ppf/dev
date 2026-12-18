@@ -107,7 +107,7 @@ func TestPageQuestions(t *testing.T) {
 				return false
 			}
 			d = all[0]
-			return strings.HasPrefix(option("@dev_user_answers"), id+" ")
+			return strings.HasPrefix(option("@dev_user_answers"), id+" ") && option("@agent_waiting_for") != ""
 		})
 		return d
 	}
@@ -139,6 +139,9 @@ func TestPageQuestions(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(t, "the dialog keeps the call the user took", q.Nonce+", "+option("@dev_user_answers"), "t2, t2 terminal")
+
+	relay := strings.Replace(input("PreToolUse", "t5"), "Which color?", "Permission: w wants to run ls?", 2)
+	check(t, "a permission relayed stays in the terminal", ends("relay", hook(relay, "--page"))+option("@dev_user_answers"), "t2 terminal")
 
 	out = hook(input("PreToolUse", "t3"), "--page")
 	held("t3")

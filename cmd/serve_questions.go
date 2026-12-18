@@ -51,8 +51,18 @@ func (p *pageQuestions) run(ctx context.Context) {
 		log.Printf("dev serve: no questions on the page: %v", err)
 		return
 	}
-	if err := p.broker.Run(ctx); err != nil {
-		log.Printf("dev serve: no questions on the page: %v", err)
+	for {
+		err := p.broker.Run(ctx)
+		p.ours.Store(false)
+		if err == nil {
+			return
+		}
+		log.Printf("dev serve: no questions on the page, trying again in a minute: %v", err)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Minute):
+		}
 	}
 }
 
@@ -147,7 +157,7 @@ func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, m
 	}()
 	switch {
 	case !p.ours.Load():
-		return res, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: another dev serve on this Mac holds the questions: answer on its page")}
+		return res, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: this dev serve doesn't hold the questions: it is just starting (try again in a moment), or another one on this Mac does (answer on its page)")}
 	case !may():
 		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer questions")}
 	case req.Terminal:
@@ -172,7 +182,7 @@ you pick "Odpowiem w terminalu", after a day or on any error, the dialog opens i
 
 A device with dev serve answers may answer questions too. Any other starts without, a browser on this Mac too: no pairing
 gives the right, not even --scope all. dev serve questions on <device> does, off takes it away, at once and for that one
-pairing; it never covers permission prompts. Unlike dev serve answers it takes a browser on a Mac. Mind that
+pairing; it never covers permission prompts, so a question that relays one ("Permission: …") stays in the terminal. Unlike dev serve answers it takes a browser on a Mac. Mind that
 ` + macBrowserWarning + `:
 dev can't tell you from an agent in the same browser. The refusal of a Mac by dev serve answers goes by the device's
 name alone, which the browser picks: a guard against a slip, not against a program that sets out to act as you.

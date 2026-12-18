@@ -281,7 +281,7 @@ type answerEntry struct {
 
 // nothingSent is the refusal for a failure before the key: what dev couldn't do, err only in the server's output.
 func nothingSent(what string, err error) error {
-	log.Printf("dev serve: answer to a permission prompt, nothing was sent: %s: %v", what, err)
+	log.Printf("dev serve: an answer, nothing was sent: %s: %v", what, err)
 	return serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: " + what)}
 }
 

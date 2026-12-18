@@ -121,7 +121,7 @@ func NewIsolated(socket, config string, env ...string) *Client {
 // NewFake returns a client whose commands go to run instead of tmux, for unit tests in other packages.
 // run gets the command's arguments and returns its stdout or an error; an *Error it returns stands for
 // tmux printing its Stderr and failing with its Err. Pane options missing at a row's end read as unset, as tmux prints
-// them, so a new last one needs no change to the rows tests write. Interactive is refused under test.
+// them, so a new last one (never one amid the others) needs no change to the rows tests write. Interactive is refused under test.
 func NewFake(run func(args []string) (string, error)) *Client {
 	return &Client{fake: true, run: func(args, _ []string, _ string) ([]byte, []byte, error) {
 		out, err := run(args)

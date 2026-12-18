@@ -76,7 +76,10 @@ func Parse(id string, input json.RawMessage) (Call, error) {
 	if err := json.Compact(&compact, input); err != nil {
 		return c, err
 	}
-	sum := sha256.Sum256(append([]byte(id+"\n"), compact.Bytes()...))
+	// Encoding a message escapes HTML's characters on the way to the broker: both sides hash the same form
+	var same bytes.Buffer
+	json.HTMLEscape(&same, compact.Bytes())
+	sum := sha256.Sum256(append([]byte(id+"\n"), same.Bytes()...))
 	c.Digest = hex.EncodeToString(sum[:])
 	return c, nil
 }

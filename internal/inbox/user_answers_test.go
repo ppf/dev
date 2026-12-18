@@ -104,8 +104,7 @@ func TestWorkerHookUserAnswers(t *testing.T) {
 }
 
 // A deciding pane whose question the user answers themselves gets no stuck note for its boss (the user is reminded
-// elsewhere), nor does a working pane whose question is still held on the page; without the option, or with the hook
-// gone, both are stuck as before.
+// elsewhere); without the option, or with the hook gone, it is stuck as before, as is a working one.
 func TestObserveUserAnswers(t *testing.T) {
 	own := "c1 " + fmt.Sprint(os.Getpid())
 	const decisionStuck = "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 3m, unanswered"
@@ -117,7 +116,6 @@ func TestObserveUserAnswers(t *testing.T) {
 		{"deciding, another call's", "waiting", "permission_prompt", "c0 terminal", decisionStuck},
 		{"deciding, hook gone", "waiting", "permission_prompt", "c1 999999999", decisionStuck},
 		{"deciding, no option", "waiting", "permission_prompt", "", decisionStuck},
-		{"working, held on the page", "working", "", own, ""},
 		{"working, in the terminal", "working", "", "c1 terminal", "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m"},
 		{"working, hook gone", "working", "", "c1 999999999", "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m"},
 		{"working, no option", "working", "", "", "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m"},

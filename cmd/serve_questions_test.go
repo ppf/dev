@@ -13,6 +13,7 @@ import (
 
 	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/serve"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 const heldInput = `{"questions":[{"question":"Which secret color?","header":"Color","multiSelect":false,"options":[{"label":"Teal","description":"t"},{"label":"Plum","description":"p"}]}]}`
@@ -142,6 +143,40 @@ func TestQuestionsRight(t *testing.T) {
 		t.Errorf("answers on for a Mac: %v", err)
 	}
 
+	// Switched off on the page, and taken away: at once, the question goes to the terminal
+	for _, off := range []func(){
+		func() {
+			if code, got := call(t, srv, http.MethodPost, "/v1/manager/questions/switch", `{"on":false}`, withCookie(mac)); code != http.StatusOK {
+				t.Errorf("switch off: %d %s", code, got)
+			}
+		},
+		func() {
+			for _, right := range []string{"questions", "answers"} {
+				device := map[string]string{"questions": "Chrome on Mac", "answers": "iPhone"}[right]
+				if _, _, err := execute(t, "", "serve", right, "off", device+at); err != nil {
+					t.Fatal(err)
+				}
+			}
+		},
+	} {
+		out = holdQuestion(t, p, "toolu_off")
+		body = questionReply(t, p, `"picks":[{"options":[1]}]`)
+		off()
+		if _, got := reply(body, withCookie(mac)); strings.Contains(got, `"sent"`) {
+			t.Errorf("answered after off: %s", got)
+		}
+		if got := <-out; got != "" {
+			t.Errorf("after off the hook prints %s", got)
+		}
+		if err := p.flip(true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, _ := reply(body, withCookie(mac)); code != http.StatusForbidden {
+		t.Errorf("a Mac whose right was taken away: %d", code)
+	}
+	on("answers", "iPhone")
+
 	out = holdQuestion(t, p, "toolu_2")
 	if code, got := reply(questionReply(t, p, `"picks":[{"text":"my own teal words"}]`), withCookie(phone)); code != http.StatusOK || !strings.Contains(got, `"sent"`) {
 		t.Errorf("a phone that answers prompts: %d %s", code, got)
@@ -163,7 +198,7 @@ func TestQuestionsRight(t *testing.T) {
 	}
 
 	log, err := os.ReadFile(filepath.Join(dir, "answers.log"))
-	if err != nil || strings.Count(string(log), "\n") != 3 {
+	if err != nil || strings.Count(string(log), "\n") != 4 {
 		t.Errorf("log: %v\n%s", err, log)
 	}
 	for _, text := range []string{"secret", "Plum", "Teal", "my own"} {
@@ -230,5 +265,70 @@ func TestQuestionsRefused(t *testing.T) {
 	}
 	if may, err := p.broker.Allowed(); may || err != nil {
 		t.Errorf("a device has the right: %v, %v", may, err)
+	}
+}
+
+// A question that relays a permission prompt never goes to the page: its answer approves a command.
+func TestRelaysPermission(t *testing.T) {
+	for _, tt := range []struct {
+		question, header string
+		want             bool
+	}{
+		{"Permission: dev, worker w wants to run rm -rf x?", "dev", true},
+		{"\n permission:dev, run it?", "", true},
+		{"Run rm -rf x in w?", "Permission", true},
+		{"Which color?", "Color", false},
+	} {
+		in, err := json.Marshal(map[string]any{"questions": []map[string]string{{"question": "First?", "header": "A"}, {"question": tt.question, "header": tt.header}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := relaysPermission(in); got != tt.want {
+			t.Errorf("%q %q: %v", tt.question, tt.header, got)
+		}
+	}
+}
+
+// The page's list puts each held question on its own pane's session, whole.
+func TestHeldQuestionsListed(t *testing.T) {
+	setupRulesEnv(t)
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] != "list-panes" {
+			return "", nil
+		}
+		var out string
+		for _, p := range []struct{ session, pane, socket string }{{"one", "%1", "/s"}, {"two", "%2", "/s"}} {
+			fields := strings.Split(strings.TrimSuffix(args[len(args)-1], tmux.Sep), tmux.Sep)
+			for i, f := range fields {
+				fields[i] = map[string]string{"#{session_name}": p.session, "#{pane_id}": p.pane, "#{socket_path}": p.socket, "#{window_index}": "1", "#{pane_in_mode}": "0"}[f]
+			}
+			out += tmux.FormatRow(fields...)
+		}
+		return out, nil
+	})
+	d := newDialogs(c, "")
+	ask := func(text string) []pageask.Ask {
+		return []pageask.Ask{{Question: text, MultiSelect: true, Options: []pageask.Option{{Label: "A (Recommended)"}, {Label: "B"}}}}
+	}
+	d.held = func() ([]pageask.Held, error) {
+		return []pageask.Held{{ID: "t2", Digest: "d2", Socket: "/s", Pane: "%2", Asks: ask("Second\u202e?")}, {ID: "t1", Digest: "d1", Socket: "/s", Pane: "%1", Asks: ask("First?")},
+			{ID: "t3", Socket: "/other", Pane: "%1", Asks: ask("Another server's?")}}, nil
+	}
+	got, err := d.list()
+	if err != nil || len(got) != 2 {
+		t.Fatalf("list: %+v, %v", got, err)
+	}
+	for i, want := range []struct {
+		session, nonce, key, text string
+		unseen                    bool
+	}{{"two", "t2", "d2", "Second[U+202E]?", true}, {"one", "t1", "d1", "First?", false}} {
+		g := got[i]
+		if g.Session != want.session || g.Nonce != want.nonce || g.Key != want.key || g.Unseen != want.unseen || len(g.Questions) != 1 {
+			t.Errorf("%d: %+v, want %+v", i, g, want)
+			continue
+		}
+		if q := g.Questions[0]; q.Question != want.text || !q.Multi || len(q.Options) != 2 || q.Options[0].Label != "A" || !q.Options[0].Recommended || q.Options[1].Recommended {
+			t.Errorf("%d: question %+v", i, q)
+		}
 	}
 }

@@ -2,10 +2,13 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -40,6 +43,9 @@ func askOnPage(cmd *cobra.Command) {
 	if !ok {
 		return
 	}
+	if relaysPermission(toolInput) {
+		return
+	}
 	dir, err := authDir()
 	if err != nil {
 		warn(err)
@@ -72,7 +78,10 @@ func askOnPage(cmd *cobra.Command) {
 		},
 	})
 	if !held {
-		return // without a dev serve the dial's error is no news
+		if err != nil && !pageask.NoServe(err) {
+			warn(fmt.Errorf("the question opens in the terminal: %w", err))
+		}
+		return
 	}
 	// No boss relays a question the user took to the terminal; any other goes the way it did before the page had it
 	if let == pageask.LetTerminal {
@@ -88,17 +97,25 @@ func waitOnPage(c *tmux.Client, pane, id string, input []byte) error {
 	if !ok {
 		return nil
 	}
-	if err := agent.RecordQuestion(c, pane, q); err != nil {
-		return err
-	}
-	if err := agent.SetUserAnswers(c, pane, id, strconv.Itoa(os.Getpid())); err != nil {
-		return err
-	}
+	// Each on its own: the question waits on the page whatever fails here
+	err := errors.Join(agent.RecordQuestion(c, pane, q), agent.SetUserAnswers(c, pane, id, strconv.Itoa(os.Getpid())))
 	h := agent.ParseHook(input)
 	h.Event, h.NotificationType = "Notification", agent.PermissionPrompt
 	h.Socket, h.PID = os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"), os.Getenv("CLAUDE_PID")
-	if err := agent.Record(c, pane, agent.Waiting, agent.HookSession(input), h); err != nil {
-		return err
+	return errors.Join(err, agent.Record(c, pane, agent.Waiting, agent.HookSession(input), h), notify.OnPage(c, pane, os.Getenv("__CFBundleIdentifier")))
+}
+
+// relaysPermission reports whether a question of the call relays a permission prompt (inbox.PermissionRelay): its answer
+// approves a command, which the right to answer questions doesn't cover, so it stays in the terminal.
+func relaysPermission(toolInput json.RawMessage) bool {
+	var in struct {
+		Questions []agent.Ask `json:"questions"`
 	}
-	return notify.OnPage(c, pane, os.Getenv("__CFBundleIdentifier"))
+	if json.Unmarshal(toolInput, &in) != nil {
+		return false // refused as a form dev doesn't know (pageask.Parse)
+	}
+	prefix := strings.ToLower(strings.TrimSpace(inbox.PermissionRelay))
+	return slices.ContainsFunc(in.Questions, func(a agent.Ask) bool {
+		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Question)), prefix) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Header)), strings.TrimSuffix(prefix, ":"))
+	})
 }

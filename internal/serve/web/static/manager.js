@@ -52,7 +52,7 @@ const ui = {
   confirming: null, // { id, num }: the option asked about once more
   pendingReply: new Set(),
   dialogResults: [],
-  askDrafts: new Map(), // by dialogID: the answers picked and typed, not sent yet
+  askDrafts: new Map(), // by dialogID: the answers picked and typed, not sent yet; kept off the list too: a reload of dev serve brings a question back
   askSwitching: false,
   dialogsLaid: '', // what the dialogs' list shows
   cardsLaidAt: 0, // since when the inbox's cards lie where they do
@@ -1632,7 +1632,7 @@ function renderDialogs() {
   const focused = document.activeElement?.dataset?.dialogBtn || '';
   const onConfirm = document.activeElement?.id === 'dialog-confirm';
   const asked = ui.confirming && (ui.dialogs || []).find(d => dialogID(d) === ui.confirming.id);
-  if (!asked || asked.read_only || !asked.options.some(o => o.num === ui.confirming.num)) ui.confirming = null;
+  if (!asked || asked.read_only || !asked.options?.some(o => o.num === ui.confirming.num)) ui.confirming = null;
   // A tap may be meant for what was there before a card came, went or changed above
   const laid = JSON.stringify([ui.dialogResults.map(r => [r.id, r.result]), (ui.dialogs || []).map(d => [dialogID(d), d.read_only]), ui.confirming, [...ui.pendingReply]]);
   if (laid !== ui.dialogsLaid) [ui.dialogsLaid, ui.cardsLaidAt] = [laid, Date.now()];
@@ -1693,8 +1693,6 @@ function renderDialogs() {
   });
   placeCards(box, rows);
   for (const k of Array.from(ui.expandedCmds)) if (!activeKeys.has(k)) ui.expandedCmds.delete(k);
-  const openIDs = new Set((ui.dialogs || []).map(dialogID));
-  for (const k of Array.from(ui.askDrafts.keys())) if (!openIDs.has(k)) ui.askDrafts.delete(k);
   for (const k of Array.from(ui.nowrapCmds)) if (!activeKeys.has(k)) ui.nowrapCmds.delete(k);
   markCutCommands();
   if (focused) focusDialogButton(focused);
