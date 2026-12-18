@@ -38,14 +38,15 @@ var (
 // Kinds of what waits on the user, in the order dev status prints them.
 const (
 	needOverdue   = "overdue"
-	needPrompt    = "prompt" // a terminal prompt
-	needWorker    = "worker" // a worker waits on the user with no prompt open: its turn failed, or ended on a question
+	needPrompt    = "prompt"   // a terminal prompt
+	needQuestion  = "question" // a question held on the manager page
+	needWorker    = "worker"   // a worker waits on the user with no prompt open: its turn failed, or ended on a question
 	needDecision  = "decision"
 	needStartLate = "start_late"
 	needToday     = "today"
 )
 
-var needOrder = []string{needOverdue, needPrompt, needWorker, needDecision, needStartLate, needToday}
+var needOrder = []string{needOverdue, needPrompt, needQuestion, needWorker, needDecision, needStartLate, needToday}
 
 // States of a session in dev status, besides agent.Working and agent.Idle.
 const (
@@ -73,6 +74,7 @@ type statusNeeds struct {
 	Total     int `json:"total"` // as dev todo --all --waiting counts
 	Overdue   int `json:"overdue"`
 	Prompts   int `json:"prompts"`
+	Questions int `json:"questions,omitempty"`
 	Workers   int `json:"workers"`
 	Decisions int `json:"decisions"`
 	StartLate int `json:"start_late"`
@@ -237,7 +239,7 @@ func readStatus(ctx context.Context, c *tmux.Client, now time.Time) statusData {
 		}
 		return statusLists{all, shown, closedTimes(c, all), stderr.String()}, nil
 	})
-	dialogs := within(statusReadLimit, func() ([]serve.LiveDialog, error) { return newDialogs(c, "").list() })
+	dialogs := within(statusReadLimit, func() ([]serve.LiveDialog, error) { return newHeldDialogs(c).list() })
 	agents := within(statusReadLimit, func() ([]control.Agent, error) {
 		as, err := control.ListFast(c)
 		if tmux.IsNoServer(err) {
@@ -523,6 +525,13 @@ func statusSessionOf(a control.Agent, closing map[string]closelist.Result, now t
 	return s
 }
 
+func promptKind(d serve.LiveDialog) string {
+	if len(d.Questions) > 0 {
+		return needQuestion
+	}
+	return needPrompt
+}
+
 func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 	n := &statusNeeds{OpenBot: d.hidden, Total: d.hidden, Incomplete: d.incomplete, Items: []statusNeed{}}
 	add := func(kind string, need statusNeed) {
@@ -532,6 +541,8 @@ func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 			n.Overdue++
 		case needPrompt:
 			n.Prompts++
+		case needQuestion:
+			n.Questions++
 		case needWorker:
 			n.Workers++
 		case needDecision:
@@ -561,7 +572,7 @@ func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 			case it.Status == todo.StatusBlocked:
 				kind, need.Session = needWorker, plain(it.StatusOn)
 				if i := slices.IndexFunc(d.dialogs, func(l serve.LiveDialog) bool { return l.Session == it.StatusOn }); i >= 0 {
-					kind, need.Text = needPrompt, plain(cmp.Or(d.dialogs[i].Title, it.Text))
+					kind, need.Text = promptKind(d.dialogs[i]), plain(cmp.Or(d.dialogs[i].Title, it.Text))
 				}
 			case len(it.Options) > 0:
 				kind = needDecision
@@ -574,7 +585,7 @@ func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 		}
 	}
 	for _, dialog := range loosePrompts(d.lists, d.dialogs, now) {
-		add(needPrompt, statusNeed{Session: plain(dialog.Session), Text: plain(cmp.Or(dialog.Title, dialog.Tool))})
+		add(promptKind(dialog), statusNeed{Session: plain(dialog.Session), Text: plain(cmp.Or(dialog.Title, dialog.Tool))})
 	}
 	slices.SortStableFunc(n.Items, func(a, b statusNeed) int {
 		at := func(x statusNeed) int64 {

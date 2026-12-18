@@ -47,6 +47,13 @@ func newDialogs(c *tmux.Client, log string) *dialogs {
 	return &dialogs{c: c, clk: control.Clock{Now: time.Now, Sleep: time.Sleep}, log: log}
 }
 
+// newHeldDialogs lists, for a command, the prompts and the questions the running dev serve holds.
+func newHeldDialogs(c *tmux.Client) *dialogs {
+	d := newDialogs(c, "")
+	d.held = heldElsewhere
+	return d
+}
+
 type dialogPane struct {
 	Session   string `tmux:"session_name"`
 	SessionID string `tmux:"session_id"`

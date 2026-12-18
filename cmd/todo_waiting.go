@@ -52,9 +52,7 @@ func printWaiting(out, stderr io.Writer, c *tmux.Client) error {
 			warnings = append(warnings, "⚠ "+bl.Boss+": nie odczytano stanu workerów, któryś może czekać na Ciebie")
 		}
 	}
-	prompts := newDialogs(c, "")
-	prompts.held = heldElsewhere
-	dialogs, err := prompts.list()
+	dialogs, err := newHeldDialogs(c).list()
 	if err != nil {
 		fmt.Fprintln(stderr, "⚠ dev todo: the terminal prompts not read: "+err.Error())
 		warnings = append(warnings, "⚠ nie odczytano pytań z terminala, któreś może czekać na Ciebie")
