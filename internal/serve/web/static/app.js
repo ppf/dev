@@ -709,7 +709,7 @@ function body(l) {
   const active = l.key === 'todo' ? l.xs.filter(x => !isFutureStart(x.it)) : l.xs;
   const future = l.key === 'todo' ? l.xs.filter(x => isFutureStart(x.it)) : [];
   // To do shows its first active cards, and every one that needs the user, until opened whole
-  const n = Math.max(TODO_SHOWN, active.filter(needsYou).length), capped = l.key === 'todo' && active.length > n;
+  const n = Math.max(TODO_SHOWN, active.filter(waitsOnYou).length), capped = l.key === 'todo' && active.length > n;
   // and a card just dropped there wherever it sorts
   const xs = capped && !state.more ? [...active.slice(0, n), ...active.slice(n).filter(x => x.moving)] : active;
   // Opened, focus goes to the first card it showed: the toggle moves past them
