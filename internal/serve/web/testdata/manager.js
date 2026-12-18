@@ -114,7 +114,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, may_rate: ctx.mayRateAllowed || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '' });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, may_rate: ctx.mayRateAllowed || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion });
     }
     if (p.startsWith('/v1/manager/queue/') && opts.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/v1/manager/queue/'.length));
@@ -206,7 +206,12 @@ const ctx = {
       if (ctx.limits === 'down') throw new TypeError('Failed to fetch');
       return Array.isArray(ctx.limits) ? res(200, ctx.limits) : res(ctx.limits, { error: 'x' });
     }
-    if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: marked(ctx.lists) });
+    if (p === '/v1/board') {
+      if (ctx.boardDenied) return res(403, { error: 'lacks board' });
+      const headers = { get: k => k === 'ETag' ? ctx.boardEtag || null : null };
+      if (ctx.boardEtag && opts.headers?.['If-None-Match'] === ctx.boardEtag) return { ...res(304, null), headers };
+      return { ...res(200, { lists: marked(ctx.lists) }), headers };
+    }
     if (p === '/v1/manager/dialogs') {
       const read = { ...res(dialogsStatus, dialogsBody), headers: { get: k => k === 'X-Dev-Unread' && ctx.dialogsUnread ? '1' : null } };
       await ctx.dialogsSlow;
@@ -2130,7 +2135,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await showPrompt([prompt]);
   let slowDone;
   ctx.dialogsSlow = new Promise(done => { slowDone = done; });
-  const slow = run('fetchBoardAndDialogs()');
+  const slow = run('fetchDialogs()');
   await settle();
   ctx.dialogsSlow = null;
   ctx.onReply = () => { dialogsBody = []; return [200, { result: 'sent' }]; };
@@ -2144,7 +2149,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   for (const asks of [[next], [prompt, next]]) {
     dialogsBody = asks;
     ctx.dialogsSlow = new Promise(done => late.push(done));
-    late.push(run('fetchBoardAndDialogs()'));
+    late.push(run('fetchDialogs()'));
     await settle();
   }
   ctx.dialogsSlow = null;
@@ -2157,11 +2162,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   let lateList;
   ctx.dialogsSlow = new Promise(done => { lateList = done; });
   dialogsBody = [next];
-  const beforeUnpaired = run('fetchBoardAndDialogs()');
+  const beforeUnpaired = run('fetchDialogs()');
   await settle();
   ctx.dialogsSlow = null;
   [dialogsStatus, dialogsBody] = [401, { error: 'unpaired' }];
-  await run('fetchBoardAndDialogs()');
+  await run('fetchDialogs()');
   [dialogsStatus, dialogsBody] = [200, [prompt, next]];
   lateList();
   await beforeUnpaired;
@@ -2170,10 +2175,10 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   // A slow request of the session before, its 401 after the new pairing asked for its own list
   let oldDone, newDone;
   [dialogsStatus, ctx.dialogsSlow] = [401, new Promise(done => { oldDone = done; })];
-  const oldList = run('fetchBoardAndDialogs()');
+  const oldList = run('fetchDialogs()');
   await settle();
   [dialogsStatus, dialogsBody, ctx.dialogsSlow] = [200, [prompt], new Promise(done => { newDone = done; })];
-  const newList = run('fetchBoardAndDialogs()');
+  const newList = run('fetchDialogs()');
   await settle();
   ctx.dialogsSlow = null;
   oldDone();
@@ -3438,6 +3443,59 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     run('ui.paired = true');
     ctx.recentHandoffs = [];
     ctx.decisions = [];
+  }
+
+  // A manager tick reads the state and messages; the prompts and decisions only when their versions moved; one refresh at a time
+  {
+    const stream = ctx.streams.at(-1), fetchWas = ctx.fetch, asked = [];
+    ctx.fetch = (p, opts) => { asked.push({ p: p.split('?')[0], inm: opts?.headers?.['If-None-Match'] }); return fetchWas(p, opts); };
+    const paths = () => asked.map(a => a.p).sort().join(' ');
+    run('ui.paired = true');
+    [ctx.dialogsVersion, ctx.decisionsVersion, ctx.boardEtag] = ['d1', 'j1', 'W/"b1"'];
+    await run('refreshAll(false)');
+    check('a full refresh reads all', paths() === '/v1/board /v1/manager/decisions /v1/manager/dialogs /v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    stream.on.manager({ data: 'only-state-1' });
+    await settle();
+    check('a tick with no prompts or decisions moved: state and messages only', paths() === '/v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    ctx.dialogsVersion = 'd2';
+    stream.on.manager({ data: 'only-state-2' });
+    await settle();
+    check('prompts moved: they are read', paths() === '/v1/manager/dialogs /v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    ctx.decisionsVersion = 'j2';
+    stream.on.manager({ data: 'only-state-3' });
+    await settle();
+    check('decisions moved: they are read', paths() === '/v1/manager/decisions /v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    ctx.answersPrompts = true;
+    stream.on.manager({ data: 'only-state-4' });
+    await settle();
+    check('the right to answer changed: prompts read again', paths() === '/v1/manager/dialogs /v1/manager/messages /v1/manager/state');
+    ctx.answersPrompts = false;
+    asked.length = 0;
+    stream.on.board({ data: 'W/"b1"' });
+    await settle();
+    check('a board tick with the ETag shown reads nothing', asked.length === 0);
+    ctx.boardEtag = 'W/"b2"';
+    stream.on.board({ data: 'W/"b2"' });
+    await settle();
+    check('a new board tick reads the board alone, with the ETag shown', paths() === '/v1/board' && asked[0].inm === 'W/"b1"' && run('ui.boardEtag') === 'W/"b2"');
+    asked.length = 0;
+    let release;
+    ctx.onStateFetch = () => new Promise(r => { release = r; });
+    stream.on.manager({ data: 'burst-1' });
+    await settle();
+    for (const t of ['burst-2', 'burst-3', 'burst-4']) stream.on.manager({ data: t });
+    await settle();
+    check('ticks during a refresh wait for it', ctx.stateRequests.length && asked.filter(a => a.p === '/v1/manager/state').length === 1);
+    ctx.onStateFetch = null;
+    release(res(200, { running: true, state: 'idle', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion }));
+    await settle();
+    await settle();
+    check('then one more refresh for them all', asked.filter(a => a.p === '/v1/manager/state').length === 2 && !run('ui.refreshing') && !run('ui.refreshNext'));
+    ctx.fetch = fetchWas;
   }
 
   process.exit(0);

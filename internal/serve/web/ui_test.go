@@ -40,13 +40,19 @@ func extractFunction(t *testing.T, src, sig string) string {
 	return ""
 }
 
+// fetchBoth reads the board and the prompts at once, as a full refresh does.
+const fetchBoth = `
+const TIMEOUT_MS = 1;
+const fetchBoardAndDialogs = () => Promise.all([fetchBoard(), fetchDialogs()]);
+`
+
 func TestManagerFetchBoardAndDialogs403(t *testing.T) {
 	raw, err := static.ReadFile("static/manager.js")
 	if err != nil {
 		t.Fatal(err)
 	}
 	src := string(raw)
-	fnFetch := extractFunction(t, src, "async function fetchBoardAndDialogs()")
+	fnFetch := extractFunction(t, src, "async function fetchBoard()") + extractFunction(t, src, "async function fetchDialogs()") + fetchBoth
 
 	script := `
 const pairErr = { textContent: '', hidden: true };
@@ -58,12 +64,14 @@ const ui = {
   dialogs: null,
   dialogsDenied: false,
   dialogsSeq: 0,
+  boardSeq: 0,
+  boardEtag: '',
   boardRead: 0,
   dialogsRead: 0,
   pairOpen: false,
 };
-let responses = {};
-const api = async (_method, path) => responses[path];
+let responses = {}, asked = {};
+const api = async (_method, path, _body, _timeout, headers) => { asked[path] = headers; return responses[path]; };
 ` + fnFetch + `
 (async () => {
   const assert = (cond, msg) => { if (!cond) console.error('FAIL:', msg); };
@@ -88,6 +96,21 @@ const api = async (_method, path) => responses[path];
   };
   await fetchBoardAndDialogs();
   assert(ui.boardDenied === false && ui.board !== null, 'board 200 should clear boardDenied');
+  assert(!asked['/v1/board'], 'no board shown: asked without If-None-Match');
+
+  // 2b. The board's ETag is asked with; 304 keeps the board shown.
+  responses['/v1/board'] = { ok: true, status: 200, data: { lists: [{ boss: 'boss-b', items: [] }] }, etag: 'W/"b1"' };
+  await fetchBoardAndDialogs();
+  responses['/v1/board'] = { ok: false, status: 304, data: null, etag: 'W/"b1"' };
+  ui.boardFailed = true;
+  await fetchBoardAndDialogs();
+  assert(asked['/v1/board']?.['If-None-Match'] === 'W/"b1"', 'asked with the ETag of the board shown');
+  assert(ui.board.lists[0].boss === 'boss-b' && ui.boardFailed === false, '304 keeps the board and clears the error');
+
+  // 2c. 304 with no board shown (none could have been asked for) is an error, not an empty board.
+  ui.board = null;
+  await fetchBoard();
+  assert(ui.board === null && ui.boardFailed === true, '304 without a board is an error');
 
   // 3. /v1/board 401 unpairs.
   responses = {
@@ -115,7 +138,8 @@ func TestManagerFetchBoardAndDialogsOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fnFetch := extractFunction(t, string(raw), "async function fetchBoardAndDialogs()")
+	src := string(raw)
+	fnFetch := extractFunction(t, src, "async function fetchBoard()") + extractFunction(t, src, "async function fetchDialogs()") + fetchBoth
 
 	script := `
 const ui = {
@@ -125,6 +149,8 @@ const ui = {
   dialogs: [],
   dialogsDenied: false,
   dialogsSeq: 0,
+  boardSeq: 0,
+  boardEtag: '',
   boardRead: 0,
   dialogsRead: 0,
   pairOpen: false,
@@ -185,7 +211,7 @@ const api = (_method, path) => {
   // 3. Later 401 drops earlier in-flight board and dialogs responses.
   const r5 = startFetch(), r6 = startFetch();
   r6.b.resolve({ ok: false, status: 401, data: {} });
-  r6.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'after-401' }] });
+  r6.d.resolve({ ok: false, status: 401, data: {} });
   await r6.done;
   r5.b.resolve({ ok: true, status: 200, data: { lists: [{ boss: 'leaked', items: [] }] } });
   r5.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'leaked' }] });

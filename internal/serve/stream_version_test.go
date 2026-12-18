@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/ppf/dev/internal/bossclear"
@@ -119,5 +120,25 @@ func TestStreamVersionWorkerMoments(t *testing.T) {
 	}
 	if version(RunningWorker{ActiveAt: 100, StepsDone: 1, Steps: 5}) == was {
 		t.Error("reported steps left the version as it was")
+	}
+}
+
+// The page reads the prompts again on any change to them, a box ticked too, and when they could be read only in part.
+func TestDialogsVersion(t *testing.T) {
+	d := []LiveDialog{{Session: "work-1", Nonce: "n1", Options: []LiveDialogOption{{Num: 1, Label: "a", Checkbox: true}}}}
+	was := DialogsVersion(d, nil)
+	if DialogsVersion(d, nil) != was {
+		t.Error("the same prompts gave two versions")
+	}
+	ticked := []LiveDialog{d[0]}
+	ticked[0].Options = []LiveDialogOption{{Num: 1, Label: "a", Checkbox: true, Checked: true}}
+	if DialogsVersion(ticked, nil) == was {
+		t.Error("a ticked box left the version as it was")
+	}
+	if DialogsVersion(d, errors.New("pane gone")) == was {
+		t.Error("a list read in part left the version as it was")
+	}
+	if DialogsVersion(nil, nil) == DialogsVersion([]LiveDialog{}, errors.New("x")) {
+		t.Error("an unreadable list has the version of an empty one")
 	}
 }

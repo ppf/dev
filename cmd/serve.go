@@ -707,6 +707,8 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 		withHandoffs := serve.StreamVersionWithHandoffs(baseVer, st.RecentHandoffs, st.HandOnPolicy)
 		withDecisions := serve.StreamVersionWithDecisions(withHandoffs, decisionStamps)
 		st.StreamVersion = serve.StreamVersionWithQueue(withDecisions, st.Queue, st.QueueWaitReason)
+		st.DialogsVersion = serve.DialogsVersion(dlgs, derr)
+		st.DecisionsVersion = serve.StreamVersionWithDecisions("-", decisionStamps)
 		return st, nil
 	}
 }
