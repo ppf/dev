@@ -721,6 +721,8 @@ func TestRestoreAgents(t *testing.T) {
 	}
 	resumeT, resumeU := `'claude' '--resume' 's1' '--remote-control=devt'`, `'claude' '--resume' 's1' '--remote-control=devu'`
 	freshT, freshU := `'claude' '--remote-control=devt'`, `'claude' '--remote-control=devu'`
+	resumeWorkerT := `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--resume' 's1' ` + noRC
+	resumeWorkerTEffort := `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--resume' 's1' '--effort' 'medium' ` + noRC
 	slots := map[string]any{
 		procs:               "\"~^([^ ]*/)?lazygit( |$)\"\n",
 		slotQuery("devt"):   "zsh" + tmux.Sep + "%2" + tmux.Sep + "/repo\n",
@@ -757,24 +759,24 @@ func TestRestoreAgents(t *testing.T) {
 			name: "a worker resumes without Remote Control, another session with it",
 			state: line("devt", "claude", "s1", transcript, "/repo") + line("devu", "claude", "s1", transcript, "/repo") +
 				":started_by\tdevt\tboss-p\n",
-			replies: with(map[string]any{send("%2", `'claude' '--resume' 's1' `+noRC): "",
+			replies: with(map[string]any{send("%2", resumeWorkerT): "",
 				send("%5", resumeU): "", "has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": ""}),
 			want: []string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt"),
-				send("%2", `'claude' '--resume' 's1' `+noRC), slotQuery("devu"), send("%5", resumeU)},
+				send("%2", resumeWorkerT), slotQuery("devu"), send("%5", resumeU)},
 		},
 		{
 			name: "each keeps the model and effort it started with: a resume the effort (it keeps its model itself), a fresh one both",
 			state: line("devt", "claude", "s1", transcript, "/repo") + line("devu", "claude", "s9", transcript+".gone", "/repo") +
 				":started_by\tdevt\tboss-p\n:started_with\tdevt\tsonnet\tmedium\n:started_with\tdevu\topus\thigh\n:started_with\tlive\topus\thigh\n" +
 				":started_with\tgone\topus\t\n",
-			replies: with(map[string]any{send("%2", `'claude' '--resume' 's1' '--effort' 'medium' `+noRC): "",
+			replies: with(map[string]any{send("%2", resumeWorkerTEffort): "",
 				send("%5", `'claude' '--model' 'opus' '--effort' 'high' '--remote-control=devu'`): "",
 				"has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": "",
 				"has-session -t =devu": "", "has-session -t =gone": errors.New("no session"),
 				"set-option -t =devt: @dev_model sonnet ; set-option -t =devt: @dev_effort medium": "",
 				"set-option -t =devu: @dev_model opus ; set-option -t =devu: @dev_effort high":     ""}),
 			want: slices.Concat([]string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt"),
-				send("%2", `'claude' '--resume' 's1' '--effort' 'medium' `+noRC), slotQuery("devu")}, fresh("devu", "s9"), []string{send("%5", `'claude' '--model' 'opus' '--effort' 'high' '--remote-control=devu'`),
+				send("%2", resumeWorkerTEffort), slotQuery("devu")}, fresh("devu", "s9"), []string{send("%5", `'claude' '--model' 'opus' '--effort' 'high' '--remote-control=devu'`),
 				"has-session -t =devt", "set-option -t =devt: @dev_model sonnet ; set-option -t =devt: @dev_effort medium",
 				"has-session -t =devu", "set-option -t =devu: @dev_model opus ; set-option -t =devu: @dev_effort high", "has-session -t =gone"}),
 		},
