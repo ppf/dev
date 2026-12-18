@@ -80,6 +80,8 @@ function whoOf(x) {
 }
 
 const needsYou = x => !x.done && !!x.it.needs_you;
+// waitsOnYou is what the waiting panel lists too (it.waiting) or the board marks red: first in a lane, in the shared order.
+const waitsOnYou = x => needsYou(x) || (!x.done && !!x.it.waiting);
 
 // ASKING is the line of an ask whose question the manager has up now (dev todo asking).
 const ASKING = 'asked in manager now';
@@ -135,7 +137,6 @@ const deadlineOf = it => (it.due && it.until) ? Math.min(it.due, it.until) : (it
 const isOverdue = (it, now = Date.now()) => !it.done && !isFutureStart(it, now) && (!!it.overdue || (!!it.due && it.due <= now / 1000));
 // priorityOf normalizes item priority to 'high', 'normal', or 'low'.
 const priorityOf = it => it.priority === 'high' || it.priority === 'low' ? it.priority : 'normal';
-const prioRank = p => p === 'high' ? 0 : p === 'low' ? 2 : 1;
 
 // matches is whether x passes filter f: {project, who: assignee keys (none: anyone), needs: only what needs the user, as
 // the tally counts it, origin: only what that origin made ('' or none: anyone), priority: ''|'all'|'overdue'|'high'|'normal'|'low'}.
@@ -170,13 +171,13 @@ function whos(xs, proj = '') {
 }
 
 // lanes are xs by column, each in its order: Done newest first; the others what needs the user first, then (To do)
-// future --start at the bottom, then urgency (overdue -> priority -> nearest deadline), then (To do) the user's, then oldest.
+// future --start at the bottom, then urgency (decision -> overdue -> due today -> the rest, nearest deadline first), then (To do) the user's, then oldest.
 function lanes(xs, now = Date.now()) {
   return COLUMNS.map(c => {
     const got = xs.filter(x => columnOf(x) === c.key);
     got.sort(c.key === 'done' ? (a, b) => doneAt(b) - doneAt(a)
       : (a, b) => {
-          const ny = needsYou(b) - needsYou(a);
+          const ny = waitsOnYou(b) - waitsOnYou(a);
           if (ny) return ny;
           if (c.key === 'todo') {
             const fa = isFutureStart(a.it, now), fb = isFutureStart(b.it, now);

@@ -192,6 +192,8 @@ const wmix = [
   { id: 9, text: 'hand-on', hand_on: {}, added: t - 5 },
 ].map(it => ({ list: live, it }));
 const sorted = f => [...wmix].sort(f).map(x => x.it.text);
+const lane = lanes([{ list: live, it: { id: 1, text: 'blocked worker', column: 'progress', needs_you: true, waiting: true, added: t - 10 } }, { list: live, it: { id: 2, text: 'late task', column: 'progress', waiting: true, due: t - 60, overdue: true, added: t - 5 } }]);
+say('lane and panel order agree on needs_you vs overdue', lane[1].xs.map(x => x.it.text), ['late task', 'blocked worker']);
 say('waitOrder', sorted((a, b) => waitOrder(a.it, b.it, now)), ['decision old', 'decision new', 'hand-on', 'overdue old', 'overdue recent', 'today late', 'tomorrow', 'old undated', 'new undated']);
 
 say('tally #696: overdue and scheduled counted', tally(sched, now), { need: 1, mine: 3, open: 9, overdue: 1, scheduled: 2 });
