@@ -691,6 +691,8 @@ func dialogText(s Session) (text string, options []string) {
 			options = append(options, oneLine(c.Label))
 		}
 		return oneLine(q.Questions[0].Question), options
+	case q.Tool == agent.OpenCodeAsk && len(q.Questions) > 0: // no options: a key doesn't answer its form
+		return oneLine(q.Questions[0].Question), nil
 	case q.Command != "":
 		return oneLine(q.Tool + ": " + q.Command), nil
 	case q.Tool != "":

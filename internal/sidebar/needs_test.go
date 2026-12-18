@@ -1226,3 +1226,11 @@ func TestSidebarUncheckedDraftBadge(t *testing.T) {
 		t.Errorf("sidebar needLine missing unchecked badge: %q", line)
 	}
 }
+
+// An OpenCode worker's form shows its first question, and no options: a key doesn't answer it.
+func TestDialogTextOpenCodeForm(t *testing.T) {
+	text, options := dialogText(Session{Name: "w", Question: `{"tool":"question","questions":[{"question":"Which\n style?","options":[{"label":"Diff"}]}]}`})
+	if text != "Which style?" || options != nil {
+		t.Errorf("text %q, options %q", text, options)
+	}
+}

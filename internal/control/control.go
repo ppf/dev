@@ -1279,19 +1279,23 @@ var (
 // AnswerOpenCode answers the permission request OpenCode worker pane waits on (opencode.OptAsk) with option n
 // (1-based) of OpenCodeReplies, through its server: its TUI's keys for the options aren't digits.
 func AnswerOpenCode(c *tmux.Client, pane string, n int) error {
-	if n < 1 || n > len(OpenCodeReplies) {
-		return fmt.Errorf("OpenCode's permission prompt has options 1-%d", len(OpenCodeReplies))
-	}
 	ask, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptAsk+"}")
 	if err != nil {
 		return err
 	}
 	session, req, ok := strings.Cut(strings.TrimSpace(ask), " ")
 	if !ok {
-		if form, _ := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptForm+"}"); strings.TrimSpace(form) != "" {
+		form, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptForm+"}")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(form) != "" {
 			return errors.New("the OpenCode worker asks a question, not for a permission: it is answered in its terminal")
 		}
 		return errors.New("the OpenCode worker waits on no permission request")
+	}
+	if n < 1 || n > len(OpenCodeReplies) {
+		return fmt.Errorf("OpenCode's permission prompt has options 1-%d", len(OpenCodeReplies))
 	}
 	// The request may be a subagent's session's, on the worker's server all the same
 	worker, err := openCodeSession(c, pane)

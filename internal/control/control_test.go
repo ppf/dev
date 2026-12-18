@@ -1247,7 +1247,9 @@ func TestAnswerOpenCodeForm(t *testing.T) {
 		}
 		return "\n", nil
 	})
-	if err := AnswerOpenCode(c, "%1", 1); err == nil || !strings.Contains(err.Error(), "asks a question") {
-		t.Errorf("err = %v", err)
+	for _, n := range []int{1, 3} { // an option of the question's own too
+		if err := AnswerOpenCode(c, "%1", n); err == nil || !strings.Contains(err.Error(), "asks a question") {
+			t.Errorf("option %d: err = %v", n, err)
+		}
 	}
 }

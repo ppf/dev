@@ -736,4 +736,23 @@ func TestBridgeResyncForms(t *testing.T) {
 	if want := []string{"started", "form frm_1", "answered"}; !slices.Equal(fx.got, want) {
 		t.Fatalf("got %q, want %q", fx.got, want)
 	}
+	// A request is shown before a form, and the form shown stays so whatever order the server lists them in
+	fx.got = nil
+	one, two := Form{ID: "frm_1", SessionID: "ses_root"}, Form{ID: "frm_2", SessionID: "ses_root"}
+	for _, st := range []struct {
+		pending []Permission
+		forms   []Form
+	}{
+		{[]Permission{{ID: "per_1", SessionID: "ses_root", Action: "shell"}}, []Form{one}},
+		{nil, []Form{one}},
+		{nil, []Form{two, one}},
+		{nil, []Form{two}},
+	} {
+		if err := b.Resync(nil, running, st.pending, st.forms); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"asked per_1 shell", "form frm_1", "form frm_2"}; !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
 }

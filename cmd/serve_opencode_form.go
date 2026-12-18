@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/ppf/dev/internal/agent"
-	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/serve"
 )
@@ -43,9 +42,9 @@ func (d *dialogs) readOpenCodeForm(r dialogPane, capture string) (v dialogView, 
 	}}
 	mark := func(s string) string {
 		s, cut := clip(s, maxOpenCodeNote)
-		s, found := herd.MarkUnseen(s)
-		v.dlg.Cut, v.dlg.Unseen = v.dlg.Cut || cut, v.dlg.Unseen || found
-		return s
+		marked := markUnseen(s)
+		v.dlg.Cut, v.dlg.Unseen = v.dlg.Cut || cut, v.dlg.Unseen || marked != s
+		return marked
 	}
 	for _, field := range f.Fields {
 		q := serve.LiveQuestion{Question: mark(field.Description), Header: mark(field.Title), Multi: field.Type == "multiselect"}

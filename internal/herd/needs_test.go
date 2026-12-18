@@ -1214,3 +1214,16 @@ func TestNeedsAnswerClosedAndHandOn(t *testing.T) {
 		}
 	}
 }
+
+// An OpenCode worker's permission prompt is answered from the board, its question tool's form is not.
+func TestOpenCodeAsksNotForm(t *testing.T) {
+	t1 := tile{deciding: true}
+	t1.sess.Agent = "OpenCode"
+	if !openCodeAsks(t1) {
+		t.Error("a permission prompt isn't the board's to answer")
+	}
+	t1.question = agent.OpenCodeForm([]agent.Ask{{Question: "Which?"}})
+	if openCodeAsks(t1) {
+		t.Error("a form is the board's to answer")
+	}
+}

@@ -58,6 +58,9 @@ func NewBridge(root string, fx Effects) *Bridge {
 // Pending is the permission requests the worker waits on, oldest first.
 func (b *Bridge) Pending() []Permission { return slices.Clone(b.pending) }
 
+// Forms is the forms the worker waits on, oldest first.
+func (b *Bridge) Forms() []Form { return slices.Clone(b.forms) }
+
 // Handle acts on event e at now; an event of the worker's it can't read is an error, so the bridge's log shows it.
 func (b *Bridge) Handle(e Event, now time.Time) error {
 	var d struct {
@@ -248,12 +251,15 @@ func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Pe
 	for i, p := range b.pending {
 		known[p.ID] = i + 1
 	}
+	for i, f := range b.forms {
+		known[f.ID] = i + 1
+	}
 	b.pending = slices.DeleteFunc(pending, func(p Permission) bool { return !b.tree[p.SessionID] })
 	b.forms = slices.DeleteFunc(forms, func(f Form) bool { return !b.tree[f.SessionID] })
 	// Those known keep their order, oldest first; the new ones come after
-	slices.SortStableFunc(b.pending, func(x, y Permission) int {
-		return cmp.Compare(cmp.Or(known[x.ID], len(known)+1), cmp.Or(known[y.ID], len(known)+1))
-	})
+	age := func(id string) int { return cmp.Or(known[id], len(known)+1) }
+	slices.SortStableFunc(b.pending, func(x, y Permission) int { return cmp.Compare(age(x.ID), age(y.ID)) })
+	slices.SortStableFunc(b.forms, func(x, y Form) int { return cmp.Compare(age(x.ID), age(y.ID)) })
 	return errors.Join(err, b.show(shown))
 }
 

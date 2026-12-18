@@ -371,11 +371,12 @@ func resync(api *opencode.Client, b *opencode.Bridge) error {
 	if err != nil {
 		return err
 	}
+	// Without the server's forms the bridge keeps its own: the turns and requests are still set right
 	forms, err := api.FormsOf(sessions)
 	if err != nil {
-		return err
+		forms = b.Forms()
 	}
-	return b.Resync(kids, running, pending, forms)
+	return errors.Join(err, b.Resync(kids, running, pending, forms))
 }
 
 // ready gives the worker its start text (standing rules, shared memory) as an instruction entry, as OpenCode runs no
@@ -488,14 +489,19 @@ func (fx *openCodeEffects) AskedForm(f opencode.Form) error {
 		return err
 	}
 	q := formQuestion(f)
-	if err := agent.RecordQuestion(fx.c, fx.pane, q); err != nil {
-		return err
+	big := agent.RecordQuestion(fx.c, fx.pane, q)
+	if big != nil && len(q.Questions) > 0 {
+		// More than tmux takes in a command: the pane has its first question alone, the page reads the form from the server
+		q.Questions = []agent.Ask{{Question: q.Questions[0].Question, Header: q.Questions[0].Header}}
+		if err := agent.RecordQuestion(fx.c, fx.pane, q); err != nil {
+			return errors.Join(big, err)
+		}
 	}
 	if _, err := fx.c.Run("set-option", "-p", "-t", fx.pane, opencode.OptForm, f.SessionID+" "+f.ID, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptAsk); err != nil {
-		return err
+		return errors.Join(big, err)
 	}
-	return fx.record(agent.Waiting, map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
-		"title": "Asks a question", "message": q.Ask()}, true)
+	return errors.Join(big, fx.record(agent.Waiting, map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
+		"title": "Asks a question", "message": q.Ask()}, true))
 }
 
 func formQuestion(f opencode.Form) agent.Question {
