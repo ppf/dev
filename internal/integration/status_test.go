@@ -94,18 +94,18 @@ func TestStatus(t *testing.T) {
 	start("boss-sklep", "manager", "idle", true)
 	start("blog-szablony", "boss-blog", "working", false)
 	blog, sklep, kurs := store("blog"), store("sklep"), store("kurs")
-	work := add(blog, todo.Item{Text: "Nowe szablony", On: "blog-szablony", Session: &todo.Session{ID: "blog-szablony", Name: "blog-szablony"}})
+	work := add(blog, todo.Item{Text: "Szablony", On: "blog-szablony", Session: &todo.Session{ID: "blog-szablony", Name: "blog-szablony"}})
 	ask := add(blog, todo.Item{Text: "Czy wysłać biuletyn?", Options: []string{"Tak", "Nie"}})
 	add(sklep, todo.Item{Text: "Zrób eksport", On: todo.Boss})
 	add(sklep, todo.Item{Text: "Odłożone: raport", On: todo.Boss})
 	add(kurs, todo.Item{Text: "Plan", On: todo.Boss})
-	at := since.Format("15:04")
+	at := strings.TrimPrefix(since.Format("15:04"), "0")
 
 	out := dev("status")
-	has("ordinary day", out, "czeka na Ciebie: 1 (decyzje: 1)", "  decyzja  boss-blog #"+strconv.Itoa(ask)+"  Czy wysłać biuletyn?\n",
-		"boss-blog   workerzy pracują: 1\n", "blog-szablony  pracuje od "+at+"  #"+strconv.Itoa(work)+" Nowe szablony, opus medium\n",
-		"boss-sklep  bezczynny od "+at+" · otwarty, bo ", "\n              własne nieodłożone pozycje: 1\n",
-		"Zamknięci z otwartymi pozycjami, bez terminu na dziś: boss-kurs (1)\n")
+	has("ordinary day", out, "czeka na Ciebie: 1 (1 decyzja)", "  decyzja  boss-blog #"+strconv.Itoa(ask)+"  Czy wysłać biuletyn?\n",
+		"boss-blog   workerzy pracują: 1\n", "blog-szablony  pracuje od "+at+"  #"+strconv.Itoa(work)+" Szablony, opus medium\n",
+		"boss-sklep  bezczynny od "+at+" · otwarty, bo ", "\n              1 własna nieodłożona pozycja\n",
+		"Zamknięci z otwartymi pozycjami: boss-kurs (1). Nic na dziś.\n")
 	if waiting := dev("todo", "--all", "--waiting"); !strings.HasPrefix(waiting, "Czeka na Ciebie: 1\n") {
 		t.Errorf("❌ waiting: %s", waiting)
 	}
@@ -114,11 +114,11 @@ func TestStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.T("kill-session", "-t", "=blog-szablony")
-	has("quiet day", dev("status"), "nic na Ciebie nie czeka\n", "Spokojnie, nikt nie pracuje. Bezczynni: manager, boss-blog, boss-sklep\n", "boss-sklep: otwarty, bo ")
+	has("quiet day", dev("status"), "nic na Ciebie nie czeka\n", "Spokojnie: manager, boss-blog i boss-sklep bezczynni, nikt nie pracuje.\n", "boss-sklep: otwarty, bo ")
 
 	late := add(kurs, todo.Item{Text: "Zatwierdź program", Until: time.Now().Add(time.Second).Unix()})
 	time.Sleep(1100 * time.Millisecond)
-	has("something overdue", dev("status"), "czeka na Ciebie: 1 (po terminie: 1)", "boss-kurs #"+strconv.Itoa(late)+"  Zatwierdź program (boss zamknięty)\n")
+	has("something overdue", dev("status"), "czeka na Ciebie: 1 (1 po terminie)", "boss-kurs #"+strconv.Itoa(late)+"  Zatwierdź program (boss zamknięty)\n")
 
 	if n := strings.Count(s.T("list-sessions"), "\n") + 1; n != 3 {
 		t.Errorf("❌ %d sessions left, want 3", n)

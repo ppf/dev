@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-
 	"fmt"
 	"io"
 	"maps"
@@ -12,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -114,7 +114,9 @@ type statusItem struct {
 type statusClose struct {
 	Verdict string `json:"verdict"`
 	Reason  string `json:"reason"`
-	Detail  string `json:"detail,omitempty"`
+	Detail  string `json:"detail,omitempty"` // the open thread, With its other side, Awaits: that side is to answer
+	With    string `json:"with,omitempty"`
+	Awaits  bool   `json:"awaits,omitempty"`
 }
 
 type statusBoss struct {
@@ -146,6 +148,7 @@ type statusData struct {
 	agents     []control.Agent
 	agentsOK   bool
 	closing    []closelist.Result
+	unchecked  string // why closing lacks sessions
 	limits     []selector.PoolLimits
 	closedAt   map[string]time.Time
 	errs       []string
@@ -236,7 +239,15 @@ func readStatus(ctx context.Context, c *tmux.Client, now time.Time) statusData {
 		}
 		return as, err
 	})
-	closing := within(statusCloseLimit, func() ([]closelist.Result, error) { return closelist.List(c, now) })
+	var mu sync.Mutex
+	var checked []closelist.Result
+	closing := within(statusCloseLimit, func() (struct{}, error) {
+		return struct{}{}, closelist.Each(c, now, func(r closelist.Result) {
+			mu.Lock()
+			defer mu.Unlock()
+			checked = append(checked, r)
+		})
+	})
 	limits := within(statusQuotaLimit, func() ([]selector.PoolLimits, error) {
 		r, err := limitsReader()
 		if err != nil {
@@ -285,9 +296,12 @@ func readStatus(ctx context.Context, c *tmux.Client, now time.Time) statusData {
 	if d.agentsOK = err == nil; !d.agentsOK {
 		failed("nie odczytano stanu sesji", err)
 	}
-	if d.closing, err = closing(); err != nil {
-		failed("nie odczytano, dlaczego bezczynne sesje są otwarte", err)
+	if _, err = closing(); err != nil {
+		d.unchecked = plain(err.Error())
 	}
+	mu.Lock()
+	d.closing = slices.Clone(checked)
+	mu.Unlock()
 	if d.limits, err = limits(); err != nil {
 		failed("nie odczytano limitów", err)
 	}
@@ -353,8 +367,11 @@ func buildStatus(d statusData, now time.Time) statusReport {
 	for _, c := range d.closing {
 		closing[c.Session] = c
 		if c.Verdict == closelist.CheckFailed {
-			r.Errors = append(r.Errors, plain(c.Session)+": nie sprawdzono, czy można zamknąć ("+closeReason(c.Reason, "")+")")
+			r.Errors = append(r.Errors, plain(c.Session)+": nie sprawdzono, czy można zamknąć ("+closeReason(c.Reason)+")")
 		}
+	}
+	if d.unchecked != "" {
+		r.Errors = append(r.Errors, uncheckedLine(d, closing, now))
 	}
 	lists := map[string]bossList{}
 	for _, bl := range d.lists {
@@ -436,6 +453,20 @@ func buildStatus(d statusData, now time.Time) statusReport {
 	return r
 }
 
+// uncheckedLine names the resting sessions the close check didn't get to.
+func uncheckedLine(d statusData, closing map[string]closelist.Result, now time.Time) string {
+	var names []string
+	for _, a := range d.agents {
+		if _, ok := closing[a.Session]; !ok && a.Session != inbox.Manager && statusSessionOf(a, nil, now).State == agent.Idle {
+			names = append(names, plain(a.Session))
+		}
+	}
+	if len(names) == 0 {
+		return "nie sprawdzono wszystkich sesji, czy można je zamknąć (" + d.unchecked + ")"
+	}
+	return strings.Join(names, ", ") + ": nie sprawdzono, czy można zamknąć (" + d.unchecked + ")"
+}
+
 // withoutManager is s's close reason, none for the manager: it has rules of its own.
 func withoutManager(s statusSession) *statusClose {
 	if s.Session == inbox.Manager {
@@ -482,7 +513,7 @@ func statusSessionOf(a control.Agent, closing map[string]closelist.Result, now t
 	default:
 		s.State = agent.Idle
 		if c, ok := closing[a.Session]; ok && c.Verdict != closelist.CheckFailed {
-			s.Close = &statusClose{c.Verdict, c.Reason, plain(c.Detail)}
+			s.Close = &statusClose{c.Verdict, c.Reason, plain(c.Detail), plain(c.With), c.Awaits}
 		}
 	}
 	return s
@@ -511,6 +542,9 @@ func statusNeedsOf(d statusData, now time.Time) *statusNeeds {
 				kind = needOverdue
 			case it.Status == todo.StatusBlocked:
 				kind, need.Session = needPrompt, plain(it.StatusOn)
+				if i := slices.IndexFunc(d.dialogs, func(l serve.LiveDialog) bool { return l.Session == it.StatusOn && l.Title != "" }); i >= 0 {
+					need.Text = plain(d.dialogs[i].Title)
+				}
 			case len(it.Options) > 0:
 				kind = needDecision
 			case it.StartLate:

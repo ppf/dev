@@ -59,18 +59,42 @@ var closeReasons = map[string]string{
 	"no linked item in the last day":       "nie ma powiązanej pozycji z ostatniej doby",
 	"need a second check of the same rest": "czeka na drugie sprawdzenie",
 	"commits outside default branch and no matching merged PR": "ma commity bez scalonego PR",
+	"cannot check linked PR":                                   "nie odczytano PR z GitHuba",
+	"cannot check open PRs":                                    "nie odczytano PR z GitHuba",
+	"cannot check PRs for HEAD":                                "nie odczytano PR z GitHuba",
+	"cannot fetch or verify origin HEAD":                       "nie pobrano zmian ze zdalnego repozytorium",
 }
 
 // closeReason is closelist's reason in Polish, its own words when there are none.
-func closeReason(reason, detail string) string {
+func closeReason(reason string) string {
 	var id int
 	if n, _ := fmt.Sscanf(reason, "item #%d still open", &id); n == 1 {
 		return fmt.Sprintf("pozycja #%d jest nieodhaczona", id)
 	}
-	if thread, to, ok := strings.Cut(detail, " "); ok && reason == "open thread" {
-		return "jego wątek " + thread + " (" + to + ") jest niezamknięty"
-	}
 	return cmp.Or(closeReasons[reason], plain(reason))
+}
+
+// ofSession is session's name after "do" or "odpowiedź".
+func ofSession(session string) string {
+	if session == inbox.Manager {
+		return "managera"
+	}
+	if name, ok := strings.CutPrefix(session, "boss-"); ok {
+		return "bossa " + name
+	}
+	return session
+}
+
+// counted is n with its Polish plural form.
+func counted(n int, one, few, many string) string {
+	form := many
+	switch {
+	case n == 1:
+		form = one
+	case n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14):
+		form = few
+	}
+	return fmt.Sprintf("%d %s", n, form)
 }
 
 func whyOpen(c *statusClose) string {
@@ -79,8 +103,12 @@ func whyOpen(c *statusClose) string {
 		return ""
 	case c.Verdict == closelist.WouldClose:
 		return "można zamknąć"
+	case c.With != "" && c.Awaits:
+		return "otwarty, bo czeka na odpowiedź " + ofSession(c.With) + " (wątek " + c.Detail + ")"
+	case c.With != "":
+		return "otwarty, bo wątek " + c.Detail + " do " + ofSession(c.With) + " jest niezamknięty"
 	}
-	return "otwarty, bo " + closeReason(c.Reason, c.Detail)
+	return "otwarty, bo " + closeReason(c.Reason)
 }
 
 // statusText builds the text: rows of cells in columns, or stacked when narrow. Width 0 wraps nothing.
@@ -128,6 +156,13 @@ func (t *statusText) red(s string) string {
 	return "\x1b[31m" + s + "\x1b[0m"
 }
 
+func (t *statusText) heading(s string) {
+	if t.colour {
+		s = "\x1b[1m" + s + "\x1b[0m"
+	}
+	t.line(0, 2, s)
+}
+
 func pad(s string, width int) string {
 	return s + strings.Repeat(" ", max(width-ansi.StringWidth(s), 0))
 }
@@ -143,7 +178,7 @@ func widest[T any](rows []T, cell func(T) string) int {
 
 func printStatus(r statusReport, width int, colour bool) string {
 	t := &statusText{width: width, colour: colour}
-	t.line(0, 2, "Status z "+r.At.Format("15:04")+" · "+needsHead(r.NeedsYou))
+	t.heading("Status z " + clock(r.At) + " · " + needsHead(r.NeedsYou))
 	if r.NeedsYou != nil && r.NeedsYou.Total > 0 {
 		t.needs(*r.NeedsYou, r.At)
 	}
@@ -176,29 +211,37 @@ func needsHead(n *statusNeeds) string {
 	}
 	var parts []string
 	for _, p := range []struct {
-		n    int
-		what string
-	}{{n.Overdue, "po terminie"}, {n.Prompts, "pytania z terminala"}, {n.Decisions, "decyzje"}, {n.StartLate, "start nieodebrany"},
-		{n.Today, "na dziś"}, {n.OpenBot, "w OpenBot"}, {n.Later, "bez terminu na dziś"}} {
+		n              int
+		one, few, many string
+	}{
+		{n.Overdue, "po terminie", "po terminie", "po terminie"},
+		{n.Decisions, "decyzja", "decyzje", "decyzji"},
+		{n.Today, "na dziś", "na dziś", "na dziś"},
+		{n.Prompts, "pytanie z terminala", "pytania z terminala", "pytań z terminala"},
+		{n.StartLate, "nieodebrany start", "nieodebrane starty", "nieodebranych startów"},
+		{n.OpenBot, "w OpenBot", "w OpenBot", "w OpenBot"},
+		{n.Later, "bez terminu na dziś", "bez terminu na dziś", "bez terminu na dziś"},
+	} {
 		if p.n > 0 {
-			parts = append(parts, fmt.Sprintf("%s: %d", p.what, p.n))
+			parts = append(parts, counted(p.n, p.one, p.few, p.many))
 		}
 	}
 	return fmt.Sprintf("czeka na Ciebie: %d (%s)", n.Total, strings.Join(parts, ", "))
 }
 
 func (t *statusText) needs(n statusNeeds, now time.Time) {
-	t.WriteString("\nDla Ciebie\n")
+	t.WriteString("\n")
+	t.heading("Dla Ciebie")
 	when := func(x statusNeed) string {
 		switch x.Kind {
 		case needOverdue:
 			return "po terminie od " + dayOrClock(*x.Deadline, now)
 		case needPrompt:
-			if x.ID != 0 {
-				return "czeka worker " + x.Session
-			}
 			return "pytanie z terminala"
 		case needDecision:
+			if x.Deadline != nil && endsToday(x.Deadline.Unix(), now) {
+				return "decyzja, " + dueToday(*x.Deadline, now)
+			}
 			return "decyzja"
 		case needStartLate:
 			return "start nieodebrany"
@@ -206,7 +249,7 @@ func (t *statusText) needs(n statusNeeds, now time.Time) {
 		return dueToday(*x.Deadline, now)
 	}
 	source := func(x statusNeed) string {
-		if x.ID == 0 {
+		if x.Kind == needPrompt {
 			return x.Session
 		}
 		return fmt.Sprintf("%s #%d", x.Boss, x.ID)
@@ -231,10 +274,10 @@ func (t *statusText) needs(n statusNeeds, now time.Time) {
 		t.line(4, 4, x.Text)
 	}
 	if n.OpenBot > 0 {
-		t.line(2, 4, fmt.Sprintf("+ pytania w OpenBot: %d", n.OpenBot))
+		t.line(2, 4, "+ "+counted(n.OpenBot, "pytanie", "pytania", "pytań")+" w OpenBot")
 	}
 	if n.Later > 0 {
-		t.line(2, 4, fmt.Sprintf("+ bez terminu na dziś: %d (dev todo --all --waiting)", n.Later))
+		t.line(2, 4, fmt.Sprintf("+ %d bez terminu na dziś: dev todo --all --waiting", n.Later))
 	}
 }
 
@@ -242,10 +285,14 @@ func (t *statusText) bosses(r statusReport) {
 	// Closed ones nothing is due on share one line
 	var rows []statusBoss
 	var closed []string
+	rest := " Nic na dziś."
 	calm := r.NeedsYou != nil && r.NeedsYou.Total == 0 && len(r.WithoutBoss) == 0
 	for _, b := range r.Bosses {
 		if b.State == stateClosed && len(b.Dates) == 0 {
 			closed = append(closed, fmt.Sprintf("%s (%d)", b.Session, b.OpenItems))
+			if r.NeedsYou != nil && slices.ContainsFunc(r.NeedsYou.Items, func(x statusNeed) bool { return x.Boss == b.Session }) {
+				rest = " Poza listą wyżej nic na dziś."
+			}
 			continue
 		}
 		calm = calm && b.State == agent.Idle && len(b.Workers) == 0 && len(b.Dates) == 0
@@ -253,28 +300,30 @@ func (t *statusText) bosses(r statusReport) {
 	}
 	switch {
 	case calm:
-		t.calm(rows)
+		t.calm(rows, r.At)
 	case len(rows) > 0:
-		t.WriteString("\nBossowie\n")
+		t.WriteString("\n")
+		t.heading("Bossowie")
 		name := widest(rows, func(b statusBoss) string { return b.Session })
 		for _, b := range rows {
 			t.boss(b, name, r.At)
 		}
 	}
 	if len(r.WithoutBoss) > 0 {
-		t.WriteString("\nBez bossa\n")
+		t.WriteString("\n")
+		t.heading("Bez bossa")
 		t.workers(r.WithoutBoss, 2, r.At)
 	}
 	if len(closed) > 0 {
 		if !calm {
 			t.WriteString("\n")
 		}
-		t.line(0, 2, "Zamknięci z otwartymi pozycjami, bez terminu na dziś: "+strings.Join(closed, ", "))
+		t.line(0, 2, "Zamknięci z otwartymi pozycjami: "+strings.Join(closed, ", ")+"."+rest)
 	}
 }
 
 // calm is the bosses when nothing waits and no one works.
-func (t *statusText) calm(rows []statusBoss) {
+func (t *statusText) calm(rows []statusBoss, now time.Time) {
 	t.WriteString("\n")
 	if len(rows) == 0 {
 		t.line(0, 2, "Spokojnie: żaden boss nie działa.")
@@ -284,10 +333,17 @@ func (t *statusText) calm(rows []statusBoss) {
 	for _, b := range rows {
 		names = append(names, b.Session)
 	}
-	t.line(0, 2, "Spokojnie, nikt nie pracuje. Bezczynni: "+strings.Join(names, ", "))
+	who, last := names[len(names)-1]+" bezczynny", len(names)-1
+	if last > 0 {
+		who = strings.Join(names[:last], ", ") + " i " + names[last] + " bezczynni"
+	}
+	t.line(0, 2, "Spokojnie: "+who+", nikt nie pracuje.")
 	for _, b := range rows {
 		if why := whyOpen(b.Close); why != "" {
-			t.line(0, 2, b.Session+": "+why)
+			if b.Close.Reason == closelist.IdleShort && b.Since != nil {
+				why += " (od " + statusClock(*b.Since, now) + ")"
+			}
+			t.line(0, 2, b.Session+": "+why+".")
 		}
 		if hint := notPutOff(b); hint != "" {
 			t.line(2, 4, hint)
@@ -300,24 +356,25 @@ func notPutOff(b statusBoss) string {
 	if b.State != agent.Idle || b.OwnNotPutOff == 0 || b.Session == inbox.Manager {
 		return ""
 	}
-	return fmt.Sprintf("własne nieodłożone pozycje: %d", b.OwnNotPutOff)
+	return counted(b.OwnNotPutOff, "własna nieodłożona pozycja", "własne nieodłożone pozycje", "własnych nieodłożonych pozycji")
 }
 
 func (t *statusText) boss(b statusBoss, name int, now time.Time) {
 	state, why := stateText(b.statusSession, now), whyOpen(b.Close)
+	var dates, more []string
+	for _, d := range b.Dates {
+		dates = append(dates, dateText(d, now))
+	}
+	onDates := strings.Join(dates, ", ")
 	switch b.State {
 	case stateOnWorker:
 		state = fmt.Sprintf("workerzy pracują: %d", b.WorkersWorking)
 	case stateClosed:
-		why = fmt.Sprintf("otwarte pozycje: %d", b.OpenItems)
+		why = counted(b.OpenItems, "otwarta pozycja", "otwarte pozycje", "otwartych pozycji") + "; " + onDates
+		onDates = ""
 	}
-	var more []string
-	if len(b.Dates) > 0 {
-		var dates []string
-		for _, d := range b.Dates {
-			dates = append(dates, dateText(d, now))
-		}
-		more = append(more, strings.Join(dates, ", "))
+	if onDates != "" {
+		more = append(more, onDates)
 	}
 	if hint := notPutOff(b); hint != "" {
 		more = append(more, hint)
@@ -406,12 +463,20 @@ func dateText(d statusDate, now time.Time) string {
 	return fmt.Sprintf("#%d na %s", d.ID, dueToday(d.At, now))
 }
 
-// statusClock is lineClock that also says tomorrow.
+func clock(t time.Time) string { return fmt.Sprintf("%d:%02d", t.Hour(), t.Minute()) }
+
+// statusClock is t's time, with the day unless it's today.
 func statusClock(t, now time.Time) string {
-	if t = t.In(now.Location()); t.Format(time.DateOnly) == now.AddDate(0, 0, 1).Format(time.DateOnly) {
-		return "jutro " + t.Format("15:04")
+	t = t.In(now.Location())
+	switch t.Format(time.DateOnly) {
+	case now.Format(time.DateOnly):
+		return clock(t)
+	case now.AddDate(0, 0, -1).Format(time.DateOnly):
+		return "wczoraj " + clock(t)
+	case now.AddDate(0, 0, 1).Format(time.DateOnly):
+		return "jutro " + clock(t)
 	}
-	return lineClock(t, now)
+	return t.Format("2.01 ") + clock(t)
 }
 
 // dateOnly reports a deadline given as a day: kept as the midnight that ends it.
@@ -421,7 +486,7 @@ func dueToday(at, now time.Time) string {
 	if at = at.In(now.Location()); dateOnly(at) {
 		return "dziś"
 	}
-	return "dziś do " + at.Format("15:04")
+	return "dziś do " + clock(at)
 }
 
 // dayOrClock is a passed deadline: its day, or its time when that is today.
@@ -432,7 +497,7 @@ func dayOrClock(at, now time.Time) string {
 	}
 	switch at.Format(time.DateOnly) {
 	case now.Format(time.DateOnly):
-		return at.Format("15:04")
+		return clock(at)
 	case now.AddDate(0, 0, -1).Format(time.DateOnly):
 		return "wczoraj"
 	}
@@ -456,7 +521,7 @@ func statusPool(p selector.PoolLimits, now time.Time) string {
 		case selector.LimitOK, selector.LimitLow, selector.LimitOut:
 			text = fmt.Sprintf("%.0f%%", math.Floor(*w.l.RemainingPct))
 			if w.l.State == selector.LimitLow {
-				text += " (mało)"
+				text += ", mało"
 			}
 			if w.l.State != selector.LimitOK && w.l.ResetAt != nil {
 				text += ", odnowi się " + statusClock(*w.l.ResetAt, now)
@@ -472,7 +537,7 @@ func statusPool(p selector.PoolLimits, now time.Time) string {
 	if len(windows) == 0 {
 		windows = []string{"brak danych"}
 	}
-	text := plain(p.Name) + " " + strings.Join(windows, ", ")
+	text := strings.TrimSuffix(plain(p.Name), " (agy)") + " " + strings.Join(windows, ", ")
 	if p.Out && !slices.Contains([]string{p.FiveHour.State, p.Week.State}, selector.LimitOut) {
 		text += ", limit osiągnięty"
 		if p.OutUntil != nil {

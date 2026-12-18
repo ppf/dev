@@ -56,7 +56,7 @@ func overdueDay() statusData {
 	blog := statusList("boss-blog", false, []sidebar.Session{
 		{Name: "blog-szablony", ID: "blog-szablony", Agent: agent.Claude, State: agent.Waiting, Deciding: true},
 		{Name: "blog-szukanie", ID: "blog-szukanie", Agent: agent.Claude, State: agent.Idle},
-	}, todo.Shown{ID: 15, Text: "Nowe szablony wpisów", On: "blog-szablony", Session: on("blog-szablony")},
+	}, todo.Shown{ID: 15, Text: "Szablony wpisów", On: "blog-szablony", Session: on("blog-szablony")},
 		todo.Shown{ID: 17, Text: "Szybsze szukanie", On: "blog-szukanie", Session: on("blog-szukanie")})
 	sklep := statusList("boss-sklep", false, nil,
 		todo.Shown{ID: 1, Text: "Zrób eksport", On: todo.Boss},
@@ -77,7 +77,7 @@ func overdueDay() statusData {
 	asking.Deciding = true
 	return statusData{
 		lists: []bossList{blog, sklep, kurs, mapa}, listsOK: true, agentsOK: true,
-		dialogs: []serve.LiveDialog{{Session: "blog-szablony", Title: "Bash"}, {Session: "obok", Title: "Uruchomić\nmigrację?"}},
+		dialogs: []serve.LiveDialog{{Session: "blog-szablony", Title: "Uruchomić\x1b[2J eksport?"}, {Session: "obok", Title: "Uruchomić\nmigrację?"}},
 		agents: []control.Agent{
 			rest("manager", "", true, agent.Working, clockAt(18, 9, 4)), rest("boss-blog", "manager", true, agent.Idle, clockAt(18, 8, 51)),
 			asking, rest("blog-szukanie", "boss-blog", false, agent.Idle, clockAt(18, 6, 20)),
@@ -86,7 +86,7 @@ func overdueDay() statusData {
 		closing: []closelist.Result{
 			{Session: "boss-blog", Verdict: "refused", Reason: "has workers"},
 			{Session: "blog-szukanie", Verdict: closelist.CheckFailed, Reason: "cannot check open PRs"},
-			{Session: "boss-sklep", Verdict: "refused", Reason: "open thread", Detail: "m204 manager"},
+			{Session: "boss-sklep", Verdict: "refused", Reason: "open thread", Detail: "m204", With: "manager"},
 			{Session: "stara", Verdict: "report only", Reason: closelist.NoAgent},
 		},
 		closedAt: map[string]time.Time{"boss-kurs": clockAt(17, 19, 49)},
@@ -96,32 +96,31 @@ func overdueDay() statusData {
 
 func TestStatusOverdueDay(t *testing.T) {
 	got := printStatus(buildStatus(overdueDay(), statusNow), 0, false)
-	want := `Status z 09:05 · czeka na Ciebie: 5 (po terminie: 1, pytania z terminala: 2, na dziś: 1, bez terminu na dziś: 1)
+	want := `Status z 9:05 · czeka na Ciebie: 5 (1 po terminie, 1 na dziś, 2 pytania z terminala, 1 bez terminu na dziś)
 
 Dla Ciebie
-  po terminie od wczoraj      boss-kurs #7   Zatwierdź program kursu\u202E (boss zamknięty)
-  czeka worker blog-szablony  boss-blog #15  Nowe szablony wpisów
-  pytanie z terminala         obok           Uruchomić migrację?
-  dziś do 12:00               boss-kurs #9   Odpisz prowadzącej (boss zamknięty)
-  + bez terminu na dziś: 1 (dev todo --all --waiting)
+  po terminie od wczoraj  boss-kurs #7   Zatwierdź program kursu\u202E (boss zamknięty)
+  pytanie z terminala     blog-szablony  Uruchomić eksport?
+  pytanie z terminala     obok           Uruchomić migrację?
+  dziś do 12:00           boss-kurs #9   Odpisz prowadzącej (boss zamknięty)
+  + 1 bez terminu na dziś: dev todo --all --waiting
 
 Bossowie
-  manager     pracuje od 09:04
-  boss-blog   bezczynny od 08:51 · otwarty, bo ma workerów
-    blog-szablony  czeka na Ciebie od 08:51  #15 Nowe szablony wpisów, opus medium
-    blog-szukanie  bezczynny od 06:20        #17 Szybsze szukanie, opus medium
-  boss-sklep  bezczynny od 05:58 · otwarty, bo jego wątek m204 (manager) jest niezamknięty
-              własne nieodłożone pozycje: 1
-  boss-kurs   zamknięty od wczoraj 19:49 · otwarte pozycje: 4
-              #12 odhaczy się sama dziś o 15:30
+  manager     pracuje od 9:04
+  boss-blog   bezczynny od 8:51 · otwarty, bo ma workerów
+    blog-szablony  czeka na Ciebie od 8:51  #15 Szablony wpisów, opus medium
+    blog-szukanie  bezczynny od 6:20        #17 Szybsze szukanie, opus medium
+  boss-sklep  bezczynny od 5:58 · otwarty, bo wątek m204 do managera jest niezamknięty
+              1 własna nieodłożona pozycja
+  boss-kurs   zamknięty od wczoraj 19:49 · 4 otwarte pozycje; #12 odhaczy się sama dziś o 15:30
 
 Bez bossa
   obok  stan nieznany  opus medium
 
-Zamknięci z otwartymi pozycjami, bez terminu na dziś: boss-mapa (1)
+Zamknięci z otwartymi pozycjami: boss-mapa (1). Nic na dziś.
 
-Zostało limitu: Claude tydzień 64% · Codex 5 h brak danych, tydzień 4% (mało), odnowi się jutro 14:35
-⚠ blog-szukanie: nie sprawdzono, czy można zamknąć (cannot check open PRs)
+Zostało limitu: Claude tydzień 64% · Codex 5 h brak danych, tydzień 4%, mało, odnowi się jutro 14:35
+⚠ blog-szukanie: nie sprawdzono, czy można zamknąć (nie odczytano PR z GitHuba)
 ⚠ stara: sesja otwarta, ale agent zakończył pracę albo go nie widać
 `
 	if got != want {
@@ -139,8 +138,8 @@ func TestStatusNarrow(t *testing.T) {
 	}
 	for _, want := range []string{
 		"  \x1b[31mpo terminie od wczoraj\x1b[0m · boss-kurs #7 (boss zamknięty)\n    Zatwierdź program kursu",
-		"  boss-sklep · bezczynny od 05:58\n    otwarty, bo jego wątek m204 (manager) jest niezamknięty\n    własne nieodłożone pozycje: 1\n",
-		"    blog-szukanie · bezczynny od 06:20\n      #17 Szybsze szukanie, opus medium\n",
+		"  boss-sklep · bezczynny od 5:58\n    otwarty, bo wątek m204 do managera jest niezamknięty\n    1 własna nieodłożona pozycja\n",
+		"    blog-szukanie · bezczynny od 6:20\n      #17 Szybsze szukanie, opus medium\n",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in:\n%s", want, got)
@@ -158,15 +157,15 @@ func TestStatusQuietDay(t *testing.T) {
 		listsOK: true, agentsOK: true,
 		agents: []control.Agent{{Session: "boss-blog", Boss: true, State: agent.Idle, Since: clockAt(18, 8, 50)},
 			{Session: "manager", Boss: true, State: agent.Idle}},
-		closing: []closelist.Result{{Session: "boss-blog", Verdict: closelist.WouldClose, Reason: "idle and finished"},
+		closing: []closelist.Result{{Session: "boss-blog", Verdict: "not yet", Reason: closelist.IdleShort},
 			{Session: "manager", Verdict: "report only", Reason: "manager has its own rules"}},
 	}
-	want := `Status z 09:05 · nic na Ciebie nie czeka
+	want := `Status z 9:05 · nic na Ciebie nie czeka
 
-Spokojnie, nikt nie pracuje. Bezczynni: manager, boss-blog
-boss-blog: można zamknąć
-  własne nieodłożone pozycje: 1
-Zamknięci z otwartymi pozycjami, bez terminu na dziś: boss-kurs (1)
+Spokojnie: manager i boss-blog bezczynni, nikt nie pracuje.
+boss-blog: otwarty, bo bezczynny krócej niż 30 min (od 8:50).
+  1 własna nieodłożona pozycja
+Zamknięci z otwartymi pozycjami: boss-kurs (1). Nic na dziś.
 `
 	if got := printStatus(buildStatus(d, statusNow), 0, false); got != want {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
@@ -186,10 +185,10 @@ func TestStatusStates(t *testing.T) {
 		state, text string
 	}{
 		{a(func(a *control.Agent) { a.ResumeAt = strconv.FormatInt(until.Unix(), 10) }), stateLimit, "stoi na limicie do 14:35"},
-		{a(func(a *control.Agent) { a.Note = "failed: API error" }), stateError, "błąd od 16.12 09:00"},
+		{a(func(a *control.Agent) { a.Note = "failed: API error" }), stateError, "błąd od 16.12 9:00"},
 		{a(func(a *control.Agent) { a.Wait = &wait.Wait{Until: until} }), stateWaiting, "ma zaplanowane czekanie do 14:35"},
 		{a(func(a *control.Agent) { a.AllWorking = 2 }), stateOnWorker, "czeka na swoich workerów"},
-		{a(func(a *control.Agent) { a.State = agent.Waiting }), agent.Idle, "bezczynny od 16.12 09:00"},
+		{a(func(a *control.Agent) { a.State = agent.Waiting }), agent.Idle, "bezczynny od 16.12 9:00"},
 	} {
 		s := statusSessionOf(tt.a, nil, statusNow)
 		if got := stateText(s, statusNow); s.State != tt.state || got != tt.text {
@@ -205,7 +204,7 @@ func TestStatusDeadlines(t *testing.T) {
 		today bool
 		text  string
 	}{
-		{clockAt(18, 9, 0), false, "09:00"}, {clockAt(18, 0, 0), false, "wczoraj"}, {clockAt(17, 0, 0), false, "16.12"},
+		{clockAt(18, 9, 0), false, "9:00"}, {clockAt(18, 0, 0), false, "wczoraj"}, {clockAt(17, 0, 0), false, "16.12"},
 		{clockAt(18, 12, 0), true, "dziś do 12:00"}, {clockAt(19, 0, 0), true, "dziś"}, {clockAt(19, 0, 1), false, ""},
 	} {
 		if got := endsToday(tt.at.Unix(), statusNow); got != tt.today {
@@ -240,10 +239,43 @@ func TestStatusCloseReasons(t *testing.T) {
 			}
 		}
 	}
-	if got := closeReason("item #12 still open", ""); got != "pozycja #12 jest nieodhaczona" {
+	if got := closeReason("item #12 still open"); got != "pozycja #12 jest nieodhaczona" {
 		t.Error(got)
 	}
-	if got := closeReason("something\x1b[31m new", ""); got != "something new" {
+	if got := closeReason("something\x1b[31m new"); got != "something new" {
+		t.Error(got)
+	}
+}
+
+// When the close check runs out of time, what it read stays and only the resting sessions it didn't get to are named.
+func TestStatusCloseCheckCutShort(t *testing.T) {
+	d := overdueDay()
+	d.closing, d.unchecked = d.closing[:1], "brak odpowiedzi po 15s"
+	r := buildStatus(d, statusNow)
+	got := printStatus(r, 0, false)
+	for _, want := range []string{"boss-blog   bezczynny od 8:51 · otwarty, bo ma workerów\n", "  boss-sklep  bezczynny od 5:58\n",
+		"⚠ blog-szukanie, boss-sklep: nie sprawdzono, czy można zamknąć (brak odpowiedzi po 15s)\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+	if len(r.Errors) != 1 {
+		t.Errorf("errors %q", r.Errors)
+	}
+}
+
+func TestStatusWords(t *testing.T) {
+	for n, want := range map[int]string{1: "1 decyzja", 3: "3 decyzje", 5: "5 decyzji", 12: "12 decyzji", 22: "22 decyzje", 111: "111 decyzji"} {
+		if got := counted(n, "decyzja", "decyzje", "decyzji"); got != want {
+			t.Errorf("%q, want %q", got, want)
+		}
+	}
+	if got := whyOpen(&statusClose{Verdict: "refused", Reason: "open thread", Detail: "m204", With: "boss-blog", Awaits: true}); got != "otwarty, bo czeka na odpowiedź bossa blog (wątek m204)" {
+		t.Error(got)
+	}
+	// A closed boss whose item is on the user's list isn't said to have nothing for today
+	d := statusData{lists: []bossList{statusList("boss-kurs", true, nil, todo.Shown{ID: 9, Text: "Odpisz", Until: clockAt(18, 12, 0).Unix()})}, listsOK: true, agentsOK: true}
+	if got := printStatus(buildStatus(d, statusNow), 0, false); !strings.Contains(got, "boss-kurs (1). Poza listą wyżej nic na dziś.\n") {
 		t.Error(got)
 	}
 }
@@ -272,7 +304,7 @@ func TestStatusSourceFails(t *testing.T) {
 			statusReadLimit, statusCloseLimit = tt.limit, tt.limit
 			got := run(t, "", "status")
 			for _, want := range []string{"nie wiadomo, co na Ciebie czeka", "⚠ nie odczytano list bossów, coś może czekać na Ciebie (", "⚠ nie odczytano pytań z terminala",
-				"⚠ nie odczytano stanu sesji (", "⚠ nie odczytano, dlaczego bezczynne sesje są otwarte (", tt.why, "Zostało limitu: "} {
+				"⚠ nie odczytano stanu sesji (", "⚠ nie sprawdzono wszystkich sesji, czy można je zamknąć (", tt.why, "Zostało limitu: "} {
 				if !strings.Contains(got, want) {
 					t.Errorf("no %q in:\n%s", want, got)
 				}
@@ -362,7 +394,7 @@ func TestManagerMCPStatusKeepsOpenBotAsksOut(t *testing.T) {
 		if strings.Contains(got, "Secret") {
 			t.Errorf("status %v shows the ask:\n%s", args, got)
 		}
-		if len(args) == 0 && (!strings.Contains(got, "czeka na Ciebie: 1 (w OpenBot: 1)") || !strings.Contains(got, "+ pytania w OpenBot: 1")) {
+		if len(args) == 0 && (!strings.Contains(got, "czeka na Ciebie: 1 (1 w OpenBot)") || !strings.Contains(got, "+ 1 pytanie w OpenBot")) {
 			t.Errorf("status doesn't count it:\n%s", got)
 		}
 		if list := call("todo_list", map[string]any{"all": true, "waiting": true}); !strings.HasPrefix(list, "Czeka na Ciebie: 1\n") || strings.Contains(list, "Secret") {
