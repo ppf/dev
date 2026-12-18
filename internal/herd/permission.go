@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -24,6 +25,9 @@ type Permission struct {
 	Options                 []PermissionOption
 	// Typing: the cursor isn't on a plain Yes or No; the user may be adding words (tab to amend), and a digit would join them
 	Typing bool
+	// Counting: Claude denies the call itself in DeniesIn seconds, unless a key stops that. Its line is not in Head or Note.
+	Counting bool
+	DeniesIn int
 }
 
 type PermissionOption struct {
@@ -60,6 +64,12 @@ func ParsePermission(capture string) (Permission, bool) {
 			last--
 		}
 		p.Head, p.Note = block(asks[:first]), block(asks[last+1:])
+		// Only outside the frame: inside it is the command's or file's own text
+		for _, part := range []*string{&p.Head, &p.Note} {
+			if rest, left, ok := cutCountdown(*part); ok {
+				*part, p.Counting, p.DeniesIn = rest, true, left
+			}
+		}
 		if last > first {
 			p.Body = block(unbarred(asks[first+1 : last]))
 		}
@@ -74,6 +84,27 @@ func ParsePermission(capture string) (Permission, bool) {
 		})
 	}
 	return p, true
+}
+
+// countdown is the line of a prompt that Claude answers itself, with a No, when nobody does in time.
+var countdown = regexp.MustCompile(`^⚠ Claude Code will automatically block this request in (\d+):(\d\d)(?:, to avoid holding up an unattended session)?$`)
+
+// cutCountdown is text without its countdown line, which a narrow screen wraps, and the seconds left on it.
+func cutCountdown(text string) (rest string, left int, ok bool) {
+	lines := strings.Split(text, "\n")
+	for i := range lines {
+		for j := min(i+3, len(lines)); j > i; j-- {
+			words := strings.Join(strings.Fields(strings.Join(lines[i:j], " ")), " ")
+			m := countdown.FindStringSubmatch(words)
+			if m == nil {
+				continue
+			}
+			minutes, _ := strconv.Atoi(m[1])
+			seconds, _ := strconv.Atoi(m[2])
+			return block(slices.Delete(lines, i, j)), minutes*60 + seconds, true
+		}
+	}
+	return text, 0, false
 }
 
 // asked is the lines of d, capture's dialog, from its top rule to its title; ok=false when some are off screen. The

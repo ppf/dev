@@ -1,0 +1,12 @@
+Hook events of the run in claude-permission-countdown.txt and ../../screen/testdata/claude-permission-countdown-denied.txt (Claude Code 2.1.352, auto mode,
+a stub model), in order. Nothing fires when Claude denies the call itself: no PermissionDenied, no
+PostToolUseFailure. Only the turn's Stop, after the model read the tool result.
+
+19:38:40  UserPromptSubmit   permission_mode=auto
+19:38:40  PreToolUse         Bash  rm -rf /tmp/ap13/work
+19:38:40  PermissionRequest  Bash  rm -rf /tmp/ap13/work  (no tool_use_id)
+19:38:46  Notification       permission_prompt  "Claude needs your permission"
+19:40:40  Stop               permission_mode=auto
+
+The tool result the model got at 19:40:40 starts: "Permission for this command was denied by a built-in Claude Code
+safety check, not by the user." and says "(the permission prompt timed out, or none was shown)".

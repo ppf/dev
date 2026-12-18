@@ -222,6 +222,98 @@ func TestDialogCard(t *testing.T) {
 	}
 }
 
+// A prompt that Claude answers itself in time says about when, and keeps its buttons; a key at the terminal stops that.
+func TestDialogCardCountdown(t *testing.T) {
+	q := readDir()
+	q.Command, q.Always = "rm -rf /tmp/ap13/work", ""
+	keys := map[string]string{}
+	for golden, want := range map[string]int64{
+		"claude-permission-countdown":         1796800107, // 1:47 left
+		"claude-permission-countdown-last":    1796800001, // 0:01 left
+		"claude-permission-countdown-stopped": 0,
+	} {
+		p := newPromptPane(t, golden, q)
+		d := p.shown(t)
+		// The next look reads a second or two less or more on the same clock: the same time, and the same list
+		p.screen = strings.Replace(p.screen, "in 1:47,", "in 1:45,", 1)
+		if again := p.shown(t); again.DeniesAt != want {
+			t.Errorf("%s, the next look: %d", golden, again.DeniesAt)
+		}
+		// With no record of the call the card is to read only, without the line that ticks
+		p.ask(t, agent.QuestionDetail{Tool: "Bash", Nonce: "n1", Event: "PermissionRequest", Command: "ls"})
+		if ro := p.shown(t); !ro.ReadOnly || ro.DeniesAt != want || strings.Contains(ro.Body+ro.Command, "automatically block") {
+			t.Errorf("%s, read only: %+v", golden, ro)
+		}
+		if d.DeniesAt != want || d.ReadOnly || d.Body != q.Command || strings.Contains(d.Note, "automatically block") {
+			t.Errorf("%s: %+v", golden, d)
+		}
+		keys[golden] = d.Key
+	}
+	// The seconds are no part of the key: a reply to the card of a look ago is still for this prompt
+	if keys["claude-permission-countdown"] != keys["claude-permission-countdown-last"] || keys["claude-permission-countdown"] == keys["claude-permission-countdown-stopped"] {
+		t.Errorf("keys: %v", keys)
+	}
+}
+
+// A reply to the card of a second ago answers the counting prompt; a prompt that only counted on took no key.
+func TestDialogReplyCountdown(t *testing.T) {
+	q := readDir()
+	q.Command, q.Always = "rm -rf /tmp/ap13/work", ""
+	for stays, want := range map[bool]string{false: serve.ReplySent, true: serve.ReplyOpen} {
+		p := newPromptPane(t, "claude-permission-countdown", q)
+		p.stays = stays
+		req := replyTo(p.shown(t), 2)
+		p.screen = strings.Replace(p.screen, "in 1:47,", "in 1:46,", 1)
+		p.onKey = func() { p.screen = strings.Replace(p.screen, "in 1:46,", "in 1:45,", 1) }
+		if res, err := p.d.reply(req, testPhone, yes); err != nil || res.Result != want || !slices.Equal(p.keys, []string{"-t %9 -l 2"}) {
+			t.Errorf("stays %v: %+v %v, keys %q", stays, res, err, p.keys)
+		}
+	}
+}
+
+// A reply that finds the prompt gone says that its countdown was over only when it was gone after its time and counting at
+// the look before: not for one answered at the terminal before that, nor one a key stopped.
+func TestDialogReplyCountedOut(t *testing.T) {
+	q := readDir()
+	q.Command, q.Always = "rm -rf /tmp/ap13/work", ""
+	type unlooked func(*promptPane)
+	closed := func(p *promptPane) { p.screen = "\n" }
+	stopped := func(p *promptPane) {
+		p.screen = strings.Replace(p.screen, " ⚠ Claude Code will automatically block", " Claude Code would block", 1)
+	}
+	for _, tt := range []struct {
+		name  string
+		steps []any // a wait, a change of the screen followed by a look, or (unlooked) by none
+		want  bool
+	}{
+		{"its time ran out", []any{108 * time.Second, closed}, true},
+		{"found gone by the reply itself, long after", []any{600 * time.Second, unlooked(closed)}, true},
+		{"gone a second before its time", []any{106 * time.Second, closed, 60 * time.Second}, false},
+		{"answered at the terminal, a late tap", []any{closed, 200 * time.Second}, false},
+		{"stopped by a key, then answered", []any{100 * time.Second, stopped, 20 * time.Second, closed}, false},
+		{"stopped by a key nobody saw, open after its time", []any{200 * time.Second, stopped, closed}, false},
+	} {
+		p := newPromptPane(t, "claude-permission-countdown", q)
+		req := replyTo(p.shown(t), 2)
+		for _, s := range tt.steps {
+			switch s := s.(type) {
+			case time.Duration:
+				p.d.clk.Sleep(s)
+			case unlooked:
+				s(p)
+			case func(*promptPane):
+				s(p)
+				if _, err := p.d.list(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if res, err := p.d.reply(req, testPhone, yes); err != nil || res.Result != serve.ReplyGone || res.CountedOut != tt.want || len(p.keys) > 0 {
+			t.Errorf("%s: %+v %v, keys %q", tt.name, res, err, p.keys)
+		}
+	}
+}
+
 // Home isn't shortened in a prompt with buttons: in a shell "~/x" in quotes is another path.
 func TestDialogCardUnscrubbed(t *testing.T) {
 	p := newPromptPane(t, "claude-permission-read-dir", readDir())

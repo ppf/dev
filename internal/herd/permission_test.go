@@ -63,6 +63,58 @@ func TestParsePermission(t *testing.T) {
 	}
 }
 
+// The claude-permission-countdown goldens are Claude Code 2.1.352's screens, auto mode: counting, a second before it
+// denies, after a key stopped the count, and after Claude denied the call itself: that one is with the screen package's
+// captures, whose test takes each one here for an open dialog. No hook says that Claude denied, see
+// claude-permission-countdown-hooks.txt.
+func TestParsePermissionCountdown(t *testing.T) {
+	const note = "Dangerous rm operation on working directory or its ancestor: /tmp/ap13/work"
+	for file, want := range map[string]Permission{
+		"claude-permission-countdown":         {Counting: true, DeniesIn: 107},
+		"claude-permission-countdown-last":    {Counting: true, DeniesIn: 1},
+		"claude-permission-countdown-stopped": {},
+	} {
+		p, ok := ParsePermission(golden(t, file))
+		if !ok || p.Counting != want.Counting || p.DeniesIn != want.DeniesIn || p.Note != note || p.Body != "rm -rf /tmp/ap13/work" || len(p.Options) != 2 {
+			t.Errorf("%s: %v %+v", file, ok, p)
+		}
+	}
+	// The same prompt a second later: a reply still finds it, and a key that didn't take isn't taken for one that did
+	first, _ := parseDialog(golden(t, "claude-permission-countdown"))
+	last, _ := parseDialog(golden(t, "claude-permission-countdown-last"))
+	stopped, _ := parseDialog(golden(t, "claude-permission-countdown-stopped"))
+	if first.sig() != last.sig() || changed(first, last, true) || first.sig() == stopped.sig() || !strings.Contains(first.sig(), "automaticallyblock") {
+		t.Errorf("sig: %q, %q, %q", first.sig(), last.sig(), stopped.sig())
+	}
+	if p, ok := ParsePermission(golden(t, "../../screen/testdata/claude-permission-countdown-denied")); ok {
+		t.Errorf("denied: parsed %+v", p)
+	}
+	const line = "⚠ Claude Code will automatically block this request in 0:42, to avoid holding up an unattended session"
+	rule, frame := strings.Repeat("─", 120), strings.Repeat("╌", 120)
+	const opts = "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+	for name, tt := range map[string]struct {
+		capture string
+		want    bool
+		note    string
+	}{
+		"wrapped by a narrow screen": {rule + "\n Bash command\n" + frame + "\n ls\n" + frame + "\n Careful\n ⚠ Claude Code will automatically block this request in\n 0:42, to avoid holding up an\n unattended session" + opts, true, "Careful"},
+		"above the frame":            {rule + "\n Bash command\n " + line + "\n" + frame + "\n ls\n" + frame + opts, true, ""},
+		"the command's own words":    {rule + "\n Bash command\n" + frame + "\n echo x\n " + line + "\n" + frame + opts, false, ""},
+		"in the middle of a line":    {rule + "\n Bash command\n" + frame + "\n ls\n" + frame + "\n Note: " + line + opts, false, "Note: " + line},
+	} {
+		p, ok := ParsePermission(tt.capture)
+		if !ok || p.Counting != tt.want || p.Counting && p.DeniesIn != 42 || p.Note != tt.note {
+			t.Errorf("%s: %v %+v", name, ok, p)
+		}
+		// A second later it is the same prompt, wrapped too
+		now, _ := ParseDialogView(tt.capture)
+		then, _ := ParseDialogView(strings.Replace(tt.capture, "0:42", "0:41", 1))
+		if tt.want && now.Key != then.Key {
+			t.Errorf("%s: another key a second later", name)
+		}
+	}
+}
+
 func TestParsePermissionNotWhole(t *testing.T) {
 	const opts = "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
 	rule := strings.Repeat("─", 60)
