@@ -72,6 +72,8 @@ func TestOpenCodeFormNotWhole(t *testing.T) {
 		"two options of one value":      {`"value":"Code","label":"Code"`, `"value":"Diff","label":"Diff"`},
 		"an option without a label":     {`"value":"Code","label":"Code"`, `"value":"","label":""`},
 		"a question without its text":   {`"description":"Which output style?"`, `"description":""`},
+		"a label of spaces":             {`"value":"Code","label":"Code"`, `"value":"  ","label":"  "`},
+		"two labels that look alike":    {`"value":"Code","label":"Code"`, `"value":"Diff ","label":"Diff "`},
 		"two fields of one key":         {`"key":"q1"`, `"key":"q0"`},
 		"a field without a key":         {`"key":"q1"`, `"key":""`},
 		"an ID no reply is routed by":   {`"id":"frm_1"`, `"id":"form_1"`},
@@ -229,6 +231,24 @@ func TestOpenCodeFormReplyServer(t *testing.T) {
 	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err == nil || res.Result != pageask.Unknown || p.answered != "frm_1" {
 		t.Errorf("maybe sent: %+v, %v; answered %q", res, err, p.answered)
 	}
+	// Answered in the terminal between the read and the answer: gone, and no mark left
+	p = newFormPane(t, "["+styleForm+"]")
+	p.settled = true
+	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err != nil || res.Result != pageask.Gone || p.answered != "" || len(p.replies) != 1 {
+		t.Errorf("settled meanwhile: %+v, %v; answered %q", res, err, p.answered)
+	}
+	// A connection that broke after the answer went out: it may have arrived
+	p = newFormPane(t, "["+styleForm+"]")
+	p.drop = true
+	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err == nil || res.Result != pageask.Unknown || p.answered != "frm_1" {
+		t.Errorf("a broken connection: %+v, %v; answered %q", res, err, p.answered)
+	}
+	// Without the mark nothing goes out
+	p = newFormPane(t, "["+styleForm+"]")
+	p.noMark = true
+	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); !errors.As(err, &refused) || refused.Code != http.StatusConflict || res.Result != "" || len(p.replies) != 0 {
+		t.Errorf("a pane that takes no mark: %+v, %v; sent %q", res, err, p.replies)
+	}
 	p = newFormPane(t, "["+styleForm+"]")
 	p.status = http.StatusConflict
 	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err == nil || res.Result != "" {
@@ -263,8 +283,11 @@ func TestOpenCodeFormUnseenAndCut(t *testing.T) {
 // A page that answers the card as a permission prompt sends nothing to the worker's server, and presses no key.
 func TestOpenCodeFormNoReply(t *testing.T) {
 	p := newFormPane(t, "["+styleForm+"]")
-	res, err := p.d.reply(replyTo(p.shown(t), 1), testPhone, yes)
-	if err == nil || len(p.replies) != 0 || p.answered != "" {
+	d := p.shown(t)
+	d.Options = []serve.LiveDialogOption{{Num: 1, Label: "Yes"}} // whatever the page says the card has
+	res, err := p.d.reply(replyTo(d, 1), testPhone, yes)
+	var refused serve.Refused
+	if !errors.As(err, &refused) || refused.Code != http.StatusConflict || len(p.replies) != 0 || p.answered != "" {
 		t.Errorf("reply = %+v, %v; sent %q, answered %q", res, err, p.replies, p.answered)
 	}
 }
@@ -339,8 +362,23 @@ func TestFormOnPage(t *testing.T) {
 	if err := serve.SetQuestions(dir, device, true); err != nil {
 		t.Fatal(err)
 	}
+	if on, err := formOnPage(whole); on || err != nil {
+		t.Errorf("with no dev serve running = %v, %v", on, err)
+	}
+	alive, err := serve.Alive(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = alive.Close() }()
 	if on, err := formOnPage(whole); !on || err != nil {
 		t.Errorf("a device with the right = %v, %v", on, err)
+	}
+	var long opencode.Form
+	if err := json.Unmarshal([]byte(strings.Replace(styleForm, "Show diff", strings.Repeat("x", maxOpenCodeNote+1), 1)), &long); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := formOnPage(long); on || err != nil {
+		t.Errorf("a form with a text the card cuts = %v, %v", on, err)
 	}
 	var cut opencode.Form
 	if err := json.Unmarshal([]byte(strings.Replace(styleForm, `"kind":"question"`, `"kind":"other"`, 1)), &cut); err != nil {

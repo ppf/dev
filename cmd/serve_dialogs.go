@@ -373,6 +373,8 @@ func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry)
 	}
 	dlg, pane := v.dlg, v.pane.Pane
 	switch {
+	case v.form != nil:
+		return refuse(http.StatusConflict, "this is a question, not a permission prompt: answer it with its own form")
 	case dlg.Answered:
 		return refuse(http.StatusConflict, "answered from the page already: check the worker")
 	case dlg.ReadOnly:

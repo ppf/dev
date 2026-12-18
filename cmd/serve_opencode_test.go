@@ -32,6 +32,9 @@ type openCodePane struct {
 	ask      string            // @opencode_ask
 	answered string            // @dev_answered
 	form     string            // @opencode_form
+	settled  bool              // a reply to a form finds it settled
+	drop     bool              // a reply's connection breaks with no answer
+	noMark   bool              // the pane takes no @dev_answered
 	forms    string            // the server's forms, a JSON list; "": none
 	pending  map[string]string // the server's pending requests, as JSON by ID
 	messages map[string]string // its messages, as JSON by ID
@@ -82,9 +85,11 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 		case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "form" && parts[2] == "reply":
 			p.replies = append(p.replies, r.URL.Path+" "+string(body))
 			switch {
+			case p.drop:
+				panic(http.ErrAbortHandler)
 			case p.status != 0:
 				w.WriteHeader(p.status)
-			case !strings.Contains(p.forms, `"id":"`+parts[1]+`"`):
+			case p.settled || !strings.Contains(p.forms, `"id":"`+parts[1]+`"`):
 				w.WriteHeader(http.StatusConflict)
 				_, _ = w.Write([]byte(`{"_tag":"FormAlreadySettledError","id":"` + parts[1] + `"}`))
 			default:
@@ -138,6 +143,9 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 		case "set-option":
 			if !strings.HasPrefix(args[1], "-p") || args[3] != "%9" || args[4] != optAnswered {
 				t.Errorf("not the pane's answered option: %q", args)
+			}
+			if p.noMark && args[1] == "-p" {
+				return "", errors.New("no such pane")
 			}
 			if p.answered = args[len(args)-1]; args[1] == "-pu" {
 				p.answered = ""

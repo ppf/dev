@@ -124,19 +124,24 @@ func formWhole(f opencode.Form) bool {
 	if !strings.HasPrefix(f.ID, formPrefix) || len(f.Raw) > maxOpenCodeBody || len(f.Fields) == 0 {
 		return false
 	}
+	long := func(texts ...string) bool {
+		return slices.ContainsFunc(texts, func(t string) bool { return len(t) > maxOpenCodeNote })
+	}
 	keys := map[string]bool{}
 	for _, field := range f.Fields {
 		if field.Key == "" || keys[field.Key] || field.Description == "" || field.Type != formOne && field.Type != formMany ||
-			len(field.Options) == 0 && !field.Custom {
+			len(field.Options) == 0 && !field.Custom || long(field.Title, field.Description) {
 			return false
 		}
 		keys[field.Key] = true
-		values := map[string]bool{}
+		// Two labels the page would show alike are no choice
+		labels := map[string]bool{}
 		for _, o := range field.Options {
-			if o.Label == "" || o.Value != o.Label || values[o.Value] {
+			label := strings.TrimSpace(o.Label)
+			if label == "" || o.Value != o.Label || labels[label] || long(o.Label, o.Description) {
 				return false
 			}
-			values[o.Value] = true
+			labels[label] = true
 		}
 	}
 	return true
@@ -280,28 +285,34 @@ func (d *dialogs) answerForm(v dialogView, answer map[string]any) (res serve.Dia
 			res.Result = pageask.Unknown
 			return res, err
 		}
-		if _, uerr := d.c.Run("set-option", "-pu", "-t", pane, optAnswered); uerr != nil {
-			err = errors.Join(err, uerr)
-		}
+		_, uerr := d.c.Run("set-option", "-pu", "-t", pane, optAnswered)
 		if opencode.FormSettled(err) {
 			// Answered in the terminal, or cancelled, since it was read
+			if uerr != nil {
+				log.Printf("dev serve: %s: the mark of an answered question stays: %v", v.pane.Session, uerr)
+			}
 			res.Result = pageask.Gone
 			return res, nil
 		}
+		err = errors.Join(err, uerr)
 		return res, nothingSent("the worker's OpenCode server didn't take the answer", err)
 	}
 	res.Result = pageask.Sent
 	return res, nil
 }
 
-// formOnPage reports that the user can answer f on /manager: a paired device has the right to questions, they aren't
-// switched off, and the card shows all of f, so it has buttons. Not whether dev serve runs.
+// formOnPage reports that the user can answer f on /manager: a dev serve runs, a paired device has the right to
+// questions, they aren't switched off, and the card shows all of f, so it has buttons. Else its boss relays it, as any
+// question answered in the terminal.
 func formOnPage(f opencode.Form) (bool, error) {
 	dir, err := authDir()
 	if err != nil {
 		return false, err
 	}
 	if off, err := pageask.Off(dir); off || err != nil {
+		return false, err
+	}
+	if alive, err := serve.AnyAlive(dir); !alive || err != nil {
 		return false, err
 	}
 	devices, err := serve.Devices(dir)
