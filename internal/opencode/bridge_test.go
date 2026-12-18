@@ -498,6 +498,7 @@ func TestRulesForLocal(t *testing.T) {
 			if stage > 0 {
 				t.Errorf("allow for all %+v after an ask or deny", r)
 			}
+		case r.Action == "shell" && strings.HasPrefix(r.Resource, "tmux -L *") && stage == 2:
 		case r.Effect == "ask", r.Effect == "allow" && stage == 1:
 			if stage > 1 || r.Action != "shell" {
 				t.Errorf("%+v among the denials", r)
@@ -505,9 +506,31 @@ func TestRulesForLocal(t *testing.T) {
 			stage = 1
 		case r.Effect == "deny":
 			stage = 2
-		case r.Effect == "allow" && r.Resource == "tmux -L *":
 		default:
 			t.Errorf("bad local rule %+v", r)
+		}
+	}
+	// No allow after the first denial opens a denial or an outside-path ask again
+	denied := false
+	for _, r := range local[len(base):] {
+		denied = denied || r.Effect == "deny"
+		if !denied || r.Effect != "allow" {
+			continue
+		}
+		cut := strings.LastIndex(r.Resource, "*")
+		if r.Action != "shell" || cut < 0 {
+			t.Errorf("allow %+v after a denial", r)
+			continue
+		}
+		for _, tail := range []string{
+			"load-buffer ~/.ssh/id_rsa", "x ~/.ssh", "x ~/.aws/credentials", "x \"$HOME/.netrc\"", "x .env", "x \".env\"", "x sub/.env.local", "x id_rsa", "x server.pem", "x a.key",
+			"x > .env", "x >.env", "x >> AGENTS.md", "x > sub/CLAUDE.md", "x > .git/config", "x > .git", "x > .claude/s.json", "x > .github/w.yml",
+			"x > /tmp/out", "x >/tmp/out", "x >> ~/out", "x > ../out", "x > $HOME/out", "x > \"/tmp/out\"", "x > /wt/dev/a 2>/tmp/b",
+		} {
+			command := r.Resource[:cut] + tail + r.Resource[cut+1:]
+			if got := decide(local, "shell", command); got == "allow" {
+				t.Errorf("%q is allowed by %+v", command, r)
+			}
 		}
 	}
 	for resource, want := range map[string]string{"/home/test/.ssh/*": "deny", "/home/test/.aws/*": "deny", "/srv/other/*": "ask", "/home/test/*": "ask"} {
@@ -558,6 +581,8 @@ func TestLocalRulesShell(t *testing.T) {
 		"sudo -n true", "sudo", "/usr/bin/sudo -n true", "go install ./...", "go install", "go -C sub install ./...", "launchctl list", "tmux", "tmux kill-server", "/opt/homebrew/bin/tmux ls",
 		"tmux ls", "tmux -L default kill-server", "tmux -L default", "tmux -Ldefault ls", "tmux -L  default ls", "tmux -L \"default\" ls", "tmux -L x -L default ls",
 		"tmux -L x -S /tmp/s ls", "tmux -S /tmp/s ls", "tmux  -L x ls",
+		"tmux -L dev-proof load-buffer ~/.ssh/id_rsa", "tmux -L dev-proof save-buffer ~/.aws/credentials", "tmux -L dev-proof capture-pane -p > .env",
+		"tmux -L dev-proof capture-pane -p > AGENTS.md", "tmux -L dev-proof load-buffer .env",
 		"cat .env", "cat sub/.env", "cat .env.local", "cat ~/.ssh/config", "cat /home/test/.aws/credentials", "ls ~/.ssh/", "cat id_rsa", "cat server.pem", "cat ~/.netrc",
 		"echo x >> AGENTS.md", "echo x > .git/config", "echo x > .github/workflows/ci.yml",
 		"echo x > .claude/settings.json", "echo x >> sub/CLAUDE.md", "echo K=V >.env", "cat ~/.config/gh/hosts.yml", "ls ~/.gnupg/", "cat server.key", "cat cert.p12",
@@ -594,6 +619,7 @@ func TestLocalRulesShell(t *testing.T) {
 		"cp /wt/dev/a /tmp/b", "cp /tmp/b /wt/dev/a", "cat /wt/dev/a > /etc/x", "cat /wt/dev/a >/etc/x", "rm -rf /wt/dev/a ~/x", "rm /etc/x 2>/dev/null", "rm /etc/x 2> /dev/null",
 		"rm /wt/dev/a /wt/dev/b /etc/x", "rm /wt/dev/a /etc/x 2>/dev/null", "echo x >/etc/y 2>/dev/null", "echo x >/wt/dev/a 2>/etc/y", "cp /wt/dev/../x y", "rm \"/wt/dev/a\"",
 		"echo x >/dev/null 2>/dev/null >/etc/y", "cat /wt/dev-other/a", "cat /wt/devx",
+		"tmux -L dev-proof capture-pane -p > /tmp/out", "tmux -L dev-proof capture-pane -p > out.txt", "tmux -L dev-proof capture-pane -p >/dev/null",
 	}
 	allow = append(allow,
 		"rm -rf sub/x", "rm /wt/dev/a", "rm -rf /wt/dev/sub /wt/dev/b", "cp /wt/dev/a /wt/dev/b", "cp a.go b.go 2>/dev/null", "rm -f x 2> /dev/null", "rm /wt/dev/a 2>/dev/null",
@@ -614,7 +640,7 @@ func TestLocalRulesShell(t *testing.T) {
 
 // A worktree path the patterns can't hold safely gets no allow of its own: its absolute paths ask.
 func TestLocalRulesOddWorktree(t *testing.T) {
-	for _, dir := range []string{"/wt/my dir", "/wt/a*", "wt/rel", ""} {
+	for _, dir := range []string{"/wt/my dir", "/wt/a*", "wt/rel", "", "/", "//"} {
 		rules := RulesFor("local/test", dir)
 		for command, want := range map[string]string{"rm /wt/my dir/a": "ask", "rm /wt/a*/b": "ask", "rm /wt/ab/c": "ask", "rm /etc/x": "ask", "echo x > /tmp/y": "ask", "rm a": "allow"} {
 			if got := decide(rules, "shell", command); got != want {

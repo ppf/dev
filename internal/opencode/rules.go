@@ -60,7 +60,8 @@ func outsideRules(dir string) []Rule {
 			rules = append(rules, Rule{Action: "shell", Resource: r, Effect: effect})
 		}
 	}
-	own := filepath.IsAbs(dir) && !strings.ContainsFunc(dir, func(r rune) bool {
+	dir = filepath.Clean(dir)
+	own := filepath.IsAbs(dir) && dir != "/" && !strings.ContainsFunc(dir, func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-", r)
 	})
 	null := "/dev/null"
