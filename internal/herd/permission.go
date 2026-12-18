@@ -13,6 +13,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/textcheck"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -165,10 +166,8 @@ func unseen(r rune) bool {
 	switch r {
 	case '\n', '\t', '\u00a0', '\ufe0f': // the last one is in many emoji
 		return false
-	case '\u2800': // a braille cell without dots
-		return true
 	}
-	return !unicode.IsPrint(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	return !unicode.IsPrint(r) || textcheck.Invisible(r)
 }
 
 // MarkUnseen is text with each character a reader can't see, or that moves others, written out as [U+202E]; found is

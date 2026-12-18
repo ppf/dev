@@ -3632,7 +3632,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     const order = () => tasks().map(c => c.dataset.key.slice(4)).join();
     const set = (list, id, more) => { const l = ctx.lists.find(x => x.boss === list); l.items = l.items.map(it => it.id === id ? { ...it, ...more } : it); };
 
-    check('decisions and tasks apart, the manager’s first: ' + order(), order() === 'manager/7,boss-garden/1,boss-garden/2,boss-garden/3,boss-garden/4,boss-garden/6,boss-bike/1' && els['questions-list'].children.length === 1 && !els['inbox-decisions'].hidden && !els['inbox-tasks'].hidden);
+    check('decisions and tasks apart, tasks by overdue, due today, dated, then the rest: ' + order(), order() === 'boss-bike/1,boss-garden/2,boss-garden/3,boss-garden/1,boss-garden/4,boss-garden/6,manager/7' && els['questions-list'].children.length === 1 && !els['inbox-decisions'].hidden && !els['inbox-tasks'].hidden);
     check('the head counts both: ' + head(), head() === 'Czeka na Ciebie: 8 | 1 decyzja · 7 zadań');
     check('a task has its three buttons: ' + labels('boss-garden/1'), labels('boss-garden/1') === 'Zrobione,Odłóż,Oddaj bossowi');
     check('one due before tomorrow can’t be put off', labels('boss-garden/2') === 'Zrobione,Oddaj bossowi');
@@ -3654,7 +3654,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     set('boss-garden', 1, { done: true, waiting: false });
     sent();
     await settle();
-    check('taken, the card is a strip in its place, counted no more, though the board is the old one: ' + head(), run('ui.board') === boardBefore && order().startsWith('manager/7,boss-garden/1,boss-garden/2') && labels('boss-garden/1') === 'Cofnij' && textOf(card('boss-garden/1')).includes('boss-garden dostanie notatkę.') && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+    check('taken, the card is a strip in its place, counted no more, though the board is the old one: ' + head(), run('ui.board') === boardBefore && order().startsWith('boss-bike/1,boss-garden/2,boss-garden/3,boss-garden/1') && labels('boss-garden/1') === 'Cofnij' && textOf(card('boss-garden/1')).includes('boss-garden dostanie notatkę.') && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
     ctx.boardSlow = null;
     boardCame();
     await settle();

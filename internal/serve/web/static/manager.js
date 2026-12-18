@@ -247,8 +247,8 @@ function waitingItems() {
       if (it.waiting && !(ui.acted.get(k) >= ui.boardRead)) out.push({ boss: list.boss, closed: !!list.closed, item: it });
     }
   }
-  const score = x => (x.item.hand_on ? 0 : x.boss === 'manager' ? 1 : 2) + (isDecision(x.item) ? 0 : 3);
-  return out.sort((a, b) => score(a) - score(b));
+  const now = Date.now();
+  return out.sort((a, b) => waitOrder(a.item, b.item, now));
 }
 
 function plural(n, one, few, many) {
