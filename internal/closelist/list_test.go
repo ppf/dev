@@ -155,7 +155,7 @@ func addItem(t *testing.T, c *tmux.Client, pane, name string, done bool, link st
 func check(t *testing.T, c *tmux.Client, session, verdict, why string) observation {
 	t.Helper()
 	prev := history{At: now.Add(-Interval), Sessions: map[string]observation{session: {Identity: socket + "/$2/1799980000", Prompts: "3", Result: Result{Session: session, IdleSince: time.Unix(1799989000, 0)}}}}
-	rows, err := inspect(c, now, prev)
+	rows, err := inspect(c, now, prev, func(Result) {})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +424,25 @@ func TestBossSafety(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			check(t, c, "boss-test", tt.verdict, tt.why)
+			r := check(t, c, "boss-test", tt.verdict, tt.why)
+			if tt.name == "thread" && (r.Detail == "" || r.With != "manager" || !r.Awaits) {
+				t.Errorf("thread %+v", r.Result)
+			}
 		})
+	}
+}
+
+// Each gives a session before it checks the next: what it gave stays when a later one hangs.
+func TestEachGivesRowsAsRead(t *testing.T) {
+	isolate(t)
+	m, b := sessionFields("manager", "1", ""), sessionFields("boss-test", "2", "manager")
+	m["@dev_herd"], b["@dev_herd"] = "1", "1"
+	var got []string
+	err := Each(server(t, m, b), now, func(r Result) {
+		got = append(got, r.Session+": "+r.Reason)
+		b["pane_dead"] = "1"
+	})
+	if want := []string{"manager: manager has its own rules", "boss-test: agent exited"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %q, %v", got, err)
 	}
 }
