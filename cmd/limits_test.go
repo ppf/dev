@@ -76,7 +76,7 @@ func TestLimitsCommand(t *testing.T) {
 	}
 	out, _, err = execute(t, "", "limits", "--json")
 	var pools []selector.PoolLimits
-	if err != nil || json.Unmarshal([]byte(out), &pools) != nil || len(pools) != 4 || pools[3].Pool != "opencode" {
+	if err != nil || json.Unmarshal([]byte(out), &pools) != nil || len(pools) != 5 || pools[3].Pool != "agy-claude" || pools[4].Pool != "opencode" {
 		t.Fatalf("limits --json = %q, %v", out, err)
 	}
 	if c := pools[0]; c.Pool != "claude" || c.FiveHour.State != selector.LimitNotReported || c.Week.State != selector.LimitOK || *c.Week.RemainingPct != 46 || c.Week.At == nil {
@@ -96,10 +96,16 @@ func TestLimitsCommandHidesAgyStderr(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\necho me@example.com >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, args := range [][]string{{"limits"}, {"limits", "--json"}} {
-		out, errOut, err := execute(t, "", args...)
-		if err != nil || strings.Count(out, "agy usage failed") != 1 || strings.Contains(out+errOut, "example.com") {
-			t.Errorf("%v = %q, %q, %v; want agy's failure without its words", args, out, errOut, err)
+	for _, tc := range []struct {
+		args      []string
+		wantCount int
+	}{
+		{[]string{"limits"}, 1},
+		{[]string{"limits", "--json"}, 2},
+	} {
+		out, errOut, err := execute(t, "", tc.args...)
+		if err != nil || strings.Count(out, "agy usage failed") != tc.wantCount || strings.Contains(out+errOut, "example.com") {
+			t.Errorf("%v = %q, %q, %v; want %d agy failures without its words", tc.args, out, errOut, err, tc.wantCount)
 		}
 	}
 }
@@ -162,10 +168,13 @@ func TestLimitsCommandBothWindowsDisabled(t *testing.T) {
 	}
 	jsonOut, _, err := execute(t, "", "limits", "--json")
 	var pools []selector.PoolLimits
-	if err != nil || json.Unmarshal([]byte(jsonOut), &pools) != nil || len(pools) != 4 {
+	if err != nil || json.Unmarshal([]byte(jsonOut), &pools) != nil || len(pools) != 5 {
 		t.Fatalf("limits --json = %q, %v", jsonOut, err)
 	}
 	if g := pools[2]; g.Pool != "agy-gemini" || g.FiveHour.State != selector.LimitDisabled || g.Week.State != selector.LimitDisabled || g.Error != "" {
 		t.Errorf("agy-gemini = %+v; want both windows disabled with no error", g)
+	}
+	if cl := pools[3]; cl.Pool != "agy-claude" || cl.FiveHour.State != selector.LimitDisabled || cl.Week.State != selector.LimitDisabled || cl.Error != "" {
+		t.Errorf("agy-claude = %+v; want both windows disabled with no error", cl)
 	}
 }

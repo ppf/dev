@@ -58,7 +58,7 @@ func TestPageLimits(t *testing.T) {
 			t.Helper()
 			began := time.Now()
 			all, err := p.limits()
-			if err != nil || len(all) != 4 {
+			if err != nil || len(all) != 5 {
 				t.Fatalf("%s: limits = %+v, %v", what, all, err)
 			}
 			if d := time.Since(began); d != 0 {
@@ -133,7 +133,7 @@ func TestServeConfigLimits(t *testing.T) {
 	limits := serveConfig(io.Discard, t.TempDir(), serve.Loopback).ManagerLimits
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
 		all, err := limits()
-		if err != nil || len(all) != 4 {
+		if err != nil || len(all) != 5 {
 			t.Fatalf("limits = %+v, %v", all, err)
 		}
 		if all[1].Error != "" && all[2].Error != "" {

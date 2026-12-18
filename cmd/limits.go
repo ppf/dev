@@ -23,7 +23,7 @@ func newLimitsCmd() *cobra.Command {
 		Use:   "limits",
 		Short: "Show usage limits and known reset times for Claude, Codex and Antigravity",
 		Long: `Show what is left of each usage limit and when it resets for Claude, Codex and Antigravity's Gemini pool.
-The JSON output also includes OpenCode's Google AI Ultra pool.
+The JSON output also includes Antigravity's Claude/GPT pool and OpenCode's Google AI Ultra pool.
 It asks no model and spends no tokens. Each figure has its source and age;
 "low" is below min_remaining_pct. Codex's and agy's are those dev agent pick picks by. Claude's come from its status line
 (dev statusline), so they are as old as the last change a session of this account saw, and picks don't go by them, only

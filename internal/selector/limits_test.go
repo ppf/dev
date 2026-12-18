@@ -27,7 +27,7 @@ func claudeStatus(fiveUsed float64, fiveReset time.Time, weekUsed float64, weekR
 	return st
 }
 
-func cachedSnap(t *testing.T, dir string, now time.Time) *QuotaSnapshot {
+func cachedLimits(t *testing.T, dir string, now time.Time) map[string]PoolLimits {
 	t.Helper()
 	snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, CacheOnly: true, Now: now,
 		RunAgy:   func(context.Context) ([]byte, error) { t.Error("asked agy"); return nil, errors.New("asked") },
@@ -35,13 +35,8 @@ func cachedSnap(t *testing.T, dir string, now time.Time) *QuotaSnapshot {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return snap
-}
-
-func cachedLimits(t *testing.T, dir string, now time.Time) map[string]PoolLimits {
-	t.Helper()
 	byPool := map[string]PoolLimits{}
-	for _, l := range cachedSnap(t, dir, now).Limits(0, now) {
+	for _, l := range snap.Limits(0, now) {
 		byPool[l.Pool] = l
 	}
 	return byPool
@@ -314,19 +309,10 @@ func TestAgyLimitsShown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	limits := snap.Limits(0, now)
-	if len(limits) != 4 {
-		t.Fatalf("len(Limits) = %d, want 4 (agy-claude hidden)", len(limits))
-	}
-	for _, l := range limits {
-		if l.Pool == "agy-claude" {
-			t.Errorf("Limits still includes agy-claude: %+v", l)
-		}
-	}
-	gemini := limits[2]
+	gemini := snap.Limits(0, now)[2]
 	wantLimit(t, "Gemini 5h", gemini.FiveHour, LimitOK, 96, now)
 	wantLimit(t, "Gemini week", gemini.Week, LimitLow, 3, now)
-	if five := snap.Pools["agy-claude"].FiveHour.limit(fiveHours, DefaultMinRemainingPct, now); five.State != LimitOK || *five.RemainingPct != 100 || five.ResetAt != nil {
+	if five := snap.Limits(0, now)[3].FiveHour; five.State != LimitOK || *five.RemainingPct != 100 || five.ResetAt != nil {
 		t.Errorf("a window not running = %+v; want agy's own 100%% without a reset", five)
 	}
 
@@ -497,17 +483,15 @@ func TestAgyHitSinceCache(t *testing.T) {
 	}
 	for i, out := range []bool{true, false} {
 		at := now.Add(time.Duration(2+i) * time.Minute)
-		if l := cachedLimits(t, dir, at)["agy-gemini"]; l.Out != out {
-			t.Errorf("agy-gemini, read since the hit %v: %+v", !out, l)
-		}
-		if left, known := cachedSnap(t, dir, at).Remaining("agy-claude", at); (known && left <= 0) != out {
-			t.Errorf("agy-claude, read since the hit %v: left=%v known=%v", !out, left, known)
+		for _, pool := range []string{"agy-gemini", "agy-claude"} {
+			if l := cachedLimits(t, dir, at)[pool]; l.Out != out {
+				t.Errorf("%s, read since the hit %v: %+v", pool, !out, l)
+			}
 		}
 		read(at)
 	}
 	// agy's 100% of a window not running says nothing once that long has passed
-	later := now.Add(24 * time.Hour)
-	wantLimit(t, "a 5h figure of yesterday", cachedSnap(t, dir, later).Pools["agy-claude"].FiveHour.limit(fiveHours, DefaultMinRemainingPct, later), LimitUnknown, -1, time.Time{})
+	wantLimit(t, "a 5h figure of yesterday", cachedLimits(t, dir, now.Add(24*time.Hour))["agy-claude"].FiveHour, LimitUnknown, -1, time.Time{})
 }
 
 func TestAgyPartlyRead(t *testing.T) {
@@ -531,8 +515,8 @@ func TestAgyPartlyRead(t *testing.T) {
 	limits := snap.Limits(0, later)
 	wantLimit(t, "Gemini 5h", limits[2].FiveHour, LimitOK, 96, later)
 	wantLimit(t, "Gemini week, not read", limits[2].Week, LimitOK, 40, now)
-	if limits[2].Error != agyPartly || snap.Pools["agy-claude"].Error != "" {
-		t.Errorf("errors %q, %q; want %q on Gemini only", limits[2].Error, snap.Pools["agy-claude"].Error, agyPartly)
+	if limits[2].Error != agyPartly || limits[3].Error != "" {
+		t.Errorf("errors %q, %q; want %q on Gemini only", limits[2].Error, limits[3].Error, agyPartly)
 	}
 	if left, _ := snap.Remaining("agy-gemini", later); left != 96 {
 		t.Errorf("a pick's figure = %v, want the one read, 96", left)
@@ -550,7 +534,7 @@ func TestAgyPartlyRead(t *testing.T) {
 	limits = snap.Limits(0, last)
 	wantLimit(t, "Gemini 5h, agy then failing", limits[2].FiveHour, LimitOK, 96, later)
 	wantLimit(t, "Gemini week, agy then failing", limits[2].Week, LimitOK, 40, now)
-	wantLimit(t, "Claude/GPT week, agy then failing", snap.Pools["agy-claude"].Week.limit(week, DefaultMinRemainingPct, last), LimitOK, 50, later)
+	wantLimit(t, "Claude/GPT week, agy then failing", limits[3].Week, LimitOK, 50, later)
 	if _, known := snap.Remaining("agy-claude", last); known || !asked {
 		t.Errorf("asked %v, known %v; want agy asked again and no figure for a pick", asked, known)
 	}
@@ -580,15 +564,12 @@ func TestAgyDisabledWindow(t *testing.T) {
 		if left, known := read(later, "").Remaining("agy-claude", later); !known || left != week || asked != 2 {
 			t.Errorf("remaining = %v, %v, agy asked %d times; want the week's %v from the display cache", left, known, asked, week)
 		}
-		cs := cachedSnap(t, dir, later)
-		cl := cs.Pools["agy-claude"]
-		wantLimit(t, "5h", cl.FiveHour.limit(fiveHours, DefaultMinRemainingPct, later), LimitDisabled, -1, now)
-		left, known := cs.Remaining("agy-claude", later)
-		if cl.Error != "" || (known && left <= 0) != (week == 0) {
-			t.Errorf("week %v: %+v; want no error, out only by the week", week, cl)
+		l := cachedLimits(t, dir, later)["agy-claude"]
+		wantLimit(t, "5h", l.FiveHour, LimitDisabled, -1, now)
+		if l.Error != "" || l.Out != (week == 0) {
+			t.Errorf("week %v: %+v; want no error, out only by the week", week, l)
 		}
-		far := now.Add(6 * time.Hour)
-		wantLimit(t, "5h, long ago", cachedSnap(t, dir, far).Pools["agy-claude"].FiveHour.limit(fiveHours, DefaultMinRemainingPct, far), LimitUnknown, -1, now)
+		wantLimit(t, "5h, long ago", cachedLimits(t, dir, now.Add(6*time.Hour))["agy-claude"].FiveHour, LimitUnknown, -1, now)
 	}
 }
 
@@ -618,11 +599,11 @@ func TestAgyBothWindowsDisabled(t *testing.T) {
 	if _, known := snap.Remaining("agy-claude", now); known {
 		t.Fatal("both windows disabled should leave agy-claude Known=false")
 	}
-	cl := snap.Pools["agy-claude"]
-	wantLimit(t, "5h", cl.FiveHour.limit(fiveHours, DefaultMinRemainingPct, now), LimitDisabled, -1, now)
-	wantLimit(t, "week", cl.Week.limit(week, DefaultMinRemainingPct, now), LimitDisabled, -1, now)
-	if cl.Error != "" {
-		t.Errorf("agy-claude pool = %+v; want no error", cl)
+	l := snap.Limits(0, now)[3]
+	wantLimit(t, "5h", l.FiveHour, LimitDisabled, -1, now)
+	wantLimit(t, "week", l.Week, LimitDisabled, -1, now)
+	if l.Error != "" || l.Out {
+		t.Errorf("agy-claude limits = %+v; want no error and not out", l)
 	}
 
 	// Display read within TTL reuses cached disabled state without calling agy again.
@@ -631,9 +612,9 @@ func TestAgyBothWindowsDisabled(t *testing.T) {
 	if asked != 2 {
 		t.Fatalf("display read asked %d times, want 2 (reused cache)", asked)
 	}
-	clCached := cachedSnap(t, dir, later).Pools["agy-claude"]
-	wantLimit(t, "cached 5h", clCached.FiveHour.limit(fiveHours, DefaultMinRemainingPct, later), LimitDisabled, -1, now)
-	wantLimit(t, "cached week", clCached.Week.limit(week, DefaultMinRemainingPct, later), LimitDisabled, -1, now)
+	clCached := cachedLimits(t, dir, later)["agy-claude"]
+	wantLimit(t, "cached 5h", clCached.FiveHour, LimitDisabled, -1, now)
+	wantLimit(t, "cached week", clCached.Week, LimitDisabled, -1, now)
 	if clCached.Error != "" {
 		t.Errorf("cached error = %q, want empty", clCached.Error)
 	}
@@ -646,14 +627,11 @@ func TestAgyBothWindowsDisabled(t *testing.T) {
 
 	// Both pools completely disabled still updates display cache cleanly.
 	read(now.Add(10*time.Minute), true, geminiBothDisabled+claudeBothDisabled)
-	bothAt := now.Add(11 * time.Minute)
-	gemCached := cachedLimits(t, dir, bothAt)["agy-gemini"]
-	if gemCached.FiveHour.State != LimitDisabled || gemCached.Week.State != LimitDisabled || gemCached.Error != "" {
-		t.Errorf("agy-gemini = %+v; want both windows disabled without error", gemCached)
-	}
-	clBoth := cachedSnap(t, dir, bothAt).Pools["agy-claude"]
-	if clBoth.FiveHour.limit(fiveHours, DefaultMinRemainingPct, bothAt).State != LimitDisabled || clBoth.Week.limit(week, DefaultMinRemainingPct, bothAt).State != LimitDisabled || clBoth.Error != "" {
-		t.Errorf("agy-claude = %+v; want both windows disabled without error", clBoth)
+	allCached := cachedLimits(t, dir, now.Add(11*time.Minute))
+	for _, pool := range []string{"agy-gemini", "agy-claude"} {
+		if allCached[pool].FiveHour.State != LimitDisabled || allCached[pool].Week.State != LimitDisabled || allCached[pool].Error != "" {
+			t.Errorf("%s = %+v; want both windows disabled without error", pool, allCached[pool])
+		}
 	}
 
 	// An unreadable pool after a both-disabled cache entry must not be treated as fresh on the next display read.
@@ -686,8 +664,8 @@ func TestAgyPoolMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	read(now.Add(-time.Minute), gemini)
-	if left, known := cachedSnap(t, dir, now).Remaining("agy-claude", now); !known || left > 0 {
-		t.Errorf("Claude/GPT, never read = left=%v known=%v; want the hit to count", left, known)
+	if l := cachedLimits(t, dir, now)["agy-claude"]; !l.Out {
+		t.Errorf("Claude/GPT, never read = %+v; want the hit to count", l)
 	}
 
 	read(now, gemini+claude)
@@ -697,13 +675,11 @@ func TestAgyPoolMissing(t *testing.T) {
 	later := now.Add(10 * time.Minute)
 	read(later, gemini)
 	read(later.Add(time.Second), "a new format")
-	cs := cachedSnap(t, dir, later)
 	l := cachedLimits(t, dir, later)
 	wantLimit(t, "Gemini week", l["agy-gemini"].Week, LimitOK, 80, later)
-	wantLimit(t, "Claude/GPT week, not read", cs.Pools["agy-claude"].Week.limit(week, DefaultMinRemainingPct, later), LimitOK, 50, now)
-	clLeft, clKnown := cs.Remaining("agy-claude", later)
-	if !clKnown || clLeft > 0 || l["agy-gemini"].Out {
-		t.Errorf("out: Claude/GPT (left=%v known=%v), Gemini %v; want the hit to count", clLeft, clKnown, l["agy-gemini"].Out)
+	wantLimit(t, "Claude/GPT week, not read", l["agy-claude"].Week, LimitOK, 50, now)
+	if !l["agy-claude"].Out || l["agy-gemini"].Out {
+		t.Errorf("out: Claude/GPT %v, Gemini %v; want the hit to count", l["agy-claude"].Out, l["agy-gemini"].Out)
 	}
 	snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: later,
 		RunAgy: func(context.Context) ([]byte, error) { return []byte("a new format"), nil }})
