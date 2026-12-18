@@ -58,8 +58,8 @@ const (
 	claudeSubagentRule = "Broad reading (several files, how something works) goes to a subagent that returns conclusions with " +
 		"file:line, except for a small fix in a known place. " + saveContextRule +
 		"When `printenv CLAUDE_CODE_SUBAGENT_MODEL` prints `fable`, pass the Agent tool no `model`: every subagent, a " +
-		"review too, runs on Fable. Otherwise, for the Agent tool, pass `model` `sonnet` (`haiku` for plain file " +
-		"finding) for lighter work (searching, reading, a simple edit to a clear spec); keep `opus` for reviews, hard " +
+		"review too, runs on Fable, also where the project's rules name another Claude model. Otherwise, for the " +
+		"Agent tool, pass `model` `sonnet` (`haiku` for plain file finding) for lighter work (searching, reading, a simple edit to a clear spec); keep `opus` for reviews, hard " +
 		"bugs, security or consent code, and text for people. Never `fable` unless the project's rules name it."
 
 	agyRule = "For `invoke_subagent`, pass `Model` `flash` (or `flash_lite` for trivial lookups) on subagents that search, " +
