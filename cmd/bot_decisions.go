@@ -1,0 +1,317 @@
+package cmd
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/ratingbatch"
+	"github.com/ppf/dev/internal/todo"
+)
+
+func newBotDecisionsCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "decisions",
+		Short: "Propose, apply, and inspect batch decision ratings confirmed in a bot chat",
+		Long:  "List unrated decisions, freeze a rating proposal batch, apply user-confirmed chat ratings, or inspect batch status. Off by default; requires bot_decision_ratings = true on project dev in projects.toml.",
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return botFailure(cmd, 2, errors.New("use dev bot decisions pending, propose, apply or status"))
+		},
+	}
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return botFailure(cmd, 2, err)
+	})
+	cmd.AddCommand(
+		newBotDecisionsPendingCmd(),
+		newBotDecisionsProposeCmd(),
+		newBotDecisionsApplyCmd(),
+		newBotDecisionsStatusCmd(),
+	)
+	return cmd
+}
+
+// botDecisionAgent checks the caller is a bot and returns its --by signature, which opens nothing.
+func botDecisionAgent(cmd *cobra.Command, rawBy string) (string, error) {
+	if err := botWriteCallerErr(cmd); err != nil {
+		return "", botFailureCode(cmd, 3, botErrForbiddenCaller, err)
+	}
+	by, err := todo.CheckBotBy(rawBy)
+	if err != nil {
+		return "", botFailure(cmd, 2, err)
+	}
+	return by, nil
+}
+
+func checkBotDecisionProject(project string) error {
+	project = strings.TrimSpace(project)
+	if project == "" {
+		return ratingbatch.InvalidInput{Err: errors.New("--project is required")}
+	}
+	if err := ratingbatch.ValidProjectForBatch(project); err != nil {
+		return err
+	}
+	p, err := todo.BotProject(project)
+	if err != nil {
+		if errors.Is(err, todo.ErrUnknownBotProject) {
+			return ratingbatch.Refused{Code: botErrForbiddenProject, Err: err}
+		}
+		return err
+	}
+	if err := p.BotSwitchErr(config.BotDecisionRatings); err != nil {
+		return ratingbatch.Refused{Code: botErrForbiddenProject, Err: err}
+	}
+	return nil
+}
+
+func botDecisionProjectGate(cmd *cobra.Command, project string) (string, error) {
+	project = strings.TrimSpace(project)
+	if err := checkBotDecisionProject(project); err != nil {
+		return "", botDecisionError(cmd, err)
+	}
+	return project, nil
+}
+
+func openRatingBatchStore() (ratingbatch.Store, error) {
+	socket, err := tmuxEnvSocket()
+	if err != nil {
+		return ratingbatch.Store{}, err
+	}
+	st, err := ratingbatch.Open(socket)
+	if err != nil {
+		return ratingbatch.Store{}, err
+	}
+	st.Scrub = homeScrubber()
+	return st, nil
+}
+
+func botDecisionError(cmd *cobra.Command, err error) error {
+	var unc ratingbatch.UncertainApply
+	if errors.As(err, &unc) {
+		if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(unc.Output); writeErr != nil {
+			return writeErr
+		}
+		return botExit{1, unc.Err}
+	}
+	var inv ratingbatch.InvalidInput
+	if errors.As(err, &inv) {
+		return botFailure(cmd, 2, inv.Err)
+	}
+	var ref ratingbatch.Refused
+	if errors.As(err, &ref) {
+		return botFailureCode(cmd, 3, ref.Code, ref.Err)
+	}
+	return botFailure(cmd, 1, err)
+}
+
+func newBotDecisionsPendingCmd() *cobra.Command {
+	var project, rawBy string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "pending --project <project> --by <bot> [--json]",
+		Short: "List unrated decisions and no-card handoffs for project dev (all ages, secret-filtered)",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.NoArgs(cmd, args); err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if _, err := botDecisionAgent(cmd, rawBy); err != nil {
+				return err
+			}
+			proj, err := botDecisionProjectGate(cmd, project)
+			if err != nil {
+				return err
+			}
+			st, err := openRatingBatchStore()
+			if err != nil {
+				return botFailure(cmd, 1, err)
+			}
+			out, err := st.Pending(proj, time.Now())
+			if err != nil {
+				return botDecisionError(cmd, err)
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+		},
+	}
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return botFailure(cmd, 2, err)
+	})
+	cmd.Flags().StringVar(&project, "project", "", "project: only dev (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
+	cmd.Flags().BoolVar(&asJSON, "json", true, "accepted for symmetry; output is always JSON")
+	return cmd
+}
+
+func newBotDecisionsProposeCmd() *cobra.Command {
+	var project, rawBy, requestID, input string
+	cmd := &cobra.Command{
+		Use:   "propose --project <project> --by <bot> --request-id <id> --input <file|->",
+		Short: "Freeze an immutable proposal batch against live unrated items (24 h TTL)",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.NoArgs(cmd, args); err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			by, err := botDecisionAgent(cmd, rawBy)
+			if err != nil {
+				return err
+			}
+			proj, err := botDecisionProjectGate(cmd, project)
+			if err != nil {
+				return err
+			}
+			if err := openbot.CheckRequestID(requestID); err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			data, err := readInput(cmd, input)
+			if err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			payload, err := ratingbatch.ParseProposePayload(data)
+			if err != nil {
+				return botDecisionError(cmd, err)
+			}
+			st, err := openRatingBatchStore()
+			if err != nil {
+				return botFailure(cmd, 1, err)
+			}
+			out, err := st.Propose(ratingbatch.ProposeRequest{
+				Project:             proj,
+				By:                  by,
+				RequestID:           requestID,
+				Items:               payload.Items,
+				CheckProjectAllowed: checkBotDecisionProject,
+			}, time.Now())
+			if err != nil {
+				return botDecisionError(cmd, err)
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+		},
+	}
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return botFailure(cmd, 2, err)
+	})
+	cmd.Flags().StringVar(&project, "project", "", "project: only dev (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
+	cmd.Flags().StringVar(&requestID, "request-id", "", "idempotency key for this proposal (required)")
+	cmd.Flags().StringVar(&input, "input", "", "JSON proposal payload file or - for stdin (required)")
+	return cmd
+}
+
+func newBotDecisionsApplyCmd() *cobra.Command {
+	var batchID, batchHash, rawBy, requestID, input string
+	cmd := &cobra.Command{
+		Use:   "apply --batch <id> --batch-hash <sha256:...> --by <bot> --request-id <id> --input <file|->",
+		Short: "Apply user-confirmed chat ratings from a frozen, unexpired batch",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.NoArgs(cmd, args); err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			by, err := botDecisionAgent(cmd, rawBy)
+			if err != nil {
+				return err
+			}
+			// Batches are only ever dev's: with its switch off, no batch or signature shows.
+			if _, err := botDecisionProjectGate(cmd, ratingbatch.AllowedProject); err != nil {
+				return err
+			}
+			normID, err := ratingbatch.ParseBatchID(batchID)
+			if err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			if strings.TrimSpace(batchHash) == "" {
+				return botFailure(cmd, 2, errors.New("--batch-hash is required"))
+			}
+			if err := openbot.CheckRequestID(requestID); err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			data, err := readInput(cmd, input)
+			if err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			payload, err := ratingbatch.ParseApplyPayload(data)
+			if err != nil {
+				return botDecisionError(cmd, err)
+			}
+			st, err := openRatingBatchStore()
+			if err != nil {
+				return botFailure(cmd, 1, err)
+			}
+			out, err := st.Apply(ratingbatch.ApplyRequest{
+				BatchID:             normID,
+				BatchHash:           strings.TrimSpace(batchHash),
+				By:                  by,
+				RequestID:           requestID,
+				Payload:             payload,
+				CheckProjectAllowed: checkBotDecisionProject,
+			}, time.Now())
+			if err != nil {
+				return botDecisionError(cmd, err)
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+		},
+	}
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return botFailure(cmd, 2, err)
+	})
+	cmd.Flags().StringVar(&batchID, "batch", "", "frozen rating batch id, e.g. rb1 (required)")
+	cmd.Flags().StringVar(&batchHash, "batch-hash", "", "expected sha256 batch hash from propose (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
+	cmd.Flags().StringVar(&requestID, "request-id", "", "idempotency key for this apply (required)")
+	cmd.Flags().StringVar(&input, "input", "", "JSON confirmation payload file or - for stdin (required)")
+	return cmd
+}
+
+func newBotDecisionsStatusCmd() *cobra.Command {
+	var batchID, rawBy string
+	cmd := &cobra.Command{
+		Use:   "status --batch <id> --by <bot>",
+		Short: "Reconcile a rating batch against live journal and handoff history (read-only)",
+		Args: func(cmd *cobra.Command, args []string) error {
+			if err := cobra.NoArgs(cmd, args); err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			by, err := botDecisionAgent(cmd, rawBy)
+			if err != nil {
+				return err
+			}
+			// Batches are only ever dev's: with its switch off, no batch or signature shows.
+			if _, err := botDecisionProjectGate(cmd, ratingbatch.AllowedProject); err != nil {
+				return err
+			}
+			normID, err := ratingbatch.ParseBatchID(batchID)
+			if err != nil {
+				return botFailure(cmd, 2, err)
+			}
+			st, err := openRatingBatchStore()
+			if err != nil {
+				return botFailure(cmd, 1, err)
+			}
+			out, err := st.Status(normID, by, true, checkBotDecisionProject, time.Now())
+			if err != nil {
+				return botDecisionError(cmd, err)
+			}
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
+		},
+	}
+	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
+		return botFailure(cmd, 2, err)
+	})
+	cmd.Flags().StringVar(&batchID, "batch", "", "rating batch id, e.g. rb1 (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
+	return cmd
+}

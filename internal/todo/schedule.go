@@ -224,7 +224,9 @@ func (s Store) SetSchedule(id int, text, priority string, startAt, due int64, no
 		if err := it.normalizeSchedule(); err != nil {
 			return err
 		}
+		prevHash := ContentHash(resolveItemPartOf(f.Items, f.Items[i]))
 		f.Items[i] = it
+		clearStaleBotStart(f.Items, i, prevHash)
 		return nil
 	}))
 }

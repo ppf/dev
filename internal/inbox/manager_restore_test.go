@@ -286,12 +286,19 @@ func TestCodexManagerBrokenOutput(t *testing.T) {
 	if sent, err := WriteCodexManagerStart(writer, c, r.pane, "startup", "fixture", "rules", noHint); sent || !errors.Is(err, io.ErrClosedPipe) {
 		t.Fatalf("broken output %t %v", sent, err)
 	}
-	var out strings.Builder
-	sent, err := WriteCodexManagerStart(&out, c, r.pane, "resume", "fixture", "rules", noHint)
-	r.check(err)
-	for _, part := range []string{"pending-question", "later correction", "tick-example"} {
-		if !sent || strings.Count(out.String(), part) != 1 {
-			t.Errorf("missing %s after output failure: %s", part, out.String())
+	for _, src := range []string{"resume", "compact", "clear", "startup"} {
+		var out strings.Builder
+		sent, err := WriteCodexManagerStart(&out, c, r.pane, src, "fixture", "SENTINEL-RULES-1065", noHint)
+		r.check(err)
+		if strings.Contains(out.String(), "SENTINEL-RULES-1065") {
+			t.Errorf("%s snapshot should omit rules already kept in developer_instructions (item #1065)", src)
+		}
+		if src == "resume" {
+			for _, part := range []string{"pending-question", "later correction", "tick-example"} {
+				if !sent || strings.Count(out.String(), part) != 1 {
+					t.Errorf("missing %s after output failure: %s", part, out.String())
+				}
+			}
 		}
 	}
 }

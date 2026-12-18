@@ -824,11 +824,11 @@ page_msg_id?, why?, sum?, session?, pending?, false_start?, stopped_at?, stopped
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if requireCards || allowNoCards {
-				if err := refuseCodexManager(tmux.New(), "dev agent handoffs"); err != nil {
+				if err := refuseCodexManager(agentTmux(), "dev agent handoffs"); err != nil {
 					return err
 				}
 			}
-			socket, err := inbox.Socket(tmux.New())
+			socket, err := inbox.Socket(agentTmux())
 			if err != nil {
 				return err
 			}

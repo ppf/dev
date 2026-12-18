@@ -123,8 +123,23 @@ func TestAgentSkill(t *testing.T) {
 	if out, _, err := execute(t, "", "agent", "skill", "panes-and-memory"); err != nil || !strings.Contains(out, "## Codex panes") || !strings.Contains(out, "## agy panes") || !strings.Contains(out, "## Shared memory and rules") {
 		t.Errorf("agent skill panes-and-memory = %.60q, %v", out, err)
 	}
-	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex` {
+	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, list-cleaner, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex` {
 		t.Errorf("agent skill boss = %v, want an unknown-skill error", err)
+	}
+}
+
+// "-" with nothing on stdin is refused before any target is looked up; other text goes on to the lookup.
+func TestAgentPromptDash(t *testing.T) {
+	const empty = `empty prompt: "-" reads it from stdin, which had no text`
+	for _, stdin := range []string{"", " \n\n"} {
+		for _, args := range [][]string{{"agent", "prompt", "app", "-"}, {"agent", "prompt", "app", "-", "--kind", "work", "--command", "Go"}} {
+			if _, _, err := execute(t, stdin, args...); err == nil || err.Error() != empty {
+				t.Errorf("%q with stdin %q = %v, want %q", args, stdin, err, empty)
+			}
+		}
+	}
+	if _, _, err := execute(t, "Fix it", "agent", "prompt", "no-such-agent", "-"); err == nil || err.Error() == empty {
+		t.Errorf("- with text = %v, want the missing agent's error", err)
 	}
 }
 

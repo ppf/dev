@@ -882,7 +882,11 @@ func (s Store) BotRead(after uint64, limit int, now time.Time) (page BotPage, er
 		}
 	}
 	err = s.withBotJournal(now, limit == 0, nil, nil, func(j *openbot.Journal) error {
-		page = BotPage{Enabled: true, Tail: j.Tail(), Events: j.Events(after, limit)}
+		evs, serr := sanitizeBotEvents(j.Events(after, limit))
+		if serr != nil {
+			return serr
+		}
+		page = BotPage{Enabled: true, Tail: j.Tail(), Events: evs}
 		return nil
 	})
 	return page, err

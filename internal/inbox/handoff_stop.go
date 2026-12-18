@@ -707,10 +707,10 @@ func (s Handoffs) RateNoCard(id, verdict, whyNot, actor, via, device string, now
 		if !all[i].IsNoCardWork() || all[i].Pending || NormalizeHandoffID(all[i].ID) == "" {
 			continue
 		}
-		if !strings.EqualFold(all[i].ID, wantID) {
+		if NormalizeHandoffID(all[i].ID) != wantID {
 			continue
 		}
-		if cur := all[i].Rating; cur != nil && cur.Verdict == verdict && cur.WhyNot == whyNot {
+		if cur := all[i].Rating; cur.IsPersonal() && cur.Verdict == verdict && cur.WhyNot == whyNot {
 			return all[i], nil
 		}
 		r := HandoffRating{

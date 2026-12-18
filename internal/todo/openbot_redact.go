@@ -128,6 +128,12 @@ func sanitizeMalformedURL(raw string) string {
 	return out
 }
 
+// HasSecretInText reports whether text contains any URL credential or bare secret token
+// that the OpenBot redactor would strip or mask.
+func HasSecretInText(text string) bool {
+	return text != "" && sanitizeText(text) != text
+}
+
 func sanitizeText(text string) string {
 	if text == "" {
 		return ""

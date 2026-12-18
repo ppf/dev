@@ -1,9 +1,18 @@
 package cmd
 
 import (
+	"cmp"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/netip"
+	"net/url"
 	"os"
+	"os/exec"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -108,7 +117,8 @@ func newExitedCmd() *cobra.Command {
 
 var boardsServed = serve.Served // test seam
 
-// boardURLs are the web boards on this Mac's dev serves: loopback and tailnet; none answering is no error.
+// boardURLs are the web boards on this Mac's dev serves: loopback and tailnet, the tailnet one preferably the HTTPS
+// address tailscale serve proxies to a loopback one; none answering is no error.
 func boardURLs() (sidebar.BoardURLs, error) {
 	var b sidebar.BoardURLs
 	dir, err := authDir()
@@ -126,17 +136,113 @@ func boardURLs() (sidebar.BoardURLs, error) {
 	if err != nil {
 		return b, fmt.Errorf("web boards: %w", err)
 	}
+	var loopback []netip.AddrPort
 	for _, r := range live {
 		if r.Socket != "" && r.Socket != socket {
 			continue
 		}
-		url := "http://" + r.Addr.String() + "/manager"
+		board := "http://" + r.Addr.String() + "/manager"
 		switch _, kind, _ := serve.Check(r.Addr.String()); {
-		case kind == serve.Loopback && b.Mac == "":
-			b.Mac = url
+		case kind == serve.Loopback:
+			loopback = append(loopback, r.Addr)
+			if b.Mac == "" {
+				b.Mac = board
+			}
 		case kind == serve.Tailnet && b.Tailnet == "":
-			b.Tailnet = url
+			b.Tailnet = board
 		}
 	}
+	if len(loopback) == 0 {
+		return b, nil
+	}
+	https, err := tailscaleBoard(loopback)
+	if err != nil {
+		return b, fmt.Errorf("web boards: %w", err) // the boards found still answer
+	}
+	if https != "" {
+		b.Tailnet = https
+	}
 	return b, nil
+}
+
+// tailscaleServeStatus is tailscale serve status --json; ErrNotFound without the tailscale CLI (a test seam).
+var tailscaleServeStatus = func() ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "tailscale", "serve", "status", "--json").Output()
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		err = fmt.Errorf("tailscale serve status: %s", strings.TrimSpace(string(exit.Stderr)))
+	}
+	return out, err
+}
+
+// tailscaleBoard is the HTTPS board tailscale serve proxies at its root, /manager too, to one of the loopback dev serves;
+// "" for none. Of several, port 443's first.
+func tailscaleBoard(loopback []netip.AddrPort) (string, error) {
+	out, err := tailscaleServeStatus()
+	if errors.Is(err, exec.ErrNotFound) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	var status struct {
+		TCP map[string]struct{ HTTPS bool }
+		Web map[string]struct {
+			Handlers map[string]struct{ Proxy string }
+		}
+	}
+	if err := json.Unmarshal(out, &status); err != nil {
+		return "", fmt.Errorf("tailscale serve status: %w", err)
+	}
+	var boards []string
+	for hostPort, web := range status.Web {
+		host, port, err := net.SplitHostPort(hostPort)
+		if err != nil {
+			return "", fmt.Errorf("tailscale serve status: %w", err)
+		}
+		// A mount below the root gets its path stripped: the board's pages need the root one
+		if !status.TCP[port].HTTPS || !proxiesTo(web.Handlers["/"].Proxy, loopback) || mountFor("/manager/", web.Handlers) != "/" {
+			continue
+		}
+		if port != "443" {
+			host = hostPort
+		}
+		boards = append(boards, "https://"+host+"/manager")
+	}
+	if len(boards) == 0 {
+		return "", nil
+	}
+	// The map's order is random: the same board each lookup
+	slices.SortFunc(boards, func(a, b string) int {
+		return cmp.Or(cmp.Compare(strings.Count(a, ":"), strings.Count(b, ":")), cmp.Compare(a, b))
+	})
+	return boards[0], nil
+}
+
+// mountFor is the handler mount that serves path: the longest one equal to it or above it.
+func mountFor[V any](path string, handlers map[string]V) string {
+	var best string
+	for mount := range handlers {
+		dir := strings.TrimSuffix(mount, "/")
+		if (path == dir || strings.HasPrefix(path, dir+"/")) && len(mount) > len(best) {
+			best = mount
+		}
+	}
+	return best
+}
+
+// proxiesTo reports whether a tailscale serve proxy target is plain HTTP to one of the loopback addresses.
+func proxiesTo(proxy string, loopback []netip.AddrPort) bool {
+	u, err := url.Parse(proxy)
+	if err != nil || u.Scheme != "http" || (u.Path != "" && u.Path != "/") {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		host = "127.0.0.1"
+	}
+	target, err := netip.ParseAddrPort(net.JoinHostPort(host, u.Port()))
+	return err == nil && slices.Contains(loopback, target)
 }

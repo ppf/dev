@@ -649,7 +649,7 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 			}
 		}
 		dlgs, derr := dialogsFn()
-		if derr == nil {
+		if derr == nil || len(dlgs) > 0 {
 			st.UrgentDialogs = len(dlgs)
 		}
 		if bosses, err := runningBosses(c, lists, time.Now()); err == nil {
@@ -848,6 +848,8 @@ func scrubDecisionRecord(r *todo.DecisionRecord, scrub func(string) string) {
 		rt := *r.Rating
 		rt.WhyNot = scrub(rt.WhyNot)
 		rt.Pick = scrub(rt.Pick)
+		rt.UserQuote = scrub(rt.UserQuote)
+		rt.ConfirmQuote = scrub(rt.ConfirmQuote)
 		r.Rating = &rt
 	}
 }
@@ -860,6 +862,9 @@ func runningBosses(c *tmux.Client, lists []bossItems, now time.Time) ([]serve.Ru
 		if tmux.IsNoServer(err) {
 			return nil, nil
 		}
+		return nil, err
+	}
+	if err := control.ReadActivity(c, agents); err != nil {
 		return nil, err
 	}
 	for i, a := range agents {
@@ -976,6 +981,7 @@ func boardLists(c *tmux.Client, stderr io.Writer, now func() time.Time) func() (
 			lists[i].Error = scrub(lists[i].Error)
 			for j := range lists[i].Items {
 				it := &lists[i].Items[j]
+				it.Waiting = it.WaitsOnUser()
 				it.Now, it.Note, it.Details, it.Result = scrub(it.Now), scrub(it.Note), scrub(it.Details), scrub(it.Result)
 				if it.Context != nil {
 					it.Context = scrubAll(it.Context)

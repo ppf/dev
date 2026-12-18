@@ -539,6 +539,13 @@ func (f Fate) Despite(boss string) string {
 	return "given to " + boss
 }
 
+// ErrBossGone is returned by PlaceIf for a delivery-tracked Start note when a non-manager boss session
+// ended or was replaced before the note could be written, so the caller can re-resolve the current receiver.
+var ErrBossGone = errors.New("boss session ended before delivery")
+
+// KeptForNext is Fate.Waits when a note was placed in the receiver's pending queue for its next session.
+const KeptForNext = keptForNext
+
 // collectWaitText formats the receipt wording for a note waiting in the collect window d.
 func collectWaitText(d time.Duration) string {
 	switch {
@@ -598,7 +605,7 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 		}
 	}
 	now := clk.Now()
-	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage || n.Kind == WorkDone
+	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage || n.Kind == WorkDone || (n.Kind == Start && n.DeliveryID != "")
 	if keep {
 		n.Key = pendingKey(n.Key)
 	}
@@ -615,6 +622,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 		var gone, kept bool
 		err := b.underActivity(func() (err error) {
 			if gone = b.gone(c); gone {
+				if n.Kind == Start && n.DeliveryID != "" && b.Name != Manager {
+					return ErrBossGone
+				}
 				// b refers to a stale/closed session instance: queue only into pending without touching
 				// b.Box or regressing any existing pending notes' session ownership.
 				n.Socket, n.Boss = b.socket, b.Name
@@ -623,6 +633,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 			kept, unread, err = b.keepChecked(now, check, func(all []Note) []Note { return append(all, n) }, after, n.DeliveryID == "")
 			return err
 		})
+		if errors.Is(err, ErrBossGone) {
+			return Fate{}, ErrBossGone
+		}
 		if gone {
 			if err != nil {
 				return Fate{}, err
@@ -636,8 +649,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 				errors.Is(err, ErrApprovalAlreadySent) || errors.Is(err, ErrApprovalTargetMismatch) {
 				return Fate{}, err
 			}
-			// One with a delivery ID isn't kept when the inbox can't be read: its sender tries again
-			if !kept || n.DeliveryID != "" {
+			// A tracked Start whose pending write succeeded is accepted as pending, so its request identity survives an inbox
+			// write failure; any other note with a delivery ID isn't kept: its sender tries again
+			if !kept || (n.DeliveryID != "" && n.Kind != Start) {
 				return Fate{}, errors.Join(unread, err)
 			}
 			return Fate{Queued: true, Waits: keptForNext}, errors.Join(unread, err)
@@ -942,28 +956,60 @@ func AnswerPage(id int, text, answer string) Note {
 func Started(boss string, it todo.Shown, closed bool) Note {
 	id, text := it.ID, it.Text
 	n := Note{Kind: Start, Key: fmt.Sprintf("start %s %d", boss, id)}
-	const marked = `#%d "%s": while it still reads so and is marked started on your list, `
-	switch {
-	case closed:
+	if it.Started != nil && it.Started.Via == todo.ViaBot {
+		return startedByBot(boss, it, closed, n)
+	}
+	if closed {
 		n.Text = fmt.Sprintf(`%s #%d "%s": %s is closed: reopen it (dev boss %s --background), its start list asks it to start #%d`,
 			boss, id, text, boss, strings.TrimPrefix(boss, "boss-"), id)
-	case todo.OnBoss(it.On, it.Session):
-		n.Text = fmt.Sprintf(marked+`it is your own parked item: do it yourself (dev todo doing %d takes the start), or start a worker on it and link it with dev todo add --replaces %d --on <worker>`,
-			id, text, id, id)
-	case it.Session != nil && it.Status == todo.StatusGone:
-		n.Text = fmt.Sprintf(marked+`its worker %s is gone: start a fresh one on it and link it with dev todo add --replaces %d --on <worker>`,
-			id, text, it.Session.Name, id)
-	case it.Session != nil:
-		n.Text = fmt.Sprintf(marked+`it is on %s: see what it does, or start a fresh worker on it and link it with dev todo add --replaces %d --on <worker>`,
-			id, text, it.Session.Name, id)
-	default:
-		n.Text = fmt.Sprintf(marked+`start a worker on it and link it with dev todo add --replaces %d --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces %d --on boss, then dev todo doing %d; `+
-			`if it is the user's own to do, say so on the list (dev todo add --replaces %d --on me "<text, why>", with --details '<what, why, done when>' when it has none)`, id, text, id, id, id, id)
+		return n
 	}
-	if it.Details != "" && !closed {
-		n.Text += fmt.Sprintf("; it has details: read them in dev todo --json (item %d's details), and put them in a worker's brief", id)
-	}
+	n.Text = fmt.Sprintf(`#%d "%s": while it still reads so and is marked started on your list, `, id, text) + startedAction(it)
 	return n
+}
+
+var botStartNoteEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\u2028", `\n`, "\u2029", `\n`, "\t", `\t`)
+
+func startedByBot(boss string, it todo.Shown, closed bool, n Note) Note {
+	const botScope = "cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions"
+	id := it.ID
+	text := botStartNoteEscapes.Replace(it.Text)
+	by := botStartNoteEscapes.Replace(it.Started.By)
+	quote := botStartNoteEscapes.Replace(todo.TruncateRunes(it.Started.Quote, todo.MaxStartedQuoteRunes))
+	meta := fmt.Sprintf(`unverified by dev; user quote: "%s"`, quote)
+	if it.Origin != nil && strings.TrimSpace(it.Origin.Name) != "" {
+		addedBy := botStartNoteEscapes.Replace(todo.AddedByLabel(it.Origin))
+		meta = fmt.Sprintf(`unverified by dev; card added by "%s"; user quote: "%s"`, addedBy, quote)
+	}
+	if closed {
+		n.Text = fmt.Sprintf(`%s #%d "%s" via bot "%s" (%s): %s is closed: reopen it (dev boss %s --background), its start list asks it to start #%d for this card's scope only — %s`,
+			boss, id, text, by, meta, boss, strings.TrimPrefix(boss, "boss-"), id, botScope)
+		return n
+	}
+	prefix := fmt.Sprintf(`#%d "%s" via bot "%s" (%s): start for this card's scope only — %s; while it still reads so and is marked started on your list, `,
+		id, text, by, meta, botScope)
+	n.Text = prefix + startedAction(it)
+	return n
+}
+
+func startedAction(it todo.Shown) string {
+	id := it.ID
+	var action string
+	switch {
+	case todo.OnBoss(it.On, it.Session):
+		action = fmt.Sprintf(`it is your own parked item: do it yourself (dev todo doing %d takes the start), or start a worker on it and link it with dev todo add --replaces %d --on <worker>`, id, id)
+	case it.Session != nil && it.Status == todo.StatusGone:
+		action = fmt.Sprintf(`its worker %s is gone: start a fresh one on it and link it with dev todo add --replaces %d --on <worker>`, it.Session.Name, id)
+	case it.Session != nil:
+		action = fmt.Sprintf(`it is on %s: see what it does, or start a fresh worker on it and link it with dev todo add --replaces %d --on <worker>`, it.Session.Name, id)
+	default:
+		action = fmt.Sprintf(`start a worker on it and link it with dev todo add --replaces %d --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces %d --on boss, then dev todo doing %d; `+
+			`if it is the user's own to do, say so on the list (dev todo add --replaces %d --on me "<text, why>", with --details '<what, why, done when>' when it has none)`, id, id, id, id)
+	}
+	if it.Details != "" {
+		action += fmt.Sprintf("; it has details: read them in dev todo --json (item %d's details), and put them in a worker's brief", id)
+	}
+	return action
 }
 
 // UserTicked is the note telling a boss the user ticked its item id, text, where ("the web page", "the board", "the

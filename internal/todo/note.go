@@ -14,7 +14,7 @@ import (
 // A boss keeps at most MaxNotes notes plus its state note, all of at most MaxNote characters each (text and why).
 const (
 	MaxNotes = 12
-	MaxNote  = 200
+	MaxNote  = 240
 )
 
 // A note's kind: a choice with its why, what the user said that changes the work (it needs an end), an open risk, the

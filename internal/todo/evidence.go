@@ -132,7 +132,7 @@ func streakEventOrder(rec DecisionRecord) (time.Time, uint64) {
 			}
 			return at, seq
 		}
-		if rec.Rating != nil {
+		if rec.Rating.IsPersonal() {
 			at := rec.Rating.At
 			if at.IsZero() {
 				at = rec.At
@@ -154,7 +154,7 @@ func streakEventOrder(rec DecisionRecord) (time.Time, uint64) {
 //   - Settled decisions (Kind == "decision") rated "agree" by the user (and not overruled) matching the
 //     target pick add +1 AgreeRatings.
 //   - Answers the manager passed on never count and never reset the streak, rated or not.
-//   - Unrated decisions (Rating == nil && Overrule == nil) do not count and do not reset the streak.
+//   - Unrated decisions (Rating == nil && Overrule == nil) and unverified chat-batch ratings (!Rating.IsPersonal()) do not count and do not reset the streak.
 //   - Overrules, "disagree" ratings, and different picks reset the streak to 0 at the time the
 //     feedback or answer was recorded.
 func EvaluateStreak(records []DecisionRecord, opts StreakOptions) StreakReport {
@@ -225,7 +225,7 @@ func EvaluateStreak(records []DecisionRecord, opts StreakOptions) StreakReport {
 				reset(item, "overrule")
 				continue
 			}
-			if rec.Rating == nil {
+			if !rec.Rating.IsPersonal() {
 				rep.SkippedUnrated++
 				continue
 			}

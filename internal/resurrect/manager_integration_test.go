@@ -28,7 +28,7 @@ func TestCodexManagerRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	dev := filepath.Join(home, "fixture dev")
-	build := exec.Command("go", "build", "-o", dev, "../..")
+	build := exec.Command("go", "build", "-ldflags=-X=github.com/ppf/dev/internal/notify.underTest=1", "-o", dev, "../..")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build dev: %v %s", err, out)
 	}
@@ -86,10 +86,16 @@ if [ "$1" = app-server ]; then
   read -r hooks
   printf '{"id":2,"result":{"data":[{"cwd":"%s","hooks":%s}]}}\n' "$PWD" "$(cat "$CODEX_HOME/inventory")"
   read -r policy || exit
-  echo '{"id":3,"result":{"config":{"cli_auth_credentials_store":"keyring","shell_environment_policy":{}}}}'
+  printf '{"id":3,"result":{"config":{"cli_auth_credentials_store":"keyring","shell_environment_policy":{}},"layers":[{"name":{"type":"user","file":"%s/config.toml"},"config":{"cli_auth_credentials_store":"keyring"}}]}}\n' "$CODEX_HOME"
   read -r account || exit
   echo '{"id":4,"result":{"account":{"type":"chatgpt"}}}'
   exit
+fi
+if [ "$1" = debug ]; then echo '{"models":[{"slug":"gpt-6.3-astra"}]}'; exit; fi
+if [ -f "$CODEX_HOME/auth.json" ]; then
+  url=$(sed -n 's/^openai_base_url = "\(.*\)"$/\1/p' "$CODEX_HOME/config.toml")
+  curl -s --noproxy '*' -H 'Content-Type: application/json' -d "@$(dirname "$0")/tools" "$url/responses"
+  exec /bin/sleep 60
 fi
 tmux display-message -p -t "$TMUX_PANE" '#{@dev_herd}/#{@dev_boss_agent}/#{@dev_boss_pane}' > "$HOME/owner"
 printf '%s\n' "$PWD" "$CODEX_HOME" "$@" > "$HOME/argv.tmp"
@@ -97,6 +103,19 @@ mv "$HOME/argv.tmp" "$HOME/argv"
 exec /bin/sleep 120
 `)
 	check(os.Chmod(filepath.Join(home, "codex"), 0700))
+	lister := exec.Command(dev, "manager", "mcp", "--tools-only")
+	lister.Stdin = strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	offered, err := lister.Output()
+	check(err)
+	var served struct {
+		Result struct{ Tools json.RawMessage }
+	}
+	check(json.Unmarshal(offered, &served))
+	tools := filepath.Join(home, "tools")
+	toolRequest := func(extra string) string {
+		return fmt.Sprintf(`{"model":%q,"tools":[{"name":"mcp__dev_manager","tools":%s}%s]}`, herd.CodexManagerModel, served.Result.Tools, extra)
+	}
+	writeFile(t, tools, toolRequest(""))
 	inventory := filepath.Join(provider, "inventory")
 	const hooks = `[
 	{"eventName":"sessionStart","handlerType":"command","enabled":true,"trustStatus":"trusted","async":false,"command":"dev state --codex idle","matcher":"^(startup|resume|clear|compact)$","additionalContextLimit":16000},
@@ -198,7 +217,7 @@ exec /bin/sleep 120
 	if owner := readFile(t, filepath.Join(home, "owner")); owner != "1/codex/coordinator\n" {
 		t.Fatalf("owner at launch %q", owner)
 	}
-	if !strings.HasPrefix(args, dir+"\n"+provider+"\nresume\n"+thread+"\n--sandbox\nread-only\n") || !strings.Contains(args, "You are the manager") || strings.Contains(args, "dev-boss") {
+	if !strings.HasPrefix(args, dir+"\n"+provider+"\nresume\n"+thread+"\n--sandbox\nread-only\n--disable\nshell_tool\n") || !strings.Contains(args, "mcp_servers.dev_manager=") || !strings.Contains(args, "You are the manager") || strings.Contains(args, "dev-boss") {
 		t.Errorf("launch %.240q", args)
 	}
 	if got := run("list-panes", "-t", "=manager:", "-F", "#{@dev_herd}/#{@dev_boss_agent}/#{@dev_boss_pane}"); got != "1/codex/\n1/codex/coordinator\n1/codex/previews" {
@@ -215,7 +234,11 @@ exec /bin/sleep 120
 		HookSpecificOutput struct{ AdditionalContext string }
 	}
 	check(json.Unmarshal([]byte(out), &reply))
-	for _, part := range []string{herd.CodexManagerPrompt, "local-end", "manager-index", "_global-index", "restart-item", "restart-note", "restart-question", "restart-detail"} {
+	// Item #1065: CodexManagerPrompt stays in -c developer_instructions and is omitted from resume snapshots.
+	if strings.Contains(reply.HookSpecificOutput.AdditionalContext, herd.CodexManagerPrompt) {
+		t.Errorf("resume snapshot should omit CodexManagerPrompt already kept in developer_instructions")
+	}
+	for _, part := range []string{"local-end", "manager-index", "_global-index", "restart-item", "restart-note", "restart-question", "restart-detail"} {
 		if strings.Count(reply.HookSpecificOutput.AdditionalContext, part) != 1 {
 			t.Errorf("missing or duplicate %.40q", part)
 		}
@@ -240,7 +263,7 @@ exec /bin/sleep 120
 	identity := func() string {
 		return run("list-panes", "-t", "=manager:", "-F", "#{session_id}/#{pane_id}/#{pane_pid}/#{@dev_herd}/#{@project}/#{@dev_boss_agent}/#{@dev_boss_pane}")
 	}
-	for _, test := range []string{"foreign-id", "foreign-dir", "missing", "replacement", "pane", "claimed", "public", "preflight", "bad-profile", "no-home", "wake"} {
+	for _, test := range []string{"foreign-id", "foreign-dir", "missing", "replacement", "pane", "claimed", "public", "preflight", "bad-profile", "extra-tool", "no-home", "wake"} {
 		t.Run(test, func(t *testing.T) {
 			run("kill-session", "-t", "=manager")
 			check(PreRestore(c))
@@ -256,6 +279,9 @@ exec /bin/sleep 120
 			case "bad-profile":
 				writeFile(t, inventory, "[]")
 				defer writeFile(t, inventory, trusted)
+			case "extra-tool":
+				writeFile(t, tools, toolRequest(`,{"name":"apply_patch"}`))
+				defer writeFile(t, tools, toolRequest(""))
 			case "preflight":
 				run("set-environment", "-g", "CODEX_HOME", home+"/other")
 				defer run("set-environment", "-g", "CODEX_HOME", provider)
@@ -266,11 +292,11 @@ exec /bin/sleep 120
 				if err := fixturePreflight(c, dir, home); err != nil {
 					return err
 				}
-				if test == "bad-profile" {
+				if want := map[string]string{"bad-profile": "SessionStart", "extra-tool": "doesn't allow: apply_patch;"}[test]; want != "" {
 					probe := exec.Command(dev, "manager", "check-profile")
 					probe.Dir = dir
 					out, err := probe.CombinedOutput()
-					if err == nil || !strings.Contains(string(out), "SessionStart") {
+					if err == nil || !strings.Contains(string(out), want) {
 						t.Fatalf("invalid restore profile: %v %s", err, out)
 					}
 					return err

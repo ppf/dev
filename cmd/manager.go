@@ -25,6 +25,7 @@ import (
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/managerwake"
+	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -57,11 +58,18 @@ func newManagerCmd() *cobra.Command {
 			return nil
 		},
 	}, &cobra.Command{
-		Use: "check-profile", Short: "Verify Codex manager sign-in and hooks from the manager directory with CODEX_HOME set", Args: cobra.NoArgs,
+		Use: "check-profile", Short: "Verify Codex manager sign-in, hooks and tool list from the manager directory with CODEX_HOME set", Args: cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			return checkCurrentManagerProfile(true)
+			if err := checkCurrentManagerProfile(true); err != nil {
+				return err
+			}
+			models, err := checkManagerTools(pathCodex)
+			if err != nil {
+				return err
+			}
+			return managerhome.WriteModels(os.Getenv("CODEX_HOME"), models)
 		},
-	})
+	}, newManagerMCPCmd())
 	return cmd
 }
 
@@ -376,7 +384,7 @@ func managerWarner(log io.Writer) func(text string) {
 		if log != nil {
 			fmt.Fprintf(log, "⚠ dev manager: %s\n", text)
 		}
-		bin, err := exec.LookPath("terminal-notifier")
+		bin, err := notify.Notifier()
 		if err != nil {
 			return
 		}

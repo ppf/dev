@@ -138,7 +138,7 @@ func pairPopup(out io.Writer) error {
 	// state folder, not the tmux server's, holds the running dev serve's records
 	err = c.Start("display-popup", "-c", client.TTY, "-E", "-b", "rounded", "-T", " pair a device ",
 		"-s", "bg=terminal,fg=terminal", "-w", "80%", "-h", "12", "-e", pairGuard+"="+filepath.Join(dir, "ack"),
-		"-e", "CLAUDECODE=", "-e", agent.MarkerEnv+"=", "-e", "XDG_STATE_HOME="+state, "--", tmux.ShellJoin(bin, "serve", "pair"))
+		"-e", "CLAUDECODE=", "-e", agent.MarkerEnv+"=", "-e", agent.CodexManagerEnv+"=", "-e", "XDG_STATE_HOME="+state, "--", tmux.ShellJoin(bin, "serve", "pair"))
 	if err == nil {
 		err = awaitAck(dir)
 	}

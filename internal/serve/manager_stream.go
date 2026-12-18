@@ -130,6 +130,15 @@ type RunningWorker struct {
 	State string `json:"state"`
 	Agent string `json:"agent"`
 	Task  string `json:"task,omitempty"`
+	// Model and Effort are what it was started with; "" when not given.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	// ActiveAt and StuckSince are moments in unix seconds (control.Agent), so the state doesn't change by the minute.
+	ActiveAt   int64 `json:"active_at,omitempty"`
+	StuckSince int64 `json:"stuck_since,omitempty"`
+	// StepsDone of Steps, as the worker reported them; Steps is 0 when it didn't.
+	StepsDone int `json:"steps_done,omitempty"`
+	Steps     int `json:"steps,omitempty"`
 }
 
 const (
@@ -151,11 +160,18 @@ type BossLine struct {
 
 // ManagerHandoffRating mirrors R2 (#705) decision rating fields for the /manager Decisions inbox.
 type ManagerHandoffRating struct {
-	Verdict string `json:"verdict"`
-	WhyNot  string `json:"why_not,omitempty"`
-	Actor   string `json:"actor"`
-	Via     string `json:"via"`
-	At      int64  `json:"at"`
+	Verdict      string `json:"verdict"`
+	WhyNot       string `json:"why_not,omitempty"`
+	Actor        string `json:"actor"`
+	Via          string `json:"via"`
+	At           int64  `json:"at"`
+	Unverified   bool   `json:"unverified,omitempty"`
+	SourceLabel  string `json:"source_label,omitempty"`
+	BatchID      string `json:"batch_id,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	Bot          string `json:"bot,omitempty"`
+	UserQuote    string `json:"user_quote,omitempty"`
+	ConfirmQuote string `json:"confirm_quote,omitempty"`
 }
 
 // ManagerHandoff is a no-card handoff shown in the /manager Decisions inbox.
@@ -545,6 +561,7 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	for _, b := range bosses {
 		_, _ = fmt.Fprintf(h, "b:%s:%s:%s:%d|", b.Name, b.State, b.Label, b.WorkersWorking)
 		for _, w := range b.Workers {
+			w.ActiveAt = 0 // each tool call moves it: the page asks for it while it shows it
 			_, _ = fmt.Fprintf(h, "w:%#v|", w)
 		}
 		if b.Line != nil {
@@ -576,11 +593,13 @@ func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *M
 		_, _ = fmt.Fprintf(h, "p:%v:%s:%d:%d:%d|", policy.RequireCards, policy.Reason, policy.WindowTotal, policy.WindowFalseStarts, policy.ConsecutiveFalse)
 	}
 	for _, x := range handoffs {
-		rv, ra, rw := "", int64(0), ""
+		rv, ra, rw, rvia, ract, rbid := "", int64(0), "", "", "", ""
+		runv := false
 		if x.Rating != nil {
 			rv, ra, rw = x.Rating.Verdict, x.Rating.At, x.Rating.WhyNot
+			rvia, ract, rbid, runv = x.Rating.Via, x.Rating.Actor, x.Rating.BatchID, x.Rating.Unverified
 		}
-		_, _ = fmt.Fprintf(h, "h:%s:%v:%v:%s:%d:%s:%d:%s|", x.ID, x.Stoppable, x.FalseStart, x.CancelState, x.StoppedAt, rv, ra, rw)
+		_, _ = fmt.Fprintf(h, "h:%s:%v:%v:%s:%d:%s:%d:%s:%s:%s:%s:%v|", x.ID, x.Stoppable, x.FalseStart, x.CancelState, x.StoppedAt, rv, ra, rw, rvia, ract, rbid, runv)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }

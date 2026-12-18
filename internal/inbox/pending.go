@@ -1332,7 +1332,7 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 		if promoteErr != nil {
 			return promoteErr
 		}
-		kept = true
+		kept = curErr == nil || keepOnBoxErr
 		if curErr != nil || (!record && len(withdrawnKeys) == 0) {
 			return curErr
 		}

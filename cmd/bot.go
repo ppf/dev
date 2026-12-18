@@ -21,19 +21,36 @@ type botExit struct {
 
 func (e botExit) Unwrap() error { return e.error }
 
+// Shared machine-readable error codes for `dev bot` JSON failure responses.
+const (
+	botErrDisabled          = "disabled"
+	botErrForbiddenCaller   = "forbidden_caller"
+	botErrForbiddenProject  = "forbidden_project"
+	botErrRequestIDConflict = "request_id_conflict"
+)
+
 func botFailure(cmd *cobra.Command, code int, err error) error {
+	return botFailureCode(cmd, code, "", err)
+}
+
+func botFailureCode(cmd *cobra.Command, exitCode int, errCode string, err error) error {
 	var committed *bool
-	if code != 1 {
+	if exitCode != 1 {
 		value := false
 		committed = &value
 	}
+	return botFailureCodeCommitted(cmd, exitCode, errCode, committed, err)
+}
+
+func botFailureCodeCommitted(cmd *cobra.Command, exitCode int, errCode string, committed *bool, err error) error {
 	if writeErr := json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
 		Error     string `json:"error"`
+		Code      string `json:"code,omitempty"`
 		Committed *bool  `json:"committed"`
-	}{err.Error(), committed}); writeErr != nil {
+	}{err.Error(), errCode, committed}); writeErr != nil {
 		return writeErr
 	}
-	return botExit{code, err}
+	return botExit{exitCode, err}
 }
 
 func newBotCmd() *cobra.Command {
@@ -41,13 +58,13 @@ func newBotCmd() *cobra.Command {
 		Use:   "bot",
 		Short: "Read a project's OpenBot journal, pass on the user's answers or message its boss",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return botFailure(cmd, 2, errors.New("use dev bot projects, status, events, relay, message, reply, todo or triage"))
+			return botFailure(cmd, 2, errors.New("use dev bot projects, status, events, relay, message, reply, todo, triage or decisions"))
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.AddCommand(newBotProjectsCmd(), newBotReadCmd(false), newBotReadCmd(true), newBotRelayCmd(), newBotMessageCmd(false), newBotMessageCmd(true), newBotTodoCmd(), newBotTriageCmd())
+	cmd.AddCommand(newBotProjectsCmd(), newBotReadCmd(false), newBotReadCmd(true), newBotRelayCmd(), newBotMessageCmd(false), newBotMessageCmd(true), newBotTodoCmd(), newBotTriageCmd(), newBotDecisionsCmd())
 	return cmd
 }
 

@@ -16,6 +16,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/ratingbatch"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
@@ -129,7 +130,129 @@ Works with the bot off and the boss closed, and creates no journal.`,
 	cmd.Flags().BoolVar(&unrated, "unrated", false, "only include decisions and passed on answers without a rating or overrule")
 	cmd.Flags().BoolVar(&answers, "answers", false, "also include the user's own answers, OpenBot's and those taken back")
 	cmd.Flags().BoolVar(&asJSON, "json", false, "print decisions as a JSON array (including live overrulable status)")
-	cmd.AddCommand(newTodoDecisionsImportCmd(boss))
+	cmd.AddCommand(newTodoDecisionsImportCmd(boss), newTodoDecisionsUndoCmd(boss), newTodoDecisionsBatchCmd(boss))
+	return cmd
+}
+
+func newTodoDecisionsUndoCmd(boss *string) *cobra.Command {
+	var reason string
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "undo <batch-id>",
+		Short: "Revert all unverified chat ratings from a rating batch, preserving history (user only)",
+		Long: `Revert every unverified OpenBot chat rating recorded by <batch-id> in one command.
+Appends user "cleared" rows so full history stays intact and items return to unrated, while leaving any
+newer personal rating or overrule untouched. Never expires with the batch TTL and safe to repeat.
+Refused in agent and bot sessions.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case agent.InAgent():
+				return errors.New("refused in an agent's session: only the user may undo a rating batch")
+			case *boss != "":
+				return errors.New("undo takes <batch-id>: leave out --boss")
+			}
+			batchID, err := ratingbatch.ParseBatchID(args[0])
+			if err != nil {
+				return err
+			}
+			st, err := openRatingBatchStore()
+			if err != nil {
+				return err
+			}
+			out, err := st.Undo(batchID, reason, time.Now())
+			if err != nil {
+				return err
+			}
+			w := cmd.OutOrStdout()
+			if asJSON {
+				return printJSON(w, out)
+			}
+			fmt.Fprintf(w, "Cofnięto paczkę %s (projekt %s):\n", out.BatchID, out.Project)
+			if len(out.Items) == 0 {
+				fmt.Fprintln(w, "  (brak zapisanych ocen z czatu dla tej paczki)")
+				return nil
+			}
+			for _, it := range out.Items {
+				switch it.Status {
+				case todo.ChatUndoUndone:
+					fmt.Fprintf(w, "  - %s: cofnięto ocenę z czatu → znów do oceny (historia zachowana)\n", it.Ref)
+				case todo.ChatUndoKeptPersonal:
+					fmt.Fprintf(w, "  - %s: bez zmian — masz już nowszą ocenę osobistą (osobista wygrywa)\n", it.Ref)
+				case todo.ChatUndoAlreadyUndone:
+					fmt.Fprintf(w, "  - %s: już cofnięto wcześniej\n", it.Ref)
+				default:
+					fmt.Fprintf(w, "  - %s: %s\n", it.Ref, cmp.Or(it.Reason, it.Status))
+				}
+			}
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&reason, "reason", "", "optional reason stored on the undo rows (<=500 chars)")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the undo report as JSON")
+	return cmd
+}
+
+func newTodoDecisionsBatchCmd(boss *string) *cobra.Command {
+	var asJSON bool
+	cmd := &cobra.Command{
+		Use:   "batch <batch-id>",
+		Short: "Inspect a rating batch reconciled against live history (user only)",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			switch {
+			case agent.InAgent():
+				return errors.New("refused in an agent's session: only the user inspects rating batches here")
+			case *boss != "":
+				return errors.New("batch takes <batch-id>: leave out --boss")
+			}
+			batchID, err := ratingbatch.ParseBatchID(args[0])
+			if err != nil {
+				return err
+			}
+			st, err := openRatingBatchStore()
+			if err != nil {
+				return err
+			}
+			out, err := st.Status(batchID, "", false, nil, time.Now())
+			if err != nil {
+				return err
+			}
+			w := cmd.OutOrStdout()
+			if asJSON {
+				return printJSON(w, out)
+			}
+			fmt.Fprintf(w, "Batch %s (project %s, by %s, status %s)\n", out.BatchID, out.Project, ratingbatch.SanitizeDisplayLine(out.By), out.Status)
+			fmt.Fprintf(w, "  hash: %s\n", out.BatchHash)
+			fmt.Fprintf(w, "  created: %s  expires: %s\n", out.CreatedAt.Local().Format("2006-01-02 15:04"), out.ExpiresAt.Local().Format("2006-01-02 15:04"))
+			if out.UserReply != "" {
+				fmt.Fprintf(w, "  user reply: %q (confirm: %q)\n", out.UserReply, out.ConfirmReply)
+			}
+			if out.UndoneAt != nil {
+				fmt.Fprintf(w, "  undone: %s", out.UndoneAt.Local().Format("2006-01-02 15:04"))
+				if out.UndoReason != "" {
+					fmt.Fprintf(w, " — %q", out.UndoReason)
+				}
+				fmt.Fprintln(w)
+			}
+			for _, it := range out.Items {
+				state := "not applied"
+				switch {
+				case it.Undone:
+					state = "undone"
+				case it.SupersededByPersonal:
+					state = "superseded by personal (" + it.CurrentEffectiveRating + ")"
+				case it.InHistory:
+					state = "applied (" + cmp.Or(it.CurrentEffectiveRating, it.ProposedVerdict) + ")"
+				case it.ApplyStatus != "":
+					state = it.ApplyStatus
+				}
+				fmt.Fprintf(w, "  - %s [%s/%s] %s\n", it.Ref, it.SourceKind, it.Group, state)
+			}
+			return nil
+		},
+	}
+	cmd.Flags().BoolVar(&asJSON, "json", false, "print the batch status as JSON")
 	return cmd
 }
 
@@ -357,11 +480,17 @@ func printDecisionRecord(out io.Writer, rec todo.DecisionRecord) {
 		if rec.Rating.Derived {
 			parts = append(parts, "(from overrule)")
 		}
+		if rec.Rating.Unverified {
+			parts = append(parts, "("+todo.ChatUnverifiedLabelPL+")")
+			if rec.Rating.BatchID != "" {
+				parts = append(parts, "batch: "+ratingbatch.SanitizeDisplayLine(rec.Rating.BatchID))
+			}
+		}
 		if rec.Rating.Pick != "" {
-			parts = append(parts, "pick: "+rec.Rating.Pick)
+			parts = append(parts, "pick: "+ratingbatch.SanitizeDisplayLine(rec.Rating.Pick))
 		}
 		if rec.Rating.WhyNot != "" {
-			parts = append(parts, "why not: "+rec.Rating.WhyNot)
+			parts = append(parts, "why not: "+ratingbatch.SanitizeDisplayLine(rec.Rating.WhyNot))
 		}
 		fmt.Fprintf(out, "  rating: %s\n", strings.Join(parts, " · "))
 	}

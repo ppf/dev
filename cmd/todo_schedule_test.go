@@ -94,12 +94,11 @@ func TestBotTodoAddAndListsPriorityAndDates(t *testing.T) {
 	t.Setenv("TMUX_TMPDIR", t.TempDir())
 	t.Setenv("TMUX", "")
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
-	withConfig(t, `bot_todo_done_agents = ["Czysciciel"]
-
-[[project]]
+	withConfig(t, `[[project]]
 name = "dev"
 path = "/tmp/dev"
 bot_todo = true
+bot_todo_done = true
 `)
 
 	withFakeTodoTmux(t, func([]string) (string, error) {

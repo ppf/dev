@@ -94,7 +94,7 @@ func newAgentListCmd() *cobra.Command {
 			if boss != "" && !mine {
 				return errors.New("--boss needs --mine")
 			}
-			c := tmux.New()
+			c := agentTmux()
 			agents, err := listRunningAgents(c)
 			if !mine && tmux.IsNoServer(err) {
 				fmt.Fprintln(cmd.ErrOrStderr(), "dev agent list: no tmux server running: no agents")
@@ -131,7 +131,7 @@ func newAgentGetCmd() *cobra.Command {
 		Short: "Show one agent",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c := tmux.New()
+			c := agentTmux()
 			a, err := control.Resolve(c, args[0])
 			if err != nil {
 				return err
@@ -190,7 +190,7 @@ func newAgentReadCmd() *cobra.Command {
 		Short: "Print the last lines of the agent's pane (its screen, plus scrollback when it has any)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c := tmux.New()
+			c := agentTmux()
 			a, err := control.Resolve(c, args[0])
 			if err != nil {
 				return err
@@ -263,9 +263,10 @@ func newAgentPromptCmd() *cobra.Command {
 	var stall, timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "prompt <target> [text...]",
-		Short: "Paste a prompt into the agent and submit it (text from the arguments, else stdin)",
+		Short: "Paste a prompt into the agent and submit it (text from the arguments, else or with - stdin)",
 		Long: `Paste a prompt into the agent as one bracketed paste and press Enter, so multi-line text submits
-as a single prompt. Without text arguments the prompt is read from stdin. An agent showing a permission
+as a single prompt. Without text arguments, or with a single "-", the prompt is read from stdin;
+with "-" an empty one is an error. An agent showing a permission
 prompt or question, or a Codex or agy without its input box (a menu), is refused: the text would answer
 it (use send-keys). To a working agent it is queued (printed): Claude reads it at its turn's next step.
 A one-line slash command to an idle Claude is watched up to 3s: the dialog /effort and /model open
@@ -306,12 +307,16 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
 			noBrief := false
-			if len(args) == 1 && (!screenshot || cmd.InOrStdin() != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd()))) {
+			dash := len(args) == 2 && args[1] == "-"
+			if dash || (len(args) == 1 && (!screenshot || cmd.InOrStdin() != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd())))) {
 				in, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
 					return err
 				}
 				text = strings.TrimRight(string(in), "\n")
+				if dash && strings.TrimSpace(text) == "" {
+					return errors.New(`empty prompt: "-" reads it from stdin, which had no text`)
+				}
 				// The user's plain command is its own brief
 				if noBrief = command != "" && strings.TrimSpace(text) == ""; noBrief {
 					text = command
@@ -1458,7 +1463,7 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 			if ifFree != "" && local {
 				return errors.New("--if-free is for a boss, --local for a worker")
 			}
-			c := tmux.New()
+			c := agentTmux()
 			if boss != "" {
 				if err := refuseCodexManager(c, "dev agent close --boss"); err != nil {
 					return err
@@ -1580,8 +1585,8 @@ func printLeft(out io.Writer, open []inbox.Thread, session string, now time.Time
 
 func newAgentSkillCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "skill [dev-agents|dev-agents-manager|panes-and-memory|desktop-boss|second-reader|draft-reply|worker-rules|worker-rules-claude|worker-rules-agy|worker-rules-codex]",
-		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, panes-and-memory covers Codex/agy panes and shared memory, desktop-boss uses the desktop app's tools, second-reader for important texts to people, draft-reply for preparing replies to them; or the standing rules (worker-rules, Claude's worker-rules-claude, agy's worker-rules-agy, Codex's worker-rules-codex) for the brief of a worker dev gives none",
+		Use:   "skill [dev-agents|dev-agents-manager|panes-and-memory|desktop-boss|second-reader|draft-reply|list-cleaner|worker-rules|worker-rules-claude|worker-rules-agy|worker-rules-codex]",
+		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, panes-and-memory covers Codex/agy panes and shared memory, desktop-boss uses the desktop app's tools, second-reader for important texts to people, draft-reply for preparing replies to them, list-cleaner for the weekly check of a project's list; or the standing rules (worker-rules, Claude's worker-rules-claude, agy's worker-rules-agy, Codex's worker-rules-codex) for the brief of a worker dev gives none",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := skill.Default
