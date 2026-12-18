@@ -690,6 +690,7 @@ func (a *Auth) sessionGuard(scope string, allowLAN, cookieOnly bool) func(http.H
 				writeError(w, http.StatusForbidden, fmt.Sprintf("session lacks %q scope: re-pair with dev serve pair %s", scope, flags))
 				return
 			}
+			a.saw(r, sess)
 			device := &openbot.Device{ID: sess.PairID, Label: sess.Device}
 			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), pairedDeviceKey{}, device)))
 		})

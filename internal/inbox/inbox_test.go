@@ -1644,6 +1644,26 @@ func TestRemindManagerOnPage(t *testing.T) {
 		t.Errorf("a closed pane: %+v, %v", notes, err)
 	}
 
+	// The first note still waits in the Manager's inbox: with the buttons gone it is that note that changes, and no
+	// second one follows it
+	failing = nil
+	first := Note{Worker: "w", Kind: Decision, Text: "allow Bash: ls", Of: "boss-dev", OnPage: true}
+	next.Key = "stuck\x005\x00handed"
+	for _, on = range []bool{true, false} {
+		first.Key = Decision + "\x00" + strconv.FormatBool(on)
+		if added, err := box.Add(first, clk.Now()); !added || err != nil {
+			t.Fatal(added, err)
+		}
+		notes, err = remind(next)
+		if err != nil || len(notes) != 1 || notes[0].Kind != Decision || notes[0].OnPage != on || strings.Contains(notes[0].String(), page) != on {
+			t.Errorf("the first note still queued, buttons %v: %+v, %v", on, notes, err)
+		}
+	}
+	on = true
+	if notes, err := remind(next); err != nil || len(notes) != 0 {
+		t.Errorf("after the queued note said to ask: %+v, %v", notes, err)
+	}
+
 	OnPageNow = nil
 	next.Key = "stuck\x003\x00handed"
 	if notes, err := remind(next); err != nil || len(notes) != 1 || !notes[0].OnPage {

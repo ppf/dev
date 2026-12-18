@@ -19,26 +19,35 @@ import (
 
 const claudeAsks = `{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission"}`
 
-// answersPhone pairs a device, gives it the right to answer and runs a dev serve for the fake panes' tmux server.
+// answersPhone pairs a device, gives it the right to answer and runs a dev serve for the fake panes' tmux server that
+// has seen it.
 func answersPhone(t *testing.T) {
 	t.Helper()
 	srv, dir, _ := answersServer(t, serve.Loopback)
-	pairDevice(t, srv, dir, "iPhone", "all")
+	phone := pairDevice(t, srv, dir, "iPhone", "all")
 	if _, _, err := execute(t, "", "serve", "answers", "on", "iPhone ("+strings.TrimPrefix(srv.URL, "http://")+")"); err != nil {
 		t.Fatal(err)
 	}
-	servesPage(t, dir, "/tmp/s")
+	servesPage(t, dir, srv, "/tmp/s")
+	sees(t, srv, phone)
 }
 
-// servesPage runs a dev serve that answers, recorded in dir as reading the tmux server on socket.
-func servesPage(t *testing.T, dir, socket string) {
+// servesPage records srv in dir as a dev serve that reads the tmux server on socket.
+func servesPage(t *testing.T, dir string, srv *httptest.Server, socket string) {
 	t.Helper()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		_, _ = w.Write([]byte(`{"ok":true,"version":"v1"}`))
-	}))
-	t.Cleanup(srv.Close)
 	if _, err := serve.RecordAddr(dir, netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://")), false, socket); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// sees has srv see the device of cookie, as when its /manager page loads the prompts; a cookie's name is per port.
+func sees(t *testing.T, srv *httptest.Server, cookie *http.Cookie) {
+	t.Helper()
+	_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+	if code, body := call(t, srv, http.MethodGet, "/v1/manager/dialogs", "", func(r *http.Request) {
+		r.AddCookie(&http.Cookie{Name: "dev_session_" + port, Value: cookie.Value})
+	}); code != http.StatusOK {
+		t.Fatalf("the prompts for the device: %d %s", code, body)
 	}
 }
 
@@ -81,21 +90,22 @@ func TestClaudeOnPage(t *testing.T) {
 		t.Errorf("without a device = %v, %v", on, err)
 	}
 	srv, dir, _ := answersServer(t, serve.Loopback)
-	pairDevice(t, srv, dir, "iPhone", "all")
+	phone := pairDevice(t, srv, dir, "iPhone", "all")
 	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
 		t.Errorf("a device without the right = %v, %v", on, err)
 	}
 	if _, _, err := execute(t, "", "serve", "answers", "on", "iPhone ("+strings.TrimPrefix(srv.URL, "http://")+")"); err != nil {
 		t.Fatal(err)
 	}
+	sees(t, srv, phone)
 	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
 		t.Errorf("no dev serve running = %v, %v", on, err)
 	}
-	servesPage(t, dir, "/tmp/another")
+	servesPage(t, dir, srv, "/tmp/another")
 	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
 		t.Errorf("a dev serve for another tmux server = %v, %v", on, err)
 	}
-	servesPage(t, dir, "/tmp/s")
+	servesPage(t, dir, srv, "/tmp/s")
 	if d := p.shown(t); d.ReadOnly {
 		t.Fatalf("card %+v", d)
 	}
@@ -105,6 +115,53 @@ func TestClaudeOnPage(t *testing.T) {
 	p.fails = map[string]error{"display-message": errors.New("no server")}
 	if on, err := onPageNote(t, p, claudeAsks); on || err == nil {
 		t.Errorf("a pane that can't be read = %v, %v; want the error", on, err)
+	}
+}
+
+// A device's right is no way to the page: the dev serve that reads the pane's tmux server must have seen the device, on
+// the address it serves now.
+func TestClaudeOnPageUnseen(t *testing.T) {
+	setupRulesEnv(t)
+	withTerminal(t, true)
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	srv, dir, _ := answersServer(t, serve.Loopback)
+	phone := pairDevice(t, srv, dir, "iPhone", "all")
+	if _, _, err := execute(t, "", "serve", "answers", "on", "iPhone ("+strings.TrimPrefix(srv.URL, "http://")+")"); err != nil {
+		t.Fatal(err)
+	}
+	servesPage(t, dir, srv, "/tmp/s")
+	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
+		t.Errorf("a device the dev serve never saw = %v, %v", on, err)
+	}
+	gone, _, _ := answersServer(t, serve.Loopback)
+	sees(t, gone, phone)
+	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
+		t.Errorf("a device seen on an address no dev serve has now = %v, %v", on, err)
+	}
+	sees(t, srv, phone)
+	if on, err := onPageNote(t, p, claudeAsks); !on || err != nil {
+		t.Errorf("a device the dev serve saw = %v, %v", on, err)
+	}
+}
+
+// dev serve refuses a reply it can't log before a key goes: a page with such a log answers nothing.
+func TestClaudeOnPageNoLog(t *testing.T) {
+	setupRulesEnv(t)
+	withTerminal(t, true)
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	answersPhone(t)
+	log := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "serve", answersLog)
+	if err := os.Mkdir(log, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := onPageNote(t, p, claudeAsks); on || err == nil {
+		t.Errorf("a log that can't be opened = %v, %v; want the error", on, err)
+	}
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := onPageNote(t, p, claudeAsks); !on || err != nil {
+		t.Errorf("a log that can = %v, %v", on, err)
 	}
 }
 

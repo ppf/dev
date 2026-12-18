@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -50,13 +51,18 @@ func hookOnPage(c *tmux.Client, pane string, hook agent.Hook, input []byte, clau
 	return out, err
 }
 
-// cardOnPage reports that the user can answer the permission prompt on pane on /manager: a paired device has the
-// right, the prompt's card there has buttons now (dialogs.read), its pane would take the key (no tmux mode, no
-// synchronize-panes, which dialogs.press refuses; an OpenCode request needs no key) and a dev serve takes the answer
-// (pageServes). Anything less is false: a prompt nobody hears of is worse than one asked twice.
+// cardOnPage reports that the user can answer the permission prompt on pane on /manager: a device with the right
+// reaches a dev serve (serve.Answering: seen there within serve.AnswerSeenFor), the prompt's card there has buttons now
+// (dialogs.read), its pane would take the key (no tmux mode, no synchronize-panes, which dialogs.press refuses; an
+// OpenCode request needs no key) and that dev serve takes the answer (pageServes). Anything less is false: a prompt
+// nobody hears of is worse than one asked twice.
 func cardOnPage(c *tmux.Client, pane string) (bool, error) {
-	device, err := answersDevice()
-	if !device || err != nil {
+	dir, err := authDir()
+	if err != nil {
+		return false, err
+	}
+	seen, err := serve.Answering(dir, time.Now())
+	if len(seen) == 0 || err != nil {
 		return false, err
 	}
 	detailDir, err := agent.QuestionDetailDir()
@@ -67,24 +73,33 @@ func cardOnPage(c *tmux.Client, pane string) (bool, error) {
 	if !ok || err != nil || v.dlg.ReadOnly || v.ask == nil && (v.pane.InMode > 0 || v.pane.Synced) {
 		return false, err
 	}
-	return pageServes(v.pane.Socket)
+	return pageServes(dir, v.pane.Socket, seen)
 }
 
 // pageServeWait is how long a hook, or a watch round's second look (inbox.OnPageNow), waits for a dev serve to answer.
 const pageServeWait = time.Second
 
-// pageServes reports a dev serve that answers now, reads the tmux server on socket and takes the page's answers: one on
-// a LAN address refuses them.
-func pageServes(socket string) (bool, error) {
-	dir, err := authDir()
-	if err != nil {
-		return false, err
-	}
+// pageServes reports a dev serve recorded in dir that answers now on one of the addresses seen (where an answering
+// device showed itself), reads the tmux server on socket and takes the page's answers: one on a LAN address refuses
+// them, and so does any that can't open the log of answers, an error here.
+func pageServes(dir, socket string, seen []string) (bool, error) {
 	running, err := serve.Served(dir, ownIP, pageServeWait)
 	if errors.Is(err, serve.ErrNotRunning) {
 		return false, nil
 	}
-	return slices.ContainsFunc(running, func(r serve.Running) bool { return takesAnswers(r, socket) }), err
+	if err != nil {
+		return false, err
+	}
+	if !slices.ContainsFunc(running, func(r serve.Running) bool {
+		return slices.Contains(seen, r.Addr.String()) && takesAnswers(r, socket)
+	}) {
+		return false, nil
+	}
+	log, err := openAnswers(filepath.Join(dir, answersLog))
+	if err != nil {
+		return false, fmt.Errorf("the log of answers: %w", err)
+	}
+	return true, log.Close()
 }
 
 // takesAnswers reports that dev serve r reads the tmux server on socket, whatever links lead to it, and isn't bound to a
@@ -98,73 +113,4 @@ func takesAnswers(r serve.Running, socket string) bool {
 	}
 	_, kind, err := serve.Check(r.Addr.String())
 	return err == nil && kind != serve.LAN && r.Socket != "" && real(r.Socket) == real(socket)
-}
-
-// pointRelays names, on each card in dlgs that relays a permission prompt (a question of the manager's or a boss's, kept
-// in the terminal), the sessions whose own cards have the buttons (answeredOn): the answer is given there. What makes a
-// relay is the call its pane recorded, as for relaysPermission: the screen's title is only its last paragraph.
-func pointRelays(dlgs []serve.LiveDialog, rows []dialogPane) {
-	for i, d := range dlgs {
-		if d.Tool != agent.AskUserQuestion || !d.ReadOnly || len(d.Questions) > 0 || d.OpenedAt == 0 {
-			continue
-		}
-		for _, r := range rows {
-			q, ok := agent.ParseQuestion(r.Question)
-			if !ok || r.Session != d.Session || q.Nonce != d.Nonce {
-				continue
-			}
-			if in, err := json.Marshal(map[string][]agent.Ask{"questions": q.Questions}); err == nil && relaysPermission(in) {
-				dlgs[i].AnswerOn = answeredOn(d, q.Questions, dlgs, rows)
-			}
-		}
-	}
-}
-
-// answeredOn is the sessions under relay's whose prompts, open when the relay was asked, have buttons on their own
-// cards; none while one of those prompts has no buttons or no known start: the relay may be that one's. Which of them
-// it repeats dev can't tell. Under the manager is every session, so there only those of the projects its questions
-// name count ("Permission: <project>, …", as its rules have it).
-func answeredOn(relay serve.LiveDialog, asks []agent.Ask, dlgs []serve.LiveDialog, rows []dialogPane) []string {
-	var projects []string
-	for _, a := range asks {
-		_, rest, _ := strings.Cut(a.Question, strings.TrimSpace(inbox.PermissionRelay))
-		if project, _, named := strings.Cut(rest, ","); named && strings.TrimSpace(project) != "" {
-			projects = append(projects, strings.TrimSpace(project))
-		}
-	}
-	var on []string
-	for _, w := range dlgs {
-		switch {
-		case len(w.Questions) > 0 || !startedUnder(rows, w.Session, relay.Session) || w.OpenedAt > relay.OpenedAt:
-		case relay.Session == inbox.Manager && !slices.Contains(projects, w.Project):
-		case w.ReadOnly || w.OpenedAt == 0:
-			return nil
-		default:
-			on = append(on, w.Session)
-		}
-	}
-	slices.Sort(on)
-	return slices.Compact(on)
-}
-
-// startedUnder reports that of started session, directly or through others; under the manager is every other session.
-func startedUnder(rows []dialogPane, session, of string) bool {
-	if session == of {
-		return false
-	}
-	if of == inbox.Manager {
-		return true
-	}
-	seen := map[string]bool{}
-	for !seen[session] {
-		seen[session] = true
-		i := slices.IndexFunc(rows, func(r dialogPane) bool { return r.Session == session })
-		if i < 0 {
-			return false
-		}
-		if session = startedBy(rows, rows[i].StartedBy); session == of {
-			return true
-		}
-	}
-	return false
 }

@@ -130,7 +130,7 @@ type questionEntry struct {
 // reply answers the questions req was shown, or opens them in the terminal. Each reply is logged before the page hears of
 // it; without a log to write to nothing is sent.
 func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
-	file, err := os.OpenFile(p.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	file, err := openAnswers(p.log)
 	if err != nil {
 		return res, nothingSent("can't write the log of answers", err)
 	}
