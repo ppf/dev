@@ -23,6 +23,24 @@ func agentCommand(kind, project, session, dir string, worker bool, rules string,
 	return opts.agentCommand(session, dir, rules)
 }
 
+func TestWorkerSubagentModel(t *testing.T) {
+	mark := func(string) error { return nil }
+	for _, tt := range []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"a new worker's subagents on the model given", Options{Name: "app", Mark: mark, SubagentModel: "fable", Start: agent.Start{Model: "fable"}}, "CLAUDE_CODE_SUBAGENT_MODEL=fable "},
+		{"none given: sonnet", Options{Name: "app", Mark: mark, Start: agent.Start{Model: "fable"}}, "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "},
+		{"not a worker: no subagent model", Options{Name: "app", SubagentModel: "fable"}, ""},
+	} {
+		line, err := tt.opts.agentCommand("app", t.TempDir(), "")
+		if err != nil || strings.Contains(line, "CLAUDE_CODE_SUBAGENT_MODEL") != (tt.want != "") || !strings.Contains(line, tt.want) {
+			t.Errorf("%s: %q, %v; want %q", tt.name, line, err, tt.want)
+		}
+	}
+}
+
 func TestWorkerGoTrimpath(t *testing.T) {
 	dir := t.TempDir()
 	opts := Options{Name: "app", WorkerGoTrimpath: true}

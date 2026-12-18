@@ -37,6 +37,8 @@ type SelectorConfig struct {
 	Models          map[string][]string `toml:"models"`
 	MaxCodexWorkers *int                `toml:"max_codex_workers"`
 	MaxCodexHigh    *int                `toml:"max_codex_high"`
+	// ClaudeOnFable makes every Claude option dev starts run Fable while Fable's own weekly meter is below 100%.
+	ClaudeOnFable bool `toml:"claude_on_fable"`
 }
 
 // QuotaThreshold is min_remaining_pct as the selector package takes it: 0 when unset (its default), -1 for a set 0 (off).

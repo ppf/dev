@@ -169,7 +169,7 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 		}
 		return nil
 	}
-	projects, _, err := loadProjects(cmd)
+	projects, path, err := loadProjects(cmd)
 	if err != nil {
 		return err
 	}
@@ -188,7 +188,17 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 	if err := open.RestoreOnce(c, os.Getenv("HOME"), cmd.OutOrStdout()); err != nil {
 		return err
 	}
-	return herd.Open(c, res.Project.Name, dir, "", start, new(herd.BossStart("", res.Project.BossEffort, start)))
+	fresh := start
+	if _, missing := c.Run("has-session", "-t", tmux.SessionTarget(herd.SessionName(res.Project.Name))); missing != nil {
+		cfg, err := config.Selector(path)
+		if err != nil {
+			return err
+		}
+		if fresh, err = bossOnFable(cmd, cfg, config.MergeModels(cfg.Models, res.Project.Models), "", start); err != nil {
+			return err
+		}
+	}
+	return herd.Open(c, res.Project.Name, dir, "", start, new(herd.BossStart("", res.Project.BossEffort, fresh)))
 }
 
 // openProject opens project name, or its worktree wt (created when missing) when wt is set; detach
@@ -230,8 +240,14 @@ func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(str
 		}
 		return codexSessionRules(c, cmd.ErrOrStderr(), dir, workerProject)
 	}
+	subagent := ""
+	if mark != nil {
+		if subagent, err = workerSubagent(cmd, path, agentCmd, start); err != nil {
+			return err
+		}
+	}
 	return open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark,
-		WorkerGoTrimpath: p.WorkerGoTrimpath, CodexRules: rules, Boss: boss, Start: start}, out)
+		WorkerGoTrimpath: p.WorkerGoTrimpath, CodexRules: rules, Boss: boss, Start: start, SubagentModel: subagent}, out)
 }
 
 // printAvailable lists the project names.

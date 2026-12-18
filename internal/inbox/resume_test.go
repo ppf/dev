@@ -412,6 +412,23 @@ func TestIsRateLimitError(t *testing.T) {
 	}
 }
 
+// A Claude session's limit hit names its model, by which claude_on_fable knows a Fable one.
+func TestLogRateLimitClaudeModel(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	now := time.Now()
+	if f := selector.ReadFable(t.Context(), filepath.Join(dir, "dev"), now, false); f.Out {
+		t.Fatalf("before a hit: %+v", f)
+	}
+	r := paneRow{Session: "dev-w", Command: "claude", Model: "fable"}
+	if limited, err := logRateLimit(r.Session, r, json.RawMessage(`"rate_limit"`)); !limited || err != nil {
+		t.Fatalf("logRateLimit = %v, %v", limited, err)
+	}
+	if f := selector.ReadFable(t.Context(), filepath.Join(dir, "dev"), now.Add(time.Minute), false); !f.Out || f.Note != "Fable limit hit: normal table" {
+		t.Errorf("after a Fable session's hit: %+v; want out", f)
+	}
+}
+
 // An OpenCode worker's failed turn at a limit (its bridge gives status, type and message) counts for its pool.
 func TestLogRateLimitOpenCode(t *testing.T) {
 	dir := t.TempDir()

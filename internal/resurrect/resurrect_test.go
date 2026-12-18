@@ -635,6 +635,45 @@ func TestRestore(t *testing.T) {
 	}
 }
 
+func TestWorkerFableSubagentRestore(t *testing.T) {
+	cfg, state := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	// A restore asks claude nothing
+	t.Setenv("PATH", t.TempDir())
+	project := "[[project]]\nname='app'\npath='/repo'\n"
+	for _, tt := range []struct {
+		name, config, model string
+		used                int
+		want                string
+	}{
+		{"setting on, a Fable worker", "[selector]\nclaude_on_fable = true\n", "fable", 24, "CLAUDE_CODE_SUBAGENT_MODEL=fable "},
+		{"setting on, a worker on another model", "[selector]\nclaude_on_fable = true\n", "opus", 24, "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "},
+		{"setting on, Fable's week used up", "[selector]\nclaude_on_fable = true\n", "fable", 100, "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "},
+		{"setting off", "", "fable", 24, "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "},
+	} {
+		writeFile(t, filepath.Join(cfg, "dev/projects.toml"), tt.config+project)
+		writeFile(t, filepath.Join(state, "dev/claude-fable.json"), fmt.Sprintf(`{"":{"used_pct":%d,"at":%q}}`, tt.used, time.Now().Add(-10*time.Minute).Format(time.RFC3339)))
+		var line string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				return "sh" + tmux.Sep + "%1" + tmux.Sep + "/repo", nil
+			case "send-keys":
+				line = args[4]
+			}
+			return "", nil
+		})
+		a := agentEntry{Session: "app-w", Pos: "1.2", Kind: agent.Claude, Path: "/repo"}
+		err := resumeAgents(c, []agentEntry{a}, []entry{{Session: "app-w", Project: "app"}},
+			[]startedByEntry{{Session: "app-w", Boss: "boss-app"}}, map[string]agent.Start{"app-w": {Model: tt.model}}, nil, "sh")
+		if err != nil || !strings.Contains(line, tt.want) {
+			t.Errorf("%s: %q, %v; want %q", tt.name, line, err, tt.want)
+		}
+	}
+}
+
 // A resume command too long to type goes to a start file, removed when the typing fails.
 func TestRestoreLongCommand(t *testing.T) {
 	state := t.TempDir()

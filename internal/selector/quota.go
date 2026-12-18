@@ -939,13 +939,13 @@ func ClaudeQuota(stateDir string, now time.Time) PoolQuota {
 	return q
 }
 
-// latestRateLimit is pool's newest rate_limit event in selector.jsonl and the quota it means; older entries without Agent are Claude's.
-func latestRateLimit(stateDir, pool string, now time.Time) (time.Time, PoolQuota) {
+// latestRateLimitEntry is the newest rate_limit event in selector.jsonl's tail that match takes, zero for none.
+func latestRateLimitEntry(stateDir string, match func(Entry) bool) Entry {
+	var latest Entry
 	data, err := readFileTail(filepath.Join(stateDir, "selector.jsonl"), maxRolloutReadEnd)
 	if err != nil {
-		return time.Time{}, PoolQuota{}
+		return latest
 	}
-	var latest Entry
 	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 		if line == "" || !strings.Contains(line, `"rate_limit"`) {
 			continue
@@ -954,10 +954,16 @@ func latestRateLimit(stateDir, pool string, now time.Time) (time.Time, PoolQuota
 		if err := json.Unmarshal([]byte(line), &e); err != nil || e.Event != "rate_limit" {
 			continue
 		}
-		if Pool(cmp.Or(e.Agent, "claude"), e.Model) == pool && e.Time.After(latest.Time) {
+		if match(e) && e.Time.After(latest.Time) {
 			latest = e
 		}
 	}
+	return latest
+}
+
+// latestRateLimit is pool's newest rate_limit event in selector.jsonl and the quota it means; older entries without Agent are Claude's.
+func latestRateLimit(stateDir, pool string, now time.Time) (time.Time, PoolQuota) {
+	latest := latestRateLimitEntry(stateDir, func(e Entry) bool { return Pool(cmp.Or(e.Agent, "claude"), e.Model) == pool })
 	if latest.ResetAt != nil && !latest.ResetAt.IsZero() {
 		if now.Before(*latest.ResetAt) {
 			return latest.Time, PoolQuota{

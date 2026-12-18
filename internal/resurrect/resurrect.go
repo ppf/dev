@@ -29,6 +29,7 @@ import (
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/ptywrap"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
@@ -574,6 +575,23 @@ func restartsClaude(procs string) bool {
 	return false
 }
 
+// workerFable is the claude_on_fable state by the figure dev last kept (a restore asks claude nothing), nil when off.
+func workerFable(c *tmux.Client) *selector.Fable {
+	path, err := config.DefaultPath()
+	var cfg config.SelectorConfig
+	if err == nil {
+		cfg, err = config.Selector(path)
+	}
+	var fable *selector.Fable
+	if err == nil {
+		fable, err = selector.ConfiguredFable(context.Background(), cfg, time.Now(), false)
+	}
+	if err != nil {
+		warn(c, "claude_on_fable skipped, workers' subagents stay on "+agent.SonnetSubagentModel+": "+err.Error())
+	}
+	return fable
+}
+
 func workerTrimpathRoots(c *tmux.Client, entries []entry) map[string]string {
 	path, err := config.DefaultPath()
 	var projects []config.Project
@@ -634,8 +652,10 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, entries []entry, startedB
 		return &stepError{"dev executable", err}
 	}
 	var roots map[string]string
+	var fable *selector.Fable
 	if len(startedBy) > 0 {
 		roots = workerTrimpathRoots(c, entries)
+		fable = workerFable(c)
 	}
 	var errs []error
 	started := false
@@ -656,7 +676,7 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, entries []entry, startedB
 		if slices.ContainsFunc(startedBy, func(w startedByEntry) bool { return w.Session == a.Session }) {
 			workerExe = exe
 		}
-		cmd, resumed, err := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, path, workerExe, starts[a.Session])
+		cmd, resumed, err := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, path, workerExe, fable.Subagent(starts[a.Session].Model), starts[a.Session])
 		if err != nil {
 			warn(c, a.Session+":"+a.Pos+": "+err.Error()+", conversation "+a.ID+" not restarted")
 			continue
