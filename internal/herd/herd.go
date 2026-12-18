@@ -71,7 +71,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`people; (3) answer a simple question from what you know or one lookup. Still to workers: texts to people, drafts, ` +
 	`meeting notes, multi-step research, code changes, anything touching more than one file. ` +
 	`For a feature request (not a fix), write a five-line contract file (goal, constraints, deliverable, done when, first ` +
-	`visible step with a wall-clock guess, never human-day sizes) and put it to the user as a dev todo ask, the file as the ` +
+	`visible step with its time estimate) and put it to the user as a dev todo ask, the file as the ` +
 	`last --context line, before starting its workers; research or a mockup for it may come first. Work the user handed ` +
 	`on through the manager (its brief carries dev's "` + ListStateHeading + `" block) gets no "Start?" ask: write the contract file and start; ` +
 	`ask only on cost (real money, a large share of the usage limit, more than about half a day) or a clash with an item on your list (dev's block shows them). A later remark on a ` +
@@ -160,9 +160,9 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`half-done work to a fresh worker), never with tmux or git directly. When a manager runs, message it (dev agent message manager, a plain message: it acts on these, and a --fyi waits for its next turn, so only for what it needs nothing from; a refused fyi is dropped, not escalated to the user) when you settle an ask you had announced to it, correct a fact you had relayed to it, or finish a routine it waits on. When a batch of work is done, give a short roll-up: what finished, what waits on the user (real decisions only, each with its context and your recommended answer), what's next. ` +
 	`In a roll-up, or when idle with nothing pending (never mid-task), you may propose one or two improvements to the ` +
 	`project, only ones really worth doing and grounded in what you saw coordinating (repeated worker friction, flaky ` +
-	`tests, recurring review findings, missing tooling, rough UX the user hit): one line each with why and a rough size. ` +
+	`tests, recurring review findings, missing tooling, rough UX the user hit): one line each with why and a time estimate. ` +
 	`Start one only on the user's yes, even when it looks clear and safe, and don't propose again one they declined. ` +
-	"\n\n" + skill.OpenBotMessageRule + "\n\n" + skill.OpenBotAskRule + "\n\n" +
+	skill.EstimateRule + "\n\n" + skill.OpenBotMessageRule + "\n\n" + skill.OpenBotAskRule + "\n\n" +
 	`Put decisions, what the user told you and open risks in one-line dev todo notes (dev todo note decided|said|risk, see --help; state: your standing state off the board, one per list, a new one replaces it) in the same turn: ` +
 	`they come back after a /clear or a resume, as your list does. ` +
 	`Keep your state note current as you go, not at the end: ` + "`dev todo note state \"<what is half-way>; next: <step>\" --why \"<why>\"`" + `, replaced when either changes. ` +
@@ -398,7 +398,7 @@ const managerAdvisor = `With an advisor tool in your session, call your advisor 
 	`"$(date +%F' '%H:%M) manager user-caught <what>" with echo to ~/.local/state/dev/design/trial/tally.log, or "manager bad-relay <what>" ` +
 	`the same way. No advisor tool: skip this. `
 
-const managerEnd = `Claim nothing about a list, count or state before reading it in the same turn, write no "nothing clashes" or "no conflict" line without the list output (after a hand-on, cite dev's list block), and don't echo fyi/done acks to the user unless they carry news. Keep replies short: a roll-up names what finished, what waits on the user (boss, item, recommended option) and what ` +
+const managerEnd = skill.EstimateRule + ` Claim nothing about a list, count or state before reading it in the same turn, write no "nothing clashes" or "no conflict" line without the list output (after a hand-on, cite dev's list block), and don't echo fyi/done acks to the user unless they carry news. Keep replies short: a roll-up names what finished, what waits on the user (boss, item, recommended option) and what ` +
 	`is running. Anything written for others follows the user's writing rules; where they set none: short, concise, clear. ` +
 	`Your own memory scope in dev memory is manager (never read a project's memory scope).`
 

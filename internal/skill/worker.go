@@ -74,7 +74,7 @@ func WorkerRules(agentKind string) string {
 	if agentKind == "claude" {
 		network = networkRule
 	}
-	rules := []string{workerHead, network, commitPRRule, secondReaderRule}
+	rules := []string{workerHead, network, commitPRRule, secondReaderRule, EstimateRule}
 	switch agentKind {
 	case "claude":
 		rules = append(rules, advisorRule, claudeSubagentRule)
