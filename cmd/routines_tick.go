@@ -133,11 +133,13 @@ func coordinatorPane(c *tmux.Client, session string) (string, error) {
 
 func (h *routineHost) Look(target string, since time.Time) (routines.Session, error) {
 	var s routines.Session
-	if !running(h.c, target) {
-		// A tmux that doesn't answer is no closed session
-		if _, err := h.c.Run("list-sessions", "-F", "#{session_name}"); err != nil && !tmux.IsNoServer(err) {
-			return s, err
-		}
+	// From the list: a has-session that fails on a slow tmux is no closed session
+	switch names, err := h.c.Run("list-sessions", "-F", "#{session_name}"); {
+	case tmux.IsNoServer(err):
+		return s, nil
+	case err != nil:
+		return s, err
+	case !slices.Contains(strings.Split(names, "\n"), target):
 		return s, nil
 	}
 	b, err := inbox.Recipient(h.c, target)

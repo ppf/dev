@@ -33,6 +33,8 @@ type world struct {
 	checkErr error
 	// between runs between a delivery's start and its queueing.
 	between func()
+	// onStart runs while a start is under way.
+	onStart func()
 	keys    int
 }
 
@@ -61,6 +63,9 @@ func (w *world) Start(_ context.Context, d Definition) error {
 		return w.startErr
 	}
 	w.starts = append(w.starts, d)
+	if w.onStart != nil {
+		w.onStart()
+	}
 	w.keys++
 	w.sessions[d.Target] = &Session{Open: true, Key: fmt.Sprint("$", w.keys), Agent: d.Agent, Model: d.Model, Effort: d.Effort, Resting: true, Since: w.now}
 	w.step("after start")
@@ -527,6 +532,37 @@ func TestUnreadTaskTakenBack(t *testing.T) {
 				t.Fatalf("%+v, %d starts, unsent %q, warned %q", r, len(w.starts), w.unsent, w.warned)
 			}
 		})
+	}
+}
+
+// Switched off while one routine's target starts: the next one due in the same tick starts nothing.
+func TestOffDuringAStart(t *testing.T) {
+	w := newWorld(t)
+	w.define(routineBody("a", "daily 09:00") + strings.ReplaceAll(routineBody("b", "daily 09:00"), "demo", "other"))
+	w.approve("a")
+	w.approve("b")
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.onStart = func() { _ = w.store.TurnOff() }
+	w.mustTick()
+	runs := w.runsNow()
+	if len(w.starts) != 1 || len(w.inbox) != 0 || len(runs) != 2 || runs[0].Failed == nil || runs[1].Failed == nil {
+		t.Fatalf("%d starts, %d delivered, %+v", len(w.starts), len(w.inbox), runs)
+	}
+}
+
+// A session a failed start left without an agent doesn't get the task: the start is tried again.
+func TestHalfStartedSession(t *testing.T) {
+	w := newWorld(t)
+	w.sessions["boss-demo"] = &Session{Open: true, Key: "$9"}
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.startErr = errors.New("its screen: trust this folder?")
+	if err, _ := w.tick(); err == nil || len(w.inbox) != 0 {
+		t.Fatalf("delivered to a session with no agent: %v", err)
+	}
+	w.now, w.startErr = w.now.Add(retryAfter), nil
+	w.mustTick()
+	if len(w.starts) != 1 || len(w.inbox) != 1 {
+		t.Fatalf("%d starts, %d delivered", len(w.starts), len(w.inbox))
 	}
 }
 

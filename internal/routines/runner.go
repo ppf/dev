@@ -53,7 +53,8 @@ type Host interface {
 	Hold(ctx context.Context, d Definition) string
 	// Look reads target; since is when it got the task.
 	Look(target string, since time.Time) (Session, error)
-	// Start starts the closed target on the routine's agent, model and effort.
+	// Start starts the closed target on the routine's agent, model and effort, or waits for the agent of one still
+	// starting; an error when none is ready.
 	Start(ctx context.Context, d Definition) error
 	// Deliver queues the task once, asking still again as it does; ErrNotApproved when still said no.
 	Deliver(d Definition, r Run, still func() (bool, error)) error
@@ -345,7 +346,9 @@ func (t *tick) push(ctx context.Context, run *Run, sw Switch) error {
 	if err := t.save(); err != nil {
 		return err
 	}
-	if err := t.open(ctx, run, d); err != nil {
+	if err := t.open(ctx, run, d); errors.Is(err, ErrNotApproved) {
+		return t.end(run, err.Error())
+	} else if err != nil {
 		return t.retry(run, err)
 	}
 	if err := t.Host.Deliver(d, *run, t.still(run)); errors.Is(err, ErrNotApproved) {
@@ -361,14 +364,21 @@ func (t *tick) tooLate(run *Run) bool {
 	return now.Format(dateLayout) != run.Date && now.Sub(run.Started) > lateGrace
 }
 
-// open starts run's target when it is closed and records the cost it has before the task.
+// open starts run's target when it is closed, or left without an agent by a start that failed, and records the cost it
+// has before the task.
 func (t *tick) open(ctx context.Context, run *Run, d Definition) error {
 	s, err := t.Host.Look(run.Target, t.Now())
 	if err != nil {
 		return err
 	}
 	run.BaseCents = s.CostCents
-	if !s.Open {
+	if !s.Open || s.Agent == "" {
+		// Asked again: another routine's start earlier in this tick may have taken minutes
+		if ok, err := t.still(run)(); err != nil {
+			return err
+		} else if !ok {
+			return ErrNotApproved
+		}
 		if err := t.Host.Start(ctx, d); err != nil {
 			return err
 		}
