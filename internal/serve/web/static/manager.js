@@ -1338,7 +1338,8 @@ function dialogTerminal(d) {
   const why = d.answered ? 'Wysłane, ale prompt nadal wisi. Sprawdź w terminalu:'
     : d.cut ? 'dev nie widzi całego pytania, odpowiedz w terminalu:'
     : d.no_right ? 'Stąd nie odpowiesz. Zrób to na urządzeniu, które ma to prawo, albo w terminalu:'
-    : d.answer_on?.length ? `Odpowiedz na ${d.answer_on.length > 1 ? 'kartach' : 'karcie'} sesji ${d.answer_on.join(', ')}: tam są przyciski. To pytanie tylko powtarza tamten prompt, zamkniesz je w terminalu:`
+    : d.answer_on?.length > 1 ? `Odpowiedz na kartach sesji ${d.answer_on.join(', ')}: tam są przyciski. To pytanie tylko powtarza jeden z tamtych promptów, zamkniesz je w terminalu:`
+    : d.answer_on?.length ? `Odpowiedz na karcie sesji ${d.answer_on[0]}: tam są przyciski. To pytanie tylko powtarza tamten prompt, zamkniesz je w terminalu:`
     : 'Na to odpowiesz tylko w terminalu:';
   return [
     d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', null, o.label + (o.desc ? ' · ' + o.desc : '')))),

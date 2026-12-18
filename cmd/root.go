@@ -139,8 +139,6 @@ func Execute() {
 	inbox.OnManagerPendingWake = func(socket string, n inbox.Note) {
 		triggerManagerWake(tmux.New(), socket, false, n.Kind)
 	}
-	// A reminder of a prompt the page could answer reads its card again
-	inbox.OnPageNow = cardOnPage
 	// A bad DEV_INBOX_COLLECT stops every command; its error is printed below, with the pause in a popup
 	err := parseCollect()
 	if err == nil {

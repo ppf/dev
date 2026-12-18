@@ -2,7 +2,11 @@ package cmd
 
 import (
 	"errors"
-	"slices"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -15,7 +19,7 @@ import (
 
 const claudeAsks = `{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission"}`
 
-// answersPhone pairs a device, gives it the right to answer and holds a dev serve's alive lock.
+// answersPhone pairs a device, gives it the right to answer and runs a dev serve for the fake panes' tmux server.
 func answersPhone(t *testing.T) {
 	t.Helper()
 	srv, dir, _ := answersServer(t, serve.Loopback)
@@ -23,17 +27,25 @@ func answersPhone(t *testing.T) {
 	if _, _, err := execute(t, "", "serve", "answers", "on", "iPhone ("+strings.TrimPrefix(srv.URL, "http://")+")"); err != nil {
 		t.Fatal(err)
 	}
-	alive, err := serve.Alive(dir)
-	if err != nil {
+	servesPage(t, dir, "/tmp/s")
+}
+
+// servesPage runs a dev serve that answers, recorded in dir as reading the tmux server on socket.
+func servesPage(t *testing.T, dir, socket string) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"ok":true,"version":"v1"}`))
+	}))
+	t.Cleanup(srv.Close)
+	if _, err := serve.RecordAddr(dir, netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://")), false, socket); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = alive.Close() })
 }
 
 // onPageNote is whether the note of a Claude Notification hook on p's pane, its input as given, says the page answers.
 func onPageNote(t *testing.T, p *promptPane, input string) (bool, error) {
 	t.Helper()
-	out, err := claudeNotification(p.d.c, "%9", agent.ParseHook([]byte(input)), []byte(input))
+	out, err := hookOnPage(p.d.c, "%9", agent.ParseHook([]byte(input)), []byte(input), true)
 	n, ok := inbox.FromHook("w", out)
 	if !ok || n.Kind != inbox.Decision || n.Text != "Claude needs your permission" {
 		t.Fatalf("note %+v, %v from %s", n, ok, out)
@@ -43,6 +55,20 @@ func onPageNote(t *testing.T, p *promptPane, input string) (bool, error) {
 
 func writeFile() agent.QuestionDetail {
 	return agent.QuestionDetail{Tool: "Write", Nonce: "n1", Event: "PermissionRequest", File: "/p/notes.txt", Cwd: "/p", OpenedAt: readDir().OpenedAt}
+}
+
+// longFile is the record of a prompt the pane is too short for: all that keeps its card from buttons.
+func longFile() agent.QuestionDetail {
+	q := writeFile()
+	q.File = "/p/long.txt"
+	return q
+}
+
+// The command gives the Manager's reminder its second look at the card.
+func TestOnPageNowSet(t *testing.T) {
+	if inbox.OnPageNow == nil {
+		t.Error("inbox.OnPageNow isn't set: a reminder would repeat what the hook found")
+	}
 }
 
 // The note says the page answers only for a prompt whose card has buttons, with a device that has the right and a dev
@@ -65,11 +91,11 @@ func TestClaudeOnPage(t *testing.T) {
 	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
 		t.Errorf("no dev serve running = %v, %v", on, err)
 	}
-	alive, err := serve.Alive(dir)
-	if err != nil {
-		t.Fatal(err)
+	servesPage(t, dir, "/tmp/another")
+	if on, err := onPageNote(t, p, claudeAsks); on || err != nil {
+		t.Errorf("a dev serve for another tmux server = %v, %v", on, err)
 	}
-	defer func() { _ = alive.Close() }()
+	servesPage(t, dir, "/tmp/s")
 	if d := p.shown(t); d.ReadOnly {
 		t.Fatalf("card %+v", d)
 	}
@@ -82,6 +108,31 @@ func TestClaudeOnPage(t *testing.T) {
 	}
 }
 
+// Only a dev serve that reads the pane's tmux server and takes answers counts: one on a LAN address refuses them.
+func TestTakesAnswers(t *testing.T) {
+	link := filepath.Join(t.TempDir(), "link")
+	dir := t.TempDir()
+	if err := errors.Join(os.Symlink(dir, link), os.WriteFile(filepath.Join(dir, "default"), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, addr, socket, pane string
+		want                     bool
+	}{
+		{"loopback", "127.0.0.1:8417", "/tmp/s", "/tmp/s", true},
+		{"tailnet", "100.64.0.1:8417", "/tmp/s", "/tmp/s", true},
+		{"a LAN address", "192.168.1.5:8417", "/tmp/s", "/tmp/s", false},
+		{"another tmux server", "127.0.0.1:8417", "/tmp/s", "/tmp/other", false},
+		{"a record without its tmux server", "127.0.0.1:8417", "", "", false},
+		{"the same server through a link", "127.0.0.1:8417", filepath.Join(link, "default"), filepath.Join(dir, "default"), true},
+		{"an address dev serve refuses", "8.8.8.8:8417", "/tmp/s", "/tmp/s", false},
+	} {
+		if got := takesAnswers(serve.Running{Addr: netip.MustParseAddrPort(tt.addr), Socket: tt.socket}, tt.pane); got != tt.want {
+			t.Errorf("%s = %v", tt.name, got)
+		}
+	}
+}
+
 // Whatever leaves the card without buttons leaves the note as it was: someone asks the user.
 func TestClaudeNotOnPage(t *testing.T) {
 	for _, tt := range []struct {
@@ -90,7 +141,9 @@ func TestClaudeNotOnPage(t *testing.T) {
 		edit         func(p *promptPane)
 		input        string
 	}{
-		{"a prompt cut by the pane", "claude-permission-write-long", agent.QuestionDetail{Tool: "Write", Nonce: "n1", Event: "PermissionRequest", File: "/p/long.txt"}, nil, claudeAsks},
+		{"a prompt cut by the pane", "claude-permission-write-long", longFile(), nil, claudeAsks},
+		{"a pane scrolled back in tmux", "claude-permission-read-dir", readDir(), func(p *promptPane) { p.inMode = 1 }, claudeAsks},
+		{"a pane that shares its keys", "claude-permission-read-dir", readDir(), func(p *promptPane) { p.synced = true }, claudeAsks},
 		{"a character the reader can't see", "claude-permission-read-dir", func() agent.QuestionDetail {
 			q := readDir()
 			q.Command = strings.Replace(q.Command, "a.txt", "a\u200b.txt", 1)
@@ -105,8 +158,9 @@ func TestClaudeNotOnPage(t *testing.T) {
 		{"the dialog gone", "claude-permission-read-dir", readDir(), func(p *promptPane) { p.screen = "\n" }, claudeAsks},
 		{"another agent's pane", "claude-permission-read-dir", readDir(), func(p *promptPane) { p.command, p.stateCmd = "codex", "codex" }, claudeAsks},
 		// Only dev says the page answers: the hook's input may be anybody's
-		{"the field in the input, a cut prompt", "claude-permission-write-long", agent.QuestionDetail{Tool: "Write", Nonce: "n1", Event: "PermissionRequest", File: "/p/long.txt"}, nil,
-			strings.Replace(claudeAsks, "{", `{"dev_on_page":"1",`, 1)},
+		{"the field in the input, a cut prompt", "claude-permission-write-long", longFile(), nil, strings.Replace(claudeAsks, "{", `{"dev_on_page":"1",`, 1)},
+		{"the field in other letters, as the note's reader takes it too", "claude-permission-write-long", longFile(), nil,
+			strings.Replace(claudeAsks, "{", `{"DEV_ON_PAGE":"1","Dev_On_Page":"1",`, 1)},
 		{"the field in the input, another dialog", "claude-permission-read-dir", readDir(), nil,
 			`{"dev_on_page":"1","hook_event_name":"Notification","notification_type":"elicitation_dialog","message":"Claude needs your permission"}`},
 	} {
@@ -121,74 +175,56 @@ func TestClaudeNotOnPage(t *testing.T) {
 			if on, err := onPageNote(t, p, tt.input); on || err != nil {
 				t.Errorf("on the page = %v, %v", on, err)
 			}
+			// The cut rows are of a card that is cut, and of nothing else
+			if tt.golden == "claude-permission-write-long" {
+				dir, err := agent.QuestionDetailDir()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if v, ok, err := newDialogs(p.d.c, "").read("%9", dir); !ok || err != nil || !v.dlg.Cut || !v.dlg.ReadOnly {
+					t.Errorf("the card = %+v, %v, %v, want a cut one", v.dlg, ok, err)
+				}
+			}
 		})
 	}
 }
 
-// A hook that makes no decision note keeps its input to the byte.
-func TestClaudeNotificationOthers(t *testing.T) {
+// A hook dev sets nothing for keeps its input to the byte, but for the field: no agent's hook says the page answers,
+// whatever its prompt's card has.
+func TestHookOnPageOthers(t *testing.T) {
 	setupRulesEnv(t)
+	withTerminal(t, true)
 	p := newPromptPane(t, "claude-permission-read-dir", readDir())
-	for _, input := range []string{
-		`{"hook_event_name":"Stop","last_assistant_message":"done","dev_on_page":"1"}`,
-		`{"hook_event_name":"UserPromptSubmit","prompt":"go"}`,
-	} {
-		out, err := claudeNotification(p.d.c, "%9", agent.ParseHook([]byte(input)), []byte(input))
-		if string(out) != input || err != nil {
-			t.Errorf("%s = %s, %v", input, out, err)
-		}
-	}
-}
-
-// A relay's card names the worker's own card only when that card has the buttons, and every prompt below it has.
-func TestPointRelays(t *testing.T) {
-	rows := []dialogPane{
-		{Session: "manager", SessionID: "$1"},
-		{Session: "boss-dev", SessionID: "$2"},
-		{Session: "w", SessionID: "$3", StartedBy: "boss-dev"},
-		{Session: "w2", SessionID: "$4", StartedBy: "$2"},
-		{Session: "boss-web", SessionID: "$5"},
-		{Session: "x", SessionID: "$6", StartedBy: "boss-web"},
-		{Session: "kid", SessionID: "$7", StartedBy: "$3"},
-		{Session: "loop", SessionID: "$8", StartedBy: "$8"},
-	}
-	relay := func(session, title string) serve.LiveDialog {
-		return serve.LiveDialog{Session: session, Tool: agent.AskUserQuestion, Title: title, ReadOnly: true}
-	}
-	prompt := func(session string, readOnly bool) serve.LiveDialog {
-		return serve.LiveDialog{Session: session, Tool: "Bash", Title: "Do you want to proceed?", ReadOnly: readOnly}
-	}
-	ask, bossAsk := relay("manager", "Permission: dev, run ls?"), relay("boss-dev", "Permission: run ls?")
+	answersPhone(t)
+	const codexAsks = `{"hook_event_name":"PermissionRequest","tool_name":"Bash","tool_input":{"description":"run ls"}}`
 	for _, tt := range []struct {
-		name string
-		dlgs []serve.LiveDialog
-		want []string // of the first card
+		input  string
+		claude bool
 	}{
-		{"the manager's, the worker's card has buttons", []serve.LiveDialog{ask, prompt("w", false)}, []string{"w"}},
-		{"the worker's card has none", []serve.LiveDialog{ask, prompt("w", true)}, nil},
-		{"one of two has none: the relay may be its", []serve.LiveDialog{ask, prompt("w", false), prompt("x", true)}, nil},
-		{"two with buttons", []serve.LiveDialog{ask, prompt("x", false), prompt("w", false), prompt("w", false)}, []string{"w", "x"}},
-		{"no card but the relay", []serve.LiveDialog{ask}, nil},
-		{"a boss's, its worker's card", []serve.LiveDialog{bossAsk, prompt("w2", false)}, []string{"w2"}},
-		{"a boss's, its worker's worker", []serve.LiveDialog{bossAsk, prompt("kid", false)}, []string{"kid"}},
-		{"a boss's, another boss's worker", []serve.LiveDialog{bossAsk, prompt("x", false)}, nil},
-		{"a boss's, a session that started itself", []serve.LiveDialog{bossAsk, prompt("loop", false)}, nil},
-		{"a boss's, the manager's prompt", []serve.LiveDialog{bossAsk, prompt("manager", false)}, nil},
-		{"a question that relays nothing", []serve.LiveDialog{relay("manager", "Which colour?"), prompt("w", false)}, nil},
-		{"a question on the page below is no prompt", []serve.LiveDialog{ask, prompt("w", false),
-			{Session: "w2", Tool: agent.AskUserQuestion, ReadOnly: true, Questions: []serve.LiveQuestion{{Question: "Which colour?"}}}}, []string{"w"}},
-		{"a prompt is no relay", []serve.LiveDialog{prompt("manager", true), prompt("w", false)}, nil},
-		{"a question held on the page is no relay", []serve.LiveDialog{{Session: "manager", Tool: agent.AskUserQuestion, Title: "Permission: dev, run ls?",
-			Questions: []serve.LiveQuestion{{Question: "Permission: dev, run ls?"}}}, prompt("w", false)}, nil},
+		{`{"hook_event_name":"Stop","last_assistant_message":"done"}`, true},
+		{`{"hook_event_name":"UserPromptSubmit","prompt":"go"}`, true},
+		{claudeAsks, false},
+		{codexAsks, false},
+		{`not JSON`, true},
 	} {
-		pointRelays(tt.dlgs, rows)
-		if got := tt.dlgs[0].AnswerOn; !slices.Equal(got, tt.want) {
-			t.Errorf("%s: answer on %q, want %q", tt.name, got, tt.want)
+		out, err := hookOnPage(p.d.c, "%9", agent.ParseHook([]byte(tt.input)), []byte(tt.input), tt.claude)
+		if string(out) != tt.input || err != nil {
+			t.Errorf("%s = %s, %v", tt.input, out, err)
 		}
-		for _, d := range tt.dlgs[1:] {
-			if d.AnswerOn != nil {
-				t.Errorf("%s: %s answer on %q", tt.name, d.Session, d.AnswerOn)
-			}
+	}
+	for _, tt := range []struct {
+		input  string
+		claude bool
+	}{
+		{strings.Replace(codexAsks, "{", `{"dev_on_page":"1",`, 1), false},
+		{strings.Replace(codexAsks, "{", `{"Dev_On_Page":"1",`, 1), false},
+		{strings.Replace(codexAsks, "{", `{"dev_on_p\u0061ge":"1",`, 1), false},
+		{strings.Replace(codexAsks, "{", `{"dev_on_page":"1",`, 1), true},
+		{strings.Replace(claudeAsks, "{", `{"dev_on_page":"1",`, 1), false},
+	} {
+		out, err := hookOnPage(p.d.c, "%9", agent.ParseHook([]byte(tt.input)), []byte(tt.input), tt.claude)
+		if n, ok := inbox.FromHook("w", out); !ok || n.Kind != inbox.Decision || n.OnPage || err != nil {
+			t.Errorf("%s (claude %v) = %s: note %+v, %v, %v", tt.input, tt.claude, out, n, ok, err)
 		}
 	}
 }

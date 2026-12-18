@@ -651,7 +651,7 @@ func TestStep4_CodexManagerDialogDirectOnly(t *testing.T) {
 			}
 
 			// Stuck reminder via remindManager.
-			if err := remindManager(c, clk, boss, mgr, []Note{{Worker: "synth-w1", Kind: Stuck, Handed: true, Text: "waiting 3m"}}); err != nil {
+			if err := remindManager(c, clk, boss, mgr, nil, []Note{{Worker: "synth-w1", Kind: Stuck, Handed: true, Text: "waiting 3m"}}); err != nil {
 				t.Fatalf("remindManager: %v", err)
 			}
 			bt3, err := mgr.Box.Take()

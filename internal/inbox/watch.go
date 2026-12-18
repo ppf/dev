@@ -637,7 +637,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	errs = append(errs, notifyStuckDecisions(c, sights, now))
 	if managed {
-		errs = append(errs, recheckOnPage(c, panes, holding), remindManager(c, clk, b, m, holding))
+		errs = append(errs, remindManager(c, clk, b, m, panes, holding))
 	}
 	if b.Name == Manager && socket != "" {
 		// A note queued for it as closed while it started (after its start's drain) still reaches it
@@ -961,33 +961,32 @@ func checkPRs(c *tmux.Client, clk control.Clock, b Boss, due []paneRow) error {
 // cards are its to read. nil keeps what the hook found.
 var OnPageNow func(c *tmux.Client, pane string) (bool, error)
 
-// recheckOnPage takes OnPage from the handed stuck notes in holding whose prompt has no buttons on the page any more, or
-// can't be read: the Manager's reminder then has it ask the user.
-func recheckOnPage(c *tmux.Client, panes map[string]string, holding []Note) error {
-	if OnPageNow == nil {
-		return nil
-	}
-	var errs []error
-	for i, n := range holding {
-		if n.Kind != Stuck || !n.Handed || !n.OnPage {
-			continue
-		}
-		on, err := OnPageNow(c, panes[n.Worker])
-		holding[i].OnPage = on && err == nil
-		errs = append(errs, err)
-	}
-	return errors.Join(errs...)
-}
-
 // remindManager queues in the Manager's inbox, once each, the stuck notes of decisions handed to it (handOver) that
 // still wait, and delivers them: it may have lost the first note to a /clear. Not while that first note still waits
-// there: the Manager would get the one dialog twice.
-func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note) error {
+// there: the Manager would get the one dialog twice. A reminder says the page answers only while the prompt still has
+// its buttons in the worker's pane (OnPageNow); once it hasn't, one more has the Manager ask the user, the last one.
+func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, panes map[string]string, holding []Note) error {
 	directOnly := coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex
 	queued := false
+	var errs []error
 	for _, n := range holding {
 		if n.Kind != Stuck || !n.Handed {
 			continue
+		}
+		if n.OnPage && OnPageNow != nil {
+			offPage := n.Key + "\x00off the page"
+			told, err := m.Box.locked()
+			if err != nil {
+				return err
+			}
+			if told.Last[n.Worker] == offPage {
+				continue
+			}
+			on, err := OnPageNow(c, panes[n.Worker])
+			errs = append(errs, err)
+			if !on || err != nil {
+				n.OnPage, n.Key = false, offPage
+			}
 		}
 		n.Handed, n.Of, n.DirectOnly = false, b.Name, directOnly
 		var added bool
@@ -1001,10 +1000,10 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note)
 		}
 		queued = queued || added
 	}
-	if !queued {
-		return nil
+	if queued {
+		errs = append(errs, Deliver(c, clk, m))
 	}
-	return Deliver(c, clk, m)
+	return errors.Join(errs...)
 }
 
 // notifyUnanswered sends the 3-minute fallback Mac notification for an unanswered decision; tests replace it.
