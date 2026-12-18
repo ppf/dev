@@ -189,7 +189,8 @@ func (m Model) arm() tea.Cmd {
 }
 
 // refreshed schedules what follows a refresh: another at once for a wake during it, else the next tick (slower while
-// asleep); going to sleep arms the hook again, waking restarts the TO DO chain.
+// asleep); going to sleep arms the hook again (each sleeping refresh after a failed arm), waking restarts the TO DO
+// chain.
 func (m Model) refreshed(wasAsleep bool) (Model, tea.Cmd) {
 	again, seq := m.chain.Done()
 	var cmds []tea.Cmd
@@ -198,7 +199,7 @@ func (m Model) refreshed(wasAsleep bool) (Model, tea.Cmd) {
 	} else {
 		cmds = append(cmds, tick(seq, m.interval()))
 	}
-	if m.asleep() && !wasAsleep {
+	if m.asleep() && (!wasAsleep || m.wakeErr != nil) {
 		cmds = append(cmds, m.arm())
 	}
 	if !m.asleep() && m.needsAsleep {

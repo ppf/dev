@@ -166,6 +166,7 @@ type Model struct {
 	asleep     bool // the last good refresh saw no client show own window: it polls every sidebar.SleepInterval
 	listenWake func() tea.Cmd
 	armWake    func() error // sidebar.ArmWake for this pane; nil in tests
+	wakeErr    error        // the last arm's failure: armed again at each sleeping refresh
 }
 
 // paneSize is how fit last sized the previews pane.
@@ -227,11 +228,12 @@ func (m Model) listen() tea.Cmd {
 }
 
 // refreshed schedules what follows a refresh: another at once for a wake during it, else the next tick, slower while
-// asleep (a failed refresh keeps the last state); going to sleep arms the wake hook again.
+// asleep (a failed refresh keeps the last state); going to sleep arms the wake hook again (each sleeping refresh after
+// a failed arm).
 func (m Model) refreshed(ok bool) (Model, tea.Cmd) {
 	var cmds []tea.Cmd
 	if ok {
-		if !m.snap.visible && !m.asleep {
+		if !m.snap.visible && (!m.asleep || m.wakeErr != nil) {
 			cmds = append(cmds, m.arm())
 		}
 		m.asleep = !m.snap.visible
@@ -240,13 +242,16 @@ func (m Model) refreshed(ok bool) (Model, tea.Cmd) {
 	if again {
 		cmds = append(cmds, m.refresh())
 	} else {
-		d := pollInterval
-		if m.asleep {
-			d = sidebar.SleepInterval
-		}
-		cmds = append(cmds, tea.Tick(d, func(time.Time) tea.Msg { return tickMsg{seq} }))
+		cmds = append(cmds, tea.Tick(m.interval(), func(time.Time) tea.Msg { return tickMsg{seq} }))
 	}
 	return m, tea.Batch(cmds...)
+}
+
+func (m Model) interval() time.Duration {
+	if m.asleep {
+		return sidebar.SleepInterval
+	}
+	return pollInterval
 }
 
 // arm runs sidebar.ArmWake off the update loop.
@@ -323,9 +328,11 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.listen()
 	case wakeArmedMsg:
-		if msg.err != nil {
+		// Alerted once, not at each retry: an alert keeps the pane from collapsing
+		if msg.err != nil && m.wakeErr == nil {
 			m.msg = alert("⚠ wake hook not set, refreshes every " + sidebar.SleepInterval.String() + " while hidden: " + msg.err.Error())
 		}
+		m.wakeErr = msg.err
 		return m, nil
 	case refreshMsg:
 		if m.size == unlisted {

@@ -83,7 +83,7 @@ func run(cmd tea.Cmd) (msgs []tea.Msg) {
 			return msgs
 		}
 		return []tea.Msg{msg}
-	case <-time.After(50 * time.Millisecond):
+	case <-time.After(200 * time.Millisecond):
 		return nil
 	}
 }
@@ -144,5 +144,27 @@ func TestSidebarWakeHookFails(t *testing.T) {
 	}
 	if !m.chain.Due(m.chain.seq) {
 		t.Fatal("the fallback tick didn't refresh")
+	}
+}
+
+// A failed arm is tried again at each sleeping refresh; the one that takes clears the bottom row.
+func TestSidebarWakeArmRetried(t *testing.T) {
+	m, arms, _ := sleeper()
+	m.armWake = func() error {
+		if *arms++; *arms == 1 {
+			return errors.New("no server")
+		}
+		return nil
+	}
+	for range 3 {
+		next, cmd := m.Update(refreshMsg{snap: snapshot{current: "app", width: 80, height: 10}, gen: m.gen})
+		m = next.(Model)
+		for _, msg := range run(cmd) {
+			next, _ = m.Update(msg)
+			m = next.(Model)
+		}
+	}
+	if *arms != 2 || m.wakeErr != nil {
+		t.Errorf("arms %d, wakeErr %v; want a retry that took, then no more", *arms, m.wakeErr)
 	}
 }

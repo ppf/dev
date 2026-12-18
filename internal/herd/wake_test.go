@@ -26,7 +26,7 @@ func runNow(cmd tea.Cmd) (msgs []tea.Msg) {
 			return msgs
 		}
 		return []tea.Msg{msg}
-	case <-time.After(50 * time.Millisecond):
+	case <-time.After(200 * time.Millisecond):
 		return nil
 	}
 }
@@ -63,5 +63,44 @@ func TestPreviewsSleepWhileHidden(t *testing.T) {
 	next, _ = m.Update(refreshMsg{err: errors.New("boom"), inputs: m.inputs})
 	if !next.(Model).asleep {
 		t.Error("a failed refresh woke the previews")
+	}
+}
+
+// Asleep previews tick every sidebar.SleepInterval; a failed arm alerts once and is tried again at each sleeping
+// refresh until it takes.
+func TestPreviewsWakeArmRetried(t *testing.T) {
+	m := board4()
+	m.chain = sidebar.NewChain()
+	fails := 2
+	arms := 0
+	m.armWake = func() error {
+		arms++
+		if arms <= fails {
+			return errors.New("no server")
+		}
+		return nil
+	}
+	if m.interval() != pollInterval {
+		t.Fatalf("awake interval %s, want %s", m.interval(), pollInterval)
+	}
+	hidden := board4().snap
+	hidden.visible = false
+	alerts := 0
+	for range 4 {
+		next, cmd := m.Update(refreshMsg{snap: hidden, inputs: m.inputs})
+		m = next.(Model)
+		for _, msg := range runNow(cmd) {
+			m.msg = message{}
+			next, _ = m.Update(msg)
+			if m = next.(Model); m.msg.alert {
+				alerts++
+			}
+		}
+	}
+	if m.interval() != sidebar.SleepInterval {
+		t.Errorf("asleep interval %s, want %s", m.interval(), sidebar.SleepInterval)
+	}
+	if arms != 3 || alerts != 1 || m.wakeErr != nil {
+		t.Errorf("arms %d, alerts %d, wakeErr %v; want 3 arms (2 failed), 1 alert, none left", arms, alerts, m.wakeErr)
 	}
 }
