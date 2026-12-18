@@ -43,6 +43,9 @@ const dev = `+strconv.Quote(devBin)+`
 
 var name = filepath.Base(os.Args[0])
 
+// turn is how long a turn takes; DEV_STUB_TURN makes it long enough for a note to come before its Stop.
+var turn = 200 * time.Millisecond
+
 func logJSON(kind, text string) {
 	f, err := os.OpenFile(os.Getenv("DEV_STUB_LOG")+".json", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
@@ -52,12 +55,13 @@ func logJSON(kind, text string) {
 	_ = json.NewEncoder(f).Encode(map[string]string{"agent": name, "kind": kind, "text": text})
 }
 
-func run(in map[string]any, args ...string) {
+func run(in map[string]any, args ...string) string {
 	data, _ := json.Marshal(in)
 	cmd := exec.Command(dev, args...)
 	cmd.Stdin = strings.NewReader(string(data))
 	out, _ := cmd.Output()
 	logJSON("hook", string(out))
+	return string(out)
 }
 
 func hook(state, event, prompt string) {
@@ -65,7 +69,13 @@ func hook(state, event, prompt string) {
 		run(map[string]any{"hookEventName": event, "invocationNum": 0, "lastUserInput": prompt, "conversationId": "c1"}, "state", "--agy", state)
 		return
 	}
-	run(map[string]any{"hook_event_name": event, "source": "startup", "session_id": "s1", "prompt": prompt}, "state", state)
+	in := map[string]any{"hook_event_name": event, "source": "startup", "session_id": "s1", "prompt": prompt}
+	// A Stop that dev blocks with notes is one more turn, as in Claude: left out, the pane stays working for good
+	if strings.Contains(run(in, "state", state), "\"decision\":\"block\"") {
+		time.Sleep(turn)
+		in["stop_hook_active"] = true
+		run(in, "state", state)
+	}
 }
 
 func main() {
@@ -77,6 +87,9 @@ func main() {
 		os.Exit(1)
 	}
 	logJSON("start", strings.Join(os.Args[1:], " "))
+	if d, err := time.ParseDuration(os.Getenv("DEV_STUB_TURN")); err == nil {
+		turn = d
+	}
 	if os.Getenv("DEV_STUB_HANG") != "" {
 		time.Sleep(time.Hour)
 	}
@@ -121,7 +134,7 @@ func main() {
 			hook("working", "UserPromptSubmit", p)
 			run(map[string]any{"session_id": "s1", "cost": map[string]any{"total_cost_usd": 1.25}}, "statusline")
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(turn)
 		draw()
 		hook("idle", "Stop", p)
 	}
@@ -291,15 +304,19 @@ func (r *routineRig) wantOnce(t *testing.T, task string) {
 // The minute tick starts a closed boss or manager on the approved agent, model and effort, hands it the approved text
 // once at its time, and records the run.
 func TestRoutineStartsClosedTarget(t *testing.T) {
-	for _, tt := range []struct{ name, target, kind, model, effort, cost string }{
-		{"claude", "boss-p", "claude", "opus", "high", "USD 1.25"},
-		{"codex", "boss-p", "codex", "gpt-6.3-astra", "medium", "unknown"},
-		{"agy", "boss-p", "agy", "gemini-3.8-flash-high", "", "unknown"},
-		{"manager claude", "manager", "claude", "opus", "medium", "USD 1.25"},
-		{"manager agy", "manager", "agy", "gemini-3.8-flash-high", "", "unknown"},
+	// turn: a long one lets the note of the passed cap come while the task's turn runs, so its Stop hands it over
+	for _, tt := range []struct{ name, target, kind, model, effort, cost, turn string }{
+		{"claude", "boss-p", "claude", "opus", "high", "USD 1.25", ""},
+		{"codex", "boss-p", "codex", "gpt-6.3-astra", "medium", "unknown", ""},
+		{"agy", "boss-p", "agy", "gemini-3.8-flash-high", "", "unknown", ""},
+		{"manager claude", "manager", "claude", "opus", "medium", "USD 1.25", "3s"},
+		{"manager agy", "manager", "agy", "gemini-3.8-flash-high", "", "unknown", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := newRoutineRig(t)
+			if tt.turn != "" {
+				r.T("set-environment", "-g", "DEV_STUB_TURN", tt.turn)
+			}
 			// Only the first waits for its minute to come: the others are due from the start
 			at := time.Now()
 			if tt.name == "claude" {
@@ -338,6 +355,7 @@ func TestRoutineStartsClosedTarget(t *testing.T) {
 					r.tick(t)
 					return strings.Contains(strings.Join(r.given(t), "\n"), "passed its cost cap of USD 1.00")
 				})
+				t.Logf("its note came with a blocked Stop: %t", strings.Contains(strings.Join(r.given(t), "\n"), `"decision":"block"`))
 			}
 			// Two minutes of rest later
 			pane := ""
