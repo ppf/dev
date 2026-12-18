@@ -2219,6 +2219,12 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('a late 401 of the old session leaves the new one its list', run('ui.dialogs.length') === 1);
   run('ui.paired = true');
   check('gone: says so', (await answer([409, { result: 'gone' }], [])).includes('Tego pytania już nie ma'));
+  const counting = { ...prompt, denies_at: Math.floor(Date.now() / 1000) + 60 };
+  await showPrompt([counting]);
+  check('a prompt Claude answers itself in time: the card says about when',
+    textOf(dlgBox).includes(`Claude sam odmówi około ${new Date(counting.denies_at * 1000).toLocaleTimeString('pl-PL')}`) && optBtns().length === 3);
+  cardText = await answer([409, { result: 'gone', counted_out: true }], []);
+  check('gone with its countdown over: Claude denied it itself, unless the terminal answered', cardText.includes('minął czas, po którym Claude sam odmawia') && optBtns().length === 0);
   check('refused: not sent, with the reason', /^Nie wysłane.*no right/.test(await answer([403, { error: 'no right' }], [prompt])) && optBtns().length === 3);
   check('the Mac failed: it may have been sent', (await answer([500, { error: 'the log' }], [prompt])).startsWith('Nie wiadomo, czy wysłane'));
   check('no reply: it may have been sent', (await answer('down', [prompt])).startsWith('Nie wiadomo, czy wysłane'));

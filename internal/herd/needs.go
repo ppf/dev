@@ -460,7 +460,7 @@ func (m Model) sendNeed(r needRow, n int, k tea.KeyMsg) (Model, tea.Cmd) {
 // openCodeAsks reports t an OpenCode worker on a permission prompt, which its board answers through its server: not on
 // its question tool's form, answered in its terminal.
 func openCodeAsks(t tile) bool {
-	return t.sess.Agent == "OpenCode" && t.deciding && t.question.Tool != agent.OpenCodeAsk
+	return t.sess.Agent == "OpenCode" && t.deciding && (t.question.Tool != agent.OpenCodeAsk || len(t.question.Questions) == 0)
 }
 
 // boardBosses are the bosses the board shows: this one and those under it; none (every boss's) on the manager's.

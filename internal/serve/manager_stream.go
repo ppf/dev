@@ -66,6 +66,9 @@ type LiveDialog struct {
 	Head string `json:"head,omitempty"`
 	Body string `json:"body,omitempty"`
 	Note string `json:"note,omitempty"`
+	// DeniesAt: when (Unix), to a second or two, Claude answers the prompt itself, with a No, unless a key at the
+	// terminal stops its countdown
+	DeniesAt int64 `json:"denies_at,omitempty"`
 	// ReadOnly: no option can be sent from this device's page. Cut: from none, as dev doesn't see the whole prompt;
 	// Answered: from none any more, a key was sent
 	ReadOnly bool `json:"read_only"`
@@ -160,6 +163,9 @@ const (
 
 type DialogReplyResult struct {
 	Result string `json:"result"`
+	// CountedOut, with ReplyGone: the prompt's countdown was over, so Claude denied it itself, unless somebody answered
+	// at the terminal first. A field, not a result: a page loaded before it was added knows only the results above.
+	CountedOut bool `json:"counted_out,omitempty"`
 }
 
 // RunningBoss is a read-only summary of one running dev boss session for the /manager side menu (#657).

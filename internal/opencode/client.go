@@ -456,16 +456,18 @@ func (c *Client) PendingOf(ids []string) ([]Permission, error) {
 	return all, nil
 }
 
-func (c *Client) FormsOf(ids []string) ([]Form, error) {
-	var all []Form
+// FormsOf lists the pending forms of sessions ids; failed are those it couldn't read, with the errors.
+func (c *Client) FormsOf(ids []string) (all []Form, failed map[string]bool, err error) {
+	failed = map[string]bool{}
 	for _, id := range ids {
-		f, err := c.Forms(id)
-		if err != nil {
-			return nil, err
+		f, ferr := c.Forms(id)
+		if ferr != nil {
+			failed[id], err = true, errors.Join(err, ferr)
+			continue
 		}
 		all = append(all, f...)
 	}
-	return all, nil
+	return all, failed, err
 }
 
 // Children lists the sessions under session id, theirs too: the subagents' of a worker.

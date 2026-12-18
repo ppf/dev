@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -41,6 +42,61 @@ type dialogs struct {
 	log string
 	// held is the questions waiting on the page; nil: none
 	held func() ([]pageask.Held, error)
+	// counts is, by pane, the prompt that counts down there and when Claude denies it
+	mu     sync.Mutex
+	counts map[string]countdown
+}
+
+type countdown struct {
+	nonce string
+	at    int64 // when Claude denies it
+	// out: it was gone when its time was up, and counting at the look before
+	out bool
+}
+
+// countdownSlack: a look reads a second more or less than the one before.
+const countdownSlack = 2
+
+// deniesAt is when Claude denies pane's prompt nonce itself, with left seconds on its screen now. The first look's time
+// stays: with a second more or less each look would be another list to the page.
+func (d *dialogs) deniesAt(pane, nonce string, left int) int64 {
+	at := d.clk.Now().Unix() + int64(left)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c, ok := d.counts[pane]; ok && c.nonce == nonce && !c.out && max(c.at-at, at-c.at) <= countdownSlack {
+		return c.at
+	}
+	if d.counts == nil {
+		d.counts = map[string]countdown{}
+	}
+	d.counts[pane] = countdown{nonce: nonce, at: at}
+	return at
+}
+
+// uncounted notes that pane shows no prompt counting down, and the prompt open there, if any. One that counted and is
+// open still was stopped by a key; one gone before its time was answered.
+func (d *dialogs) uncounted(pane, open string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c, ok := d.counts[pane]
+	if !ok || c.out {
+		return
+	}
+	if open == c.nonce || d.clk.Now().Unix() < c.at {
+		delete(d.counts, pane)
+		return
+	}
+	c.out = true
+	d.counts[pane] = c
+}
+
+// countedOut is whether pane's prompt nonce was gone when its countdown was over: Claude denied it itself, unless it
+// was answered at the terminal since the last look. No hook of Claude's says which.
+func (d *dialogs) countedOut(pane, nonce string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c, ok := d.counts[pane]
+	return ok && c.out && c.nonce == nonce
 }
 
 func newDialogs(c *tmux.Client, log string) *dialogs {
@@ -93,7 +149,8 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 	socket := ""
 	for _, r := range rows {
 		socket = cmp.Or(socket, r.Socket)
-		if r.Question == "" {
+		if r.Question == "" { // no prompt any more: a countdown there is over
+			d.uncounted(r.Pane, "")
 			continue
 		}
 		v, ok, err := d.read(r.Pane, detailDir)
@@ -168,6 +225,11 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	if err != nil {
 		return v, false, err
 	}
+	defer func() {
+		if v.dlg.DeniesAt == 0 {
+			d.uncounted(pane, v.dlg.Nonce)
+		}
+	}()
 	if (r.Ask != "" || r.Form != "") && agent.OpenCodeCommand(r.Command) && agent.Trusted(agent.OpenCode, r.StateCmd, r.Command) != "" {
 		if r.Ask != "" {
 			return d.readOpenCode(r, capture)
@@ -209,6 +271,9 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	recorded = recorded && v.shown && detail.Nonce == q.Nonce && detail.Tool == q.Tool
 	prompt, whole := herd.ParsePermission(capture)
 	claude := agent.ClaudeCommand(r.Command) && agent.Trusted(agent.Claude, r.StateCmd, r.Command) != "" && runs(r.StatePID, detail.OpenedAt)
+	if claude && whole && prompt.Counting {
+		v.dlg.DeniesAt = d.deniesAt(r.Pane, q.Nonce, prompt.DeniesIn)
+	}
 	if claude && whole && recorded && detail.Event == "PermissionRequest" && q.Nonce != "" && prompt.Asks(detail) && !prompt.Typing {
 		v.dlg.Head, v.dlg.Body, v.dlg.Note = prompt.Head, prompt.Body, prompt.Note
 		v.dlg.CommandSHA256, v.dlg.OpenedAt = detail.CommandSHA256, detail.OpenedAt
@@ -236,6 +301,9 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	}
 	if v.dlg.Command == "" {
 		v.dlg.Body = scrub(dv.Above)
+		if v.dlg.DeniesAt != 0 { // not the line that ticks
+			v.dlg.Body = scrub(strings.Join(slices.DeleteFunc([]string{prompt.Head, prompt.Body, prompt.Note}, func(s string) bool { return s == "" }), "\n"))
+		}
 	}
 	v.dlg.Title = scrub(v.dlg.Title)
 	for i, o := range v.dlg.Options {
@@ -349,6 +417,7 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 			return res, nothingSent("can't read the worker's pane", err)
 		}
 		if err != nil || !ok {
+			res.CountedOut = res.CountedOut || err == nil && d.countedOut(r.Pane, req.Nonce)
 			continue
 		}
 		if v.dlg.Nonce != req.Nonce || v.dlg.Key != req.Key || v.dlg.CommandSHA256 != req.CommandSHA256 {
@@ -361,7 +430,7 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 		}
 		return d.press(v, req, &entry)
 	}
-	res.Result = gone
+	res.Result, res.CountedOut = gone, res.CountedOut && gone == serve.ReplyGone
 	return res, nil
 }
 

@@ -2,6 +2,7 @@ package opencode
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -10,18 +11,31 @@ import (
 	"time"
 )
 
-type fakeFx struct{ got []string }
+// fakeFx records the effects that went through: the next fail ones on the pane's question don't, and with told the
+// next one does but fails to tell of it.
+type fakeFx struct {
+	got  []string
+	fail int
+	told bool
+}
 
-func (f *fakeFx) Started() error { f.got = append(f.got, "started"); return nil }
-func (f *fakeFx) Asked(p Permission) error {
-	f.got = append(f.got, "asked "+p.ID+" "+p.Action)
+func (f *fakeFx) pane(what string) error {
+	if f.fail > 0 {
+		f.fail--
+		return PaneError{errors.New("no pane write")}
+	}
+	f.got = append(f.got, what)
+	if f.told {
+		f.told = false
+		return errors.New("nobody told")
+	}
 	return nil
 }
-func (f *fakeFx) AskedForm(form Form) error {
-	f.got = append(f.got, "form "+form.ID)
-	return nil
-}
-func (f *fakeFx) Answered() error               { f.got = append(f.got, "answered"); return nil }
+
+func (f *fakeFx) Started() error                { f.got = append(f.got, "started"); return nil }
+func (f *fakeFx) Asked(p Permission) error      { return f.pane("asked " + p.ID + " " + p.Action) }
+func (f *fakeFx) AskedForm(form Form) error     { return f.pane("form " + form.ID) }
+func (f *fakeFx) Answered() error               { return f.pane("answered") }
 func (f *fakeFx) Finished(last string) error    { f.got = append(f.got, "finished "+last); return nil }
 func (f *fakeFx) Failed(why, last string) error { f.got = append(f.got, "failed "+why); return nil }
 func (f *fakeFx) Interrupted() error            { f.got = append(f.got, "interrupted"); return nil }
@@ -754,5 +768,100 @@ func TestBridgeResyncForms(t *testing.T) {
 	}
 	if want := []string{"asked per_1 shell", "form frm_1", "form frm_2"}; !slices.Equal(fx.got, want) {
 		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+}
+
+// A pane write that failed is made again on the next tick or resync, and one that went through is not made twice.
+func TestBridgeRetriesPaneWrite(t *testing.T) {
+	per := ev("permission.asked", map[string]any{"id": "per_1", "sessionID": "ses_root", "action": "shell"})
+	pending, forms := []Permission{{ID: "per_1", SessionID: "ses_root", Action: "shell"}}, []Form{{ID: "frm_1", SessionID: "ses_root"}}
+	running := map[string]bool{"ses_root": true}
+	for _, tt := range []struct {
+		name  string
+		event Event // its pane write fails
+		retry func(b *Bridge) error
+		want  string
+	}{
+		{"a permission before a form, on a tick", per, func(b *Bridge) error { return b.Tick(t0) }, "asked per_1 shell"},
+		{"a permission before a form, on a resync", per, func(b *Bridge) error { return b.Resync(nil, running, pending, forms) }, "asked per_1 shell"},
+		{"the form again", ev("permission.replied", map[string]any{"sessionID": "ses_root", "requestID": "per_1"}),
+			func(b *Bridge) error { return b.Tick(t0) }, "form frm_1"},
+		{"the last form answered", ev("form.replied", map[string]any{"id": "frm_1", "sessionID": "ses_root"}),
+			func(b *Bridge) error { return b.Tick(t0) }, "answered"},
+	} {
+		fx := &fakeFx{}
+		b := NewBridge("ses_root", fx)
+		run(t, b, ev("session.execution.started", sid("ses_root")), formEv("frm_1", "ses_root"))
+		if tt.want == "form frm_1" {
+			run(t, b, per)
+		}
+		fx.got, fx.fail = nil, 1
+		if err := b.Handle(tt.event, t0); err == nil {
+			t.Errorf("%s: a failed pane write is no error", tt.name)
+		}
+		for range 3 {
+			if err := tt.retry(b); err != nil {
+				t.Errorf("%s: %v", tt.name, err)
+			}
+		}
+		if want := []string{tt.want}; !slices.Equal(fx.got, want) {
+			t.Errorf("%s: got %q, want %q", tt.name, fx.got, want)
+		}
+	}
+	// What the pane didn't get was answered meanwhile: cleared once; and nothing is written after the turn's end
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b, ev("session.execution.started", sid("ses_root")))
+	fx.fail = 1
+	_ = b.Handle(per, t0)
+	run(t, b, ev("permission.replied", map[string]any{"sessionID": "ses_root", "requestID": "per_1"}))
+	fx.fail = 1
+	_ = b.Handle(per, t0)
+	run(t, b, ev("session.execution.succeeded", sid("ses_root")))
+	if err := b.Tick(t0); err != nil || !slices.Equal(fx.got, []string{"started", "answered", "finished "}) {
+		t.Errorf("answered before the pane got it, then ended: got %q, %v", fx.got, err)
+	}
+	// Another error is of a pane that was written: not again
+	fx = &fakeFx{told: true}
+	b = NewBridge("ses_root", fx)
+	run(t, b, ev("session.execution.started", sid("ses_root")))
+	if err := b.Handle(per, t0); err == nil {
+		t.Error("a failed note is no error")
+	}
+	if err := b.Tick(t0); err != nil || !slices.Equal(fx.got, []string{"started", "asked per_1 shell"}) {
+		t.Errorf("after a failed note: got %q, %v", fx.got, err)
+	}
+	// A write that failed may have gone through in part: made again though the pane is to show what it had
+	fx.fail = 1
+	_ = b.Handle(formEv("frm_1", "ses_root"), t0) // nothing to show
+	_ = b.Resync(nil, running, nil, forms)        // fails
+	if err := b.Resync(nil, running, pending, forms); err != nil || !slices.Equal(fx.got, []string{"started", "asked per_1 shell", "asked per_1 shell"}) {
+		t.Errorf("after a write failed in part: got %q, %v", fx.got, err)
+	}
+}
+
+// The grace runs from the last subagent's end to the worker's next turn, or to its end.
+func TestBridgeInGrace(t *testing.T) {
+	b := NewBridge("ses_root", &fakeFx{})
+	steps := []struct {
+		e    Event
+		want bool
+	}{
+		{ev("session.execution.started", sid("ses_root")), false},
+		{ev("session.created", map[string]any{"sessionID": "ses_a", "parentID": "ses_root"}), false},
+		{ev("session.execution.started", sid("ses_a")), false},
+		{ev("session.execution.succeeded", sid("ses_root")), false},
+		{ev("session.execution.succeeded", sid("ses_a")), true},
+		{ev("session.execution.started", sid("ses_root")), false},
+	}
+	for i, s := range steps {
+		run(t, b, s.e)
+		if b.InGrace() != s.want {
+			t.Errorf("after step %d: in grace %v, want %v", i, b.InGrace(), s.want)
+		}
+	}
+	run(t, b, steps[2].e, steps[3].e, steps[4].e)
+	if err := b.Tick(t0.Add(subagentGrace)); err != nil || b.InGrace() {
+		t.Errorf("after the grace: in grace %v, %v", b.InGrace(), err)
 	}
 }
