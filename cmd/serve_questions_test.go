@@ -563,8 +563,10 @@ func TestCodexApprovalOnPage(t *testing.T) {
 		if end := over(t, done); end.out != tt.want || end.errOut != "" || end.err != nil {
 			t.Errorf("%s: the hook ends with %+v", tt.name, end)
 		}
-		if strings.Contains(h.all(), agent.InTerminal) {
-			t.Errorf("%s: the pane says terminal:\n%s", tt.name, h.all())
+		// Codex goes on after either decision
+		asked = h.all()
+		if strings.Contains(asked, agent.InTerminal) || strings.LastIndex(asked, "@agent_state working") < strings.LastIndex(asked, "@agent_state waiting") {
+			t.Errorf("%s: the pane after the answer:\n%s", tt.name, asked)
 		}
 	}
 }
