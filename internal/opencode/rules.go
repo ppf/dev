@@ -44,16 +44,20 @@ func RulesFor(model, dir, output string) []Rule {
 }
 
 // outputRules let a worker read output, the folder of its project's shell output ("": no rule): OpenCode asks the
-// same for a read, a write and a cd there, so its file tools' writes are denied again. A shell command after a cd
-// into it, or with it as workdir, runs unasked: its rule sees the command alone.
+// same for a read, a write and a cd there, so its file tools' writes are denied again, and so are the credential
+// folders the allow would open in it. A shell command after a cd into it, or with it as workdir, runs unasked:
+// its rule sees the command alone.
 func outputRules(output string) []Rule {
 	if output == "" {
 		return nil
 	}
-	return []Rule{
-		{Action: "external_directory", Resource: output + "/*", Effect: "allow"},
-		{Action: "edit", Resource: output + "/*", Effect: "deny"},
+	rules := []Rule{{Action: "external_directory", Resource: output + "/*", Effect: "allow"}}
+	for _, r := range Rules() {
+		if r.Action == "external_directory" && r.Effect == "deny" {
+			rules = append(rules, r)
+		}
 	}
+	return append(rules, Rule{Action: "edit", Resource: output + "/*", Effect: "deny"})
 }
 
 // plainPath reports that the absolute path dir, written into a rule, matches itself only.

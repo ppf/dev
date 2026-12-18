@@ -41,7 +41,7 @@ func writeIDFile(t *testing.T, dir, text string) {
 	}
 }
 
-// The ids are the ones OpenCode v2.6.3 gave these projects on a scratch server.
+// The origin id is the one OpenCode v2.6.3 gave such a project on a scratch server; the others follow its rules.
 func TestProjectID(t *testing.T) {
 	const origin = "6f10b3ee5e89689156a19e2488d9d83ac056c522" // sha1 of git-remote:example.invalid/ZZ-Probe/One
 	withOrigin, _ := repo(t)
@@ -61,8 +61,12 @@ func TestProjectID(t *testing.T) {
 	empty := t.TempDir()
 	gitIn(t, empty, "init", "-q")
 
-	noGit, err := filepath.EvalSymlinks(t.TempDir())
+	real, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
+		t.Fatal(err)
+	}
+	noGit := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(real, noGit); err != nil {
 		t.Fatal(err)
 	}
 
@@ -73,10 +77,10 @@ func TestProjectID(t *testing.T) {
 		{"file in the git directory, linked worktree", fileWorktree, "from-file"},
 		{"root commit", plain, root},
 		{"no commit", empty, ""},
-		{"no git", noGit, hash("directory:" + noGit)},
+		{"no git", noGit, hash("directory:" + real)},
 	} {
-		if got, err := ProjectID(c.dir); err != nil || got != c.want {
-			t.Errorf("%s: ProjectID = %q, %v, want %q", c.name, got, err, c.want)
+		if got, from, err := ProjectID(c.dir); err != nil || got != c.want || from == "" {
+			t.Errorf("%s: ProjectID = %q from %q, %v, want %q", c.name, got, from, err, c.want)
 		}
 	}
 }
@@ -175,6 +179,9 @@ func TestNewWorkerSessionLocal(t *testing.T) {
 		{"external_directory", own + "x/*", "ask"},
 		{"external_directory", filepath.Dir(shell) + "/*", "ask"},
 		{"external_directory", "/home/me/.ssh/*", "deny"},
+		{"external_directory", own + "/.ssh/*", "deny"},
+		{"external_directory", own + "/sub/.aws/*", "deny"},
+		{"external_directory", own + "/.config/gh/*", "deny"},
 		{"read", own + "/sh_1.out", "allow"},
 		{"read", own + "/.env", "deny"},
 		{"read", own + "/id_rsa", "deny"},
@@ -272,5 +279,20 @@ func TestLocalRulesNoQuestion(t *testing.T) {
 	}
 	if got := decide(Rules(), "question", "*"); got != "ask" {
 		t.Errorf("plan question: %s, want ask", got)
+	}
+}
+
+// Without XDG_DATA_HOME the folder is under ~/.local/share, where OpenCode keeps it; a mismatch says what dev used.
+func TestOutputFolder(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("HOME", home)
+	dir, root := repo(t)
+	if got, err := outputFolder(dir, root); err != nil || got != filepath.Join(home, ".local", "share", "opencode", "shell", root) {
+		t.Errorf("outputFolder = %q, %v", got, err)
+	}
+	_, err := outputFolder(dir, "other")
+	if err == nil || !strings.Contains(err.Error(), "from a root commit") || !strings.Contains(err.Error(), `OpenCode "other"`) {
+		t.Errorf("mismatch: %v, want both ids and what dev made its from", err)
 	}
 }

@@ -26,7 +26,7 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// openCodeLog is the file in dev's state directory that dev opencode-bridge's errors go to.
+// openCodeLog is the file in dev's state directory that dev opencode-bridge's errors and a worker's start problems go to.
 const openCodeLog = "opencode-bridge.log"
 
 func newOpenCodeRunCmd() *cobra.Command {
@@ -127,17 +127,28 @@ func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model stri
 			return id, nil
 		}
 	}
-	id, unread, err := api.NewWorkerSession(name, dir, model)
+	id, logErr, err := newOpenCodeSession(api, pane, name, dir, model)
 	if err != nil {
 		return "", err
 	}
-	if unread != nil {
-		if err := logOpenCode(pane, id, unread); err != nil {
-			return "", err
-		}
+	// The pane names the session first: a start that fails on the log finds it again
+	if _, err := c.Run("set-option", "-p", "-t", pane, opencode.OptSession, id); err != nil {
+		return "", err
 	}
-	_, err = c.Run("set-option", "-p", "-t", pane, opencode.OptSession, id)
-	return id, err
+	return id, logErr
+}
+
+// newOpenCodeSession creates the session of the worker in pane and writes to openCodeLog why it can't read its
+// own command output unasked, if it can't; logErr is that reason with why it wasn't written.
+func newOpenCodeSession(api *opencode.Client, pane, name, dir, model string) (id string, logErr, err error) {
+	id, unread, err := api.NewWorkerSession(name, dir, model)
+	if err != nil || unread == nil {
+		return id, nil, err
+	}
+	if err := logOpenCode(pane, id, unread); err != nil {
+		return id, errors.Join(unread, err), nil
+	}
+	return id, nil, nil
 }
 
 // logOpenCode adds err to openCodeLog, as dev opencode-bridge writes its own.
