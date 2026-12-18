@@ -9,9 +9,11 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -376,6 +378,20 @@ bot_todo_start = true
 		}
 	}
 	writeCfg("manager_auto_start = true\n")
+	// The start spawns a detached dev manager wake that would open a manager session of its own, which step 4's stub
+	// then collides with. Hold the wake's lock over the start, so that the wake ends as locked and opens nothing.
+	wakeDir := filepath.Join(stateDir, "dev", "manager")
+	if err := os.MkdirAll(wakeDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	wakeLock, err := os.OpenFile(filepath.Join(wakeDir, "wake-"+config.ServerKey(s.socketPath())+".lock"), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = wakeLock.Close() }()
+	if err := syscall.Flock(int(wakeLock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
 	autoStartEnv := append(append([]string{}, botEnv...),
 		"DEV_MANAGER_AUTO_START=1",
 		"DEV_MANAGER_WAKE_COOLDOWN=1h",
@@ -408,6 +424,19 @@ bot_todo_start = true
 	}
 	if !foundPendingNote {
 		t.Errorf("pending note for req-pending-2 not found in %v", pendingMatches)
+	}
+	wakeLog := filepath.Join(wakeDir, "wake.log")
+	var wakeOutcome []byte
+	waitForCondition(t, 3*time.Minute, "the spawned dev manager wake to log its outcome", func() bool {
+		raw, _ := os.ReadFile(wakeLog)
+		wakeOutcome = wakeEnded.Find(raw)
+		return wakeOutcome != nil
+	})
+	if !strings.HasPrefix(string(wakeOutcome), string(managerwake.OutcomeLocked)) {
+		t.Fatalf("the wake did not end as locked: %s", wakeOutcome)
+	}
+	if err := syscall.Flock(int(wakeLock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
 	}
 
 	// 4. Manager running with @dev_boss_inbox=off -> no_receiver (exit 3).

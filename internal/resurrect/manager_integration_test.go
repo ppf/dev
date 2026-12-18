@@ -191,6 +191,16 @@ exec /bin/sleep 120
 	saved := save("first")
 	check(os.Symlink("first", last))
 	run("kill-server")
+	// kill-server returns while the old server still shuts down, and that server refuses a new client.
+	for deadline := time.Now().Add(10 * time.Second); ; {
+		if _, err := c.Run("has-session"); tmux.IsNoServer(err) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("old server did not exit")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	run("new-session", "-d", "-s", "boot")
 	check(PreRestore(c))
 	pane = layout()
