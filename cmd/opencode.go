@@ -313,7 +313,17 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			var stream <-chan opencode.Event
 			var again <-chan time.Time
 			var back resyncBackoff
+			// Those the stream gave so far first, a turn's last text among them; then those missed meanwhile, or a turn
+			// of a session the TUI came back to. Those the stream gives again after change nothing (Bridge.Handle)
 			sync := func() {
+				for len(events) > 0 {
+					logf(b.Handle(<-events, time.Now()))
+				}
+				if b.InGrace() {
+					// No session runs, and the server may start the next turn: a read now would end the worker's
+					again = time.After(bridgeTick)
+					return
+				}
 				behind, err := resync(api, b)
 				logf(err)
 				again = back.next(behind)
@@ -327,12 +337,6 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 							logf(err)
 							return nil
 						}
-					}
-					// Those the stream gave so far first, a turn's last text among them; then those missed meanwhile, or
-					// a turn of a session the TUI came back to. Those the stream gives again after change nothing
-					// (Bridge.Handle)
-					for len(events) > 0 {
-						logf(b.Handle(<-events, time.Now()))
 					}
 					sync()
 					stream = events
@@ -529,6 +533,9 @@ func (fx *openCodeEffects) AskedForm(f opencode.Form) error {
 	}
 	q := formQuestion(f)
 	big := agent.RecordQuestion(fx.c, fx.pane, q)
+	if big != nil && len(q.Questions) == 0 {
+		return paneError(big)
+	}
 	if big != nil && len(q.Questions) > 0 {
 		// More than tmux takes in a command: the pane has its first question alone, the page reads the form from the server
 		q.Questions = []agent.Ask{{Question: q.Questions[0].Question, Header: q.Questions[0].Header}}

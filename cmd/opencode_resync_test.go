@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -33,10 +34,14 @@ func (f *shownFx) Interrupted() error          { return nil }
 // form another session opened meanwhile is the worker's, the one it answered is not, and the read is made again.
 func TestResyncFormReadFails(t *testing.T) {
 	forms, down := map[string]string{"ses_root": `[{"id":"frm_a","sessionID":"ses_root"}]`}, map[string]bool{}
+	noKids := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		session, what, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/api/session/"), "/")
 		data := "[]"
 		switch {
+		case r.URL.Path == "/api/session" && noKids:
+			http.Error(w, "no", http.StatusInternalServerError)
+			return
 		case r.URL.Path == "/api/session" && r.URL.Query().Get("parentID") == "ses_root":
 			data = `[{"id":"ses_kid","parentID":"ses_root"}]`
 		case r.URL.Path == "/api/session/active":
@@ -76,6 +81,8 @@ func TestResyncFormReadFails(t *testing.T) {
 	step("read again", false, []string{"frm_b"}, []string{"form frm_b"})
 	down["ses_root"], down["ses_kid"] = true, true
 	step("every read fails", true, []string{"frm_b"}, nil)
+	down, noKids = map[string]bool{}, true
+	step("no sessions read", true, []string{"frm_b"}, nil)
 }
 
 func TestResyncBackoff(t *testing.T) {
@@ -114,6 +121,7 @@ func TestOpenCodePaneError(t *testing.T) {
 	}{
 		{"a request", opencode.OptAsk, func() error { return fx.Asked(ask) }},
 		{"a form", opencode.OptForm, func() error { return fx.AskedForm(form) }},
+		{"a form with no question", agent.OptQuestion, func() error { return fx.AskedForm(form) }},
 		{"an answer", "-pu", fx.Answered},
 	} {
 		fail = tt.option

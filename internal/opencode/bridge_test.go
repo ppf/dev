@@ -808,9 +808,22 @@ func TestBridgeRetriesPaneWrite(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", tt.name, fx.got, want)
 		}
 	}
-	// Another error is of a pane that was written: not again
-	fx := &fakeFx{told: true}
+	// What the pane didn't get was answered meanwhile: cleared once; and nothing is written after the turn's end
+	fx := &fakeFx{}
 	b := NewBridge("ses_root", fx)
+	run(t, b, ev("session.execution.started", sid("ses_root")))
+	fx.fail = 1
+	_ = b.Handle(per, t0)
+	run(t, b, ev("permission.replied", map[string]any{"sessionID": "ses_root", "requestID": "per_1"}))
+	fx.fail = 1
+	_ = b.Handle(per, t0)
+	run(t, b, ev("session.execution.succeeded", sid("ses_root")))
+	if err := b.Tick(t0); err != nil || !slices.Equal(fx.got, []string{"started", "answered", "finished "}) {
+		t.Errorf("answered before the pane got it, then ended: got %q, %v", fx.got, err)
+	}
+	// Another error is of a pane that was written: not again
+	fx = &fakeFx{told: true}
+	b = NewBridge("ses_root", fx)
 	run(t, b, ev("session.execution.started", sid("ses_root")))
 	if err := b.Handle(per, t0); err == nil {
 		t.Error("a failed note is no error")
@@ -824,5 +837,31 @@ func TestBridgeRetriesPaneWrite(t *testing.T) {
 	_ = b.Resync(nil, running, nil, forms)        // fails
 	if err := b.Resync(nil, running, pending, forms); err != nil || !slices.Equal(fx.got, []string{"started", "asked per_1 shell", "asked per_1 shell"}) {
 		t.Errorf("after a write failed in part: got %q, %v", fx.got, err)
+	}
+}
+
+// The grace runs from the last subagent's end to the worker's next turn, or to its end.
+func TestBridgeInGrace(t *testing.T) {
+	b := NewBridge("ses_root", &fakeFx{})
+	steps := []struct {
+		e    Event
+		want bool
+	}{
+		{ev("session.execution.started", sid("ses_root")), false},
+		{ev("session.created", map[string]any{"sessionID": "ses_a", "parentID": "ses_root"}), false},
+		{ev("session.execution.started", sid("ses_a")), false},
+		{ev("session.execution.succeeded", sid("ses_root")), false},
+		{ev("session.execution.succeeded", sid("ses_a")), true},
+		{ev("session.execution.started", sid("ses_root")), false},
+	}
+	for i, s := range steps {
+		run(t, b, s.e)
+		if b.InGrace() != s.want {
+			t.Errorf("after step %d: in grace %v, want %v", i, b.InGrace(), s.want)
+		}
+	}
+	run(t, b, steps[2].e, steps[3].e, steps[4].e)
+	if err := b.Tick(t0.Add(subagentGrace)); err != nil || b.InGrace() {
+		t.Errorf("after the grace: in grace %v, %v", b.InGrace(), err)
 	}
 }

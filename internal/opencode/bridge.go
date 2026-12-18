@@ -186,6 +186,9 @@ func (b *Bridge) Tick(now time.Time) error {
 	return b.fx.Finished(b.end())
 }
 
+// InGrace reports the worker's turn and its last subagent's ended, within subagentGrace of the server starting its next.
+func (b *Bridge) InGrace() bool { return !b.endDue.IsZero() }
+
 // busy reports a turn in the worker's tree running, or ended only for now.
 func (b *Bridge) busy() bool { return len(b.running) > 0 || b.ended }
 
