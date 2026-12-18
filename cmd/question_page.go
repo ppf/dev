@@ -150,11 +150,13 @@ func hookCwd(input []byte) string {
 }
 
 // approvalOnPage is whether the page may be asked a, which a card must show whole and as it runs: never with a character
-// a reader can't see (herd.MarkUnseen) in the command, the reason or the folder, a no-break space in the command or the
-// folder, which isn't the space it looks like there, or a command longer than a card takes.
+// a reader can't see (herd.MarkUnseen) in the command, the reason or the folder, an emoji's selector there even on its
+// emoji, a no-break space in the command or the folder, which isn't the space it looks like there, or a command longer
+// than a card takes.
 func approvalOnPage(a pageask.Approval) bool {
 	_, reason := herd.MarkUnseen(a.Reason)
-	return len(a.Command) <= maxOpenCodeBody && markUnseen(a.Command) == a.Command && !reason && markUnseen(a.Cwd) == a.Cwd
+	return len(a.Command) <= maxOpenCodeBody && markUnseen(a.Command) == a.Command && !reason && markUnseen(a.Cwd) == a.Cwd &&
+		!strings.ContainsRune(a.Command+a.Reason+a.Cwd, '\ufe0f')
 }
 
 // holdOnPage holds w, the hook cmd's question or approval (what names it in a warning), on the page and prints its
