@@ -99,6 +99,11 @@ func (c *Client) SignedIn(dir string) error {
 	}
 }
 
+// LockLocalStart serializes the slot check through registration of the new worker.
+func LockLocalStart(ctx context.Context) (func(), error) {
+	return lockFile(ctx, "local-start.lock")
+}
+
 // lockFile waits, until ctx ends, for the lock called name in stateDir and returns what frees it.
 func lockFile(ctx context.Context, name string) (unlock func(), err error) {
 	dir, err := stateDir()

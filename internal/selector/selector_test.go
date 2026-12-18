@@ -1261,3 +1261,29 @@ func TestNeverPicksAgyClaude(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalExplicitOnly(t *testing.T) {
+	local := Option{"opencode", "local/test", ""}
+	if Pool(local.Agent, local.Model) != "local" || ModelFamily(local) != "local" {
+		t.Fatal(local)
+	}
+	for _, kind := range []string{Easy, ScopedCode} {
+		r := Request{Kind: kind, Agents: []string{"opencode"}, Agent: local.Agent, Model: local.Model, Models: map[string][]string{"opencode": {local.Model}}}
+		got, err := Resolve(r)
+		if err != nil || got.Start != local {
+			t.Fatal(got, err)
+		}
+		r.Agent, r.Model = "", ""
+		r.Table = []Row{{Kind: kind, Options: []Option{local, {"opencode", "gemini-4-neon", ""}, {"claude", "opus", "medium"}}}}
+		got, err = Resolve(r)
+		if err != nil || got.Start.Agent != "claude" {
+			t.Fatal(got, err)
+		}
+	}
+	for _, agent := range []string{"claude", "codex", "agy"} {
+		got, err := ResolveReviewer(ReviewRequest{Author: "opencode:local/test", Agents: []string{"codex", "agy", "opencode"}, Agent: agent})
+		if err != nil || got.Start.Agent != agent {
+			t.Fatal(got, err)
+		}
+	}
+}

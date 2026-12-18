@@ -66,7 +66,7 @@ func (l *Local) Probe(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("opencode: local model server unavailable: %w", err)
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("opencode: local models endpoint returned %s", resp.Status)
 	}

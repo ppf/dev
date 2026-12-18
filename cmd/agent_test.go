@@ -1168,3 +1168,17 @@ func TestPrintLeft(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalSlotAcrossProjects(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	old := listRunningAgents
+	t.Cleanup(func() { listRunningAgents = old })
+	listRunningAgents = func(*tmux.Client) ([]control.Agent, error) {
+		return []control.Agent{{Session: "plan", Label: "OpenCode", Model: "gemini"}, {Session: "other-worker", Label: "OpenCode", Model: "local/other"}}, nil
+	}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if _, err := reserveLocal(cmd, nil, "", "local/test"); err == nil || !strings.Contains(err.Error(), "other-worker") {
+		t.Fatal(err)
+	}
+}
