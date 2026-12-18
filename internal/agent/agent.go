@@ -1029,8 +1029,8 @@ const CodexMemoryWorkerEnv = "DEV_CODEX_MEMORY_WORKER"
 
 // CodexMemory are codex's args for an MCP server of session's own, dev memory mcp, that saves to shared memory without a
 // prompt: it runs outside Codex's sandbox, which keeps the folder closed. Codex gives a server few of its variables, so
-// the directories dev uses are passed. Short: a worker's command is typed, and a shell still starting loses a line of
-// over 1000 bytes on macOS. None for CodexNoSaveProject.
+// the directories dev uses are passed. Short: a worker's command is typed, and one over TypedMax goes through a start
+// file. None for CodexNoSaveProject.
 func CodexMemory(project, session string) ([]string, error) {
 	return codexMemory(project, session, false)
 }
