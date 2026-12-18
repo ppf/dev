@@ -1,6 +1,7 @@
 package routines
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -208,6 +209,59 @@ func TestApprovalFileType(t *testing.T) {
 			}
 			if s.Approve(e) == nil {
 				t.Fatal("overwrote invalid file")
+			}
+		})
+	}
+}
+
+func TestApprovalStateDirSymlink(t *testing.T) {
+	s, e := testStore(t)
+	if err := s.Approve(e); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "state")
+	if err := os.Symlink(s.StateDir, link); err != nil {
+		t.Fatal(err)
+	}
+	linked := Store{ConfigPath: s.ConfigPath, StateDir: link}
+	if entries, err := linked.List(); err == nil || len(entries) != 0 {
+		t.Error("read through state directory symlink")
+	}
+	if err := linked.Withdraw(e.ID); err == nil {
+		t.Error("wrote through state directory symlink")
+	}
+	if current, err := s.Find(e.ID); err != nil || !current.Usable() {
+		t.Fatalf("original state changed: %v", err)
+	}
+}
+
+func TestApprovalSnapshotIntegrity(t *testing.T) {
+	s, e := testStore(t)
+	for _, field := range []string{"text", "id"} {
+		t.Run(field, func(t *testing.T) {
+			d := e.Definition
+			r := record{ID: d.ID, SHA256: d.SHA256(), Snapshot: &d}
+			if field == "text" {
+				d.Task += " altered"
+			} else {
+				d.ID = "different"
+				r.SHA256 = d.SHA256()
+			}
+			j := journal{Records: []record{r}}
+			var err error
+			j.Checksum, err = j.digest()
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(j)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(s.StateDir, approvals), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if entries, err := s.List(); err == nil || !strings.Contains(err.Error(), "snapshot") || len(entries) != 0 {
+				t.Fatalf("trusted mismatched snapshot: %v", err)
 			}
 		})
 	}

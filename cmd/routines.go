@@ -11,12 +11,15 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/charmbracelet/x/ansi"
+	"github.com/spf13/cobra"
+	"golang.org/x/term"
+
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/channels"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/routines"
 	"github.com/ppf/dev/internal/selector"
-	"github.com/spf13/cobra"
 )
 
 func newRoutinesCmd() *cobra.Command {
@@ -94,35 +97,47 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	out := cmd.OutOrStdout()
-	if _, err := fmt.Fprintf(out, "Routine    %s [%s]\nSchedule   %s (local, Mac's time zone at run time)\nTarget     %s\n", e.ID, e.State, e.Schedule, e.Target); err != nil {
-		return err
+	width := routineWidth(out)
+	// Allow up to four cells for one grapheme and leave the last column free.
+	if width < len(routinePrefix)+5 {
+		return errors.New("terminal too narrow to display a routine safely")
 	}
+	var header strings.Builder
+	fmt.Fprintf(&header, "Routine    %s [%s]\nSchedule   %s (local, Mac's time zone at run time)\nTarget     %s\n", e.ID, e.State, e.Schedule, e.Target)
 	if e.Project != "" {
-		if _, err := fmt.Fprintf(out, "Project    %s\n", e.Project); err != nil {
-			return err
-		}
+		fmt.Fprintf(&header, "Project    %s\n", e.Project)
 	}
 	effort := e.Effort
 	if effort == "" {
 		effort = "unspecified"
 	}
-	if _, err := fmt.Fprintf(out, "Agent      %s\nModel      %s\nEffort     %s\nCost cap   USD %d.%02d per run\n\nTask\n%s\n\nDone when\n%s\n\nSHA256  %s\n",
-		e.Agent, e.Model, effort, e.CostCapUSDCents/100, e.CostCapUSDCents%100, routineLines(e.Task), routineLines(e.Done), e.SHA256()); err != nil {
+	fmt.Fprintf(&header, "Agent      %s\nModel      %s\nEffort     %s\nCost cap   USD %d.%02d per run", e.Agent, e.Model, effort, e.CostCapUSDCents/100, e.CostCapUSDCents%100)
+	for line := range strings.SplitSeq(header.String(), "\n") {
+		if _, err := fmt.Fprintln(out, routineField(line, width)); err != nil {
+			return err
+		}
+	}
+	task, done := routineRows(e.Task, width), routineRows(e.Done, width)
+	if _, err := fmt.Fprintf(out, "\nTask\n%s\n\nDone when\n%s\n\n%s\n",
+		task, done, ansi.Hardwrap("SHA256  "+e.SHA256(), width-1, true)); err != nil {
 		return err
 	}
 	if !approve {
 		return nil
 	}
 	if e.Usable() {
-		_, err := fmt.Fprintf(out, "Routine %s is already approved.\n", e.ID)
+		_, err := fmt.Fprintln(out, "This routine is already approved.")
 		return err
 	}
 	if err := checkRoutineAccess(cmd, e.Definition); err != nil {
 		return err
 	}
+	counts := fmt.Sprintf("Task rows: %d. Done rows: %d.", strings.Count(task, "\n")+1, strings.Count(done, "\n")+1)
 	if e.Approved != nil && *e.Approved != e.Definition {
 		diff := channels.DiffSnapshots(e.Approved.Snapshot(), e.Snapshot())
-		if _, err := fmt.Fprintln(out, "\nChanges from last approved definition:\n"+sanitizeTerminal(diff)); err != nil {
+		rows := routineRows(strings.TrimSuffix(sanitizeTerminal(diff), "\n"), width)
+		counts += fmt.Sprintf(" Diff rows: %d.", strings.Count(rows, "\n")+1)
+		if _, err := fmt.Fprintln(out, "\nChanges from last approved definition:\n"+rows); err != nil {
 			return err
 		}
 	} else if e.State == "changed" {
@@ -130,8 +145,7 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintf(out, "Task lines: %d. Done lines: %d. Type \"yes\" to approve routine %s: ",
-		strings.Count(e.Task, "\n")+1, strings.Count(e.Done, "\n")+1, e.ID); err != nil {
+	if _, err := fmt.Fprint(out, ansi.Hardwrap(counts+"\nType \"yes\" to approve this routine: ", width-1, true)); err != nil {
 		return err
 	}
 	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
@@ -139,7 +153,7 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if strings.TrimSpace(line) != "yes" {
-		return fmt.Errorf("routine %s not approved", e.ID)
+		return errors.New("routine not approved")
 	}
 	// Project permissions may have changed while the prompt was open.
 	if err := checkRoutineAccess(cmd, e.Definition); err != nil {
@@ -148,12 +162,34 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 	if err := store.Approve(e); err != nil {
 		return err
 	}
-	_, err = fmt.Fprintf(out, "Approved routine %s.\n", e.ID)
+	result := fmt.Sprintf("Approved routine %s.", e.ID)
+	_, err = fmt.Fprintln(out, routineField(result, width))
 	return err
 }
 
-func routineLines(s string) string {
-	return "  | " + strings.ReplaceAll(s, "\n", "\n  | ")
+func routineWidth(out io.Writer) int {
+	if f, ok := out.(interface{ Fd() uintptr }); ok {
+		if width, _, err := term.GetSize(int(f.Fd())); err == nil && width > 0 {
+			return width
+		}
+	}
+	return 80
+}
+
+const routinePrefix = "  | "
+
+func routineField(line string, width int) string {
+	if ansi.StringWidth(line) < width {
+		return line
+	}
+	return routineRows(line, width)
+}
+
+func routineRows(s string, width int) string {
+	// Reserve the last cell so the terminal cannot wrap before the explicit newline.
+	s = strings.ReplaceAll(s, "\t", "        ")
+	wrapped := ansi.Hardwrap(s, width-len(routinePrefix)-1, true)
+	return routinePrefix + strings.ReplaceAll(wrapped, "\n", "\n"+routinePrefix)
 }
 
 func listRoutines(cmd *cobra.Command, _ []string) error {

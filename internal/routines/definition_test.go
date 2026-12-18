@@ -47,7 +47,8 @@ func TestRoutineVisibleText(t *testing.T) {
 		t.Fatal(err)
 	}
 	for group, bad := range map[string]string{
-		"selectors": "\ufe00\ufe0f\U000e0100", "ignorable": "\u034f", "filler": "\u3164", "braille": "\u2800", "blank lines": "\n \n\n  \n",
+		"headless note": "\U0001d159",
+		"selectors":     "\ufe00\ufe0f\U000e0100", "ignorable": "\u034f", "filler": "\u3164", "braille": "\u2800", "blank lines": "\n \n\n  \n",
 	} {
 		t.Run(group, func(t *testing.T) {
 			for _, task := range []bool{false, true} {

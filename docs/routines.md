@@ -21,6 +21,10 @@ Thursday at 09:00 and USD 5 per run are examples only. Nothing is installed or r
   accept multiple lines with at most two consecutive blank lines. Invisible
   characters and variation selectors are rejected. Use a positive integer for `cost_cap_usd_cents`.
 
+The review prefixes each displayed task, completion and diff row with `  | `.
+Tabs display as eight spaces. The prompt counts wrapped rows at the current
+terminal width (80 columns if unavailable). The stored text stays unchanged.
+
 `dev routines list` shows definitions, configured channels with their check
 intervals, and matching filenames in `~/Library/LaunchAgents` (plists starting
 with `dev.` or containing `.dev-`). It neither reads plist contents nor checks

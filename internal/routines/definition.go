@@ -64,9 +64,9 @@ func (d Definition) validate() error {
 	}
 	for _, s := range []string{d.Task, d.Done} {
 		if strings.TrimSpace(s) == "" || strings.IndexFunc(s, func(r rune) bool {
-			return r != '\n' && (!unicode.IsPrint(r) || textcheck.Invisible(r))
+			return r != '\n' && r != '\t' && (!unicode.IsPrint(r) || textcheck.Invisible(r) || r == '\U0001d159')
 		}) >= 0 {
-			return fmt.Errorf("task and done must contain visible text, with only newlines as controls")
+			return fmt.Errorf("task and done must contain visible text, with only newlines and tabs as controls")
 		}
 		blanks := 0
 		for line := range strings.SplitSeq(s, "\n") {
