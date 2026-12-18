@@ -61,6 +61,24 @@ func Check(recorded string) error {
 	return nil
 }
 
+// ModelsPath is the closed model catalogue dev writes into the profile before each start.
+func ModelsPath(home string) string { return filepath.Join(home, "dev-models.json") }
+
+func WriteModels(home string, data []byte) error {
+	f, err := os.CreateTemp(home, ".dev-models-")
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Rename(f.Name(), ModelsPath(home))
+	}
+	if err != nil {
+		return errors.Join(err, os.Remove(f.Name()))
+	}
+	return nil
+}
+
 func checkRecorded(recorded string) error {
 	home, err := Path()
 	if err != nil {
@@ -68,6 +86,45 @@ func checkRecorded(recorded string) error {
 	}
 	if recorded != home {
 		return fmt.Errorf("missing or different manager CODEX_HOME, expected %s; restore the recorded state directory", home)
+	}
+	return nil
+}
+
+// CheckNoGit verifies that dir and its existing ancestors (including resolved symlink targets) contain no .git entry.
+func CheckNoGit(dir string) error {
+	return checkNoGitPath(dir, true)
+}
+
+func checkNoGitPath(dir string, resolveLinks bool) error {
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("directory %q must be absolute", dir)
+	}
+	cur := "/"
+	for part := range strings.SplitSeq(strings.TrimPrefix(filepath.Clean(dir), "/"), "/") {
+		cur = filepath.Join(cur, part)
+		info, err := os.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := os.Lstat(filepath.Join(cur, ".git")); err == nil {
+			return fmt.Errorf("directory inside git repository %s", cur)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		if resolveLinks && info.Mode()&os.ModeSymlink != 0 {
+			real, err := filepath.EvalSymlinks(cur)
+			if err != nil {
+				return fmt.Errorf("cannot resolve symlink %s: %w", cur, err)
+			}
+			if real != cur {
+				if err := checkNoGitPath(real, false); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -129,6 +186,13 @@ func inspect(home string, prepare bool) error {
 	for _, entry := range entries {
 		if entry.Type()&os.ModeSymlink != 0 || entry.Name() == "auth.json" {
 			return fmt.Errorf("unexpected link or sign-in file %s", entry.Name())
+		}
+		// Codex loads it into its environment, PATH included
+		if strings.EqualFold(entry.Name(), ".env") {
+			return fmt.Errorf("unexpected environment file %s", entry.Name())
+		}
+		if entry.Name() == "rules" || strings.HasSuffix(entry.Name(), ".rules") {
+			return fmt.Errorf("unexpected execpolicy rules entry %s", entry.Name())
 		}
 		name, _, staged := strings.Cut(strings.TrimPrefix(entry.Name(), ".prepare-"), "-")
 		if staged && strings.HasPrefix(entry.Name(), ".prepare-") && entry.Type().IsRegular() && (name == "config.toml" || name == "hooks.json") {

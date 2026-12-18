@@ -99,10 +99,12 @@ func AgeSpan(d time.Duration) string {
 	return wait.Span(max(d, 0))
 }
 
-// OverdueAge is how long an overdue item is past its until, unix seconds: "overdue 2h 5m".
-func OverdueAge(until int64, now time.Time) string {
-	if d := now.Sub(time.Unix(until, 0)); d > 0 {
-		return "overdue " + AgeSpan(d)
+// OverdueAge is how long an overdue item is past its deadline, unix seconds: "overdue 2h 5m".
+func OverdueAge(deadline int64, now time.Time) string {
+	if deadline > 0 {
+		if d := now.Sub(time.Unix(deadline, 0)); d > 0 {
+			return "overdue " + AgeSpan(d)
+		}
 	}
 	return "overdue"
 }

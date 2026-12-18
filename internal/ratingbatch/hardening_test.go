@@ -34,7 +34,7 @@ func (e *testEnv) proposeGreen(reqID string, refs ...string) ProposeOutput {
 	for i, r := range refs {
 		items[i] = ProposeItemInput{Ref: r, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}
 	}
-	out, err := e.store.Propose(ProposeRequest{Project: "dev", By: AllowedBot, RequestID: reqID, Items: items}, e.now.Add(2*time.Second))
+	out, err := e.store.Propose(ProposeRequest{Project: "dev", By: testBot, RequestID: reqID, Items: items}, e.now.Add(2*time.Second))
 	if err != nil {
 		e.t.Fatalf("Propose(%s): %v", reqID, err)
 	}
@@ -44,7 +44,7 @@ func (e *testEnv) proposeGreen(reqID string, refs ...string) ProposeOutput {
 func (e *testEnv) applyGreen(prop ProposeOutput, reqID string, refs ...string) ApplyOutput {
 	e.t.Helper()
 	out, err := e.store.Apply(ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: reqID,
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: reqID,
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: refs, UserReply: "zielone ok", ConfirmReply: "tak"},
 	}, e.now.Add(3*time.Second))
 	if err != nil {
@@ -61,7 +61,7 @@ func TestF1_ExactDevOnlyAndForeignActorRefused(t *testing.T) {
 			t.Fatalf("Pending(%q): got %v, want forbidden_project", proj, err)
 		}
 		if _, err := e.store.Propose(ProposeRequest{
-			Project: proj, By: AllowedBot, RequestID: "req-f1-" + proj,
+			Project: proj, By: testBot, RequestID: "req-f1-" + proj,
 			Items: []ProposeItemInput{{Ref: proj + ":1", Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}},
 		}, e.now); !isRefusedCode(err, CodeForbiddenProject) {
 			t.Fatalf("Propose(%q): got %v, want forbidden_project", proj, err)
@@ -123,7 +123,7 @@ func TestF1_ExactDevOnlyAndForeignActorRefused(t *testing.T) {
 			t.Fatalf("boss-DEV owner: got %v, want belongs to", err)
 		}
 		if _, err := e.dev.RateFromChatBatch(todo.ChatRatingInput{
-			DecisionSeq: seq, Verdict: "agree", BatchID: "rb1", BatchHash: "sha256:x", Bot: AllowedBot,
+			DecisionSeq: seq, Verdict: "agree", BatchID: "rb1", BatchHash: "sha256:x", Bot: testBot,
 		}, e.now.Add(time.Second)); err == nil || !strings.Contains(err.Error(), "belongs to") {
 			t.Fatalf("RateFromChatBatch boss-DEV: got %v", err)
 		}
@@ -155,14 +155,14 @@ func TestF2F4F8_AppendOnlyLogIntegrityRollbackCrossServerAndReplay(t *testing.T)
 		// 1. Finding 4: edit apply_done applied count to 77 -> integrity refusal!
 		tamperedReceipt := strings.Replace(string(origLog), `"applied":2`, `"applied":77`, 1)
 		_ = os.WriteFile(e.store.logPath, []byte(tamperedReceipt), 0o600)
-		if _, err := e.store.Status(prop.BatchID, AllowedBot, true, nil, e.now.Add(4*time.Second)); !errors.As(err, new(Refused)) {
+		if _, err := e.store.Status(prop.BatchID, testBot, true, nil, e.now.Add(4*time.Second)); !errors.As(err, new(Refused)) {
 			t.Fatalf("tampered apply_done: got %v, want Refused", err)
 		}
 
 		// 2. Finding 2: truncate log back to line 1 (pre-apply rollback) -> refused because live history has rb1!
 		_ = os.WriteFile(e.store.logPath, append(append([]byte{}, lines[0]...), '\n'), 0o600)
 		if _, err := e.store.Propose(ProposeRequest{
-			Project: "dev", By: AllowedBot, RequestID: "req-f2-a1",
+			Project: "dev", By: testBot, RequestID: "req-f2-a1",
 			Items: []ProposeItemInput{{Ref: r2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}},
 		}, e.now.Add(4*time.Second)); err == nil || !strings.Contains(err.Error(), `status is "proposed"`) {
 			t.Fatalf("pre-apply rollback Propose: got %v, want status is proposed error", err)
@@ -182,7 +182,7 @@ func TestF2F4F8_AppendOnlyLogIntegrityRollbackCrossServerAndReplay(t *testing.T)
 		}
 		_ = os.Remove(e.store.logPath)
 		if _, err := e.store.Propose(ProposeRequest{
-			Project: "dev", By: AllowedBot, RequestID: "req-f2-after-del",
+			Project: "dev", By: testBot, RequestID: "req-f2-after-del",
 			Items: []ProposeItemInput{{Ref: r2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}},
 		}, e.now.Add(4*time.Second)); err == nil || !strings.Contains(err.Error(), "missing while") {
 			t.Fatalf("Propose after deleting log.jsonl: got %v, want missing log error", err)
@@ -212,12 +212,12 @@ func TestF2F4F8_AppendOnlyLogIntegrityRollbackCrossServerAndReplay(t *testing.T)
 		propA := e.proposeGreen("req-cross-1", hA)
 		// Server B cannot reuse Server A's request_id or access Server A's batch.
 		if _, err := storeB.Propose(ProposeRequest{
-			Project: "dev", By: AllowedBot, RequestID: "req-cross-1",
+			Project: "dev", By: testBot, RequestID: "req-cross-1",
 			Items: []ProposeItemInput{{Ref: hB, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "B."}},
 		}, e.now.Add(3*time.Second)); !isRefusedCode(err, CodeRequestIDConflict) {
 			t.Fatalf("cross-server propose reuse: got %v, want request_id_conflict", err)
 		}
-		if _, err := storeB.Status(propA.BatchID, AllowedBot, true, nil, e.now.Add(3*time.Second)); !errors.As(err, new(Refused)) {
+		if _, err := storeB.Status(propA.BatchID, testBot, true, nil, e.now.Add(3*time.Second)); !errors.As(err, new(Refused)) {
 			t.Fatalf("cross-server Status: got %v, want Refused", err)
 		}
 
@@ -228,14 +228,14 @@ func TestF2F4F8_AppendOnlyLogIntegrityRollbackCrossServerAndReplay(t *testing.T)
 		go func() {
 			defer wg.Done()
 			_, errs[0] = e.store.Propose(ProposeRequest{
-				Project: "dev", By: AllowedBot, RequestID: "req-cross-race",
+				Project: "dev", By: testBot, RequestID: "req-cross-race",
 				Items: []ProposeItemInput{{Ref: hA2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "A."}},
 			}, e.now.Add(4*time.Second))
 		}()
 		go func() {
 			defer wg.Done()
 			_, errs[1] = storeB.Propose(ProposeRequest{
-				Project: "dev", By: AllowedBot, RequestID: "req-cross-race",
+				Project: "dev", By: testBot, RequestID: "req-cross-race",
 				Items: []ProposeItemInput{{Ref: hB, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "B."}},
 			}, e.now.Add(4*time.Second))
 		}()
@@ -258,7 +258,7 @@ func TestF2F4F8_AppendOnlyLogIntegrityRollbackCrossServerAndReplay(t *testing.T)
 		e.applyGreen(propA, "req-cross-apply-a", hA)
 		_ = os.Remove(e.store.logPath)
 		if _, err := storeB.Propose(ProposeRequest{
-			Project: "dev", By: AllowedBot, RequestID: "req-cross-after-del",
+			Project: "dev", By: testBot, RequestID: "req-cross-after-del",
 			Items: []ProposeItemInput{{Ref: hB, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "B."}},
 		}, e.now.Add(5*time.Second)); err == nil || !strings.Contains(err.Error(), "missing while") {
 			t.Fatalf("Server B after deleting log.jsonl on handoffs-only A: got %v, want missing log error", err)
@@ -272,7 +272,7 @@ func TestF2F4F8_AppendOnlyLogIntegrityRollbackCrossServerAndReplay(t *testing.T)
 		r1 := fmt.Sprintf("dev:%d", d1)
 		prop := e.proposeGreen("req-f8-p1", r1, h1)
 		applyReq := ApplyRequest{
-			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f8-a1",
+			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-f8-a1",
 			Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1, h1}, UserReply: "ok", ConfirmReply: "tak"},
 		}
 		if _, err := e.store.Apply(applyReq, e.now.Add(3*time.Second)); err != nil {
@@ -331,7 +331,7 @@ func TestF3_HandoffRatingVsHistoryMismatchRefused(t *testing.T) {
 
 	// Case B: Active chat Rating present, but Ratings array emptied -> Pending must refuse!
 	caseB := append([]inbox.Handoff(nil), all...)
-	caseB[0].Rating = &inbox.HandoffRating{Verdict: inbox.RatingAgree, Actor: "bot:" + AllowedBot, Via: inbox.RatingViaOpenBotChat, Unverified: true, BatchID: "rb1", BatchHash: "sha256:x"}
+	caseB[0].Rating = &inbox.HandoffRating{Verdict: inbox.RatingAgree, Actor: "bot:" + testBot, Via: inbox.RatingViaOpenBotChat, Unverified: true, BatchID: "rb1", BatchHash: "sha256:x"}
 	caseB[0].Ratings = nil
 	dataB, _ := json.Marshal(caseB)
 	_ = os.WriteFile(hPath, dataB, 0o600)
@@ -374,7 +374,7 @@ func TestF5_EveryOutboundFieldScreenedAndBotStatusFiltered(t *testing.T) {
 	// Token in user_reply / confirm_reply / undo_reason suppressed in bot Status, preserved in user Status.
 	prop := e.proposeGreen("req-f5-p1", r1)
 	if _, err := e.store.Apply(ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f5-a1",
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-f5-a1",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1}, UserReply: "ok " + tok, ConfirmReply: "tak " + tok},
 	}, e.now.Add(3*time.Second)); err != nil {
 		t.Fatal(err)
@@ -382,7 +382,7 @@ func TestF5_EveryOutboundFieldScreenedAndBotStatusFiltered(t *testing.T) {
 	if _, err := e.store.Undo(prop.BatchID, "reason "+tok, e.now.Add(4*time.Second)); err != nil {
 		t.Fatal(err)
 	}
-	botSt, err := e.store.Status(prop.BatchID, AllowedBot, true, nil, e.now.Add(5*time.Second))
+	botSt, err := e.store.Status(prop.BatchID, testBot, true, nil, e.now.Add(5*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -434,7 +434,7 @@ func TestF6Parked2_SwitchRecheckedUnderLockJournalAndHandoff(t *testing.T) {
 		errCh := make(chan error, 1)
 		go func() {
 			_, aerr := e.store.Apply(ApplyRequest{
-				BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-p2-ha",
+				BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-p2-ha",
 				CheckProjectAllowed: checkPolicy,
 				Payload:             ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{h1}, UserReply: "ok", ConfirmReply: "tak"},
 			}, e.now.Add(time.Minute))
@@ -464,7 +464,7 @@ func TestF6Parked2_SwitchRecheckedUnderLockJournalAndHandoff(t *testing.T) {
 		mu.Unlock()
 		e.store.OnBeforeWriteItem = nil
 		if _, err := e.store.Apply(ApplyRequest{
-			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-p2-ha",
+			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-p2-ha",
 			CheckProjectAllowed: checkPolicy,
 			Payload:             ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{h1}, UserReply: "ok", ConfirmReply: "tak"},
 		}, e.now.Add(2*time.Minute)); !isRefusedCode(err, CodeRequestIDConflict) {
@@ -495,7 +495,7 @@ func TestF6Parked2_SwitchRecheckedUnderLockJournalAndHandoff(t *testing.T) {
 		}
 		var ua UncertainApply
 		_, err := e.store.Apply(ApplyRequest{
-			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f6-a",
+			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-f6-a",
 			CheckProjectAllowed: func(string) error {
 				if !enabled {
 					return Refused{Code: "disabled", Err: errors.New("disabled mid-apply")}
@@ -523,7 +523,7 @@ func TestF6Parked2_SwitchRecheckedUnderLockJournalAndHandoff(t *testing.T) {
 			return nil
 		}
 		applyReq := ApplyRequest{
-			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f6-res-a",
+			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-f6-res-a",
 			Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{h1, r1}, UserReply: "ok", ConfirmReply: "tak"},
 		}
 		if _, err := e.store.Apply(applyReq, e.now.Add(time.Minute)); !errors.As(err, new(UncertainApply)) {
@@ -576,7 +576,7 @@ func TestF7_TwoPhaseCrashSafeUndoPreservesFirstReason(t *testing.T) {
 		t.Fatalf("Status during undoing: status=%s undoneAt=%v reason=%q", st.Status, st.UndoneAt, st.UndoReason)
 	}
 	if _, err := e.store.Apply(ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-f7-a",
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-f7-a",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1, h1}, UserReply: "zielone ok", ConfirmReply: "tak"},
 	}, e.now.Add(5*time.Second)); !errors.As(err, new(Refused)) {
 		t.Fatalf("Apply during undoing: got %v, want Refused", err)
@@ -712,7 +712,7 @@ func TestParked1AndForgedText_ReplyWhitespaceAndUnsafeRunes(t *testing.T) {
 
 	// Reject padded reply exceeding MaxConfirmReplyRunes.
 	if _, err := e.store.Apply(ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-p1-long",
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-p1-long",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1}, UserReply: "ok", ConfirmReply: strings.Repeat(" ", MaxConfirmReplyRunes) + "x"},
 	}, e.now.Add(time.Minute)); !errors.As(err, new(InvalidInput)) {
 		t.Fatalf("over-length padded reply: got %v, want InvalidInput", err)
@@ -730,12 +730,12 @@ func TestParked1AndForgedText_ReplyWhitespaceAndUnsafeRunes(t *testing.T) {
 	// Preserve exact whitespace and trailing newline in user_reply and confirm_reply.
 	rawUser, rawConfirm := "  OK \n", "tak\n"
 	if _, err := e.store.Apply(ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-p1-a",
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-p1-a",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1}, UserReply: rawUser, ConfirmReply: rawConfirm},
 	}, e.now.Add(time.Minute)); err != nil {
 		t.Fatal(err)
 	}
-	st, err := e.store.Status(prop.BatchID, AllowedBot, true, nil, e.now.Add(2*time.Minute))
+	st, err := e.store.Status(prop.BatchID, testBot, true, nil, e.now.Add(2*time.Minute))
 	if err != nil {
 		t.Fatal(err)
 	}

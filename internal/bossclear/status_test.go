@@ -133,6 +133,7 @@ func TestPicksClear(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
+	offerOptions := []string{"Clear it | it saves first, takes a few minutes (Recommended)", "Not now | the manager keeps its context"}
 	for _, own := range []bool{true, false} {
 		if _, err := s.Add(todo.Item{Text: OfferQuestion, Options: offerOptions, ClearOffer: own}, now); err != nil {
 			t.Fatal(err)

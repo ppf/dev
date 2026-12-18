@@ -119,7 +119,7 @@ type HandoffRating struct {
 	BatchID       string `json:"batch_id,omitempty"`        // rating batch ID (e.g. "rb1")
 	BatchHash     string `json:"batch_hash,omitempty"`      // canonical SHA-256 of the frozen batch
 	Mode          string `json:"mode,omitempty"`            // "batch" | "individual"
-	Bot           string `json:"bot,omitempty"`             // bot name (e.g. "Audytor Decyzji")
+	Bot           string `json:"bot,omitempty"`             // the bot's --by signature
 	Proposed      string `json:"proposed,omitempty"`        // bot's proposed verdict
 	UserQuote     string `json:"user_quote,omitempty"`      // verbatim user chat reply supplied by bot
 	ConfirmQuote  string `json:"confirm_quote,omitempty"`   // verbatim user confirmation reply supplied by bot

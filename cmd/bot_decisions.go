@@ -3,8 +3,6 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -20,7 +18,7 @@ func newBotDecisionsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "decisions",
 		Short: "Propose, apply, and inspect batch decision ratings from OpenBot chat",
-		Long:  "List unrated decisions, freeze a rating proposal batch, apply user-confirmed chat ratings, or inspect batch status. Off by default; requires bot_decision_rating_agents and per-project bot_decision_ratings = true in projects.toml.",
+		Long:  "List unrated decisions, freeze a rating proposal batch, apply user-confirmed chat ratings, or inspect batch status. Off by default; requires bot_decision_ratings = true on project dev in projects.toml.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return botFailure(cmd, 2, errors.New("use dev bot decisions pending, propose, apply or status"))
 		},
@@ -37,53 +35,14 @@ func newBotDecisionsCmd() *cobra.Command {
 	return cmd
 }
 
-func checkBotDecisionAgent(by string) error {
-	path, err := config.DefaultPath()
-	if err != nil {
-		return err
-	}
-	agents, err := config.BotDecisionRatingAgents(path)
-	if err != nil {
-		return err
-	}
-	if len(agents) == 0 {
-		return ratingbatch.Refused{
-			Code: botErrDisabled,
-			Err:  errors.New("bot decision ratings are disabled (bot_decision_rating_agents is empty in projects.toml)"),
-		}
-	}
-	if by != ratingbatch.AllowedBot {
-		return ratingbatch.Refused{
-			Code: botErrForbiddenBot,
-			Err:  fmt.Errorf("only %q may run bot decision ratings, not %q", ratingbatch.AllowedBot, by),
-		}
-	}
-	if !slices.ContainsFunc(agents, func(a string) bool { return strings.TrimSpace(a) == by }) {
-		return ratingbatch.Refused{
-			Code: botErrForbiddenBot,
-			Err:  fmt.Errorf("agent %q is not in bot_decision_rating_agents in projects.toml", by),
-		}
-	}
-	return nil
-}
-
-func checkBotDecisionPolicy(project, by string) error {
-	if err := checkBotDecisionAgent(by); err != nil {
-		return err
-	}
-	return checkBotDecisionProject(project)
-}
-
+// botDecisionAgent checks the caller is a bot and returns its --by signature, which opens nothing.
 func botDecisionAgent(cmd *cobra.Command, rawBy string) (string, error) {
 	if err := botWriteCallerErr(cmd); err != nil {
 		return "", botFailureCode(cmd, 3, botErrForbiddenCaller, err)
 	}
-	by, err := validateBotBy(rawBy)
+	by, err := todo.CheckBotBy(rawBy)
 	if err != nil {
 		return "", botFailure(cmd, 2, err)
-	}
-	if err := checkBotDecisionAgent(by); err != nil {
-		return "", botDecisionError(cmd, err)
 	}
 	return by, nil
 }
@@ -103,11 +62,8 @@ func checkBotDecisionProject(project string) error {
 		}
 		return err
 	}
-	if !p.BotDecisionRatings {
-		return ratingbatch.Refused{
-			Code: botErrForbiddenProject,
-			Err:  fmt.Errorf("bot_decision_ratings is off for project %q", p.Name),
-		}
+	if err := p.BotSwitchErr(config.BotDecisionRatings); err != nil {
+		return ratingbatch.Refused{Code: botErrForbiddenProject, Err: err}
 	}
 	return nil
 }
@@ -187,7 +143,7 @@ func newBotDecisionsPendingCmd() *cobra.Command {
 		return botFailure(cmd, 2, err)
 	})
 	cmd.Flags().StringVar(&project, "project", "", "opted-in project name (required)")
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_decision_rating_agents (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
 	cmd.Flags().BoolVar(&asJSON, "json", true, "emit JSON output (always JSON)")
 	return cmd
 }
@@ -243,7 +199,7 @@ func newBotDecisionsProposeCmd() *cobra.Command {
 		return botFailure(cmd, 2, err)
 	})
 	cmd.Flags().StringVar(&project, "project", "", "opted-in project name (required)")
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_decision_rating_agents (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
 	cmd.Flags().StringVar(&requestID, "request-id", "", "idempotency key for this proposal (required)")
 	cmd.Flags().StringVar(&input, "input", "", "JSON proposal payload file or - for stdin (required)")
 	return cmd
@@ -293,7 +249,7 @@ func newBotDecisionsApplyCmd() *cobra.Command {
 				By:                  by,
 				RequestID:           requestID,
 				Payload:             payload,
-				CheckProjectAllowed: func(project string) error { return checkBotDecisionPolicy(project, by) },
+				CheckProjectAllowed: func(project string) error { return checkBotDecisionProject(project) },
 			}, time.Now())
 			if err != nil {
 				return botDecisionError(cmd, err)
@@ -306,7 +262,7 @@ func newBotDecisionsApplyCmd() *cobra.Command {
 	})
 	cmd.Flags().StringVar(&batchID, "batch", "", "frozen rating batch id, e.g. rb1 (required)")
 	cmd.Flags().StringVar(&batchHash, "batch-hash", "", "expected sha256 batch hash from propose (required)")
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_decision_rating_agents (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
 	cmd.Flags().StringVar(&requestID, "request-id", "", "idempotency key for this apply (required)")
 	cmd.Flags().StringVar(&input, "input", "", "JSON confirmation payload file or - for stdin (required)")
 	return cmd
@@ -336,7 +292,7 @@ func newBotDecisionsStatusCmd() *cobra.Command {
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
-			out, err := st.Status(normID, by, true, func(project string) error { return checkBotDecisionPolicy(project, by) }, time.Now())
+			out, err := st.Status(normID, by, true, func(project string) error { return checkBotDecisionProject(project) }, time.Now())
 			if err != nil {
 				return botDecisionError(cmd, err)
 			}
@@ -347,6 +303,6 @@ func newBotDecisionsStatusCmd() *cobra.Command {
 		return botFailure(cmd, 2, err)
 	})
 	cmd.Flags().StringVar(&batchID, "batch", "", "rating batch id, e.g. rb1 (required)")
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name, in bot_decision_rating_agents (required)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
 	return cmd
 }

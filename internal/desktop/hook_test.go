@@ -290,3 +290,26 @@ func TestSetProgressDoesNotRecreateAfterSessionEnd(t *testing.T) {
 		t.Errorf("lock file left behind after SessionEnd: stat err = %v", err)
 	}
 }
+
+// A corrupt hook file must fail SetProgress without overwriting the file with a zero Hook.
+func TestSetProgressDoesNotOverwriteCorruptHook(t *testing.T) {
+	dir := t.TempDir()
+	hookPath := filepath.Join(dir, "s-corrupt.json")
+	orig := []byte(`{"state":"waiting","rate_limited":true`)
+	if err := os.WriteFile(hookPath, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetProgress(dir, "s-corrupt", &progress.Progress{Now: "working", At: 1700000000}); err == nil {
+		t.Fatal("SetProgress on corrupt hook: want error, got nil")
+	}
+	got, err := os.ReadFile(hookPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(orig) {
+		t.Errorf("corrupt hook file overwritten:\ngot:  %s\nwant: %s", got, orig)
+	}
+	if _, err := os.Stat(hookPath + ".tmp"); !os.IsNotExist(err) {
+		t.Errorf("temp file left behind: stat err = %v", err)
+	}
+}

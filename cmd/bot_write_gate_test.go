@@ -35,10 +35,20 @@ func TestBotWriteCallerErr(t *testing.T) {
 	parent.AddCommand(dummyCmd)
 
 	plainPane := tmux.NewFake(func(args []string) (string, error) {
-		return strings.Join([]string{"shell", "", "", "", "", "", "", "zsh"}, tmux.Sep) + tmux.Sep + "\n", nil
+		return strings.Join([]string{"%1", "shell", "", "", "", "", "", "", "zsh"}, tmux.Sep) + tmux.Sep + "\n", nil
+	})
+	emptyPane := tmux.NewFake(func(args []string) (string, error) {
+		// Real tmux display-message -p -t %99999 exits 0 with all-empty format fields when the pane doesn't exist.
+		return strings.Join([]string{"", "", "", "", "", "", "", "", ""}, tmux.Sep) + tmux.Sep + "\n", nil
 	})
 	noServer := tmux.NewFake(func(args []string) (string, error) {
 		return "", &tmux.Error{Stderr: "no server running on /tmp/tmux-501/default", Err: errors.New("exit 1")}
+	})
+	noSocket := tmux.NewFake(func(args []string) (string, error) {
+		return "", tmux.ErrNoSocket
+	})
+	missingPane := tmux.NewFake(func(args []string) (string, error) {
+		return "", &tmux.Error{Stderr: "can't find pane: %99999", Err: errors.New("exit 1")}
 	})
 	brokenTmux := tmux.NewFake(func(args []string) (string, error) {
 		return "", errors.New("permission denied")
@@ -108,13 +118,50 @@ func TestBotWriteCallerErr(t *testing.T) {
 		},
 		{
 			name: "plain user tmux shell with DEV_BOT_PROCESS allowed",
-			env:  map[string]string{agent.BotMarkerEnv: "1", "TMUX_PANE": "%1"},
+			env:  map[string]string{agent.BotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0", "TMUX_PANE": "%1"},
 			c:    plainPane,
 		},
 		{
-			name: "stale TMUX_PANE with no server allowed for OpenBot",
+			name: "TMUX set without TMUX_PANE fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0"},
+			c:    plainPane,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE nonexistent pane fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0", "TMUX_PANE": "%99999"},
+			c:    missingPane,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE nonexistent pane (tmux exit 0 empty fields) fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0", "TMUX_PANE": "%99999"},
+			c:    emptyPane,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE mismatched pane_id fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0", "TMUX_PANE": "%99"},
+			c:    plainPane,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE malformed pane fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX": "/tmp/tmux-501/default,123,0", "TMUX_PANE": "%abc"},
+			c:    plainPane,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE with no server fails closed",
 			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX_PANE": "%99"},
 			c:    noServer,
+			want: "cannot verify caller tmux pane",
+		},
+		{
+			name: "TMUX_PANE with ErrNoSocket fails closed",
+			env:  map[string]string{agent.OpenBotMarkerEnv: "1", "TMUX_PANE": "%99"},
+			c:    noSocket,
+			want: "cannot verify caller tmux pane",
 		},
 		{
 			name: "TMUX_PANE unexpected tmux error fails closed",
@@ -135,16 +182,16 @@ func TestBotWriteCallerErr(t *testing.T) {
 		name string
 		row  []string
 	}{
-		{"manager session pane", []string{"manager", "", "", "", "", "", "", "zsh"}},
-		{"herd boss pane", []string{"boss-dev", "1", "", "", "", "", "", "zsh"}},
-		{"dev worker pane (@dev_started_by)", []string{"dev-feat", "", "$1", "", "", "", "", "zsh"}},
-		{"boss coordinator pane (@dev_boss_pane)", []string{"boss-dev", "", "", "coordinator", "", "", "", "zsh"}},
-		{"boss agent pane (@dev_boss_agent)", []string{"boss-dev", "", "", "", "codex", "", "", "zsh"}},
-		{"trusted agent state pane", []string{"user-shell", "", "", "", "", "working", "node", "node"}},
-		{"pane running claude", []string{"user-shell", "", "", "", "", "", "", "claude"}},
-		{"pane running codex", []string{"user-shell", "", "", "", "", "", "", "codex"}},
-		{"pane running agy", []string{"user-shell", "", "", "", "", "", "", "agy"}},
-		{"pane running opencode", []string{"user-shell", "", "", "", "", "", "", "opencode"}},
+		{"manager session pane", []string{"%7", "manager", "", "", "", "", "", "", "zsh"}},
+		{"herd boss pane", []string{"%7", "boss-dev", "1", "", "", "", "", "", "zsh"}},
+		{"dev worker pane (@dev_started_by)", []string{"%7", "dev-feat", "", "$1", "", "", "", "", "zsh"}},
+		{"boss coordinator pane (@dev_boss_pane)", []string{"%7", "boss-dev", "", "", "coordinator", "", "", "", "zsh"}},
+		{"boss agent pane (@dev_boss_agent)", []string{"%7", "boss-dev", "", "", "", "codex", "", "", "zsh"}},
+		{"trusted agent state pane", []string{"%7", "user-shell", "", "", "", "", "working", "node", "node"}},
+		{"pane running claude", []string{"%7", "user-shell", "", "", "", "", "", "", "claude"}},
+		{"pane running codex", []string{"%7", "user-shell", "", "", "", "", "", "", "codex"}},
+		{"pane running agy", []string{"%7", "user-shell", "", "", "", "", "", "", "agy"}},
+		{"pane running opencode", []string{"%7", "user-shell", "", "", "", "", "", "", "opencode"}},
 	}
 	for _, pm := range paneMarkers {
 		row := strings.Join(pm.row, tmux.Sep) + tmux.Sep + "\n"

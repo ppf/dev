@@ -186,7 +186,7 @@ refused as well.`, serve.DefaultPort),
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
 	cmd.MarkFlagsMutuallyExclusive("test", "install")
 	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
-	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd())
+	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeRatesCmd(), newServeDevicesCmd())
 	return cmd
 }
 
@@ -404,7 +404,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeManager, false)(next))
 	}
 	rateGuard := func(next http.Handler) http.Handler {
-		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
+		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeRates, false)(next))
 	}
 	dialogsGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeDialogs, false)(next))
@@ -439,6 +439,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerFeed:           managerFeedFn(tmux.New()),
 		ManagerDialogs:        dialogsFn,
 		MayAnswerDialogs:      auth.MayAnswer,
+		MayRate:               auth.MayRate,
 		ManagerDialogReply:    dialogs.reply,
 		ScrubHome:             screenHomeScrubber(),
 		ManagerSend:           drainer.Send,
@@ -590,11 +591,11 @@ func readManagerPane(c *tmux.Client, a control.Agent) (managerPaneState, error) 
 	p.Agent = cmp.Or(p.Agent, strings.ToLower(a.Label), agent.Claude)
 	if p.Agent == agent.Codex {
 		if p.Role != "coordinator" {
-			return managerPaneState{}, errors.New("missing Codex manager coordinator")
+			return p, errors.New("missing Codex manager coordinator")
 		}
 		p.Transcript, err = managerhome.LiveHistory(p.CodexHome, p.Rollout)
 		if err != nil {
-			return managerPaneState{}, err
+			return p, err
 		}
 		p.Session = p.Thread
 		if p.Session == "" {
@@ -619,16 +620,20 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 	return func(handoffsLimit int) (serve.ManagerState, error) {
 		st := serve.ManagerState{State: "offline"}
 		if a, err := control.Resolve(c, sidebar.Manager); err == nil {
-			st.Running = true
 			p, err := readManagerPane(c, a)
-			if err != nil {
-				return serve.ManagerState{}, err
+			if err == nil {
+				st.Running = true
+				st.Agent, st.State, st.ResetAt, st.SessionID = p.Agent, cmp.Or(p.State, "idle"), p.ResetAt, p.Session
+				if n, err := strconv.Atoi(p.Context); err == nil {
+					st.Context = &n
+				}
+				st.Model = activeModel(c, a.Pane, p.Agent, p.Transcript, p.Model)
+			} else if p.Agent != "" {
+				st.Running = true
+				st.Agent = p.Agent
+				st.State = cmp.Or(p.State, "starting")
+				st.ResetAt = p.ResetAt
 			}
-			st.Agent, st.State, st.ResetAt, st.SessionID = p.Agent, cmp.Or(p.State, "idle"), p.ResetAt, p.Session
-			if n, err := strconv.Atoi(p.Context); err == nil {
-				st.Context = &n
-			}
-			st.Model = activeModel(c, a.Pane, p.Agent, p.Transcript, p.Model)
 		}
 		var lists []bossItems // nil: not read
 		if raw, err := listsFn(); err == nil {
@@ -643,7 +648,7 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 			}
 		}
 		dlgs, derr := dialogsFn()
-		if derr == nil {
+		if derr == nil || len(dlgs) > 0 {
 			st.UrgentDialogs = len(dlgs)
 		}
 		if bosses, err := runningBosses(c, lists, time.Now()); err == nil {
@@ -858,6 +863,9 @@ func runningBosses(c *tmux.Client, lists []bossItems, now time.Time) ([]serve.Ru
 		}
 		return nil, err
 	}
+	if err := control.ReadActivity(c, agents); err != nil {
+		return nil, err
+	}
 	for i, a := range agents {
 		// Its note has the reset as a clock time only: from when it stopped. Unread, the limit shows without it
 		if _, limited := limitOf(a); limited && a.ResumeAt == "" {
@@ -972,6 +980,7 @@ func boardLists(c *tmux.Client, stderr io.Writer, now func() time.Time) func() (
 			lists[i].Error = scrub(lists[i].Error)
 			for j := range lists[i].Items {
 				it := &lists[i].Items[j]
+				it.Waiting = it.WaitsOnUser()
 				it.Now, it.Note, it.Details, it.Result = scrub(it.Now), scrub(it.Note), scrub(it.Details), scrub(it.Result)
 				if it.Context != nil {
 					it.Context = scrubAll(it.Context)

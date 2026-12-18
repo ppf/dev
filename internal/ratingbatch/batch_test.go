@@ -30,6 +30,9 @@ type testEnv struct {
 	hs     inbox.Handoffs
 }
 
+// testBot is a fictional bot signature; any well-formed one works the same.
+const testBot = "Rater One"
+
 func newTestEnv(t *testing.T) *testEnv {
 	t.Helper()
 	tmp := t.TempDir()
@@ -42,7 +45,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	toml := "bot_decision_rating_agents = [\"Audytor Decyzji\"]\n[[project]]\nname = \"dev\"\npath = \"" + filepath.Join(tmp, "dev-repo") + "\"\nbot = false\nbot_decision_ratings = true\n[[project]]\nname = \"vitay\"\npath = \"" + filepath.Join(tmp, "vitay-repo") + "\"\nbot = false\n"
+	toml := "[[project]]\nname = \"dev\"\npath = \"" + filepath.Join(tmp, "dev-repo") + "\"\nbot = false\nbot_decision_ratings = true\n[[project]]\nname = \"vitay\"\npath = \"" + filepath.Join(tmp, "vitay-repo") + "\"\nbot = false\n"
 	if err := os.WriteFile(filepath.Join(cfgDir, "projects.toml"), []byte(toml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +197,7 @@ func TestPendingAndApplyAllThreeKinds(t *testing.T) {
 
 	refBoss, refMgr, refRule, refRelay := fmt.Sprintf("dev:%d", seqBoss), fmt.Sprintf("dev:%d", seqMgr), fmt.Sprintf("dev:%d", seqRule), fmt.Sprintf("dev:%d", seqRelay)
 	prop, err := env.store.Propose(ProposeRequest{
-		Project: "dev", By: AllowedBot, RequestID: "req-prop-1",
+		Project: "dev", By: testBot, RequestID: "req-prop-1",
 		Items: []ProposeItemInput{
 			{Ref: refBoss, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Matches CLI flag convention."},
 			{Ref: refMgr, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Clean duplicate close."},
@@ -209,7 +212,7 @@ func TestPendingAndApplyAllThreeKinds(t *testing.T) {
 	}
 
 	app, err := env.store.Apply(ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-apply-1",
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-apply-1",
 		Payload: ApplyPayload{
 			ApproveGreen: true, ApproveRed: []string{refRule, hCmd},
 			ConfirmedRefs: []string{refBoss, refMgr, hTyped, refRule, hCmd},
@@ -279,7 +282,7 @@ func TestApplyExclusionsAndGroupRules(t *testing.T) {
 	r2 := fmt.Sprintf("dev:%d", env.addBossDecision("Red 2?", env.now.Add(-20*time.Minute)))
 
 	prop, err := env.store.Propose(ProposeRequest{
-		Project: "dev", By: AllowedBot, RequestID: "req-grp-prop",
+		Project: "dev", By: testBot, RequestID: "req-grp-prop",
 		Items: []ProposeItemInput{
 			{Ref: g1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"},
 			{Ref: g2, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"},
@@ -295,7 +298,7 @@ func TestApplyExclusionsAndGroupRules(t *testing.T) {
 
 	mustRefuse := func(name string, payload ApplyPayload, want string) {
 		t.Helper()
-		_, err := env.store.Apply(ApplyRequest{BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-bad-" + name, Payload: payload}, env.now.Add(time.Minute))
+		_, err := env.store.Apply(ApplyRequest{BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-bad-" + name, Payload: payload}, env.now.Add(time.Minute))
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Fatalf("%s: got %v, want %q", name, err, want)
 		}
@@ -315,7 +318,7 @@ func TestApplyExclusionsAndGroupRules(t *testing.T) {
 	}
 
 	app, err := env.store.Apply(ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-grp-ok",
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-grp-ok",
 		Payload: ApplyPayload{ApproveGreen: true, Exclude: []string{g2, g3}, ApproveRed: []string{r1}, ConfirmedRefs: []string{g1, r1}, UserReply: "zielone poza g2/g3 + r1", ConfirmReply: "tak"},
 	}, env.now.Add(2*time.Minute))
 	if err != nil || app.Summary.Applied != 2 || app.Summary.RemainingUnrated != 4 {
@@ -327,7 +330,7 @@ func TestApplyExclusionsAndGroupRules(t *testing.T) {
 	refRelay2 := fmt.Sprintf("dev:%d", seqRelay2)
 	prop2 := env.proposeGreen("req-grp-prop-2", g2, refRelay2)
 	app2, err := env.store.Apply(ApplyRequest{
-		BatchID: prop2.BatchID, BatchHash: prop2.BatchHash, By: AllowedBot, RequestID: "req-grp-ok-2",
+		BatchID: prop2.BatchID, BatchHash: prop2.BatchHash, By: testBot, RequestID: "req-grp-ok-2",
 		Payload: ApplyPayload{ApproveGreenRefs: []string{g2, refRelay2}, ConfirmedRefs: []string{g2, refRelay2}, UserReply: "tylko 2", ConfirmReply: "tak"},
 	}, env.now.Add(4*time.Minute))
 	if err != nil || app2.Summary.Applied != 2 {
@@ -352,14 +355,14 @@ func TestApplyRefusesTamperedOrSubstitutedBatch(t *testing.T) {
 	// 1. Wrong --batch-hash refused without leaking expected hash.
 	if _, err := env.store.Apply(ApplyRequest{
 		BatchID: prop.BatchID, BatchHash: "sha256:0000000000000000000000000000000000000000000000000000000000000000",
-		By: AllowedBot, RequestID: "req-tamp-1",
+		By: testBot, RequestID: "req-tamp-1",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{g1}, UserReply: "zielone", ConfirmReply: "tak"},
 	}, env.now.Add(time.Minute)); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "hash mismatch") || strings.Contains(err.Error(), prop.BatchHash) {
 		t.Fatalf("wrong hash: got %v", err)
 	}
 	// 2. Foreign ref refused.
 	if _, err := env.store.Apply(ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-tamp-2",
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-tamp-2",
 		Payload: ApplyPayload{ApproveGreen: true, ApproveRed: []string{g2}, ConfirmedRefs: []string{g1, g2}, UserReply: "x", ConfirmReply: "tak"},
 	}, env.now.Add(time.Minute)); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "not in frozen batch") {
 		t.Fatalf("foreign ref: got %v", err)
@@ -374,12 +377,12 @@ func TestApplyRefusesTamperedOrSubstitutedBatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := env.store.Apply(ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-tamp-3",
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-tamp-3",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{g1}, UserReply: "zielone", ConfirmReply: "tak"},
 	}, env.now.Add(time.Minute)); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "integrity check") {
 		t.Fatalf("tampered apply: got %v", err)
 	}
-	if _, err := env.store.Status(prop.BatchID, AllowedBot, true, nil, env.now.Add(time.Minute)); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "integrity check") {
+	if _, err := env.store.Status(prop.BatchID, testBot, true, nil, env.now.Add(time.Minute)); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "integrity check") {
 		t.Fatalf("tampered status: got %v", err)
 	}
 }
@@ -390,24 +393,24 @@ func TestApplyRefusesExpiredBatch_UndoStillWorks(t *testing.T) {
 	g2 := fmt.Sprintf("dev:%d", env.addBossDecision("Applied then aged?", env.now.Add(-30*time.Minute)))
 	g3 := fmt.Sprintf("dev:%d", env.addBossDecision("Boundary item?", env.now.Add(-20*time.Minute)))
 
-	p1, err := env.store.Propose(ProposeRequest{Project: "dev", By: AllowedBot, RequestID: "req-exp-1", Items: []ProposeItemInput{{Ref: g1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}}}, env.now)
+	p1, err := env.store.Propose(ProposeRequest{Project: "dev", By: testBot, RequestID: "req-exp-1", Items: []ProposeItemInput{{Ref: g1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}}}, env.now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// Exact ExpiresAt boundary (now == ExpiresAt) is expired!
 	if _, err := env.store.Apply(ApplyRequest{
-		BatchID: p1.BatchID, BatchHash: p1.BatchHash, By: AllowedBot, RequestID: "req-exp-exact",
+		BatchID: p1.BatchID, BatchHash: p1.BatchHash, By: testBot, RequestID: "req-exp-exact",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{g1}, UserReply: "zielone", ConfirmReply: "tak"},
 	}, env.now.Add(24*time.Hour)); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "expired") {
 		t.Fatalf("exact expiry boundary apply: got %v, want Refused expired", err)
 	}
-	if st1, err := env.store.Status(p1.BatchID, AllowedBot, true, nil, env.now.Add(24*time.Hour+time.Second)); err != nil || st1.Status != StatusExpired {
+	if st1, err := env.store.Status(p1.BatchID, testBot, true, nil, env.now.Add(24*time.Hour+time.Second)); err != nil || st1.Status != StatusExpired {
 		t.Fatalf("expired status: %+v, %v", st1, err)
 	}
 	// One second before ExpiresAt succeeds!
-	p3, _ := env.store.Propose(ProposeRequest{Project: "dev", By: AllowedBot, RequestID: "req-exp-3", Items: []ProposeItemInput{{Ref: g3, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}}}, env.now)
+	p3, _ := env.store.Propose(ProposeRequest{Project: "dev", By: testBot, RequestID: "req-exp-3", Items: []ProposeItemInput{{Ref: g3, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}}}, env.now)
 	if _, err := env.store.Apply(ApplyRequest{
-		BatchID: p3.BatchID, BatchHash: p3.BatchHash, By: AllowedBot, RequestID: "req-exp-3-ok",
+		BatchID: p3.BatchID, BatchHash: p3.BatchHash, By: testBot, RequestID: "req-exp-3-ok",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{g3}, UserReply: "ok", ConfirmReply: "tak"},
 	}, env.now.Add(24*time.Hour-time.Second)); err != nil {
 		t.Fatalf("1s before expiry failed: %v", err)
@@ -426,7 +429,7 @@ func TestProposeAndApplyIdempotentRetry(t *testing.T) {
 	g1 := fmt.Sprintf("dev:%d", env.addBossDecision("Idem item 1?", env.now.Add(-time.Hour)))
 	h1 := env.addNoCardHandoff("Idem handoff", env.now.Add(-30*time.Minute))
 
-	propReq := ProposeRequest{Project: "dev", By: AllowedBot, RequestID: "req-idem-prop", Items: []ProposeItemInput{
+	propReq := ProposeRequest{Project: "dev", By: testBot, RequestID: "req-idem-prop", Items: []ProposeItemInput{
 		{Ref: g1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"},
 		{Ref: h1, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"},
 	}}
@@ -444,7 +447,7 @@ func TestProposeAndApplyIdempotentRetry(t *testing.T) {
 	}
 
 	applyReq := ApplyRequest{
-		BatchID: p1.BatchID, BatchHash: p1.BatchHash, By: AllowedBot, RequestID: "req-idem-apply",
+		BatchID: p1.BatchID, BatchHash: p1.BatchHash, By: testBot, RequestID: "req-idem-apply",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{g1, h1}, UserReply: "zielone", ConfirmReply: "tak"},
 	}
 	if a1, err := env.store.Apply(applyReq, env.now.Add(time.Minute)); err != nil || a1.Again || a1.Summary.Applied != 2 {
@@ -497,14 +500,14 @@ func TestApplyCrashMidBatchResumeNoDuplicates(t *testing.T) {
 		return nil
 	}
 	applyReq := ApplyRequest{
-		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-crash-apply",
+		BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-crash-apply",
 		Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{r1, r2, r3, r4}, UserReply: "zielone", ConfirmReply: "tak"},
 	}
 	var unc UncertainApply
 	if _, err := crashStore.Apply(applyReq, env.now.Add(time.Minute)); !errors.As(err, &unc) || unc.Output.Status != StatusApplying || unc.Output.Summary.Applied != 2 || unc.Output.Summary.Unknown != 2 {
 		t.Fatalf("mid-batch fault: err=%v out=%+v", err, unc.Output)
 	}
-	stMid, err := env.store.Status(prop.BatchID, AllowedBot, true, nil, env.now.Add(2*time.Minute))
+	stMid, err := env.store.Status(prop.BatchID, testBot, true, nil, env.now.Add(2*time.Minute))
 	if err != nil || stMid.Status != StatusApplying {
 		t.Fatalf("mid-batch status: %+v, %v", stMid, err)
 	}
@@ -554,7 +557,7 @@ func TestConcurrentPersonalRatingWinsBothOrders(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		applyOut, applyErr = env.store.Apply(ApplyRequest{
-			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: AllowedBot, RequestID: "req-conc-apply",
+			BatchID: prop.BatchID, BatchHash: prop.BatchHash, By: testBot, RequestID: "req-conc-apply",
 			Payload: ApplyPayload{ApproveGreen: true, ConfirmedRefs: []string{refBefore, refAfter, refRace, hAfter, hRace}, UserReply: "zielone", ConfirmReply: "tak"},
 		}, env.now.Add(time.Minute))
 	}()
@@ -638,7 +641,7 @@ func TestPendingAndProposeSkipSecrets(t *testing.T) {
 	}
 	for _, ref := range []string{fmt.Sprintf("dev:%d", seqSK), fmt.Sprintf("dev:%d", seqPwd), hATATT, hURLTok} {
 		if _, err := env.store.Propose(ProposeRequest{
-			Project: "dev", By: AllowedBot, RequestID: "req-sec-" + strings.ReplaceAll(ref, ":", "-"),
+			Project: "dev", By: testBot, RequestID: "req-sec-" + strings.ReplaceAll(ref, ":", "-"),
 			Items: []ProposeItemInput{{Ref: ref, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}},
 		}, env.now); !errors.As(err, new(Refused)) || !strings.Contains(err.Error(), "secret filter") {
 			t.Fatalf("propose secret ref %s: got %v", ref, err)

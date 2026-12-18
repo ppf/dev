@@ -49,12 +49,13 @@ func newStateCmd() *cobra.Command {
 			}
 			input, err := io.ReadAll(cmd.InOrStdin())
 			if manager && (err != nil || !validManagerInput(state, input)) {
+				cause := errors.Join(errors.New("invalid Codex manager hook input"), err)
 				if state == agent.Working {
-					refuseManager(cmd, "UserPromptSubmit", err)
+					refuseManager(cmd, "UserPromptSubmit", cause)
 				} else {
-					invalidateErr := invalidateManagerStart(tmux.New(), launch, pane)
-					fmt.Fprintln(cmd.ErrOrStderr(), errors.Join(errors.New("invalid Codex manager hook input"), err, invalidateErr))
-					refuseManager(cmd, "SessionStart", invalidateErr)
+					cause = errors.Join(cause, invalidateManagerStart(tmux.New(), launch, pane))
+					fmt.Fprintln(cmd.ErrOrStderr(), cause)
+					refuseManager(cmd, "SessionStart", cause)
 				}
 				return nil
 			}

@@ -40,7 +40,7 @@ func TestRateNoCardUpgradesSameVerdictChatRating(t *testing.T) {
 		BatchID:           "rb1",
 		BatchHash:         "sha256:test",
 		Mode:              "batch",
-		Bot:               "Audytor Decyzji",
+		Bot:               "Rater One",
 		UserQuote:         "zielone",
 		ConfirmQuote:      "tak",
 		ExpectedStateHash: HandoffStateHash(added),
@@ -96,7 +96,7 @@ func TestHandoffChatBatchRateUndoAndGuards(t *testing.T) {
 		Verdict:      RatingAgree,
 		BatchID:      "rb1",
 		BatchHash:    "sha256:b1",
-		Bot:          "Audytor Decyzji",
+		Bot:          "Rater One",
 	}, now.Add(time.Minute)); err == nil {
 		t.Fatal("expected refusal for wrong boss")
 	}
@@ -110,7 +110,7 @@ func TestHandoffChatBatchRateUndoAndGuards(t *testing.T) {
 		BatchID:           "rb1",
 		BatchHash:         "sha256:b1",
 		Mode:              "individual",
-		Bot:               "Audytor Decyzji",
+		Bot:               "Rater One",
 		ExpectedStateHash: HandoffStateHash(hDev),
 	}, now.Add(time.Minute))
 	if err != nil || res.Status != HandoffChatApplied || res.AlreadyPresent {
@@ -124,7 +124,7 @@ func TestHandoffChatBatchRateUndoAndGuards(t *testing.T) {
 		BatchID:      "rb1",
 		BatchHash:    "sha256:b1",
 		Mode:         "individual",
-		Bot:          "Audytor Decyzji",
+		Bot:          "Rater One",
 	}, now.Add(2*time.Minute))
 	if err != nil || resAgain.Status != HandoffChatApplied || !resAgain.AlreadyPresent {
 		t.Fatalf("repeat apply: %+v, %v", resAgain, err)

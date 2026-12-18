@@ -53,6 +53,7 @@ type ApprovalBlockReason string
 
 const (
 	BlockRevoked        ApprovalBlockReason = "revoked"
+	BlockExpired        ApprovalBlockReason = "expired"
 	BlockAlreadySent    ApprovalBlockReason = "already_sent"
 	BlockTargetMismatch ApprovalBlockReason = "target_mismatch"
 )
@@ -326,11 +327,13 @@ func (s Handoffs) ApprovalReadyToQueue(id, targetBoss string, now time.Time) err
 }
 
 // WithBatchApprovalLock holds the approvals file lock across the final consent check and an irreversible batch send.
-// Any id that is missing, unclaimed, revoked, already sent, or bound to another boss is returned in blocked with its
-// distinct ApprovalBlockReason without calling fn. When fn returns sent=true (including unknown transport outcomes),
-// SentAt is stamped before releasing the lock so concurrent revocations see AlreadySent and no second delivery can occur.
+// Any id that is missing, unclaimed, revoked, expired, already sent, or bound to another boss is returned in blocked with its
+// distinct ApprovalBlockReason without calling fn. The clock now (defaulting to time.Now when nil) is read inside the lock
+// immediately before validation so an approval expiring while waiting for the lock cannot be authorized. When fn returns
+// sent=true (including unknown transport outcomes), SentAt is stamped before releasing the lock so concurrent revocations
+// see AlreadySent and no second delivery can occur.
 // Callers must never acquire pending or inbox locks inside fn (lock order: deliveries -> legacy -> pending -> inbox -> approvals).
-func (s Handoffs) WithBatchApprovalLock(targetBoss string, ids []string, now time.Time, fn func() (sent bool, err error)) (blocked map[string]ApprovalBlockReason, err error) {
+func (s Handoffs) WithBatchApprovalLock(targetBoss string, ids []string, now func() time.Time, fn func() (sent bool, err error)) (blocked map[string]ApprovalBlockReason, err error) {
 	want := make(map[string]bool, len(ids))
 	for _, raw := range ids {
 		if id := strings.TrimSpace(raw); id != "" {
@@ -351,6 +354,10 @@ func (s Handoffs) WithBatchApprovalLock(targetBoss string, ids []string, now tim
 	if err != nil {
 		return nil, err
 	}
+	if now == nil {
+		now = time.Now
+	}
+	checkedAt := now()
 	foundIdx := make(map[string]int, len(want))
 	for i, a := range all {
 		if want[a.ID] {
@@ -384,6 +391,11 @@ func (s Handoffs) WithBatchApprovalLock(targetBoss string, ids []string, now tim
 				blocked = make(map[string]ApprovalBlockReason)
 			}
 			blocked[id] = BlockAlreadySent
+		case checkedAt.Unix() >= a.ExpiresAt:
+			if blocked == nil {
+				blocked = make(map[string]ApprovalBlockReason)
+			}
+			blocked[id] = BlockExpired
 		default:
 			validIdx[id] = idx
 		}
@@ -393,7 +405,7 @@ func (s Handoffs) WithBatchApprovalLock(targetBoss string, ids []string, now tim
 	}
 	sent, sendErr := fn()
 	if sent {
-		ts := now.Unix()
+		ts := checkedAt.Unix()
 		for _, idx := range validIdx {
 			if all[idx].SentAt == 0 {
 				all[idx].SentAt = ts
@@ -404,6 +416,53 @@ func (s Handoffs) WithBatchApprovalLock(targetBoss string, ids []string, now tim
 		}
 	}
 	return nil, sendErr
+}
+
+// approvalDeliveryCheck inspects id under the approvals lock after a flush removed the note from the inbox.
+// It returns sent=true when SentAt is recorded without an unconfirmed-delivery report (ReportedAt == 0);
+// otherwise sent=false with blockErr explaining why it was not sent, ioErr if approvals state could not be read,
+// or (false, nil, nil) when delivery is unconfirmed or the approval is still unblocked.
+func (s Handoffs) approvalDeliveryCheck(id, targetBoss string, now func() time.Time) (sent bool, blockErr, ioErr error) {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return false, ErrApprovalRevoked, nil
+	}
+	p := s.approvalsPath()
+	lock, err := lockPath(p)
+	if err != nil {
+		return false, nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.readApprovals()
+	if err != nil {
+		return false, nil, err
+	}
+	if now == nil {
+		now = time.Now
+	}
+	checkedAt := now()
+	i := slices.IndexFunc(all, func(a Approval) bool { return a.ID == id })
+	if i < 0 || all[i].ConsumedAt == 0 {
+		return false, fmt.Errorf("--approval %s: %w", id, ErrApprovalRevoked), nil
+	}
+	a := all[i]
+	if targetBoss != "" && !strings.EqualFold(a.TargetBoss, targetBoss) {
+		return false, fmt.Errorf("--approval %s: %w (approved for %s, not %s)", id, ErrApprovalTargetMismatch, a.TargetBoss, targetBoss), nil
+	}
+	if a.SentAt > 0 {
+		if a.ReportedAt > 0 {
+			return false, nil, nil
+		}
+		return true, nil, nil
+	}
+	switch {
+	case a.RevokedAt > 0:
+		return false, fmt.Errorf("--approval %s: %w", id, ErrApprovalRevoked), nil
+	case checkedAt.Unix() >= a.ExpiresAt:
+		return false, fmt.Errorf("--approval %s: %w", id, ErrApprovalExpired), nil
+	default:
+		return false, nil, nil
+	}
 }
 
 // ClaimApprovalReport atomically marks id as reported (ReportedAt = now) once so unconfirmed-delivery reports
@@ -1069,15 +1128,18 @@ func hasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 }
 
 const (
-	maxBossDeliveries     = 2000
-	channelDeliveryPrefix = "channel "
-	triageDeliveryPrefix  = "triage:"
+	maxBossDeliveries      = 2000
+	channelDeliveryPrefix  = "channel "
+	triageDeliveryPrefix   = "triage:"
+	botStartDeliveryPrefix = "bot-start:"
 )
 
-// kept reports a channel or triage delivery record: bounded by daily limits or batches, and needed for settlement and
-// retry across boss restarts.
+// kept reports a channel, triage, or bot-start delivery record: bounded by daily limits or batches, and needed for
+// settlement and retry across boss restarts.
 func (r deliveryRecord) kept() bool {
-	return strings.HasPrefix(r.ID, channelDeliveryPrefix) || strings.HasPrefix(r.ID, triageDeliveryPrefix)
+	return strings.HasPrefix(r.ID, channelDeliveryPrefix) ||
+		strings.HasPrefix(r.ID, triageDeliveryPrefix) ||
+		strings.HasPrefix(r.ID, botStartDeliveryPrefix)
 }
 
 // trimDeliveries keeps channel and triage delivery records (kept) and bounds the others to max.

@@ -29,7 +29,7 @@ import (
 )
 
 func newTodoCmd() *cobra.Command {
-	var asJSON, all, forceDisk bool
+	var asJSON, all, forceDisk, waiting bool
 	var boss string
 	cmd := &cobra.Command{
 		Use:   "todo",
@@ -45,9 +45,14 @@ A decision for the user goes on the list with dev todo ask and its options; the 
 which ticks it and tells the boss. dev todo note keeps the boss's decisions, what the user said and open risks beside the list.
 dev todo take-over takes over an earlier boss's list for this project, of any kind (tmux, desktop app).
 --all prints every dev boss's list on this tmux server. If the server isn't running, --all and --boss <boss-name>
-read saved lists and show bosses as closed. --disk skips tmux entirely. File reads report source "disk" in JSON.`,
+read saved lists and show bosses as closed. --disk skips tmux entirely. File reads report source "disk" in JSON.
+--all --waiting prints, in Polish, only the open items that wait on the user, closed bosses' too, one line each, with
+each open terminal prompt that none of them stands for, or that nothing waits; desktop app lists are not in it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if waiting && (!all || asJSON || forceDisk) {
+				return errors.New("--waiting goes with --all, without --json or --disk (which reads no worker)")
+			}
 			if all {
 				if boss != "" {
 					return errors.New("--all lists every boss: leave out --boss")
@@ -55,6 +60,9 @@ read saved lists and show bosses as closed. --disk skips tmux entirely. File rea
 				var c *tmux.Client
 				if !forceDisk {
 					c = todoTmux()
+				}
+				if waiting {
+					return printWaiting(cmd.OutOrStdout(), cmd.ErrOrStderr(), c)
 				}
 				return printAll(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, asJSON)
 			}
@@ -121,6 +129,7 @@ read saved lists and show bosses as closed. --disk skips tmux entirely. File rea
 	list.Flags().BoolVar(&asJSON, "json", false, "print the JSON dev todo --json describes")
 	list.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, as dev todo --all")
 	for _, read := range []*cobra.Command{cmd, list} {
+		read.Flags().BoolVar(&waiting, "waiting", false, "with --all: only what waits on the user (open items, terminal prompts), in Polish, one line each")
 		read.Flags().BoolVar(&forceDisk, "disk", false, "read saved files without contacting tmux, showing bosses as closed (use --all or --boss boss-… or --boss manager)")
 	}
 	cmd.AddCommand(list, newTodoSetCmd(&boss), newTodoAddCmd(&boss), newTodoAskCmd(&boss), newTodoAnswerCmd(&boss), newTodoStartCmd(&boss), newTodoDoingCmd(&boss), newTodoReopenCmd(&boss), newTodoOverruleCmd(&boss), newTodoAskingCmd(&boss), newTodoShowCmd(&boss), newTodoBoardCmd(&boss), newTodoDoneCmd(&boss), newTodoClearCmd(&boss), newTodoCheckCmd(&boss), newTodoNoteCmd(&boss), newTodoTakeOverCmd(&boss), newTodoTallyCmd(&boss), newTodoDecisionsCmd(&boss), newTodoRateCmd(&boss))
@@ -883,7 +892,7 @@ mark's why, --why or rule name, and the boss's note says so: "you answered #<n> 
 			if err != nil {
 				return fmt.Errorf("item number %q: %w", args[1], err)
 			}
-			c := tmux.New()
+			c := todoTmux()
 			if recommended {
 				if _, err := strconv.Atoi(args[2]); err == nil {
 					return errors.New("--recommended: name the recommended option by its label, not its number (options may move)")
@@ -1312,7 +1321,11 @@ var viewPR = sidebar.ViewPR
 
 // baseline looks up the PR of an item just added or replaced, so what its PR does from now on is what its check
 // compares; a failure is only reported, as the item is on the list and the previews look it up again.
+// Skipped in the Codex manager so adding a PR link never runs host gh with GitHub credentials.
 func baseline(s todo.Store, stderr io.Writer) {
+	if os.Getenv(agent.CodexManagerEnv) != "" {
+		return
+	}
 	if err := s.Lookup(time.Now(), todo.LookupTTL, 0, viewPR); err != nil {
 		fmt.Fprintln(stderr, "⚠ dev todo: its PR not looked up: "+err.Error())
 	}
@@ -1978,10 +1991,12 @@ func todoLine(it todo.Shown, now time.Time) string {
 			parts = append(parts, "due "+todo.FormatDue(it.Due, now.Location()))
 		}
 	}
-	if it.Overdue && (it.Due == 0 || now.Unix() < it.Due) {
-		parts = append(parts, "⚠ overdue ("+time.Unix(it.Until, 0).Format(todo.UntilLayout)+")")
-	} else if it.Until != 0 {
-		parts = append(parts, "until "+time.Unix(it.Until, 0).Format(todo.UntilLayout))
+	if it.Until != 0 {
+		if it.Overdue && now.Unix() >= it.Until {
+			parts = append(parts, "⚠ overdue ("+time.Unix(it.Until, 0).Format(todo.UntilLayout)+")")
+		} else {
+			parts = append(parts, "until "+time.Unix(it.Until, 0).Format(todo.UntilLayout))
+		}
 	}
 	if it.Link != "" {
 		parts = append(parts, it.Link)
@@ -2071,6 +2086,9 @@ func parseScheduleFlags(cmd *cobra.Command, it *todo.Item, priority, start, due 
 	}
 	if it.StartAt > 0 && it.Due > 0 && it.StartAt > it.Due {
 		return fmt.Errorf("--start %s is after --due %s", todo.FormatStart(it.StartAt, now.Location()), todo.FormatDue(it.Due, now.Location()))
+	}
+	if it.StartAt > 0 && it.Until > 0 && it.StartAt > it.Until {
+		return fmt.Errorf("--start %s is after --until %s", todo.FormatStart(it.StartAt, now.Location()), time.Unix(it.Until, 0).In(now.Location()).Format(todo.UntilLayout))
 	}
 	return nil
 }

@@ -34,7 +34,7 @@ func TestChatRatingsExcludedFromStreakBothDirections(t *testing.T) {
 				Seq:         100 + i,
 				At:          base.Add(time.Duration(i)*time.Minute + 30*time.Second),
 				Verdict:     "agree",
-				Actor:       "bot:Audytor Decyzji",
+				Actor:       "bot:Rater One",
 				Via:         ViaOpenBotChat,
 				Unverified:  true,
 				SourceLabel: ChatUnverifiedLabelPL,
@@ -87,7 +87,7 @@ func TestChatRatingsExcludedFromStreakBothDirections(t *testing.T) {
 			At:          base.Add(5*time.Minute + 10*time.Second),
 			Verdict:     "disagree",
 			WhyNot:      "chat disagreement",
-			Actor:       "bot:Audytor Decyzji",
+			Actor:       "bot:Rater One",
 			Via:         ViaOpenBotChat,
 			Unverified:  true,
 			SourceLabel: ChatUnverifiedLabelPL,
@@ -156,7 +156,7 @@ func TestChatDisagreeDoesNotPauseRule(t *testing.T) {
 		BatchID:      "rb1",
 		BatchHash:    "sha256:abc",
 		Mode:         "individual",
-		Bot:          "Audytor Decyzji",
+		Bot:          "Rater One",
 		UserQuote:    "czerwone dev:1",
 		ConfirmQuote: "tak",
 	}, now.Add(3*time.Second))
@@ -233,7 +233,7 @@ func TestChatBatchRateUndoAndPersonalWins(t *testing.T) {
 		BatchID:           "rb1",
 		BatchHash:         "sha256:batch1",
 		Mode:              "batch",
-		Bot:               "Audytor Decyzji",
+		Bot:               "Rater One",
 		UserQuote:         "zielone",
 		ConfirmQuote:      "tak",
 		ExpectedStateHash: hash1,
@@ -247,7 +247,7 @@ func TestChatBatchRateUndoAndPersonalWins(t *testing.T) {
 		BatchID:           "rb1",
 		BatchHash:         "sha256:batch1",
 		Mode:              "batch",
-		Bot:               "Audytor Decyzji",
+		Bot:               "Rater One",
 		UserQuote:         "zielone",
 		ConfirmQuote:      "tak",
 		ExpectedStateHash: hash1,
@@ -267,7 +267,7 @@ func TestChatBatchRateUndoAndPersonalWins(t *testing.T) {
 		BatchID:     "rb1",
 		BatchHash:   "sha256:batch1",
 		Mode:        "individual",
-		Bot:         "Audytor Decyzji",
+		Bot:         "Rater One",
 	}, now.Add(6*time.Second))
 	if err != nil || res2.Status != ChatRatingSkippedPersonal {
 		t.Fatalf("chat batch on personally rated seq2: %+v, %v", res2, err)
@@ -304,7 +304,7 @@ func TestChatBatchRateUndoAndPersonalWins(t *testing.T) {
 		if ev.Type != "rating" {
 			continue
 		}
-		if ev.Actor == "bot:Audytor Decyzji" && ev.Via == ViaOpenBotChat && strings.Contains(string(ev.Data), `"batch_id":"rb1"`) {
+		if ev.Actor == "bot:Rater One" && ev.Via == ViaOpenBotChat && strings.Contains(string(ev.Data), `"batch_id":"rb1"`) {
 			sawBotRow = true
 		}
 		if ev.Actor == "user" && strings.Contains(string(ev.Data), `"verdict":"cleared"`) &&
@@ -348,7 +348,7 @@ func TestChatBatchRateUndoAndPersonalWins(t *testing.T) {
 	// Overrule beats unverified chat rating even with an earlier timestamp (clock skew).
 	skewEvents := []openbot.Event{
 		{Seq: 1, At: now, Type: "settle", Project: "dev", Actor: "boss:boss-dev", Data: []byte(`{"pick":"A","snapshot":{"question":"Q?","options":[{"label":"A","recommended":true},{"label":"B"}]}}`)},
-		{Seq: 2, At: now.Add(5 * time.Minute), Type: "rating", Project: "dev", Actor: "bot:Audytor Decyzji", Via: ViaOpenBotChat, Data: []byte(`{"decision_seq":1,"verdict":"agree","unverified":true,"batch_id":"rb9"}`)},
+		{Seq: 2, At: now.Add(5 * time.Minute), Type: "rating", Project: "dev", Actor: "bot:Rater One", Via: ViaOpenBotChat, Data: []byte(`{"decision_seq":1,"verdict":"agree","unverified":true,"batch_id":"rb9"}`)},
 		{Seq: 3, At: now.Add(1 * time.Minute), Type: "overrule", Project: "dev", Actor: "user", Via: "cli", Data: []byte(`{"decision_seq":1,"pick":"B","reason":"want B"}`)},
 	}
 	skewRecs := BuildDecisionRecords(skewEvents, DecisionReadOptions{}, now.Add(10*time.Minute))

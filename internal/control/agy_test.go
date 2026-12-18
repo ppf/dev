@@ -25,7 +25,7 @@ func TestAgyReady(t *testing.T) {
 	}{
 		{"idle at once", false, false, []string{idle}, 0, ""},
 		{"without its hooks", false, true, []string{idle}, 0,
-			"agy runs no dev state --agy hook (see the README's agy state): no state recorded; send with plain prompt and read; dev gives it no standing rules: its brief carries what dev agent skill worker-rules prints"},
+			"agy runs no dev state --agy hook (see the README's agy state): no state recorded; send with plain prompt and read; dev gives it no standing rules: its brief carries what dev agent skill worker-rules-agy prints"},
 		{"its trust dialog confirmed", true, false, []string{trust(dir, "> Yes, I trust this folder"), trust(dir, "> Yes, I trust this folder"), idle}, 1, ""},
 		{"a folder this start didn't make", false, false, []string{trust(dir, "> Yes, I trust this folder")}, 0,
 			"agy asks whether to trust " + dir + ", a folder this start didn't make: left for the user; once it's answered, run this start again"},

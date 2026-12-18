@@ -25,11 +25,20 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// Binding contract scope constants.
-const (
-	AllowedBot     = "Audytor Decyzji"
-	AllowedProject = "dev"
-)
+// AllowedProject is the only project whose decisions bots may rate in batches.
+const AllowedProject = "dev"
+
+// checkSignature is nil for a well-formed bot signature as stored: --by names the bot in history and opens nothing.
+func checkSignature(by string) error {
+	clean, err := todo.CheckBotBy(by)
+	if err != nil {
+		return InvalidInput{err}
+	}
+	if clean != by {
+		return InvalidInput{fmt.Errorf("--by %q is not in its clean form %q", by, clean)}
+	}
+	return nil
+}
 
 // Lifecycle statuses of a rating batch.
 const (

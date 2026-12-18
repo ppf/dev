@@ -33,9 +33,12 @@ func setupBotDecisionsCLI(t *testing.T, projectsToml string) (socket string, cfg
 	t.Setenv(agent.BotMarkerEnv, "")
 	t.Setenv(agent.OpenBotMarkerEnv, "")
 	t.Setenv("TMUX_PANE", "")
-
-	sock := filepath.Join(tmp, "tmux.sock")
-	t.Setenv("TMUX", sock+",1,0")
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_TMPDIR", tmp)
+	sock, err := tmuxEnvSocket()
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	cfgDir := filepath.Join(tmp, "config", "dev")
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
@@ -62,9 +65,7 @@ func runRootCLI(stdin string, args ...string) (stdout, stderr string, err error)
 }
 
 func TestBotDecisionsRefusals(t *testing.T) {
-	enabledToml := `bot_decision_rating_agents = ["Audytor Decyzji"]
-
-[[project]]
+	enabledToml := `[[project]]
 name = "dev"
 path = "/tmp/dev"
 bot = false
@@ -86,23 +87,28 @@ path = "/tmp/dev"
 bot = false
 `
 
-	// 1. Off by default (bot_decision_rating_agents empty).
-	t.Run("off by default", func(t *testing.T) {
-		setupBotDecisionsCLI(t, disabledToml)
-		t.Setenv(agent.OpenBotMarkerEnv, "1")
-		stdout, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Audytor Decyzji")
-		if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"disabled"`) {
-			t.Fatalf("got code=%d err=%v stdout=%s, want exit 3 disabled", exitCode(err), err, stdout)
-		}
-	})
+	// 1. Off by default, and an old name key keeps the switch off.
+	for name, body := range map[string]string{
+		"off by default": disabledToml,
+		"old key":        "bot_decision_rating_agents = [\"Rater One\"]\n" + enabledToml,
+	} {
+		t.Run(name, func(t *testing.T) {
+			setupBotDecisionsCLI(t, body)
+			t.Setenv(agent.OpenBotMarkerEnv, "1")
+			stdout, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Rater One")
+			if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_project"`) || !strings.Contains(stdout, "bot_decision_ratings") {
+				t.Fatalf("got code=%d err=%v stdout=%s, want exit 3 forbidden_project naming the switch", exitCode(err), err, stdout)
+			}
+		})
+	}
 
-	// 2. Other bots refused.
-	for _, botName := range []string{"Planista", "Czyściciel"} {
-		t.Run("other bot "+botName, func(t *testing.T) {
+	// 2. Any signature gets the same answer: --by opens nothing.
+	for _, botName := range []string{"Planista", "Rater Two", "Rater One"} {
+		t.Run("any bot "+botName, func(t *testing.T) {
 			setupBotDecisionsCLI(t, enabledToml)
 			t.Setenv(agent.OpenBotMarkerEnv, "1")
 			stdout, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", botName)
-			if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
+			if err != nil || !strings.Contains(stdout, `"project":"dev"`) {
 				t.Fatalf("bot %s: code=%d err=%v stdout=%s", botName, exitCode(err), err, stdout)
 			}
 		})
@@ -135,7 +141,7 @@ bot = false
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}
-			stdout, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Audytor Decyzji")
+			stdout, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Rater One")
 			if exitCode(err) != 3 {
 				t.Fatalf("%s: exitCode=%d err=%v stdout=%s, want 3", tc.name, exitCode(err), err, stdout)
 			}
@@ -145,14 +151,14 @@ bot = false
 		setupBotDecisionsCLI(t, enabledToml)
 		t.Setenv(agent.CodexManagerEnv, "1")
 		// Root command refuses before reaching subcommand, and botWriteCallerErr directly returns exit 3.
-		if _, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Audytor Decyzji"); err == nil {
+		if _, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Rater One"); err == nil {
 			t.Fatal("root CLI accepted DEV_CODEX_MANAGER=1")
 		}
 		cmd := newBotDecisionsCmd()
 		var buf bytes.Buffer
 		cmd.SetOut(&buf)
 		cmd.SetErr(&buf)
-		cmd.SetArgs([]string{"pending", "--project", "dev", "--by", "Audytor Decyzji"})
+		cmd.SetArgs([]string{"pending", "--project", "dev", "--by", "Rater One"})
 		err := cmd.Execute()
 		if exitCode(err) != 3 || !strings.Contains(buf.String(), `"code":"forbidden_caller"`) {
 			t.Fatalf("DEV_CODEX_MANAGER direct gate: code=%d err=%v out=%s, want 3 forbidden_caller", exitCode(err), err, buf.String())
@@ -164,7 +170,7 @@ bot = false
 		t.Run("project "+proj, func(t *testing.T) {
 			setupBotDecisionsCLI(t, enabledToml)
 			t.Setenv(agent.OpenBotMarkerEnv, "1")
-			stdout, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", proj, "--by", "Audytor Decyzji")
+			stdout, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", proj, "--by", "Rater One")
 			if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_project"`) {
 				t.Fatalf("project %s: exitCode=%d err=%v stdout=%s", proj, exitCode(err), err, stdout)
 			}
@@ -221,9 +227,7 @@ bot = false
 }
 
 func TestApplyReportMatchesLiveHistoryAndStatus(t *testing.T) {
-	enabledToml := `bot_decision_rating_agents = ["Audytor Decyzji", "OtherBot"]
-
-[[project]]
+	enabledToml := `[[project]]
 name = "dev"
 path = "/tmp/dev"
 bot = false
@@ -259,7 +263,7 @@ bot_decision_ratings = true
 
 	// Step 1: dev bot decisions pending
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
-	pendOut, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Audytor Decyzji")
+	pendOut, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Rater One")
 	if err != nil {
 		t.Fatalf("pending: %v\n%s", err, pendOut)
 	}
@@ -290,7 +294,7 @@ bot_decision_ratings = true
 			{Ref: refTimeout, Group: ratingbatch.GroupRed, ProposedVerdict: "disagree", ProposedWhyNot: "Keep 30s timeout", ProposedPick: "30s", Rationale: "Risky timeout change"},
 		},
 	})
-	propOut, _, err := runRootCLI(string(propBody), "bot", "decisions", "propose", "--project", "dev", "--by", "Audytor Decyzji", "--request-id", "e2e-prop-1", "--input", "-")
+	propOut, _, err := runRootCLI(string(propBody), "bot", "decisions", "propose", "--project", "dev", "--by", "Rater One", "--request-id", "e2e-prop-1", "--input", "-")
 	if err != nil {
 		t.Fatalf("propose: %v\n%s", err, propOut)
 	}
@@ -318,7 +322,7 @@ bot_decision_ratings = true
 		ConfirmReply:  "tak",
 	})
 	applyOut, _, err := runRootCLI(string(applyBody), "bot", "decisions", "apply",
-		"--batch", prop.BatchID, "--batch-hash", prop.BatchHash, "--by", "Audytor Decyzji", "--request-id", "e2e-apply-1", "--input", "-")
+		"--batch", prop.BatchID, "--batch-hash", prop.BatchHash, "--by", "Rater One", "--request-id", "e2e-apply-1", "--input", "-")
 	if err != nil {
 		t.Fatalf("apply: %v\n%s", err, applyOut)
 	}
@@ -331,7 +335,7 @@ bot_decision_ratings = true
 	}
 
 	// Step 4: Reconcile apply report against `dev bot decisions status` AND `dev todo decisions --json` AND text output.
-	statusOut, _, err := runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Audytor Decyzji")
+	statusOut, _, err := runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Rater One")
 	if err != nil {
 		t.Fatalf("status: %v\n%s", err, statusOut)
 	}
@@ -425,15 +429,13 @@ bot_decision_ratings = true
 		t.Fatal(err)
 	}
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
-	if out, _, err := runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Audytor Decyzji"); exitCode(err) != 3 || !strings.Contains(out, `"code":"forbidden_project"`) {
+	if out, _, err := runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Rater One"); exitCode(err) != 3 || !strings.Contains(out, `"code":"forbidden_project"`) {
 		t.Fatalf("post-opt-out status: code=%d err=%v out=%s", exitCode(err), err, out)
 	}
 }
 
 func TestRulesProposeNarrowRefusesChatDisagree(t *testing.T) {
-	enabledToml := `bot_decision_rating_agents = ["Audytor Decyzji"]
-
-[[project]]
+	enabledToml := `[[project]]
 name = "dev"
 path = "/tmp/dev"
 bot = false
@@ -488,7 +490,7 @@ bot_decision_ratings = true
 		BatchID:     "rb1",
 		BatchHash:   "sha256:narrow1",
 		Mode:        "individual",
-		Bot:         "Audytor Decyzji",
+		Bot:         "Rater One",
 	}, now.Add(3*time.Second)); err != nil {
 		t.Fatal(err)
 	}
@@ -525,13 +527,13 @@ func TestServeRatingScrubAndStreamVersionUpgrade(t *testing.T) {
 	}
 	sr := toServeRating(&inbox.HandoffRating{
 		Verdict:      inbox.RatingAgree,
-		Actor:        "bot:Audytor Decyzji",
+		Actor:        "bot:Rater One",
 		Via:          inbox.RatingViaOpenBotChat,
 		At:           1765880100,
 		Unverified:   true,
 		SourceLabel:  inbox.ChatUnverifiedLabelPL,
 		BatchID:      "rb1",
-		Bot:          "Audytor Decyzji",
+		Bot:          "Rater One",
 		UserQuote:    "ok for " + home + "/secret/path",
 		ConfirmQuote: "tak " + home + "/x",
 	})
@@ -572,11 +574,9 @@ func TestServeRatingScrubAndStreamVersionUpgrade(t *testing.T) {
 	}
 }
 
-func TestHardening_CLIOnlyAudytorPassesEvenWhenOtherBotConfigured(t *testing.T) {
-	// Even if projects.toml lists another bot alongside Audytor Decyzji, ONLY Audytor Decyzji may pass.
-	toml := `bot_decision_rating_agents = ["Audytor Decyzji", "Planista"]
-
-[[project]]
+func TestBotDecisionsAnySignatureOwnBatchOnly(t *testing.T) {
+	// Any signature may propose; a batch is applied and read under the signature that froze it (a guard against mix-ups).
+	toml := `[[project]]
 name = "dev"
 path = "/tmp/dev"
 bot = false
@@ -590,7 +590,7 @@ bot_decision_ratings = true
 		t.Fatal(err)
 	}
 	if _, err := ds.WithJournalActor("boss:boss-dev", "cli").Decide(todo.Item{
-		Text:    "Only Audytor test?",
+		Text:    "Any signature test?",
 		Options: []string{"A (Recommended)", "B"},
 		Type:    "local_check",
 	}, todo.DecisionReason{Knew: "k", Why: "w", Basis: "b", Unless: "u"}, now); err != nil {
@@ -603,41 +603,31 @@ bot_decision_ratings = true
 	ref := fmt.Sprintf("dev:%d", recs[0].Seq)
 
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
-	// 1. Planista refused on pending despite being in bot_decision_rating_agents.
-	stdout, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Planista")
-	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
-		t.Fatalf("pending by Planista: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
-	}
-	// 2. Planista refused on propose despite being in bot_decision_rating_agents.
 	propIn := fmt.Sprintf(`{"items":[{"ref":%q,"group":"green","proposed_verdict":"agree","rationale":"Routine."}]}`, ref)
-	stdout, _, err = runRootCLI(propIn, "bot", "decisions", "propose", "--project", "dev", "--by", "Planista", "--request-id", "req-cli-planista-p", "--input", "-")
-	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
-		t.Fatalf("propose by Planista: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
-	}
-	// 3. Audytor Decyzji proposes cleanly; Planista is refused on apply and status.
-	stdout, _, err = runRootCLI(propIn, "bot", "decisions", "propose", "--project", "dev", "--by", "Audytor Decyzji", "--request-id", "req-cli-audytor-p", "--input", "-")
+	stdout, _, err := runRootCLI(propIn, "bot", "decisions", "propose", "--project", "dev", "--by", "Planista", "--request-id", "req-cli-planista-p", "--input", "-")
 	if err != nil {
-		t.Fatalf("propose by Audytor Decyzji: %v stdout=%s", err, stdout)
+		t.Fatalf("propose by Planista: %v stdout=%s", err, stdout)
 	}
 	var prop ratingbatch.ProposeOutput
 	if err := json.Unmarshal([]byte(stdout), &prop); err != nil {
 		t.Fatalf("parse propose: %v", err)
 	}
 	applyIn := fmt.Sprintf(`{"approve_green":true,"confirmed_refs":[%q],"user_reply":"ok","confirm_reply":"tak"}`, ref)
-	stdout, _, err = runRootCLI(applyIn, "bot", "decisions", "apply", "--batch", prop.BatchID, "--batch-hash", prop.BatchHash, "--by", "Planista", "--request-id", "req-cli-planista-a", "--input", "-")
+	stdout, _, err = runRootCLI(applyIn, "bot", "decisions", "apply", "--batch", prop.BatchID, "--batch-hash", prop.BatchHash, "--by", "Rater One", "--request-id", "req-cli-other-a", "--input", "-")
 	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
-		t.Fatalf("apply by Planista: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
+		t.Fatalf("apply by Rater One: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
 	}
-	stdout, _, err = runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Planista")
+	stdout, _, err = runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Rater One")
 	if exitCode(err) != 3 || !strings.Contains(stdout, `"code":"forbidden_bot"`) {
-		t.Fatalf("status by Planista: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
+		t.Fatalf("status by Rater One: exit=%d err=%v stdout=%s, want exit 3 forbidden_bot", exitCode(err), err, stdout)
+	}
+	if stdout, _, err = runRootCLI("", "bot", "decisions", "status", "--batch", prop.BatchID, "--by", "Planista"); err != nil {
+		t.Fatalf("status by Planista: %v stdout=%s", err, stdout)
 	}
 }
 
 func TestHardening_CLICaseCollidingProjectsRefused(t *testing.T) {
-	toml := `bot_decision_rating_agents = ["Audytor Decyzji"]
-
-[[project]]
+	toml := `[[project]]
 name = "dev"
 path = "/tmp/dev"
 bot = false
@@ -650,7 +640,7 @@ bot = false
 `
 	setupBotDecisionsCLI(t, toml)
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
-	_, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Audytor Decyzji")
+	_, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", "dev", "--by", "Rater One")
 	if err == nil || !strings.Contains(err.Error(), "differ only by case") {
 		t.Fatalf("case-colliding projects.toml: got err=%v, want differ only by case error", err)
 	}
@@ -661,13 +651,13 @@ func TestHardening_CLIDisplaySanitizesForgedDiskTextAndServeLabel(t *testing.T) 
 	sr := toServeRating(&inbox.HandoffRating{
 		Verdict:     inbox.RatingDisagree,
 		WhyNot:      "ok\u2028forged",
-		Actor:       "bot:Audytor Decyzji",
+		Actor:       "bot:Rater One",
 		Via:         inbox.RatingViaOpenBotChat,
 		At:          1765880100,
 		Unverified:  false, // tampered on disk
 		SourceLabel: "zweryfikowane (FAKE)",
 		BatchID:     "rb1",
-		Bot:         "Audytor Decyzji",
+		Bot:         "Rater One",
 	})
 	if sr == nil || !sr.Unverified || sr.SourceLabel != inbox.ChatUnverifiedLabelPL {
 		t.Fatalf("toServeRating allowed tampered Unverified/SourceLabel: %+v", sr)
@@ -699,7 +689,7 @@ func TestHardening_CLIDisplaySanitizesForgedDiskTextAndServeLabel(t *testing.T) 
 			Verdict:     "disagree",
 			WhyNot:      "bad pick\u2028forged line\u202e\nnext line",
 			Pick:        "Option B\r\nforged",
-			Actor:       "bot:Audytor Decyzji",
+			Actor:       "bot:Rater One",
 			Via:         inbox.RatingViaOpenBotChat,
 			Unverified:  true,
 			SourceLabel: "ocena osobista (FAKE)",
@@ -762,10 +752,10 @@ func TestHardening_CLIFindings1_5_6_AndDisableKind(t *testing.T) {
 	// Finding 1: bot_decision_ratings = true on non-dev projects rejected at config load.
 	for _, bad := range []string{"vitay", "client-x", "DEV", "alias"} {
 		t.Run("config rejects "+bad, func(t *testing.T) {
-			toml := fmt.Sprintf("bot_decision_rating_agents = [\"Audytor Decyzji\"]\n[[project]]\nname = %q\npath = \"/tmp/%s\"\nbot = false\nbot_decision_ratings = true\n", bad, bad)
+			toml := fmt.Sprintf("[[project]]\nname = %q\npath = \"/tmp/%s\"\nbot = false\nbot_decision_ratings = true\n", bad, bad)
 			setupBotDecisionsCLI(t, toml)
 			t.Setenv(agent.OpenBotMarkerEnv, "1")
-			_, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", bad, "--by", "Audytor Decyzji")
+			_, _, err := runRootCLI("", "bot", "decisions", "pending", "--project", bad, "--by", "Rater One")
 			if err == nil {
 				t.Fatalf("expected refusal for project %q", bad)
 			}
@@ -775,8 +765,7 @@ func TestHardening_CLIFindings1_5_6_AndDisableKind(t *testing.T) {
 	// Finding 5 (bot events feed) + Incomplete #1 (dev rules disable-kind tags unverified chat rating).
 	t.Run("bot events strips undo_reason and disable-kind marks unverified chat rating", func(t *testing.T) {
 		tok := "ghp_1234567890abcdefghij1234567890ab"
-		tomlOff := `bot_decision_rating_agents = ["Audytor Decyzji"]
-[[project]]
+		tomlOff := `[[project]]
 name = "dev"
 path = "/tmp/dev"
 bot = false
@@ -839,7 +828,7 @@ bot_decision_ratings = true
 			BatchID:      "rb1",
 			BatchHash:    "sha256:h1",
 			Mode:         "batch",
-			Bot:          "Audytor Decyzji",
+			Bot:          "Rater One",
 			UserQuote:    "ok " + tok,
 			ConfirmQuote: "tak " + tok,
 		}, now.Add(2*time.Second)); err != nil {
@@ -876,7 +865,7 @@ bot_decision_ratings = true
 func TestIncomplete_BroadenIgnoresChatAndPageButtonsPersist(t *testing.T) {
 	// Incomplete #1: 5 chat agrees CANNOT satisfy `dev rules propose --direction broaden`.
 	t.Run("broaden rejects 5 chat agrees", func(t *testing.T) {
-		toml := "bot_decision_rating_agents = [\"Audytor Decyzji\"]\n[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot = false\nbot_decision_ratings = true\n"
+		toml := "[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot = false\nbot_decision_ratings = true\n"
 		sock, _ := setupBotDecisionsCLI(t, toml)
 		now := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
 
@@ -905,7 +894,7 @@ func TestIncomplete_BroadenIgnoresChatAndPageButtonsPersist(t *testing.T) {
 		recs, _ := ds.ReadDecisions(todo.DecisionReadOptions{}, now.Add(time.Minute))
 		for _, r := range recs {
 			if _, err := ds.RateFromChatBatch(todo.ChatRatingInput{
-				DecisionSeq: r.Seq, Verdict: "agree", BatchID: "rb1", BatchHash: "sha256:b1", Mode: "batch", Bot: "Audytor Decyzji",
+				DecisionSeq: r.Seq, Verdict: "agree", BatchID: "rb1", BatchHash: "sha256:b1", Mode: "batch", Bot: "Rater One",
 			}, now.Add(2*time.Minute)); err != nil {
 				t.Fatal(err)
 			}
@@ -919,7 +908,7 @@ func TestIncomplete_BroadenIgnoresChatAndPageButtonsPersist(t *testing.T) {
 
 	// Incomplete #8: Both page buttons (agree + disagree with why_not) persist personal upgrades on decisions & handoffs.
 	t.Run("page agree and disagree handlers persist personal upgrades on decisions and handoffs", func(t *testing.T) {
-		toml := "bot_decision_rating_agents = [\"Audytor Decyzji\"]\n[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot = false\nbot_decision_ratings = true\n"
+		toml := "[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot = false\nbot_decision_ratings = true\n"
 		sock, _ := setupBotDecisionsCLI(t, toml)
 		now := time.Now().UTC().Truncate(time.Second)
 
@@ -931,7 +920,7 @@ func TestIncomplete_BroadenIgnoresChatAndPageButtonsPersist(t *testing.T) {
 		d1, d2 := recs[0].Seq, recs[1].Seq
 		for _, seq := range []uint64{d1, d2} {
 			if _, err := ds.RateFromChatBatch(todo.ChatRatingInput{
-				DecisionSeq: seq, Verdict: "agree", BatchID: "rb1", BatchHash: "sha256:p1", Mode: "batch", Bot: "Audytor Decyzji",
+				DecisionSeq: seq, Verdict: "agree", BatchID: "rb1", BatchHash: "sha256:p1", Mode: "batch", Bot: "Rater One",
 			}, now.Add(3*time.Second)); err != nil {
 				t.Fatal(err)
 			}
@@ -942,7 +931,7 @@ func TestIncomplete_BroadenIgnoresChatAndPageButtonsPersist(t *testing.T) {
 		h2, _ := hs.AddRecord(inbox.Handoff{Kind: inbox.TypedGo, Boss: "boss-dev", At: now.Unix(), Line: "H2", Brief: "B2", Go: "go", Source: "page", Delivery: "message"})
 		for _, id := range []string{h1.ID, h2.ID} {
 			if _, err := hs.RateNoCardFromChatBatch(inbox.HandoffChatRatingInput{
-				ID: id, ExpectedBoss: "boss-dev", Verdict: inbox.RatingAgree, BatchID: "rb1", BatchHash: "sha256:p1", Mode: "batch", Bot: "Audytor Decyzji",
+				ID: id, ExpectedBoss: "boss-dev", Verdict: inbox.RatingAgree, BatchID: "rb1", BatchHash: "sha256:p1", Mode: "batch", Bot: "Rater One",
 			}, now.Add(3*time.Second)); err != nil {
 				t.Fatal(err)
 			}

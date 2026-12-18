@@ -63,6 +63,8 @@ type Config struct {
 	ManagerDialogs        func() ([]LiveDialog, error)
 	// MayAnswerDialogs is whether the request's device may answer permission prompts; nil: none may.
 	MayAnswerDialogs func(*http.Request) bool
+	// MayRate is whether the request's device may rate decisions/handoffs and overrule decisions; nil: none may.
+	MayRate func(*http.Request) bool
 	// ManagerDialogReply answers a prompt; the func says whether the device still may, as the reply may have to wait.
 	ManagerDialogReply func(DialogReply, *openbot.Device, func() bool) (DialogReplyResult, error)
 	// ScrubHome shortens home in what a device that can't answer a prompt sees of it; nil: nothing does.
@@ -96,7 +98,8 @@ type Config struct {
 	AnswersGuard func(http.Handler) http.Handler
 	// ManagerSendGuard wraps POST /v1/manager/send and /v1/manager/clear, and says who may ClearPick; defaults to ManagerGuard (or Guard) when nil.
 	ManagerSendGuard func(http.Handler) http.Handler
-	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate (paired browser cookie session only); defaults to ManagerSendGuard when nil.
+	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate, POST /v1/manager/decisions/rate, and POST /v1/overrule
+	// (paired browser cookie session with ScopeRates); defaults to ManagerSendGuard when nil.
 	ManagerRateGuard func(http.Handler) http.Handler
 	// Pair answers POST /v1/pair, which needs no X-Dev-Page (the code guards it): Auth.Pair. Required.
 	Pair http.Handler
@@ -170,7 +173,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/start", cfg.Guard(fromPage(http.HandlerFunc(cfg.start))))
 	mux.Handle("POST /v1/doing", cfg.Guard(fromPage(http.HandlerFunc(cfg.doing))))
 	mux.Handle("POST /v1/reopen", cfg.Guard(fromPage(http.HandlerFunc(cfg.reopen))))
-	mux.Handle("POST /v1/overrule", cfg.Guard(fromPage(http.HandlerFunc(cfg.overrule))))
+	mux.Handle("POST /v1/overrule", rateGuard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
 	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
@@ -315,6 +318,7 @@ type counts struct {
 type board struct {
 	Version  string   `json:"version"`
 	TestMode bool     `json:"test_mode,omitempty"`
+	MayRate  bool     `json:"may_rate,omitempty"`
 	Statuses []string `json:"statuses"`
 	Counts   counts   `json:"counts"`
 	// ManagerRuns: Start on a closed boss's item needs it
@@ -335,14 +339,11 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allowHandOn := cfg.HasManagerScope != nil && cfg.HasManagerScope(r)
-	if !allowHandOn && bytes.Contains(b.Lists, []byte(`"hand_on"`)) {
-		if stripped, ok := stripHandOnFromLists(b.Lists); ok {
-			b.Lists = stripped
-			if body, merr := json.Marshal(b); merr == nil {
-				sum := sha256.Sum256(body)
-				etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
-			}
-		}
+	if !allowHandOn {
+		b, etag = stripBoard(b, etag)
+	}
+	if cfg.mayRate(r) {
+		b, etag = withMayRate(b, etag)
 	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
@@ -354,6 +355,31 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		Generated int64 `json:"generated"`
 		board
 	}{cfg.Now().Unix(), b})
+}
+
+func withMayRate(b board, etag string) (board, string) {
+	b.MayRate = true
+	if body, err := json.Marshal(b); err == nil {
+		sum := sha256.Sum256(body)
+		etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	}
+	return b, etag
+}
+
+func stripBoard(b board, etag string) (board, string) {
+	if !bytes.Contains(b.Lists, []byte(`"hand_on"`)) {
+		return b, etag
+	}
+	stripped, ok := stripHandOnFromLists(b.Lists)
+	if !ok {
+		return b, etag
+	}
+	b.Lists = stripped
+	if body, err := json.Marshal(b); err == nil {
+		sum := sha256.Sum256(body)
+		etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	}
+	return b, etag
 }
 
 func stripHandOnFromLists(raw json.RawMessage) (json.RawMessage, bool) {
@@ -511,6 +537,7 @@ func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
 	}
 	st.TestMode = cfg.TestMode
 	st.AnswersPrompts = cfg.mayAnswer(r)
+	st.MayRate = cfg.mayRate(r)
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }
@@ -552,6 +579,9 @@ func (cfg Config) managerMessages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, feed)
 }
 
+// unreadHeader marks an answer that lacks something the Mac couldn't read.
+const unreadHeader = "X-Dev-Unread"
+
 func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	if cfg.ManagerDialogs == nil {
 		writeJSON(w, http.StatusOK, []LiveDialog{})
@@ -560,6 +590,10 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	dialogs, err := cfg.ManagerDialogs()
 	if err != nil {
 		log.Printf("dev serve: manager dialogs: %v", err)
+	}
+	if err != nil && len(dialogs) > 0 {
+		w.Header().Set(unreadHeader, "1")
+	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read live dialogs")
 		return
 	}
@@ -580,6 +614,10 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 
 func (cfg Config) mayAnswer(r *http.Request) bool {
 	return cfg.MayAnswerDialogs != nil && cfg.MayAnswerDialogs(r)
+}
+
+func (cfg Config) mayRate(r *http.Request) bool {
+	return cfg.MayRate != nil && cfg.MayRate(r)
 }
 
 func (cfg Config) managerDialogReply(w http.ResponseWriter, r *http.Request) {

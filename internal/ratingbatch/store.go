@@ -246,7 +246,7 @@ func (st *logState) applyEntry(e logEntry, path string, lineNum int) error {
 			return fmt.Errorf("rating-batches log %s line %d: duplicate request_id %q", path, lineNum, e.RequestID)
 		}
 		p := e.Propose
-		if p.Project != AllowedProject || p.By != AllowedBot || len(p.Items) == 0 || p.ExpiresAt <= e.At || p.PayloadHash == "" {
+		if p.Project != AllowedProject || checkSignature(p.By) != nil || len(p.Items) == 0 || p.ExpiresAt <= e.At || p.PayloadHash == "" {
 			return fmt.Errorf("rating-batches log %s line %d: invalid propose metadata", path, lineNum)
 		}
 		b := &Batch{
@@ -667,14 +667,8 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 	if err := ValidProjectForBatch(req.Project); err != nil {
 		return ProposeOutput{}, err
 	}
-	if strings.TrimSpace(req.By) == "" {
-		return ProposeOutput{}, InvalidInput{errors.New("--by is required")}
-	}
-	if req.By != AllowedBot {
-		return ProposeOutput{}, Refused{
-			Code: CodeForbiddenBot,
-			Err:  fmt.Errorf("only %q may propose decision rating batches, not %q", AllowedBot, req.By),
-		}
+	if err := checkSignature(req.By); err != nil {
+		return ProposeOutput{}, err
 	}
 	if err := openbot.CheckRequestID(req.RequestID); err != nil {
 		return ProposeOutput{}, InvalidInput{err}
@@ -874,14 +868,8 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 	if strings.TrimSpace(req.BatchHash) == "" {
 		return ApplyOutput{}, InvalidInput{errors.New("--batch-hash is required")}
 	}
-	if strings.TrimSpace(req.By) == "" {
-		return ApplyOutput{}, InvalidInput{errors.New("--by is required")}
-	}
-	if req.By != AllowedBot {
-		return ApplyOutput{}, Refused{
-			Code: CodeForbiddenBot,
-			Err:  fmt.Errorf("only %q may apply decision rating batches, not %q", AllowedBot, req.By),
-		}
+	if err := checkSignature(req.By); err != nil {
+		return ApplyOutput{}, err
 	}
 	if err := openbot.CheckRequestID(req.RequestID); err != nil {
 		return ApplyOutput{}, InvalidInput{err}
@@ -1297,10 +1285,9 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 	if strings.TrimSpace(batchID) == "" {
 		return StatusOutput{}, InvalidInput{errors.New("batch id is required")}
 	}
-	if checkBy && by != AllowedBot {
-		return StatusOutput{}, Refused{
-			Code: CodeForbiddenBot,
-			Err:  fmt.Errorf("only %q may inspect decision rating batches, not %q", AllowedBot, by),
+	if checkBy {
+		if err := checkSignature(by); err != nil {
+			return StatusOutput{}, err
 		}
 	}
 	if now.IsZero() {

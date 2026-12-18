@@ -262,7 +262,7 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 		var blocked map[string]ApprovalBlockReason
 		var merr error
 		if okSelf && len(bt.Notes) > 0 {
-			blocked, merr = sb.withBatchApprovals(bt, time.Now(), func() (bool, error) {
+			blocked, merr = sb.withBatchApprovals(bt, time.Now, func() (bool, error) {
 				var jerr error
 				data, jerr = json.Marshal(payload)
 				return jerr == nil, jerr
@@ -344,7 +344,7 @@ func agyBossStop(c *tmux.Client, pane string, e agyBossEvent) (string, bool, err
 			text += "\n\n" + list
 		}
 		var data []byte
-		blocked, merr := b.withBatchApprovals(bt, time.Now(), func() (bool, error) {
+		blocked, merr := b.withBatchApprovals(bt, time.Now, func() (bool, error) {
 			var jerr error
 			data, jerr = json.Marshal(map[string]any{
 				"decision": "continue",

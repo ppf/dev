@@ -325,8 +325,20 @@ func TestWorkerRules(t *testing.T) {
 					t.Errorf("%s (share=%v): %q %d times, want %d", tt.name, share, sub, got, want)
 				}
 			}
-			if got := strings.Contains(out, advisor); got != (tt.want && tt.kind == agent.Claude) {
-				t.Errorf("%s (share=%v): advisor rule %v", tt.name, share, got)
+			for _, sub := range []string{advisor, "Agent tool"} {
+				if got := strings.Contains(out, sub); got != (tt.want && tt.kind == agent.Claude) {
+					t.Errorf("%s (share=%v): claude rule %q = %v", tt.name, share, sub, got)
+				}
+			}
+			for _, sub := range []string{"invoke_subagent", "200k tokens"} {
+				if got := strings.Contains(out, sub); got != (tt.want && tt.kind == agent.Agy) {
+					t.Errorf("%s (share=%v): agy rule %q = %v", tt.name, share, sub, got)
+				}
+			}
+			for _, sub := range []string{"spawn_agent", "fork_turns"} {
+				if strings.Contains(out, sub) {
+					t.Errorf("%s (share=%v): unexpected codex rule %q in hook output", tt.name, share, sub)
+				}
 			}
 			if got := strings.Contains(out, memo); tt.kind == agent.Agy && got != share {
 				t.Errorf("%s (share=%v): memory %v", tt.name, share, got)
@@ -362,6 +374,9 @@ func TestAgyWorkerCompaction(t *testing.T) {
 		out, err := AgyWorkerHook(c, "%2", fmt.Appendf(nil, `{"hookEventName":"PreInvocation","invocationNum":3,"conversationId":%q,"transcriptPath":%q}`, tt.conversation, transcript))
 		if got := strings.Contains(out, "Standing rules"); err != nil || got != tt.want || started != tt.started {
 			t.Errorf("step %d: rules %v, recorded %q, %v; want %v, %q", i, got, started, err, tt.want, tt.started)
+		}
+		if tt.want && (!strings.Contains(out, "invoke_subagent") || !strings.Contains(out, "200k tokens")) {
+			t.Errorf("step %d: reinjected agy rules missing invoke_subagent or 200k tokens:\n%s", i, out)
 		}
 	}
 }

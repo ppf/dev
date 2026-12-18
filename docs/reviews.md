@@ -1,6 +1,6 @@
 # Regular reviews
 
-The rules of the recurring reviews of how `dev` is used and built, for the dev boss, its workers and an OpenBot bot. Commands, local paths, check files, client rules and one-off additions are in a local annex that is not in this repository. The Thursday run needs both this file and the annex and stops if either is missing. The annex is not for bots.
+The rules of the recurring reviews of how `dev` is used and built, for the manager, the bosses and their workers. Commands, local paths, check files, client rules and one-off additions are in a local annex that is not in this repository. The Thursday run needs both this file and the annex and stops if either is missing.
 
 | Review | When | Who | Result |
 |---|---|---|---|
@@ -9,13 +9,13 @@ The rules of the recurring reviews of how `dev` is used and built, for the dev b
 | [Spend](#3-spend) | same run | Claude only | report sections, short summary |
 | [Code](#4-code) | same run | Claude readers | code gaps, asks |
 | [Memory and rules](#5-memory-and-rules) | same run; weekly repeat proposed | Claude | findings, each with a fix |
-| [Stale cards and old decisions](#6-stale-cards-and-old-decisions) | proposed weekly, Wednesday; off until verified | a light reviewer bot | up to 3 parked cards |
+| [Stale cards and old decisions](#6-stale-cards-and-old-decisions) | weekly, Thursday, per project | a short Claude worker of each project's boss | sure items closed with proof, one ask for the rest |
 
 ## Rules for every review
 
 **Action gates**
-- Report only. No repository edit, rule change, memory change or ticked item before the user's pick.
-- Never prompt, message, close or clear a session for a review. Sessions still running are read as they are, and the report states the cut-off time.
+- Report only. No repository edit, rule change, memory change or ticked item before the user's pick. One exception, by the user's decision of 2026-12-17: in [section 6](#6-stale-cards-and-old-decisions) a boss closes the sure items of its own list and notes mistakes in its project's memory topic `list-cleaner`.
+- Never prompt, message, close or clear a session for a review. Section 6 is the exception: the manager hands it to each boss, and the boss starts and closes its own worker. Sessions still running are read as they are, and the report states the cut-off time.
 - A review grants no new permission and changes no gate. If it needs one, that is a separate question to the user.
 - A source that can't be read is skipped and named as a gap, unless a section says the review stops. No workaround.
 
@@ -23,15 +23,15 @@ The rules of the recurring reviews of how `dev` is used and built, for the dev b
 - No model reads raw transcripts: only the digest script does, and it redacts key-shaped strings and mail addresses. If it reports one left, fix the redaction first and read nothing before. From raw files a model gets only counts, timestamps and fixed type values that local commands produce, never text.
 - Session digests hold client data: their readers are Claude only. Digests stay in the session's scratch directory and are not copied anywhere shared.
 - No client names, person names, mail text or keys in a report, ask or card. Client-project sessions go by neutral labels; the mapping stays local.
-- A project marked as restricted: of its memory, from any source including the save log, only file names and dates reach an eligible Claude reader, and that project's boss checks the content. Its memory, files and session content go to no other provider; the one accepted exception is what the list in [section 6](#6-stale-cards-and-old-decisions) says about it.
+- A project marked as restricted: of its memory, from any source including the save log, only file names and dates reach an eligible Claude reader, and that project's boss checks the content; the worker of section 6, inside that project, reads it too. Its memory, files and session content go to no other provider; the one accepted exception is what the dev boss's list says about it to bots that read that list ([section 6](#6-stale-cards-and-old-decisions)).
 
 **Quota and agents**
 - All reviews share the same subscription limits; moving a review to another agent saves nothing by itself.
 - The Claude run starts only with subscription limit left, otherwise after the reset. A missed week is covered by the next run. A bug that breaks bosses is fixed at once and does not wait for a review.
-- One review worker. Its readers are in-process subagents, never separate sessions; no ultracode, no workflow.
+- One review worker, and for section 6 one per project. Its readers are in-process subagents, never separate sessions; no ultracode, no workflow.
 
 **Asks**
-- Check the open list first: no ask or card for something already open there. In these reviews a bot reads it only as [section 6](#6-stale-cards-and-old-decisions) allows.
+- Check the open list first: no ask or card for something already open there.
 - An ask carries the question, the finding with its count, a reference into the report, options with cost and effect with the recommended one first, and details: what, why, size, done when.
 - Sizes are wall-clock: XS up to 30 minutes, up to L for a day or more.
 
@@ -92,17 +92,19 @@ The manager hands the run to the dev boss with the period: from the previous rep
 - **Output:** findings, each with a proposed fix. No second report of what another standing check or an open card already covers.
 - **Done:** every changed file was looked at or named as skipped; changes wait for the user's pick.
 
-## Light weekly review
+## Weekly check of each list
 
 ### 6. Stale cards and old decisions
 
-A proposal for an existing OpenBot bot of the `dev` project. It is off until the checks below pass; the parked re-check in [Code](#4-code) covers old items meanwhile.
+Replaces the earlier proposal of a weekly bot review. The worker's whole text is `dev agent skill list-cleaner` ([source](../internal/skill/list-cleaner.md)), the same for every project; this section only says how it fits the other reviews.
 
-- **Checks:** only rows marked open (`☐`) or waiting (`◌`); ticked rows (`☑`) are left out. Items and asks that their own text shows as overtaken or no longer needed, and items that contradict each other. The plain list has no full details and no dates of adding: age is claimed only where a row shows it, a row that can't be judged from the list is skipped, and a card says that only the list was read.
-- **Sources:** `dev todo list --boss boss-dev` as plain text, without `--json` or `--all`; `--disk` only without tmux. The user accepts that this list can mention other projects, restricted ones too: the bot does not quote, summarise or report those items and queries no other project. No files, saved state, memory, rules, transcripts or digests. Memory and rules stay with Claude.
-- **Cadence:** proposed weekly, Wednesday, before the Claude run.
-- **Who:** the bot on `gpt-6.3-astra`, medium, with no fallback model and no new permission. It runs `dev limits`, that list read and `dev bot todo add`, nothing else. `dev` checks the kind of caller, not this whole role. In this run it adds its parked cards without asking about each one first.
-- **Each run:** it starts only with a reliable weekly reading of the bot's pool in `dev limits`: state `ok`, and the remaining share above any weekly pause the user set for the current work. No 5-hour reading is required. A missing reading or a failed list read ends the run with no card; a list with no open row is a successful run with nothing found.
-- **Turning it on:** the user confirms the bot's trial card, runs the review once by hand, then sets up the schedule and checks the first unattended run. It stays on only if that run is verified as successful; a stall, failure or unknown outcome turns it off. An add with an error or unknown outcome is not repeated.
-- **Output:** at most 3 new parked cards a run, none for something already open on the list or covered by an open cleanup or audit card. Nothing found: no card, one line saying so.
-- **Done:** the run named what it read and what it skipped. Cards change nothing until the user or the boss acts on them.
+- **Checks:** which open items of a project's list are done, outdated or part of another item, each with proof from a source: code, a PR that was read, a release, a log, the live state. A title, a link to a merged PR or a version that has passed is no proof.
+- **Sources:** the project's list with details, its code, PRs, rules and memory, and its own additions in the memory topic `list-cleaner`. An item about another project stays open, named by number only and not looked up.
+- **Scope:** the first run takes the whole list. After that items that changed, have a new PR state or were last checked 4 weeks ago, the longest unchecked first, at most 40 a project. A list with no open item is skipped.
+- **Who:** Claude only, in every project. The manager hands the run to each project's boss together with the session analysis; the boss starts one short worker, which only reads and reports. The manager checks its own list itself. A project's data stays in that project's run.
+- **Closing:** the boss checks that the proof holds and, right before each tick, that the item is unchanged, then ticks the sure ones with the proof in `--result`. Never closed this way: the user's items, asks, items waiting on a person or an open ask, items someone works on. They go with the doubtful ones and the merges in one ask for the user; its answer covers only what that run proposed.
+- **Mistakes:** a wrong close, a reopened item or "still needed" as an answer goes at once into that memory topic. The same kind in two projects, or twice in one: the session analysis proposes a change of the text.
+- **Output:** `result.md`, `close.tsv` and `ask.tsv` of the run, and `checked.tsv` with the last check of each item, under `~/.local/state/dev/list-cleaner/<project>/`; the cost of the run in `result.md`.
+- **Done:** every item taken has a verdict with evidence, every closed one has its proof in `--result`, and there is at most one ask.
+
+Bots that close stale cards (`dev bot todo done`, `dev bot triage`) are no part of this review. What they may do is each project's `bot_todo_done` in `projects.toml`, off by default and the same for every bot. The user accepts that the dev boss's list, which any bot can read, can mention other projects, restricted ones too.

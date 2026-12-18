@@ -17,6 +17,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/opencode"
+	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -39,6 +40,9 @@ var (
 	// errNoAgentPane: the session exists but no agent registered in it (yet).
 	errNoAgentPane = errors.New("has no agent pane")
 )
+
+// OptStuckSince is the pane option holding a stuck worker's last progress (unix seconds), by its boss's inbox.Watch.
+const OptStuckSince = "@dev_stuck_since"
 
 // Agent is one session's agent pane as `dev agent list` and `get` report it.
 type Agent struct {
@@ -91,6 +95,13 @@ type Agent struct {
 	Note     string `json:"-"`
 	// Since is when its state began, once ReadSince read it; zero when unknown.
 	Since time.Time `json:"-"`
+	// ActiveAt, StuckSince and Progress are there once ReadActivity read them.
+	// ActiveAt is when it last ran a hook or changed state, unix seconds; 0 when unknown.
+	ActiveAt int64 `json:"-"`
+	// StuckSince is the last progress of a worker its boss's inbox holds stuck (inbox.StuckWorking); 0 when it isn't.
+	StuckSince int64 `json:"-"`
+	// Progress is what it last reported (dev agent progress); nil for nothing.
+	Progress *progress.Progress `json:"-"`
 	// Exited marks a worker whose agent has ended, its pane back at its shell (ResolveExited only).
 	Exited bool `json:"-"`
 }
@@ -163,6 +174,12 @@ type row struct {
 	ResumeAt string `tmux:"@dev_resume_at"`
 }
 
+// unix is a pane option's unix seconds, 0 when unset or malformed.
+func unix(v string) int64 {
+	sec, _ := strconv.ParseInt(v, 10, 64)
+	return sec
+}
+
 // List returns every session's agent, in tmux's session order; sessions without one are left out.
 func List(c *tmux.Client) ([]Agent, error) {
 	agents, _, err := list(c)
@@ -199,6 +216,33 @@ func (a *Agent) ReadSince(c *tmux.Client) error {
 	}
 	if sec, err := strconv.ParseInt(strings.TrimSpace(out), 10, 64); err == nil && sec > 0 {
 		a.Since = time.Unix(sec, 0)
+	}
+	return nil
+}
+
+// ReadActivity sets the agents' ActiveAt, StuckSince and Progress.
+func ReadActivity(c *tmux.Client, agents []Agent) error {
+	rows, err := tmux.Query[struct {
+		Pane     string `tmux:"pane_id"`
+		Since    string `tmux:"@agent_since"`
+		Active   string `tmux:"@agent_active"`
+		Stuck    string `tmux:"@dev_stuck_since"`
+		Progress string `tmux:"@dev_progress"`
+	}](c, "list-panes", "-a")
+	if err != nil {
+		return err
+	}
+	for _, r := range rows {
+		i := slices.IndexFunc(agents, func(a Agent) bool { return a.Pane == r.Pane })
+		if i < 0 {
+			continue
+		}
+		a := &agents[i]
+		a.ActiveAt, a.Progress = max(unix(r.Active), unix(r.Since)), progress.Decode(r.Progress)
+		// A hook since, or an ended turn, outdates the mark before the next inbox.Watch clears it
+		if at := unix(r.Stuck); a.State == agent.Working && at >= a.ActiveAt {
+			a.StuckSince = at
+		}
 	}
 	return nil
 }

@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -154,38 +154,41 @@ func TestRecordClaudeLimitsBrokenFile(t *testing.T) {
 	}
 }
 
-// Picks go by a Claude limit hit, never by what its windows say.
-func TestClaudeWindowsLeavePicks(t *testing.T) {
+// Active Claude windows from claude-limits.json below min_remaining_pct enforce the pool floor in picks.
+func TestClaudeWindowsEnforceFloor(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	agents := []string{"codex", "agy"}
-	picks := func(dir string) []any {
+	read := func(dir string) *QuotaSnapshot {
 		snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Now: now,
 			RunAgy: func(context.Context) ([]byte, error) {
-				return []byte("Gemini Models\tWeekly Limit Remaining\t3%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t96%\t2026-12-07T13:05:55Z\n" +
+				return []byte("Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t96%\t2026-12-07T13:05:55Z\n" +
 					"Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-13T11:34:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"), nil
 			},
 			RunCodex: func(context.Context, string) ([]byte, error) {
-				return []byte(`{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":` + itoa(now.Add(time.Hour).Unix()) + `}}}`), nil
+				return []byte(`{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":` + itoa(now.Add(100*time.Hour).Unix()) + `}}}`), nil
 			}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var all []any
-		for _, kind := range Kinds() {
-			res, err := Resolve(Request{Kind: kind, Agents: agents, Quota: snap, Now: now})
-			all = append(all, res, err)
-		}
-		res, err := ResolveReviewer(ReviewRequest{Author: "codex", Agents: agents, Quota: snap, Now: now})
-		return append(all, res, err, NextFallback("codex", []string{"claude", "codex", "agy"}, nil, snap, 0, now))
+		return snap
 	}
 	dir := t.TempDir()
-	if err := RecordClaudeLimits(dir, claudeStatus(97, now.Add(time.Hour), 100, now.Add(50*time.Hour)), now); err != nil {
+	// Record Claude at 8% weekly remaining (below 10% floor), even 2 hours stale.
+	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 92, now.Add(10*time.Hour)), now.Add(-2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	wantLimit(t, "Claude's week", cachedLimits(t, dir, now)["claude"].Week, LimitOut, 0, now)
-	if with, without := picks(dir), picks(t.TempDir()); !reflect.DeepEqual(with, without) {
-		t.Errorf("with Claude's windows low:\n%+v\nwithout them:\n%+v", with, without)
+	wantLimit(t, "Claude's week", cachedLimits(t, dir, now)["claude"].Week, LimitLow, 8, now.Add(-2*time.Hour))
+	snap := read(dir)
+	res, err := Resolve(Request{Kind: Feature, Agents: agents, Quota: snap, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Pick.Agent == "claude" {
+		t.Fatalf("feature picked claude %v despite 8%% weekly remaining; want fallback", res.Pick)
+	}
+	if !slices.ContainsFunc(res.Skipped, func(sk SkippedOption) bool { return sk.Pool == "claude" }) {
+		t.Fatalf("expected claude to be skipped, got skipped=%+v", res.Skipped)
 	}
 }
 
@@ -567,6 +570,82 @@ func TestAgyDisabledWindow(t *testing.T) {
 			t.Errorf("week %v: %+v; want no error, out only by the week", week, l)
 		}
 		wantLimit(t, "5h, long ago", cachedLimits(t, dir, now.Add(6*time.Hour))["agy-claude"].FiveHour, LimitUnknown, -1, now)
+	}
+}
+
+// Both windows disabled on an agy pool is a valid read with Known=false, no error, and no stale percentages.
+func TestAgyBothWindowsDisabled(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 13, 0, 0, time.UTC)
+	const gemini = "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t90%\t2026-12-08T15:13:06Z\n"
+	const claudeBothDisabled = "Claude and GPT models\tWeekly Limit Remaining\tdisabled\t\nClaude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n"
+	const geminiBothDisabled = "Gemini Models\tWeekly Limit Remaining\tdisabled\t\nGemini Models\tFive Hour Limit Remaining\tdisabled\t\n"
+
+	dir, asked := t.TempDir(), 0
+	read := func(at time.Time, windows bool, out string) *QuotaSnapshot {
+		t.Helper()
+		snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: at, Windows: windows,
+			RunAgy: func(context.Context) ([]byte, error) {
+				asked++
+				return []byte(out), nil
+			}})
+		if err != nil {
+			t.Fatalf("ReadQuota: %v", err)
+		}
+		return snap
+	}
+
+	read(now.Add(-10*time.Minute), true, gemini+"Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-13T11:34:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t70%\t2026-12-08T12:00:00Z\n")
+	snap := read(now, true, gemini+claudeBothDisabled)
+	if _, known := snap.Remaining("agy-claude", now); known {
+		t.Fatal("both windows disabled should leave agy-claude Known=false")
+	}
+	l := snap.Limits(0, now)[3]
+	wantLimit(t, "5h", l.FiveHour, LimitDisabled, -1, now)
+	wantLimit(t, "week", l.Week, LimitDisabled, -1, now)
+	if l.Error != "" || l.Out {
+		t.Errorf("agy-claude limits = %+v; want no error and not out", l)
+	}
+
+	// Display read within TTL reuses cached disabled state without calling agy again.
+	later := now.Add(time.Minute)
+	read(later, true, "")
+	if asked != 2 {
+		t.Fatalf("display read asked %d times, want 2 (reused cache)", asked)
+	}
+	clCached := cachedLimits(t, dir, later)["agy-claude"]
+	wantLimit(t, "cached 5h", clCached.FiveHour, LimitDisabled, -1, now)
+	wantLimit(t, "cached week", clCached.Week, LimitDisabled, -1, now)
+	if clCached.Error != "" {
+		t.Errorf("cached error = %q, want empty", clCached.Error)
+	}
+
+	// Pick read (Windows=false) re-queries agy instead of reusing disabled windows.
+	read(later, false, gemini+claudeBothDisabled)
+	if asked != 3 {
+		t.Fatalf("pick read asked %d times, want 3", asked)
+	}
+
+	// Both pools completely disabled still updates display cache cleanly.
+	read(now.Add(10*time.Minute), true, geminiBothDisabled+claudeBothDisabled)
+	allCached := cachedLimits(t, dir, now.Add(11*time.Minute))
+	for _, pool := range []string{"agy-gemini", "agy-claude"} {
+		if allCached[pool].FiveHour.State != LimitDisabled || allCached[pool].Week.State != LimitDisabled || allCached[pool].Error != "" {
+			t.Errorf("%s = %+v; want both windows disabled without error", pool, allCached[pool])
+		}
+	}
+
+	// An unreadable pool after a both-disabled cache entry must not be treated as fresh on the next display read.
+	atErr := now.Add(20 * time.Minute)
+	if _, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: atErr, Windows: true,
+		RunAgy: func(context.Context) ([]byte, error) {
+			asked++
+			return []byte(claudeBothDisabled), nil
+		}}); err == nil {
+		t.Fatal("missing agy-gemini should return an error")
+	}
+	read(atErr.Add(time.Minute), true, geminiBothDisabled+claudeBothDisabled)
+	if asked != 6 {
+		t.Fatalf("asked = %d, want 6 (error cache entry must not be reused as fresh)", asked)
 	}
 }
 

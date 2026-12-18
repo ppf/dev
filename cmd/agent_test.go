@@ -109,8 +109,8 @@ func TestAgentSkill(t *testing.T) {
 	if err != nil || !strings.HasPrefix(manager, "## Manager\n") || !strings.Contains(manager, "**You manage, the bosses work.**") || strings.Contains(manager, "## Messages between bosses") {
 		t.Errorf("agent skill dev-agents-manager = %.60q, %v, want the manager section alone", manager, err)
 	}
-	for name, claude := range map[string]bool{"worker-rules": false, "worker-rules-claude": true} {
-		if out, _, err := execute(t, "", "agent", "skill", name); err != nil || out != skill.WorkerRules(claude)+"\n" {
+	for name, kind := range map[string]string{"worker-rules": "", "worker-rules-claude": "claude", "worker-rules-agy": "agy", "worker-rules-codex": "codex"} {
+		if out, _, err := execute(t, "", "agent", "skill", name); err != nil || out != skill.WorkerRules(kind)+"\n" {
 			t.Errorf("agent skill %s = %q, %v", name, out, err)
 		}
 	}
@@ -120,8 +120,26 @@ func TestAgentSkill(t *testing.T) {
 	if out, _, err := execute(t, "", "agent", "skill", "draft-reply"); err != nil || !strings.Contains(out, "dev todo ask --type draft") {
 		t.Errorf("agent skill draft-reply = %.40q, %v", out, err)
 	}
-	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, desktop-boss, second-reader, draft-reply, worker-rules or worker-rules-claude` {
+	if out, _, err := execute(t, "", "agent", "skill", "panes-and-memory"); err != nil || !strings.Contains(out, "## Codex panes") || !strings.Contains(out, "## agy panes") || !strings.Contains(out, "## Shared memory and rules") {
+		t.Errorf("agent skill panes-and-memory = %.60q, %v", out, err)
+	}
+	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, list-cleaner, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex` {
 		t.Errorf("agent skill boss = %v, want an unknown-skill error", err)
+	}
+}
+
+// "-" with nothing on stdin is refused before any target is looked up; other text goes on to the lookup.
+func TestAgentPromptDash(t *testing.T) {
+	const empty = `empty prompt: "-" reads it from stdin, which had no text`
+	for _, stdin := range []string{"", " \n\n"} {
+		for _, args := range [][]string{{"agent", "prompt", "app", "-"}, {"agent", "prompt", "app", "-", "--kind", "work", "--command", "Go"}} {
+			if _, _, err := execute(t, stdin, args...); err == nil || err.Error() != empty {
+				t.Errorf("%q with stdin %q = %v, want %q", args, stdin, err, empty)
+			}
+		}
+	}
+	if _, _, err := execute(t, "Fix it", "agent", "prompt", "no-such-agent", "-"); err == nil || err.Error() == empty {
+		t.Errorf("- with text = %v, want the missing agent's error", err)
 	}
 }
 
@@ -182,7 +200,7 @@ func TestRemovedAgentConfig(t *testing.T) {
 			if _, _, err := execute(t, "", "agent", "pick", "app", "--kind", "feature", "--no-quota"); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("pick app = %v, want %q", err, tt.want)
 			}
-			if out, _, err := execute(t, "", "agent", "pick", "other", "--kind", "feature", "--no-quota"); err != nil || !strings.HasPrefix(out, "feature: claude ") {
+			if out, _, err := execute(t, "", "agent", "pick", "other", "--kind", "feature", "--no-quota"); err != nil || !strings.HasPrefix(out, "feature (normal): claude ") {
 				t.Errorf("pick other = %q, %v, want a Claude pick", out, err)
 			}
 		})
@@ -487,8 +505,11 @@ func TestCodexWorkerRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got struct{ V string }
-		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(false)+"\n\n"+inbox.CodexWorkerMemoryRule("app") {
+		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(agent.Codex)+"\n\n"+inbox.CodexWorkerMemoryRule("app") {
 			t.Errorf("%s: %q, %v; want %q before the rules", tt.name, got.V, err, tt.want)
+		}
+		if !strings.Contains(got.V, `fork_turns: "none"`) || !strings.Contains(got.V, "spawn_agent") {
+			t.Errorf("%s: codex worker rules missing spawn_agent fork_turns rule: %q", tt.name, got.V)
 		}
 	}
 	writeTestFile(t, filepath.Join(home, "config.toml"), trust)
@@ -608,7 +629,7 @@ agents = ["agy"]
 			t.Fatal(err)
 		}
 		out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-		if err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-neon-medium ") ||
+		if err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-neon-medium ") ||
 			!strings.Contains(stderr, "agy quota not fully read") || !strings.Contains(stderr, tt.why) {
 			t.Errorf("pick with %q = %q, stderr %q, err %v", tt.script, out, stderr, err)
 		}
@@ -662,7 +683,7 @@ agents = ["agy"]
 			{"0%", "claude sonnet medium"},
 		} {
 			got, stderr := pick(t, tc.week, disabled)
-			if !strings.HasPrefix(got, "scoped-code: "+tc.model+" (") || stderr != "" {
+			if !strings.HasPrefix(got, "scoped-code (normal): "+tc.model+" (") || stderr != "" {
 				t.Errorf("week %s: pick %q, stderr %q; want %s without a warning", tc.week, got, stderr, tc.model)
 			}
 		}
@@ -714,9 +735,14 @@ agents = ["opencode"]
 	for _, tt := range []struct {
 		project, want string
 	}{
-		{"app", "scoped-code: claude sonnet medium (a fix or tests against a clear spec, docs for existing code, release chores)\n  app allows claude\n"},
-		{"pilot", "scoped-code: agy gemini-4-neon-medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
-			"  alternative: codex gpt-6.3-astra medium\n  alternative: claude sonnet medium\n  alternative: agy gemini-4-hydrogen-medium\n  alternative: agy claude-opus-5-5-medium\n  pilot allows claude, codex, agy\n"},
+		{"app", "scoped-code (normal): claude sonnet medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+			"  rule: table order (claude meter unknown)\n" +
+			"  pools: claude (unknown)\n" +
+			"  app allows claude\n"},
+		{"pilot", "scoped-code (normal): agy gemini-4-neon-medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+			"  rule: table order (agy-gemini meter unknown)\n" +
+			"  pools: agy-gemini 90% (unknown pace), codex (unknown), claude (unknown)\n" +
+			"  alternative: codex gpt-6.3-astra medium\n  alternative: claude sonnet medium\n  alternative: agy gemini-4-hydrogen-medium\n  pilot allows claude, codex, agy\n"},
 	} {
 		if out, _, err := execute(t, "", "agent", "pick", tt.project, "--kind", "scoped-code"); err != nil || out != tt.want {
 			t.Errorf("pick %s = %q, %v; want %q", tt.project, out, err, tt.want)
@@ -724,7 +750,7 @@ agents = ["opencode"]
 	}
 
 	outHard, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "feature", "--change", "hard", "--reason", "race", "--no-quota")
-	if err != nil || !strings.Contains(outHard, "alternative: codex gpt-6.3-astra high\n") {
+	if err != nil || !strings.Contains(outHard, "alternative: codex gpt-6.3-astra high\n") || !strings.Contains(outHard, "alternative: agy gemini-4-carbon-medium\n") {
 		t.Errorf("hard feature pick = %q, %v", outHard, err)
 	}
 
@@ -736,21 +762,23 @@ agents = ["opencode"]
 		t.Fatal(err)
 	}
 	outLow, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-	wantLow := "scoped-code: codex gpt-6.3-astra medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
-		"  alternative: claude sonnet medium\n  alternative: agy claude-opus-5-5-medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 3% < 10%)\n  skipped: agy gemini-4-hydrogen-medium (agy-gemini 3% < 10%)\n  pilot allows claude, codex, agy\n"
+	wantLow := "scoped-code (normal): codex gpt-6.3-astra medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+		"  rule: fallback (skipped agy-gemini 3% < 10%); table order (codex meter unknown)\n" +
+		"  pools: agy-gemini 3% (skipped), codex (unknown), claude (unknown)\n" +
+		"  alternative: claude sonnet medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 3% < 10%)\n  skipped: agy gemini-4-hydrogen-medium (agy-gemini 3% < 10%)\n  pilot allows claude, codex, agy\n"
 	if err != nil || outLow != wantLow {
 		t.Errorf("pick low quota = %q, %v; want %q", outLow, err, wantLow)
 	}
 	outNoQ, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code", "--no-quota")
-	if err != nil || !strings.HasPrefix(outNoQ, "scoped-code: agy gemini-4-neon-medium ") {
+	if err != nil || !strings.HasPrefix(outNoQ, "scoped-code (normal): agy gemini-4-neon-medium ") {
 		t.Errorf("pick --no-quota = %q, %v", outNoQ, err)
 	}
 	revOut, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--no-quota")
-	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic: codex gpt-6.3-astra medium (cross-model review for anthropic code, normal change)") {
+	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic (normal): codex gpt-6.3-astra medium (cross-model review for anthropic code, normal change)") {
 		t.Errorf("pick --review-of claude = %q, %v", revOut, err)
 	}
 	revLow, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--change", "simple", "--no-quota")
-	if err != nil || !strings.HasPrefix(revLow, "review-of:anthropic: codex gpt-6.3-astra low ") || !strings.Contains(revLow, "alternative: agy gemini-4-neon-low\n") {
+	if err != nil || !strings.HasPrefix(revLow, "review-of:anthropic (simple): codex gpt-6.3-astra low ") || !strings.Contains(revLow, "alternative: agy gemini-4-neon-low\n") {
 		t.Errorf("pick --review-of claude --change simple = %q, %v", revLow, err)
 	}
 	revOpen, _, err := execute(t, "", "agent", "pick", "plan", "--review-of", "claude", "--change", "hard", "--no-quota")
@@ -782,7 +810,7 @@ agents = ["opencode"]
 		t.Fatal(err)
 	}
 	outBothOut, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-	if err != nil || !strings.HasPrefix(outBothOut, "scoped-code: claude sonnet medium ") ||
+	if err != nil || !strings.HasPrefix(outBothOut, "scoped-code (normal): claude sonnet medium ") ||
 		!strings.Contains(outBothOut, "skipped: codex gpt-6.3-astra medium") || !strings.Contains(outBothOut, "skipped: agy gemini-4-neon-medium") {
 		t.Errorf("pick scoped-code both out = %q, %v; want claude sonnet medium with skipped codex and agy-gemini", outBothOut, err)
 	}
@@ -806,7 +834,7 @@ agents = ["opencode"]
 		t.Fatal(err)
 	}
 	revGem, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude")
-	if err != nil || !strings.HasPrefix(revGem, "review-of:anthropic: agy gemini-4-neon-medium ") ||
+	if err != nil || !strings.HasPrefix(revGem, "review-of:anthropic (normal): agy gemini-4-neon-medium ") ||
 		!strings.Contains(revGem, "skipped: codex gpt-6.3-astra medium") {
 		t.Errorf("pick --review-of claude codex out = %q, %v; want agy gemini-4-neon-medium skipping codex", revGem, err)
 	}
@@ -828,8 +856,12 @@ agents = ["opencode"]
 		args []string
 		err  string
 	}{
-		{[]string{"agent", "start", "pilot", "--change", "simple"}, "--change needs --kind"},
-		{[]string{"agent", "start", "pilot", "--reason", "race"}, "--change needs --kind"},
+		{[]string{"agent", "start", "pilot", "--change", "simple"}, "--change and --area need --kind"},
+		{[]string{"agent", "start", "pilot", "--reason", "race"}, "--change and --area need --kind"},
+		{[]string{"agent", "start", "pilot", "--area", "secrets"}, "--change and --area need --kind"},
+		{[]string{"agent", "pick", "pilot", "--kind", "scoped-code", "--change", "simple", "--area", "hooks"}, `pilot: sensitive area "hooks" cannot run as --change simple`},
+		{[]string{"agent", "pick", "pilot", "--kind", "easy", "--area", "secrets"}, `pilot: sensitive area "secrets" cannot run as --kind easy`},
+		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--change", "simple", "--area", "approvals"}, `pilot: sensitive area "approvals" cannot be reviewed as --change simple`},
 		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--reason", "race"}, "if any flags in the group [reason review-of]"},
 		{[]string{"agent", "pick", "app"}, `required flag(s) "kind" or "review-of" not set`},
 		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--review-of", "claude"}, `if any flags in the group [kind review-of] are set none of the others can be`},
@@ -929,12 +961,12 @@ agy = ["gemini-4-hydrogen"]
 
 	// Unknown model in [selector.models] warns on stderr without stopping.
 	out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-	if err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-neon-medium ") || !strings.Contains(stderr, "gpt-99-experimental") {
+	if err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-neon-medium ") || !strings.Contains(stderr, "gpt-99-experimental") {
 		t.Fatalf("pick with unknown model = %q, stderr=%q, err=%v", out, stderr, err)
 	}
-	// Per-project [project.models] overrides global agy list: neon filtered out, picks codex sol.
+	// Per-project [project.models] overrides global agy list: neon filtered out, picks codex astra.
 	outH, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code")
-	if err != nil || !strings.HasPrefix(outH, "scoped-code: codex gpt-6.3-astra medium ") || strings.Contains(outH, "gemini-4-neon") {
+	if err != nil || !strings.HasPrefix(outH, "scoped-code (normal): codex gpt-6.3-astra medium ") || strings.Contains(outH, "gemini-4-neon") {
 		t.Fatalf("pick hydrogen = %q, %v; want codex gpt-6.3-astra medium without neon", outH, err)
 	}
 	// Start without --kind refuses off-list model and omitted model for restricted codex.
@@ -977,9 +1009,13 @@ agy = ["gemini-4-hydrogen"]
 	if !strings.Contains(stderrRev, "picked agy gemini-4-neon-high") || !strings.Contains(stderrRev, "pilot-a, pilot-b, pilot-c") {
 		t.Errorf("review over 3/3 cap stderr = %q; want fallback naming pilot-a, pilot-b, pilot-c", stderrRev)
 	}
-	if out, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-hydrogen-medium ") ||
+	if out, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-hydrogen-medium ") ||
 		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
 		t.Errorf("pick over 3/3 cap = %q, %v; want what start would take", out, err)
+	}
+	if out, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--change", "hard"); err != nil || !strings.HasPrefix(out, "review-of:anthropic (hard): agy gemini-4-neon-high ") ||
+		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
+		t.Errorf("pick --review-of over 3/3 cap = %q, %v; want agy gemini-4-neon-high with codex cap note", out, err)
 	}
 	// Start without --kind over 3/3 cap refuses and names running workers.
 	if _, _, err := execute(t, "", "agent", "start", "pilot", "w4", "--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "medium"); err == nil ||
