@@ -55,10 +55,11 @@ func newClearPage(t *testing.T) *clearPage {
 	return p
 }
 
-// serve starts a dev serve with the marks of a Claude session in the manager's own pane.
+// serve starts a dev serve with the marks of a Claude, a Codex and an Antigravity session in the manager's own pane.
 func (p *clearPage) serve() {
 	p.t.Helper()
-	p.url, p.srv = runServe(p.t, p.server, "CLAUDECODE=1", "DEV_AGENT=claude", "TMUX_PANE="+p.manager)
+	p.url, p.srv = runServe(p.t, p.server, "CLAUDECODE=1", "DEV_AGENT=claude", "CODEX_THREAD_ID=x", "CODEX_SANDBOX=seatbelt",
+		"ANTIGRAVITY_AGENT=1", "TMUX_PANE="+p.manager)
 	p.browser = p.paired(serve.ScopeBoard, serve.ScopeManager)
 }
 

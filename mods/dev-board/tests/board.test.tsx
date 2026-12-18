@@ -83,7 +83,7 @@ const NO_TODO: Ran = { exitCode: 1, stdout: '', stderr: '❌ unknown flag: --jso
 type OtherRun = { argv: readonly string[]; stdin?: string; env?: Record<string, string> }
 
 // What a button's child gets in place of the session's mark, which dev refuses
-const NO_MARK = { CLAUDECODE: '', DEV_AGENT: '' }
+const NO_MARK = { CLAUDECODE: '', DEV_AGENT: '', CODEX_THREAD_ID: '', CODEX_SANDBOX: '', ANTIGRAVITY_AGENT: '' }
 
 /**
  * Starts the session with `dev desktop board` answering `answer()`'s run, or failing to start with that reason;
