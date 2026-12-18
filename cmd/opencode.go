@@ -315,12 +315,13 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			var back resyncBackoff
 			// Those the stream gave so far first, a turn's last text among them; then those missed meanwhile, or a turn
 			// of a session the TUI came back to. Those the stream gives again after change nothing (Bridge.Handle)
-			sync := func() {
+			sync := func(timed bool) {
 				for len(events) > 0 {
 					logf(b.Handle(<-events, time.Now()))
 				}
-				if b.InGrace() {
-					// No session runs, and the server may start the next turn: a read now would end the worker's
+				if timed && b.InGrace() {
+					// No session runs, and the server may start the next turn: a read now would end the worker's. Not
+					// so on a new connection, which may have missed that turn's start
 					again = time.After(bridgeTick)
 					return
 				}
@@ -338,11 +339,11 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 							return nil
 						}
 					}
-					sync()
+					sync(false)
 					stream = events
 				case <-again:
 					// Also with the stream broken: it fails once more, and the next connection reads anyway
-					sync()
+					sync(true)
 				case <-ctx.Done():
 					return nil
 				case <-gone:
