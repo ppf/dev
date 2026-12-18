@@ -1128,6 +1128,46 @@ func TestReadCheckedCodexRateLimit(t *testing.T) {
 	}
 }
 
+// A working Codex whose turn ended without its Stop hook (a refusal) shows its empty input box: once quiet it settles
+// idle, so it can be closed; one that still works, holds a draft, or got its prompt a moment ago stays working.
+func TestReadCheckedCodexTurnEndedWithoutHook(t *testing.T) {
+	box := "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n  \x1b[2mgpt-6 medium · 84% context left\x1b[0m\n"
+	refused := "• I can’t help with that request.\n\n" + box
+	old, fresh := strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10), strconv.FormatInt(time.Now().Add(-5*time.Second).Unix(), 10)
+	for _, tt := range []struct {
+		name, screen, active string
+		wantSettle           bool
+	}{
+		{"refused and quiet settles idle", refused, old, true},
+		{"its prompt came seconds ago", refused, fresh, false},
+		{"still working", "• Working (12s • esc to interrupt)\n\n" + box, old, false},
+		{"a draft in its box", "• I can’t help with that request.\n\n\x1b[1m›\x1b[0m try again\n", old, false},
+		{"a menu in the box's place", "  Pick one\n› 1. Yes\n  2. No\n", old, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			st := Status{Command: "codex", State: "working", StateCmd: "codex", Prompts: "3", Since: tt.active, Active: tt.active}
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "display-message":
+					return tmux.FormatRow(st.Command, st.State, st.StateCmd, st.Prompts, st.WaitingFor, st.Since, st.Session, st.Active), nil
+				case "capture-pane":
+					if !slices.Contains(args, "-e") {
+						return ansi.Strip(tt.screen), nil
+					}
+					return tt.screen, nil
+				case "if-shell":
+					st.State = "idle"
+				}
+				return "", nil
+			})
+			err := settled(c, Agent{Session: "dev-w1", Pane: "%1"})
+			if tt.wantSettle != (err == nil) || tt.wantSettle != (st.State == "idle") {
+				t.Errorf("settled = %v, state %q; want settled %v", err, st.State, tt.wantSettle)
+			}
+		})
+	}
+}
+
 func TestPromptRefusesCodexRateLimitDialog(t *testing.T) {
 	idle := Status{Command: "codex", State: "idle", StateCmd: "codex", Prompts: "3", Since: "50", Active: "50"}
 	withDialog := "■ You’ve hit your usage limit. Upgrade to Pro or try again at Dec 7th, 2026 2:29 AM.\n\n  Approaching rate limits\n  Switch to gpt-6-luna for lower credit usage?\n› 1. Switch to gpt-6-luna\n  2. Keep current model\n  enter select · esc back\n"
