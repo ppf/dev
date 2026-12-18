@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"os"
 	"reflect"
 	"strings"
@@ -21,6 +22,12 @@ const threeParts = `{"questions":[
 // broker runs one on a fresh directory, short as macOS caps a socket's path.
 func broker(t *testing.T) (*Broker, *atomic.Bool, context.CancelFunc) {
 	t.Helper()
+	return brokerWith(t, nil)
+}
+
+// brokerWith is broker, with set changing it before it runs.
+func brokerWith(t *testing.T, set func(*Broker)) (*Broker, *atomic.Bool, context.CancelFunc) {
+	t.Helper()
 	dir, err := os.MkdirTemp("/tmp", "pageask")
 	if err != nil {
 		t.Fatal(err)
@@ -30,6 +37,9 @@ func broker(t *testing.T) (*Broker, *atomic.Bool, context.CancelFunc) {
 	allowed.Store(true)
 	ready := make(chan struct{})
 	b := &Broker{Dir: dir, Allowed: func() (bool, error) { return allowed.Load(), nil }, Known: func(_, pane string) bool { return pane == "%1" }, OnRun: func() { close(ready) }}
+	if set != nil {
+		set(b)
+	}
 	ctx, stop := context.WithCancel(context.Background())
 	var running sync.WaitGroup
 	t.Cleanup(func() { stop(); running.Wait() })
@@ -813,5 +823,447 @@ func TestDigestStays(t *testing.T) {
 	const want = "143a56bc4ddb57810f63a332ab30d7cee540cde6c7de1f43da4a57881f77054a"
 	if c.Digest != want {
 		t.Errorf("got %q, want %q", c.Digest, want)
+	}
+}
+
+const (
+	lsApproval = `{"tool_name":"Bash","tool_input":{"command":"ls -la > out && cat <out","description":"Why Codex asks","sandbox_permissions":"require_escalated"}}`
+	// With the characters a message's encoding escapes: the digest names the folder as it is.
+	approvalCwd = "/w/a & b <c>"
+	allowOutput = `{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEventName":"PermissionRequest"}}`
+	denyOutput  = `{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"Denied by the user on the manager page"},"hookEventName":"PermissionRequest"}}`
+)
+
+// approvals is broker with a device that has the answers right too; each right has its own switch.
+func approvals(t *testing.T) (b *Broker, questions, answers *atomic.Bool) {
+	t.Helper()
+	answers = new(atomic.Bool)
+	answers.Store(true)
+	b, questions, _ = brokerWith(t, func(b *Broker) { b.AllowedApprovals = func() (bool, error) { return answers.Load(), nil } })
+	return b, questions, answers
+}
+
+// askApproval holds input as the approval id; nil when it isn't held, with why in the outcome.
+func askApproval(t *testing.T, b *Broker, id, input string) (*Held, <-chan outcome) {
+	t.Helper()
+	done, held := make(chan outcome, 1), make(chan struct{})
+	go func() {
+		var o outcome
+		o.answered, o.let, _ = Hold(context.Background(), Waiting{Dir: b.Dir, Pane: "%1", ID: id, Input: json.RawMessage(input), Approval: true, Cwd: approvalCwd,
+			OnHeld: func() { close(held) }, Take: func(out []byte) error { o.out = string(out); return nil }})
+		done <- o
+	}()
+	select {
+	case <-held:
+	case o := <-done:
+		done <- o
+		return nil, done
+	}
+	for _, h := range b.List() {
+		if h.ID == id {
+			return &h, done
+		}
+	}
+	t.Fatalf("%s: held, but not listed", id)
+	return nil, nil
+}
+
+// mustApproval is askApproval for one that has to be held.
+func mustApproval(t *testing.T, b *Broker, id string) (Held, <-chan outcome) {
+	t.Helper()
+	h, done := askApproval(t, b, id, lsApproval)
+	if h == nil {
+		t.Fatalf("%s: not held: %+v", id, <-done)
+	}
+	return *h, done
+}
+
+func TestApprovalHeld(t *testing.T) {
+	b, _, _ := approvals(t)
+	h, done := mustApproval(t, b, "turn-1")
+	want := Approval{Tool: "Bash", Command: "ls -la > out && cat <out", Reason: "Why Codex asks", Sandbox: "require_escalated", Cwd: approvalCwd}
+	if h.Approval == nil || *h.Approval != want || len(h.Asks) != 0 || h.Digest == "" || h.Pane != "%1" {
+		t.Errorf("held: %+v, approval %+v", h, h.Approval)
+	}
+	if l := b.List(); len(l) != 1 || l[0].ID != "turn-1" {
+		t.Errorf("listed: %+v", l)
+	}
+	if got, err := b.ToTerminal(h.ID, h.Digest); got != Terminal || err != nil {
+		t.Errorf("to the terminal: %q %v", got, err)
+	}
+	if o := <-done; o.answered || o.let != LetTerminal || o.out != "" {
+		t.Errorf("hook: %+v", o)
+	}
+}
+
+func TestApprovalAllowAndDeny(t *testing.T) {
+	b, _, _ := approvals(t)
+	for id, tt := range map[string]struct {
+		allow bool
+		want  string
+	}{"turn-allow": {true, allowOutput}, "turn-deny": {false, denyOutput}} {
+		h, done := mustApproval(t, b, id)
+		if got, err := b.AnswerApproval(h.ID, h.Digest, tt.allow); got != Sent || err != nil {
+			t.Fatalf("%s: %q %v", id, got, err)
+		}
+		if o := <-done; !o.answered || o.let != "" || o.out != tt.want {
+			t.Errorf("%s: hook: %+v", id, o)
+		}
+		if len(b.List()) != 0 {
+			t.Errorf("%s: still listed", id)
+		}
+	}
+}
+
+// An approval is held for the answers right alone: the questions right neither holds one nor lets one go.
+func TestApprovalRights(t *testing.T) {
+	b, questions, answers := approvals(t)
+	questions.Store(false)
+	h, done := mustApproval(t, b, "turn-1")
+	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Sent || err != nil {
+		t.Errorf("answers without questions: %q %v", got, err)
+	}
+	<-done
+	questions.Store(true)
+	answers.Store(false)
+	if h, done := askApproval(t, b, "turn-2", lsApproval); h != nil {
+		t.Errorf("held for the questions right: %+v", h)
+	} else if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
+		t.Errorf("questions without answers: %+v", o)
+	}
+	answers.Store(true)
+	_, asked := ask(t, b, "toolu_1")
+	h, done = mustApproval(t, b, "turn-3")
+	questions.Store(false)
+	b.Recheck()
+	if o := <-asked; o.let != LetNobody {
+		t.Errorf("the question: %+v", o)
+	}
+	if l := b.List(); len(l) != 1 || l[0].ID != h.ID {
+		t.Errorf("the questions right went, the approval too: %+v", l)
+	}
+	if got, err := b.AnswerApproval(h.ID, h.Digest, false); got != Sent || err != nil {
+		t.Errorf("answer: %q %v", got, err)
+	}
+	if o := <-done; o.out != denyOutput {
+		t.Errorf("hook: %+v", o)
+	}
+}
+
+// A broker nobody told who may approve holds no approval, whatever the questions right says.
+func TestApprovalNotHeldWithoutItsCheck(t *testing.T) {
+	b, _, _ := broker(t)
+	if h, done := askApproval(t, b, "turn-1", lsApproval); h != nil {
+		t.Errorf("held: %+v", h)
+	} else if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
+		t.Errorf("hook: %+v", o)
+	}
+	if len(b.List()) != 0 {
+		t.Error("listed")
+	}
+}
+
+// The answers right taken away: the broker lets the approval go at its next look, and an answer checks first.
+func TestApprovalRightTakenAway(t *testing.T) {
+	every := recheck
+	recheck = 20 * time.Millisecond
+	t.Cleanup(func() { recheck = every })
+	b, _, answers := approvals(t)
+	_, asked := ask(t, b, "toolu_1")
+	h, done := mustApproval(t, b, "turn-1")
+	answers.Store(false)
+	select {
+	case o := <-done:
+		if o.answered || o.let != LetNobody || o.out != "" {
+			t.Errorf("hook: %+v", o)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still held")
+	}
+	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Terminal || err != nil {
+		t.Errorf("a later answer: %q %v", got, err)
+	}
+	if l := b.List(); len(l) != 1 || l[0].ID != "toolu_1" {
+		t.Errorf("the answers right went, the question too: %+v", l)
+	}
+	_, _ = b.ToTerminal("toolu_1", b.List()[0].Digest)
+	<-asked
+}
+
+// The right holds from the moment it is gone, not from the broker's next look; so does the switch.
+func TestApprovalAnswerAfterRightGone(t *testing.T) {
+	b, _, answers := approvals(t)
+	h, done := mustApproval(t, b, "turn-1")
+	answers.Store(false)
+	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Terminal || err != nil {
+		t.Errorf("answer: %q %v", got, err)
+	}
+	if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
+		t.Errorf("hook: %+v", o)
+	}
+	answers.Store(true)
+	h, done = mustApproval(t, b, "turn-2")
+	if err := Switch(b.Dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Terminal || err != nil {
+		t.Errorf("switched off: %q %v", got, err)
+	}
+	if o := <-done; o.answered || o.let != LetOff || o.out != "" {
+		t.Errorf("hook, switched off: %+v", o)
+	}
+}
+
+func TestApprovalAnswerOnce(t *testing.T) {
+	b, _, _ := approvals(t)
+	h, done := mustApproval(t, b, "turn-1")
+	if got, err := b.AnswerApproval(h.ID, "other", true); got != Changed || err != nil {
+		t.Errorf("another content: %q %v", got, err)
+	}
+	for name, p := range map[string][]Pick{"no picks": nil, "picks": picks, "one pick": {{Options: []int{0}}}} {
+		if got, err := b.Answer(h.ID, h.Digest, p); got != "" || !errors.Is(err, ErrKind) {
+			t.Errorf("%s on an approval: %q %v", name, got, err)
+		}
+	}
+	if l := b.List(); len(l) != 1 || l[0].Answering {
+		t.Errorf("after picks: %+v", l)
+	}
+	if got, err := b.AnswerApproval(h.ID, h.Digest, false); got != Sent || err != nil {
+		t.Fatalf("answer: %q %v", got, err)
+	}
+	if o := <-done; !o.answered || o.out != denyOutput {
+		t.Errorf("hook: %+v", o)
+	}
+	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Taken || err != nil {
+		t.Errorf("a second answer: %q %v", got, err)
+	}
+}
+
+// Allow or deny is no answer to a question: nothing is sent, and its picks still count.
+func TestApprovalAnswerOnAQuestion(t *testing.T) {
+	b, _, _ := approvals(t)
+	h, done := ask(t, b, "toolu_1")
+	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != "" || !errors.Is(err, ErrKind) {
+		t.Errorf("allow on a question: %q %v", got, err)
+	}
+	if l := b.List(); len(l) != 1 || l[0].Answering {
+		t.Errorf("after allow: %+v", l)
+	}
+	if got, err := b.Answer(h.ID, h.Digest, picks); got != Sent || err != nil {
+		t.Errorf("picks: %q %v", got, err)
+	}
+	if o := <-done; !o.answered || !strings.Contains(o.out, `"hookEventName":"PreToolUse"`) {
+		t.Errorf("hook: %+v", o)
+	}
+}
+
+// Of many answers at once one is sent, and the hook hands over that one.
+func TestApprovalFirstAnswerWins(t *testing.T) {
+	b, _, _ := approvals(t)
+	h, done := mustApproval(t, b, "turn-1")
+	const n = 8
+	got := make([]string, n)
+	var answering sync.WaitGroup
+	for i := range n {
+		answering.Go(func() { got[i], _ = b.AnswerApproval(h.ID, h.Digest, i%2 == 0) })
+	}
+	answering.Wait()
+	want := ""
+	for i, g := range got {
+		switch {
+		case g == Sent && want == "" && i%2 == 0:
+			want = allowOutput
+		case g == Sent && want == "":
+			want = denyOutput
+		case g != Taken:
+			t.Errorf("answer %d: %q of %q", i, g, got)
+		}
+	}
+	if o := <-done; want == "" || !o.answered || o.out != want {
+		t.Errorf("hook: %+v, want %q of %q", o, want, got)
+	}
+}
+
+// The same command asked again in the same turn is another call: an answer to the first never reaches the second.
+func TestApprovalAskedAgain(t *testing.T) {
+	b, _, _ := approvals(t)
+	input := []byte(`{"hook_event_name":"PermissionRequest","turn_id":"01a3","cwd":"/w","tool_name":"Bash","tool_input":{"command":"ls"}}`)
+	id1, call1, ok1 := HookApproval(input)
+	id2, call2, ok2 := HookApproval(input)
+	if !ok1 || !ok2 || id1 == id2 || string(call1) != string(call2) {
+		t.Fatalf("ids %q %q, calls %s %s", id1, id2, call1, call2)
+	}
+	first, done1 := askApproval(t, b, id1, string(call1))
+	second, done2 := askApproval(t, b, id2, string(call2))
+	if first == nil || second == nil || first.Digest == second.Digest {
+		t.Fatalf("held: %+v %+v", first, second)
+	}
+	if got, err := b.AnswerApproval(first.ID, second.Digest, true); got != Changed || err != nil {
+		t.Errorf("the first id with the second's digest: %q %v", got, err)
+	}
+	if got, err := b.AnswerApproval(second.ID, first.Digest, true); got != Changed || err != nil {
+		t.Errorf("the second id with the first's digest: %q %v", got, err)
+	}
+	if got, err := b.AnswerApproval(first.ID, first.Digest, true); got != Sent || err != nil {
+		t.Fatalf("the first: %q %v", got, err)
+	}
+	if o := <-done1; o.out != allowOutput {
+		t.Errorf("the first hook: %+v", o)
+	}
+	if got, err := b.AnswerApproval(first.ID, first.Digest, true); got != Taken || err != nil {
+		t.Errorf("the first again: %q %v", got, err)
+	}
+	select {
+	case o := <-done2:
+		t.Fatalf("the second ended on the first's answer: %+v", o)
+	case <-time.After(100 * time.Millisecond):
+	}
+	if l := b.List(); len(l) != 1 || l[0].ID != id2 || l[0].Answering {
+		t.Errorf("the second: %+v", l)
+	}
+	if got, err := b.AnswerApproval(second.ID, second.Digest, false); got != Sent || err != nil {
+		t.Errorf("the second: %q %v", got, err)
+	}
+	if o := <-done2; o.out != denyOutput {
+		t.Errorf("the second hook: %+v", o)
+	}
+}
+
+// A question's answer can never allow a command: the question methods refuse an approval.
+func TestQuestionAnswerNeverAllows(t *testing.T) {
+	c, err := ParseApproval("turn-1", json.RawMessage(lsApproval))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string][]Pick{"no picks": nil, "none": {}, "picks": picks} {
+		if got, err := c.Answers(p); err == nil {
+			t.Errorf("Answers, %s: %v", name, got)
+		}
+	}
+	if out, err := c.Output(map[string]string{}); err == nil {
+		t.Errorf("Output: %s", out)
+	}
+}
+
+// fakeBroker answers a hook's hold with say and returns what the hook sent first and then said of the answer.
+func fakeBroker(t *testing.T, w Waiting, say func(Call) message) (hold, ack message, answered bool, let string) {
+	t.Helper()
+	call, err := parse(w.kind(), w.ID, w.Input, w.Cwd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	here, there := net.Pipe()
+	c := newConn(there)
+	defer func() { _ = c.Close() }()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		answered, let, _, _ = wait(context.Background(), newConn(here), call, w, time.Now())
+	}()
+	if hold, err = c.hear(); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.say(message{Held: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.say(say(call)); err != nil {
+		t.Fatal(err)
+	}
+	if ack, err = c.hear(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	return hold, ack, answered, let
+}
+
+// The hook takes only an answer of its call's kind, whatever a broker sends with the right digest.
+func TestHookTakesItsKindOnly(t *testing.T) {
+	yes := true
+	for name, tt := range map[string]struct {
+		approval bool
+		say      func(Call) message
+		took     bool
+	}{
+		"an approval, allow":          {true, func(c Call) message { return message{Digest: c.Digest, Allow: &yes} }, true},
+		"an approval, picks":          {true, func(c Call) message { return message{Digest: c.Digest, Picks: picks} }, false},
+		"an approval, nothing":        {true, func(c Call) message { return message{Digest: c.Digest} }, false},
+		"an approval, wrong digest":   {true, func(Call) message { return message{Digest: "other", Allow: &yes} }, false},
+		"a question, picks":           {false, func(c Call) message { return message{Digest: c.Digest, Picks: picks} }, true},
+		"a question, allow":           {false, func(c Call) message { return message{Digest: c.Digest, Allow: &yes} }, false},
+		"a question, picks and allow": {false, func(c Call) message { return message{Digest: c.Digest, Picks: picks, Allow: &yes} }, false},
+	} {
+		out := ""
+		w := Waiting{Pane: "%1", ID: "toolu_1", Input: json.RawMessage(threeParts), Take: func(o []byte) error { out = string(o); return nil }}
+		if tt.approval {
+			w.ID, w.Input, w.Approval, w.Cwd = "turn-1", json.RawMessage(lsApproval), true, approvalCwd
+		}
+		hold, ack, answered, let := fakeBroker(t, w, tt.say)
+		if ack.Took == nil || *ack.Took != tt.took || answered != tt.took || (out != "") != tt.took || (let == LetRefused) == tt.took {
+			t.Errorf("%s: took %v, answered %v, let %q, out %q", name, ack.Took, answered, let, out)
+		}
+		if tt.approval && (hold.Kind != "approval" || hold.Cwd != approvalCwd) || !tt.approval && (hold.Kind != "" || hold.Cwd != "") {
+			t.Errorf("%s: the hook sent kind %q, folder %q", name, hold.Kind, hold.Cwd)
+		}
+	}
+}
+
+// An approval names the folder its command runs in: without one it isn't held, and another folder is another digest.
+func TestApprovalFolder(t *testing.T) {
+	in := func(cwd string) (Call, error) { return parse("approval", "turn-1", json.RawMessage(lsApproval), cwd) }
+	here, err := in("/w")
+	if err != nil || here.Approval.Cwd != "/w" {
+		t.Fatalf("%+v %v", here, err)
+	}
+	if again, _ := in("/w"); again.Digest != here.Digest {
+		t.Error("the same folder, another digest")
+	}
+	if there, _ := in("/w/sub"); there.Digest == here.Digest {
+		t.Error("another folder has the same digest")
+	}
+	if plain, _ := ParseApproval("turn-1", json.RawMessage(lsApproval)); plain.Digest == here.Digest {
+		t.Error("the digest doesn't name the folder")
+	}
+	for name, cwd := range map[string]string{"none": "", "blank": " ", "not text": "/w\xff", "a replaced character": "/w\ufffd"} {
+		if c, err := in(cwd); err == nil {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+	for _, input := range []string{lsApproval, threeParts} {
+		if c, err := parse("other", "turn-1", json.RawMessage(input), "/w"); err == nil {
+			t.Errorf("a kind dev doesn't know: %+v", c)
+		}
+	}
+	b, _, _ := approvals(t)
+	answered, let, err := Hold(context.Background(), Waiting{Dir: b.Dir, Pane: "%1", ID: "turn-1", Input: json.RawMessage(lsApproval), Approval: true})
+	if answered || let != LetRefused || err == nil {
+		t.Errorf("no folder: %v %q %v", answered, let, err)
+	}
+}
+
+// A hold the broker can't read as its kind says isn't held: a question as an approval, an approval as a question, a
+// kind from a later dev.
+func TestBrokerRefusesAnotherKind(t *testing.T) {
+	b, _, _ := approvals(t)
+	for name, m := range map[string]message{
+		"a question as an approval": {Kind: "approval", ID: "t", Input: json.RawMessage(threeParts), Cwd: "/w"},
+		"an approval as a question": {ID: "t", Input: json.RawMessage(lsApproval)},
+		"an approval, no folder":    {Kind: "approval", ID: "t", Input: json.RawMessage(lsApproval)},
+		"a kind not known":          {Kind: "patch", ID: "t", Input: json.RawMessage(threeParts)},
+	} {
+		c, err := dial(context.Background(), b.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.Op, m.Pane = "hold", "%1"
+		if err := c.say(m); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := c.hear(); err != nil || got.Let != LetRefused || got.Held {
+			t.Errorf("%s: %+v %v", name, got, err)
+		}
+		_ = c.Close()
+	}
+	if len(b.List()) != 0 {
+		t.Error("listed")
 	}
 }

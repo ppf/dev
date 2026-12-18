@@ -50,11 +50,13 @@ const (
 // message is a line between the hook and the broker.
 type message struct {
 	// The hook's
-	Op     string          `json:"op,omitempty"` // "hold" or "list"
+	Op     string          `json:"op,omitempty"`   // "hold" or "list"
+	Kind   string          `json:"kind,omitempty"` // kindApproval; none for a question
 	Socket string          `json:"socket,omitempty"`
 	Pane   string          `json:"pane,omitempty"`
 	ID     string          `json:"id,omitempty"`
 	Input  json.RawMessage `json:"input,omitempty"`
+	Cwd    string          `json:"cwd,omitempty"` // an approval's: where its command runs
 	At     int64           `json:"at,omitempty"`
 	Took   *bool           `json:"took,omitempty"`
 	// The broker's
@@ -63,6 +65,7 @@ type message struct {
 	Let     string `json:"let,omitempty"`
 	Digest  string `json:"digest,omitempty"`
 	Picks   []Pick `json:"picks,omitempty"`
+	Allow   *bool  `json:"allow,omitempty"` // an approval's answer
 	Holding []Held `json:"holding,omitempty"`
 }
 
@@ -74,6 +77,8 @@ type Held struct {
 	Pane   string `json:"pane"`
 	At     int64  `json:"at"`
 	Asks   []Ask  `json:"asks"`
+	// Approval: a Codex approval of a command, which has no Asks
+	Approval *Approval `json:"approval,omitempty"`
 	// Answering: an answer went out and its hook hasn't said it took it
 	Answering bool `json:"answering,omitempty"`
 }
@@ -93,8 +98,11 @@ type ended struct {
 // Broker holds the questions of the Claudes whose hooks reach its socket, in dev serve.
 type Broker struct {
 	Dir string // private (0700): whoever reaches the socket reads the questions
-	// Allowed is whether any device may answer now.
+	// Allowed is whether any device may answer a question now.
 	Allowed func() (bool, error)
+	// AllowedApprovals is whether any device may answer an approval now: another right, which Allowed says nothing of.
+	// nil: no approval is ever held.
+	AllowedApprovals func() (bool, error)
 	// Known is whether pane is on the tmux server of socket, which this dev serve shows.
 	Known func(socket, pane string) bool
 	// OnRun runs once Run holds the questions, no other dev serve.
@@ -108,6 +116,9 @@ type Broker struct {
 
 // ErrStarting is an answer to a call not known yet: after a reload its hook comes back within reloadGrace.
 var ErrStarting = errors.New("dev serve has just started and doesn't have this question back yet: try again in a moment")
+
+// ErrKind is an answer of another kind than its call: picks for an approval, allow or deny for a question.
+var ErrKind = errors.New("this call takes another kind of answer")
 
 // Timings; tests shorten them.
 var (
@@ -210,31 +221,40 @@ func (b *Broker) holdings() []*holding {
 	return slices.Collect(maps.Values(b.held))
 }
 
-// Recheck lets every held question go if the switch is off or no device may answer.
+// Recheck lets every held call go if the switch is off or no device may answer one of its kind.
 func (b *Broker) Recheck() {
-	hs := b.holdings()
-	if len(hs) == 0 {
-		return
-	}
-	if why := b.refusal(); why != "" {
-		for _, h := range hs {
-			b.letGo(h, why)
+	why := map[bool]string{} // by kind, each looked at once
+	for _, h := range b.holdings() {
+		approval := h.Approval != nil
+		if _, looked := why[approval]; !looked {
+			why[approval] = b.refusal(approval)
+		}
+		if why[approval] != "" {
+			b.letGo(h, why[approval])
 		}
 	}
 }
 
-// refusal is why no question is held now; "" when they are.
-func (b *Broker) refusal() string {
+// refusal is why no question, or no approval, is held now; "" when they are. An approval never looks at Allowed: a
+// device with the questions right alone must not get one.
+func (b *Broker) refusal(approval bool) string {
+	what, allowed := "questions", b.Allowed
+	if approval {
+		what, allowed = "approvals", b.AllowedApprovals
+	}
 	off, err := Off(b.Dir)
 	if err != nil {
-		log.Printf("dev serve: questions open in the terminal: the switch: %v", err)
+		log.Printf("dev serve: %s open in the terminal: the switch: %v", what, err)
 	}
 	if off || err != nil {
 		return LetOff
 	}
-	ok, err := b.Allowed()
+	if allowed == nil {
+		return LetNobody
+	}
+	ok, err := allowed()
 	if err != nil {
-		log.Printf("dev serve: questions open in the terminal: the devices: %v", err)
+		log.Printf("dev serve: %s open in the terminal: the devices: %v", what, err)
 	}
 	if !ok || err != nil {
 		return LetNobody
@@ -324,14 +344,14 @@ func (b *Broker) serve(ctx context.Context, c *conn) {
 
 // hold takes m's call in, or says why not.
 func (b *Broker) hold(c *conn, m message) (*holding, string) {
-	call, err := Parse(m.ID, m.Input)
+	call, err := parse(m.Kind, m.ID, m.Input, m.Cwd)
 	if err != nil || !b.Known(m.Socket, m.Pane) {
 		return nil, LetRefused
 	}
-	if why := b.refusal(); why != "" {
+	if why := b.refusal(call.Approval != nil); why != "" {
 		return nil, why
 	}
-	h := &holding{Held: Held{ID: call.ID, Digest: call.Digest, Socket: m.Socket, Pane: m.Pane, At: m.At, Asks: call.Asks}, call: call, conn: c, took: make(chan bool, 1)}
+	h := &holding{Held: Held{ID: call.ID, Digest: call.Digest, Socket: m.Socket, Pane: m.Pane, At: m.At, Asks: call.Asks, Approval: call.Approval}, call: call, conn: c, took: make(chan bool, 1)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.held[h.ID] != nil {
@@ -377,11 +397,22 @@ func (b *Broker) find(id, digest string) (*holding, string) {
 	return h, ""
 }
 
-// Answer gives the call id, shown with digest, the picks: once, the first one wins. An error is the picks' own.
+// Answer gives the question id, shown with digest, the picks: once, the first one wins. An error is the picks' own, or
+// ErrKind for an approval.
 func (b *Broker) Answer(id, digest string, picks []Pick) (string, error) {
+	return b.answer(id, message{Digest: digest, Picks: picks})
+}
+
+// AnswerApproval allows or denies the approval id, shown with digest: once, the first one wins. ErrKind for a question.
+func (b *Broker) AnswerApproval(id, digest string, allow bool) (string, error) {
+	return b.answer(id, message{Digest: digest, Allow: &allow})
+}
+
+// answer sends the call id the answer m, of the call's own kind only. An error sent nothing.
+func (b *Broker) answer(id string, m message) (string, error) {
 	b.Recheck() // the switch or the last right may have gone since the last look
 	b.mu.Lock()
-	h, why := b.find(id, digest)
+	h, why := b.find(id, m.Digest)
 	if h == nil {
 		defer b.mu.Unlock()
 		if why == Gone && time.Since(b.since) < reloadGrace {
@@ -389,13 +420,20 @@ func (b *Broker) Answer(id, digest string, picks []Pick) (string, error) {
 		}
 		return why, nil
 	}
-	if _, err := h.call.Answers(picks); err != nil {
+	var err error
+	switch {
+	case (h.Approval != nil) != (m.Allow != nil):
+		err = ErrKind
+	case h.Approval == nil:
+		_, err = h.call.Answers(m.Picks)
+	}
+	if err != nil {
 		b.mu.Unlock()
 		return "", err
 	}
 	h.Answering = true
 	b.mu.Unlock()
-	if err := h.conn.say(message{Digest: digest, Picks: picks}); err != nil {
+	if err := h.conn.say(m); err != nil {
 		_ = h.conn.Close()
 		return Unknown, nil
 	}

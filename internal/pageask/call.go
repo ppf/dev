@@ -32,6 +32,8 @@ type Approval struct {
 	Command string `json:"command"`
 	Reason  string `json:"reason"`
 	Sandbox string `json:"sandbox"`
+	// Cwd is the folder the command runs in, as its hook says; ParseApproval alone doesn't know it.
+	Cwd string `json:"cwd"`
 }
 
 // DeniedOnPage is the message for a denied Codex approval.
@@ -109,6 +111,9 @@ func digest(id string, input json.RawMessage) (string, error) {
 // Answers is the picks as Claude takes them, by question; an error for any question left out or answered in a way its
 // dialog wouldn't allow.
 func (c Call) Answers(picks []Pick) (map[string]string, error) {
+	if c.Approval != nil {
+		return nil, errors.New("an approval takes no answers") // none for no questions would read as allowed
+	}
 	if len(picks) != len(c.Asks) {
 		return nil, fmt.Errorf("%d answers for %d questions", len(picks), len(c.Asks))
 	}
@@ -140,6 +145,9 @@ func (c Call) Answers(picks []Pick) (map[string]string, error) {
 
 // Output is what the hook prints to answer the call: its input as it was, with the answers.
 func (c Call) Output(answers map[string]string) ([]byte, error) {
+	if c.Approval != nil {
+		return nil, errors.New("an approval's output is its Decision")
+	}
 	input := make(map[string]any, len(c.input)+1)
 	for k, v := range c.input {
 		input[k] = v
@@ -329,6 +337,30 @@ func ParseApproval(id string, input json.RawMessage) (Call, error) {
 	}
 	c.Digest = d
 	c.Approval = &Approval{Tool: "Bash", Command: command, Reason: reason, Sandbox: sandbox}
+	return c, nil
+}
+
+// kindApproval is the kind of a hold that asks for an approval; a question's has none.
+const kindApproval = "approval"
+
+// parse is the call a hold of kind asks: a question as Parse reads it, or an approval as ParseApproval does, of a
+// command that runs in cwd. The approval's digest names that folder too.
+func parse(kind, id string, input json.RawMessage, cwd string) (Call, error) {
+	if kind == "" {
+		return Parse(id, input)
+	}
+	if kind != kindApproval {
+		return Call{ID: id}, errors.New("the call is of a kind dev doesn't know")
+	}
+	c, err := ParseApproval(id, input)
+	if err != nil {
+		return c, err
+	}
+	if strings.TrimSpace(cwd) == "" || !utf8.ValidString(cwd) || strings.ContainsRune(cwd, utf8.RuneError) {
+		return c, errors.New("the approval's folder is missing or isn't valid text")
+	}
+	sum := sha256.Sum256([]byte(c.Digest + "\n" + cwd)) // the digest before is of a fixed length
+	c.Digest, c.Approval.Cwd = hex.EncodeToString(sum[:]), cwd
 	return c, nil
 }
 
