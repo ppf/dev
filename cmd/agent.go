@@ -29,6 +29,7 @@ import (
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/open"
+	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/skill"
@@ -820,6 +821,10 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 						return err
 					}
 				}
+			} else if agentCmd == agent.OpenCode {
+				if err := opencode.CheckLocal(cmd.Context(), start.Model); err != nil {
+					return err
+				}
 			} else if agentCmd == agent.Codex {
 				if err := checkCodexFlags(start, timeout); err != nil {
 					return err
@@ -1184,6 +1189,10 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	}
 	// Validate target agent flags before TakeOver kills the worker session.
 	switch agentCmd {
+	case agent.OpenCode:
+		if err := opencode.CheckLocal(cmd.Context(), start.Model); err != nil {
+			return err
+		}
 	case agent.Codex:
 		if err := checkCodexFlags(start, timeout); err != nil {
 			return err
