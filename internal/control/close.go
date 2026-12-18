@@ -61,15 +61,15 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool, finished fun
 }
 
 // Rest is the rest a close nobody asked for was decided in: session ID made at Created, at rest since Since
-// (@agent_since) after Prompts prompts (@agent_prompts).
-type Rest struct{ ID, Created, Since, Prompts string }
+// (@agent_since) after Prompts prompts (@agent_prompts), the last one from dev put in at Sent (OptSent).
+type Rest struct{ ID, Created, Since, Prompts, Sent string }
 
 var restValue = regexp.MustCompile(`^[0-9]+$`)
 
 // guard kills only while a's pane still shows r with no client attached, in one tmux command: nothing comes in between.
 func (r Rest) guard(a Agent) (*sidebar.Guard, error) {
-	// No prompt yet leaves its count unset
-	for _, v := range []string{r.Created, r.Since, cmp.Or(r.Prompts, "0")} {
+	// No prompt yet leaves its count unset, none from dev its time
+	for _, v := range []string{r.Created, r.Since, cmp.Or(r.Prompts, "0"), cmp.Or(r.Sent, "0")} {
 		if !restValue.MatchString(v) {
 			return nil, fmt.Errorf("%s: its rest (%q) is no number: not closed", a.Session, v)
 		}
@@ -79,6 +79,8 @@ func (r Rest) guard(a Agent) (*sidebar.Guard, error) {
 		"#{==:#{session_attached},0}",
 		"#{==:#{@agent_prompts}," + r.Prompts + "}",
 		"#{==:#{@agent_since}," + r.Since + "}",
+		// A prompt dev pasted since, which the agent's hook hasn't counted yet
+		"#{==:#{" + OptSent + "}," + r.Sent + "}",
 	}
 	cond := all[len(all)-1]
 	for _, c := range slices.Backward(all[:len(all)-1]) {
@@ -207,6 +209,12 @@ func closeWorker(c *tmux.Client, pane string, a Agent, local, force bool, rest *
 	if err != nil {
 		return done, err
 	}
+	if rest != nil {
+		// Nobody asked for this close: what somebody wrote there since its last check must not go with it
+		if err := untouched(wt, head, files); err != nil {
+			return done, fmt.Errorf("killed %s, but %w, so it and branch %q remain", a.Session, err, branch)
+		}
+	}
 	// Only now: panes inside the worktree would block its removal
 	if err := worktree.Remove(c, mainRoot, wt); err != nil {
 		return done, fmt.Errorf("killed %s, but removing %s failed, so it and branch %q remain: %w", a.Session, wt, branch, err)
@@ -230,6 +238,20 @@ func closeWorker(c *tmux.Client, pane string, a Agent, local, force bool, rest *
 		return done, fmt.Errorf("closed %s, but its archive record %s: %w", a.Session, dir, err)
 	}
 	return done, nil
+}
+
+// untouched refuses wt unless it is as a close last saw it: no tracked change, HEAD at head, files its untracked ones.
+func untouched(wt, head string, files []string) error {
+	if dirty, err := worktree.Dirty(wt); err != nil || dirty {
+		return cmp.Or(err, fmt.Errorf("%s got uncommitted changes after the last check", wt))
+	}
+	if now, err := worktree.Head(wt); err != nil || now != head {
+		return cmp.Or(err, fmt.Errorf("%s got a commit after the last check", wt))
+	}
+	if now, err := worktree.Untracked(wt); err != nil || !slices.Equal(now, files) {
+		return cmp.Or(err, fmt.Errorf("%s got untracked files after the last check", wt))
+	}
+	return nil
 }
 
 // starterClosed refuses a worker with a.starter unless that starter is surely closed, not only missing: a session id no

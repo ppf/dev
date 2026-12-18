@@ -370,20 +370,21 @@ func TestRestGuard(t *testing.T) {
 	if err != nil || g.Pane != "%2" || g.Session != "$2" {
 		t.Fatalf("guard %+v, %v", g, err)
 	}
-	for _, want := range []string{"$2-1799980000}", "#{==:#{session_attached},0}", "#{==:#{@agent_prompts},3}", "#{==:#{@agent_since},1799989000}"} {
+	for _, want := range []string{"$2-1799980000}", "#{==:#{session_attached},0}", "#{==:#{@agent_prompts},3}", "#{==:#{@agent_since},1799989000}", "#{==:#{@dev_sent},}"} {
 		if !strings.Contains(g.If, want) {
 			t.Errorf("condition %q lacks %q", g.If, want)
 		}
 	}
 	// No prompt yet: the count is unset, and is compared as that
-	rest.Prompts = ""
-	if g, err := rest.guard(a); err != nil || !strings.Contains(g.If, "#{==:#{@agent_prompts},}") {
+	rest.Prompts, rest.Sent = "", "1799999999000000000"
+	if g, err := rest.guard(a); err != nil || !strings.Contains(g.If, "#{==:#{@agent_prompts},}") || !strings.Contains(g.If, "#{==:#{@dev_sent},1799999999000000000}") {
 		t.Errorf("no prompt yet: %+v, %v", g, err)
 	}
 	for _, bad := range []Rest{
 		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3,1}"},
 		{ID: "$2", Created: "1799980000", Since: "", Prompts: "3"},
 		{ID: "$2", Created: "#{pane_id}", Since: "1799989000", Prompts: "3"},
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Sent: "x"},
 	} {
 		if g, err := bad.guard(a); err == nil || g != nil || !strings.Contains(err.Error(), "not closed") {
 			t.Errorf("%+v: guard %+v, %v", bad, g, err)

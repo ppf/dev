@@ -146,9 +146,10 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 			e.addNote("its starter's name: " + err.Error())
 		}
 		if BossEnding != nil && p.Herd != "" {
-			if undo, err = BossEnding(c, session, created); err != nil && e.NeedsFile {
-				return "", undo, fmt.Errorf("its last-session file isn't written: %w", err)
-			} else if err != nil {
+			if undo, err = BossEnding(c, session, created); err != nil {
+				if e.NeedsFile {
+					return "", undo, fmt.Errorf("its last-session file isn't written: %w", err)
+				}
 				e.addNote("its last-session file isn't written: " + err.Error())
 			}
 		} else if e.NeedsFile && p.Herd != "" {

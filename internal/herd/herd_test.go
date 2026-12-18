@@ -374,7 +374,7 @@ func TestReply(t *testing.T) {
 	if msg := selfreload.Done(cmd()).(actionMsg); msg.msg.text != "Sent to b" {
 		t.Errorf("send: %q", msg.msg.text)
 	}
-	if want := []string{"display-message " + tmux.Format[control.Status](), "paste-buffer %6", "send-keys Enter"}; !slices.Equal(slices.DeleteFunc(slices.Clone(ran), func(s string) bool { return strings.HasPrefix(s, "load-buffer") }), want) {
+	if want := []string{"display-message " + tmux.Format[control.Status](), "paste-buffer %6", "send-keys Enter"}; !slices.Equal(slices.DeleteFunc(slices.Clone(ran), func(s string) bool { return strings.HasPrefix(s, "load-buffer") || strings.HasPrefix(s, "set-option") }), want) {
 		t.Errorf("sent with %q", ran)
 	}
 

@@ -280,6 +280,9 @@ type promptRig struct {
 	captures int
 }
 
+// marked is what a prompt leaves on its pane before it goes in (OptSent), as promptRig records it.
+const marked = "set-option -p -t %1 " + OptSent
+
 func (r *promptRig) client() *tmux.Client {
 	return tmux.NewFake(func(args []string) (string, error) {
 		switch args[0] {
@@ -306,6 +309,10 @@ func (r *promptRig) client() *tmux.Client {
 			b, err := os.ReadFile(args[3])
 			r.pasted = string(b)
 			return "", err
+		}
+		if args[0] == "set-option" && args[len(args)-2] == OptSent {
+			// Without its time
+			args = args[:len(args)-1]
 		}
 		r.cmds = append(r.cmds, strings.Join(args, " "))
 		if args[0] == "paste-buffer" && r.pasteErr != nil {
@@ -377,7 +384,7 @@ func TestPromptWait(t *testing.T) {
 				t.Errorf("pasted %q", r.pasted)
 			}
 			buffer := "dev-agent-" + strconv.Itoa(os.Getpid())
-			if want := []string{"paste-buffer -p -d -b " + buffer + " -t %1", "send-keys -t %1 Enter"}; !slices.Equal(r.cmds, want) {
+			if want := []string{marked, "paste-buffer -p -d -b " + buffer + " -t %1", "send-keys -t %1 Enter"}; !slices.Equal(r.cmds, want) {
 				t.Errorf("cmds = %q, want %q", r.cmds, want)
 			}
 		})
@@ -464,7 +471,7 @@ func TestPrompt(t *testing.T) {
 	r = &promptRig{statuses: []Status{status("idle", "1")}, pasteErr: errors.New("no pane")}
 	_, err := Prompt(r.client(), fakeClock(), "%1", "x")
 	buffer := "dev-agent-" + strconv.Itoa(os.Getpid())
-	if want := []string{"paste-buffer -p -d -b " + buffer + " -t %1", "delete-buffer -b " + buffer}; !NotSent(err) || !slices.Equal(r.cmds, want) {
+	if want := []string{marked, "paste-buffer -p -d -b " + buffer + " -t %1", "delete-buffer -b " + buffer}; !NotSent(err) || !slices.Equal(r.cmds, want) {
 		t.Errorf("Prompt(paste fails) = %v, cmds %q; want error, %q", err, r.cmds, want)
 	}
 }

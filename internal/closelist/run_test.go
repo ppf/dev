@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -128,27 +129,30 @@ func TestSwitch(t *testing.T) {
 	}
 }
 
-// With the switch on, a worker that took a prompt after it was listed stays: its close runs every refusal again, and
-// the server here fails the test on any kill.
+// With the switch on, a worker that took a prompt after it was listed stays, also one dev pasted that its hook hasn't
+// counted yet: its close runs every refusal again, and the server here fails the test on any kill.
 func TestOnLeavesAnotherRest(t *testing.T) {
-	dir := isolate(t)
-	write(t, filepath.Join(dir, "config.toml"), `auto_close = "on"`)
-	wt := checkout(t)
-	boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
-	boss["@dev_herd"], w["pane_current_path"] = "1", wt
-	c := server(t, boss, w)
-	link(t, c, "%1", "w", true, "")
-	r := check(t, c, "w", would, "finished")
-	w["@agent_prompts"] = "4"
-	var lines []logLine
-	if err := r.close(c, now, history{}, func(l logLine) error { lines = append(lines, l); return nil }); err != nil {
-		t.Fatal(err)
+	for option, value := range map[string]string{"@agent_prompts": "4", control.OptSent: "1799999999000000000"} {
+		t.Run(option, func(t *testing.T) {
+			isolate(t)
+			wt := checkout(t)
+			boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
+			boss["@dev_herd"], w["pane_current_path"] = "1", wt
+			c := server(t, boss, w)
+			link(t, c, "%1", "w", true, "")
+			r := check(t, c, "w", would, "finished")
+			w[option] = value
+			var lines []logLine
+			if err := r.close(c, now, seen("w"), func(l logLine) error { lines = append(lines, l); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if len(lines) != 2 || lines[0].Verdict != closing || lines[0].Resume != "claude --resume c1" || lines[0].Path != wt ||
+				lines[1].Verdict != notClosed || lines[1].Reason != "another rest" {
+				t.Fatalf("log %+v", lines)
+			}
+			git(t, wt, "rev-parse", "HEAD")
+		})
 	}
-	if len(lines) != 2 || lines[0].Verdict != closing || lines[0].Resume != "claude --resume c1" || lines[0].Path != wt ||
-		lines[1].Verdict != notClosed || lines[1].Reason != "another rest" {
-		t.Fatalf("log %+v", lines)
-	}
-	git(t, wt, "rev-parse", "HEAD")
 }
 
 // A close that fails on something else than a refusal (here: origin can't be fetched) leaves the worker, logs a fixed
@@ -164,7 +168,7 @@ func TestOnLogsAFailedClose(t *testing.T) {
 	gone := filepath.Join(t.TempDir(), "gone.git")
 	git(t, wt, "remote", "set-url", "origin", gone)
 	var lines []logLine
-	err := r.close(c, now, history{}, func(l logLine) error { lines = append(lines, l); return nil })
+	err := r.close(c, now, seen("w"), func(l logLine) error { lines = append(lines, l); return nil })
 	if err == nil || !strings.Contains(err.Error(), "git fetch origin") {
 		t.Fatalf("close: %v", err)
 	}

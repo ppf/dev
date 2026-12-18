@@ -247,7 +247,9 @@ func TestPrivateGuardRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attached := func(session string) string { return run("display-message", "-p", "-t", tmux.SessionTarget(session), "#{session_attached}") }
+	attached := func(session string) string {
+		return run("display-message", "-p", "-t", tmux.SessionTarget(session), "#{session_attached}")
+	}
 	var tried []string
 	for _, r := range rows {
 		if r.Verdict != would {
@@ -261,6 +263,10 @@ func TestPrivateGuardRefuses(t *testing.T) {
 			{"a prompt", func() func() {
 				run("set-option", "-p", "-t", r.agent.Pane, "@agent_prompts", "2")
 				return func() { run("set-option", "-p", "-t", r.agent.Pane, "@agent_prompts", "1") }
+			}},
+			{"a prompt dev pastes, not counted yet", func() func() {
+				run("set-option", "-p", "-t", r.agent.Pane, control.OptSent, "1")
+				return func() { run("set-option", "-p", "-u", "-t", r.agent.Pane, control.OptSent) }
 			}},
 			{"the user", func() func() {
 				// A control client is one as any other
@@ -330,5 +336,27 @@ func TestPrivateGuardRefuses(t *testing.T) {
 	// Its later close writes the file anew
 	if start, unwritten, err := store.SessionStart(); err != nil || start == 0 || !unwritten {
 		t.Errorf("the boss's last-session file counts as written: start %d, unwritten %v, %v", start, unwritten, err)
+	}
+
+	// A file somebody else writes after the last check: the worker closes, its worktree and branch stay
+	late := filepath.Join(wt, "late.txt")
+	for _, r := range rows {
+		if r.Session != "finished" {
+			continue
+		}
+		checks := 0
+		done, err := control.CloseRested(c, r.owner, r.agent, r.rest, func() error {
+			if checks++; checks == 2 {
+				write(t, late, "late")
+			}
+			return nil
+		})
+		t.Log("late file:", strings.ReplaceAll(fmt.Sprint(err), wt, "<worktree>"))
+		if err == nil || !done.Killed || done.Branch != "" || strings.Contains(sessions(), "finished") {
+			t.Errorf("closed %+v, sessions %s: %v", done, sessions(), err)
+		}
+	}
+	if text, err := os.ReadFile(late); err != nil || string(text) != "late" || git(t, wt, "rev-parse", "--abbrev-ref", "HEAD") != "test" {
+		t.Errorf("the late file or its branch is gone: %q, %v", text, err)
 	}
 }

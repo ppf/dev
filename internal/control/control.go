@@ -768,6 +768,9 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 	}
 	if agent.OpenCodeCommand(st.Command) {
 		// Through its server: nothing is typed into its TUI, where an Enter could pick a dialog's answer
+		if err := markSent(c, pane); err != nil {
+			return false, notSent{err}
+		}
 		if err := openCodePrompt(c, pane, text); err != nil {
 			return false, err
 		}
@@ -908,6 +911,15 @@ func NotSent(err error) bool {
 	return errors.As(err, &n)
 }
 
+// OptSent is the pane option of when dev last put a prompt into the pane (unix nanoseconds), set before it goes in.
+// The agent's hook counts a prompt only after it: a close by dev itself kills only while this is unchanged (Rest).
+const OptSent = "@dev_sent"
+
+func markSent(c *tmux.Client, pane string) error {
+	_, err := c.Run("set-option", "-p", "-t", pane, OptSent, strconv.FormatInt(time.Now().UnixNano(), 10))
+	return err
+}
+
 // paste pastes text into pane and presses Enter; an agy pane's (agy) only while its input box still shows.
 func paste(c *tmux.Client, clk Clock, pane, text string, agy bool, guard func() error) error {
 	if strings.TrimSpace(text) == "" {
@@ -935,6 +947,10 @@ func paste(c *tmux.Client, clk Clock, pane, text string, agy bool, guard func() 
 			_, cleanup := c.Run("delete-buffer", "-b", buffer)
 			return notSent{errors.Join(err, cleanup)}
 		}
+	}
+	if err := markSent(c, pane); err != nil {
+		_, cleanup := c.Run("delete-buffer", "-b", buffer)
+		return notSent{errors.Join(err, cleanup)}
 	}
 	if _, err := c.Run("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane); err != nil {
 		// A paste-buffer timeout has an unknown outcome (tmux may already have pasted): do not treat as notSent

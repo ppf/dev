@@ -158,9 +158,14 @@ func addItem(t *testing.T, c *tmux.Client, pane, name string, done bool, link st
 	}
 }
 
+// seen is the round before now, in which session $2 was seen in the rest sessionFields gives it.
+func seen(session string) history {
+	return history{At: now.Add(-Interval), Sessions: map[string]observation{session: {Identity: socket + "/$2/1799980000", Prompts: "3", Result: Result{Session: session, IdleSince: time.Unix(1799989000, 0)}}}}
+}
+
 func check(t *testing.T, c *tmux.Client, session, verdict, why string) observation {
 	t.Helper()
-	prev := history{At: now.Add(-Interval), Sessions: map[string]observation{session: {Identity: socket + "/$2/1799980000", Prompts: "3", Result: Result{Session: session, IdleSince: time.Unix(1799989000, 0)}}}}
+	prev := seen(session)
 	rows, err := inspect(c, now, prev, func(Result) {})
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +176,7 @@ func check(t *testing.T, c *tmux.Client, session, verdict, why string) observati
 				t.Errorf("got %+v, want %s / %s", r, verdict, why)
 			}
 			// A close runs it right before the kill: whatever keeps a session off the list stops its close too
-			if _, err := recheck(c, now, prev, prev.Sessions[session]); (err == nil) != (verdict == would) {
+			if _, err := recheck(c, now, prev, r); (err == nil) != (verdict == would) {
 				t.Errorf("recheck of a %s session: %v", verdict, err)
 			}
 			return r

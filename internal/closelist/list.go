@@ -93,6 +93,7 @@ type pane struct {
 	Since      string `tmux:"@agent_since"`
 	Prompts    string `tmux:"@agent_prompts"`
 	PromptAt   string `tmux:"@agent_prompt_at"`
+	Sent       string `tmux:"@dev_sent"`
 	Background string `tmux:"@agent_background"`
 	Dead       string `tmux:"pane_dead"`
 	Attached   string `tmux:"session_attached"`
@@ -181,6 +182,9 @@ func recheck(c *tmux.Client, now time.Time, previous history, want observation) 
 		return r, errors.New("another rest")
 	case r.Verdict != would:
 		return r, errors.New(r.Verdict + ": " + r.Reason)
+	case r.rest != want.rest:
+		// A prompt dev put in that its hook hasn't counted yet
+		return r, errors.New("another rest")
 	}
 	return r, nil
 }
@@ -399,7 +403,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		return later, "need a second check of the same rest"
 	}
 	r.agent, r.owner, r.review = a, owner.Pane, p.Review
-	r.rest = control.Rest{ID: v.ID, Created: v.Created, Since: p.Since, Prompts: p.Prompts}
+	r.rest = control.Rest{ID: v.ID, Created: v.Created, Since: p.Since, Prompts: p.Prompts, Sent: p.Sent}
 	return would, "idle and finished"
 }
 
