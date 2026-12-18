@@ -362,6 +362,42 @@ func TestKillWorker(t *testing.T) {
 	}
 }
 
+// A guarded kill that tmux doesn't confirm in its own words is no kill, whatever exit status the look after it has:
+// the worker's worktree must stay.
+func TestKillWorkerGuarded(t *testing.T) {
+	exit1 := exec.Command("false").Run()
+	for _, tt := range []struct {
+		name   string
+		has    error // has-session's, for the guard's session id and for the name
+		killed bool
+	}{
+		{"gone", &tmux.Error{Stderr: "can't find session", Err: exit1}, true},
+		{"refused", nil, false},
+		{"another failure", &tmux.Error{Stderr: "server went away", Err: exit1}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			var asked []string
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "list-sessions":
+					return tmuxRows(args, "w", "boss"), nil
+				case "list-clients", "switch-client", "detach-client", "kill-session":
+					t.Errorf("a guarded kill ran %v", args)
+				case "has-session":
+					asked = append(asked, args[2])
+					return "", tt.has
+				}
+				return "", nil
+			})
+			_, got, err := killWorker(c, "w", "boss", sidebar.Ended{Guard: &sidebar.Guard{Pane: "%2", If: "1", Session: "$7"}})
+			if got != tt.killed || (err == nil) != tt.killed || !slices.Contains(asked, "$7") {
+				t.Errorf("killWorker = %v, %v after asking for %v; want %v", got, err, asked, tt.killed)
+			}
+		})
+	}
+}
+
 // A rest that is no number makes no kill condition: its text would go into a tmux format as it is.
 func TestRestGuard(t *testing.T) {
 	a := Agent{Session: "w", Pane: "%2"}
@@ -386,7 +422,7 @@ func TestRestGuard(t *testing.T) {
 		{ID: "$2", Created: "#{pane_id}", Since: "1799989000", Prompts: "3"},
 		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Sent: "x"},
 		{ID: "w", Created: "1799980000", Since: "1799989000", Prompts: "3"},
-		{},
+		{ID: "2", Created: "1799980000", Since: "1799989000", Prompts: "3"},
 	} {
 		if g, err := bad.guard(a); err == nil || g != nil || !strings.Contains(err.Error(), "not closed") {
 			t.Errorf("%+v: guard %+v, %v", bad, g, err)

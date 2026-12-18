@@ -174,9 +174,10 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 		err = kill()
 		// The kill may have hit the tmux command running it, in target's pane; a guarded one may not have killed
 		if err != nil || e.Guard != nil {
-			if Gone(c, target, e.Guard) {
+			gone, unknown := Gone(c, target, e.Guard)
+			if gone {
 				err = nil
-			} else if err == nil {
+			} else if err = errors.Join(err, unknown); err == nil {
 				return false, record, nil
 			}
 		}
@@ -203,8 +204,9 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 	killErr := kill()
 	if e.Guard != nil {
 		// It may have refused: only tmux's own word says it is gone
-		if killed = Gone(c, target, e.Guard); !killed && killErr != nil {
-			return false, record, killErr
+		gone, unknown := Gone(c, target, e.Guard)
+		if killed = gone; !killed && (killErr != nil || unknown != nil) {
+			return false, record, errors.Join(killErr, unknown)
 		}
 	} else {
 		_, err = c.Run("has-session", "-t", tmux.SessionTarget(target))
@@ -228,18 +230,32 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 	return killed, record, setSelected(c, order[0])
 }
 
+var sessionID = regexp.MustCompile(`^\$[0-9]+$`)
+
 // Gone asks tmux whether session is closed, after a kill that failed or may have refused. Any exit status says so but
 // that of a call killed at its time limit; a tmux that didn't run says nothing. After a guarded kill, which nobody
-// asked for, only tmux's own "no such session" for the guard's session id, or "no server", does: its name may have
-// changed, and whatever else went wrong must not remove a live session's worktree.
-func Gone(c *tmux.Client, session string, guard *Guard) bool {
-	if guard != nil {
-		_, err := c.Run("has-session", "-t", guard.Session)
-		return tmux.IsNoTarget(err) || tmux.IsNoServer(err)
+// asked for, only tmux's own word does ("can't find session", no session at all, no server), for the guard's session
+// id and for the name: a renamed session keeps its id, a restored one its name, and whatever else went wrong must not
+// remove a live session's worktree. unknown is why a guarded kill's outcome can't be told, nil when it is still there.
+func Gone(c *tmux.Client, session string, guard *Guard) (gone bool, unknown error) {
+	if guard == nil {
+		_, err := c.Run("has-session", "-t", tmux.SessionTarget(session))
+		_, ok := errors.AsType[*exec.ExitError](err)
+		return ok && !tmux.TimedOut(err), nil
 	}
-	_, err := c.Run("has-session", "-t", tmux.SessionTarget(session))
-	_, ok := errors.AsType[*exec.ExitError](err)
-	return ok && !tmux.TimedOut(err)
+	if !sessionID.MatchString(guard.Session) {
+		return false, fmt.Errorf("guarded kill of %s: %q is no tmux session id", session, guard.Session)
+	}
+	for _, target := range []string{guard.Session, tmux.SessionTarget(session)} {
+		_, err := c.Run("has-session", "-t", target)
+		if err == nil {
+			return false, nil
+		}
+		if !tmux.IsNoTarget(err) && !tmux.IsNoSession(err) && !tmux.IsNoServer(err) {
+			return false, fmt.Errorf("can't tell whether %s is gone: %w", session, err)
+		}
+	}
+	return true, nil
 }
 
 // logClose writes the close of the worker in record to the selector log, as dev agent close does itself; none for a boss
@@ -289,7 +305,7 @@ func killSession(c *tmux.Client, session string, order []string, guard *Guard) e
 	// One command: the save is queued even when the kill takes this process with it (the sidebar's session)
 	kill := []string{"kill-session", "-t", tmux.SessionTarget(session)}
 	if guard != nil {
-		if !regexp.MustCompile(`^\$[0-9]+$`).MatchString(guard.Session) {
+		if !sessionID.MatchString(guard.Session) {
 			return fmt.Errorf("guarded kill of %s: %q is no tmux session id", session, guard.Session)
 		}
 		kill = []string{"if-shell", "-F", "-t", guard.Pane, guard.If, "kill-session -t '" + guard.Session + "'"}

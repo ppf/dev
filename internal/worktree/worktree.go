@@ -152,9 +152,26 @@ func Remove(c *tmux.Client, mainRoot, wtPath string) error {
 	if err := ServerOutside(c, wtPath); err != nil {
 		return err
 	}
-	// With a limit: a close by dev serve holds the lock its copies share
+	return removed(exec.Command("git", "-C", mainRoot, "worktree", "remove", "--force", wtPath))
+}
+
+// RemoveLimited is Remove stopped after fetchLimit, for a close by dev serve, which holds the lock its copies share
+// meanwhile. Stopped, it may leave the worktree in part: a user's own close has no limit.
+func RemoveLimited(c *tmux.Client, mainRoot, wtPath string) error {
+	if err := ServerOutside(c, wtPath); err != nil {
+		return err
+	}
+	start := time.Now()
 	remove, cancel := gitFor(fetchLimit, mainRoot, "worktree", "remove", "--force", wtPath)
 	defer cancel()
+	err := removed(remove)
+	if err != nil && time.Since(start) >= fetchLimit {
+		return fmt.Errorf("stopped after %s: %w", fetchLimit, err)
+	}
+	return err
+}
+
+func removed(remove *exec.Cmd) error {
 	out, err := remove.CombinedOutput()
 	if err == nil {
 		return nil
@@ -276,10 +293,10 @@ func FetchDefault(root string) (base string, origin bool, err error) {
 		return "", false, err
 	}
 	// A credential prompt would hang the coordinator's call, a dead connection dev serve's close
+	start := time.Now()
 	fetch, cancel := gitFor(fetchLimit, root, "fetch", "--quiet", "origin")
 	defer cancel()
 	fetch.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
-	start := time.Now()
 	if out, err := fetch.CombinedOutput(); err != nil {
 		if time.Since(start) >= fetchLimit {
 			err = fmt.Errorf("stopped after %s: %w", fetchLimit, err)
@@ -520,7 +537,7 @@ func gitCmd(dir string, args ...string) *exec.Cmd {
 // gitLimit is how long a git query may take: one that hangs (a stale lock, a dead mount) fails, not holds its caller.
 var gitLimit = time.Minute
 
-// fetchLimit is gitLimit for the slow ones: FetchDefault's fetch and Remove.
+// fetchLimit is gitLimit for the slow ones: FetchDefault's fetch and RemoveLimited.
 var fetchLimit = 2 * time.Minute
 
 // gitQuery is git -C dir args, stopped after gitLimit.

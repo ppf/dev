@@ -67,8 +67,12 @@ var restValue = regexp.MustCompile(`^[0-9]+$`)
 
 // guard kills only while a's pane still shows r with no client attached, in one tmux command: nothing comes in between.
 func (r Rest) guard(a Agent) (*sidebar.Guard, error) {
+	// As a name tmux would look it up among the sessions' names
+	if id, ok := strings.CutPrefix(r.ID, "$"); !ok || !restValue.MatchString(id) {
+		return nil, fmt.Errorf("%s: %q is no tmux session id: not closed", a.Session, r.ID)
+	}
 	// No prompt yet leaves its count unset, none from dev its time
-	for _, v := range []string{strings.TrimPrefix(r.ID, "$"), r.Created, r.Since, cmp.Or(r.Prompts, "0"), cmp.Or(r.Sent, "0")} {
+	for _, v := range []string{r.Created, r.Since, cmp.Or(r.Prompts, "0"), cmp.Or(r.Sent, "0")} {
 		if !restValue.MatchString(v) {
 			return nil, fmt.Errorf("%s: its rest (%q) is no number: not closed", a.Session, v)
 		}
@@ -208,15 +212,17 @@ func closeWorker(c *tmux.Client, pane string, a Agent, local, force bool, rest *
 	if err != nil {
 		return done, err
 	}
+	remove := worktree.Remove
 	if rest != nil {
-		// Nobody asked for this close: a tracked change, a commit or a new untracked file since its last check keeps
-		// the worktree (an ignored file, or new text in an old untracked one, is not seen)
+		// Nobody asked for this close: a tracked change, a commit or another set of untracked files since its last
+		// check keeps the worktree (an ignored file, or new text in an old untracked one, is not seen)
 		if err := untouched(wt, head, files); err != nil {
 			return done, fmt.Errorf("killed %s, but %w, so it and branch %q remain", a.Session, err, branch)
 		}
+		remove = worktree.RemoveLimited
 	}
 	// Only now: panes inside the worktree would block its removal
-	if err := worktree.Remove(c, mainRoot, wt); err != nil {
+	if err := remove(c, mainRoot, wt); err != nil {
 		return done, fmt.Errorf("killed %s, but removing %s failed, so it and branch %q remain: %w", a.Session, wt, branch, err)
 	}
 	// Never delete the default branch, even if the worker switched to it
@@ -967,7 +973,7 @@ func killWorker(c *tmux.Client, session, to string, record sidebar.Ended) (dir s
 	if err == nil {
 		return dir, true, nil
 	}
-	if sidebar.Gone(c, session, record.Guard) {
+	if gone, _ := sidebar.Gone(c, session, record.Guard); gone {
 		return dir, true, fmt.Errorf("killed %s, but its worktree remains: %w", session, err)
 	}
 	return dir, false, fmt.Errorf("killing %s: %w", session, err)
