@@ -165,6 +165,30 @@ func TestParseRefuses(t *testing.T) {
 	}
 }
 
+// A repeated key would let the page show another text than Claude's own window: the last one wins in silence.
+func TestParseRefusesARepeatedKey(t *testing.T) {
+	for name, tt := range map[string]struct{ input, want string }{
+		"questions":                 {`{"questions":[{"question":"Q?"}],"questions":[{"question":"R?"}]}`, `"questions" is repeated`},
+		"question":                  {`{"questions":[{"question":"Q?","question":"R?"}]}`, `"question" is repeated`},
+		"question, the second one":  {`{"questions":[{"question":"Q?"},{"question":"R?","question":"S?"}]}`, `"question" is repeated`},
+		"label":                     {`{"questions":[{"question":"Q?","options":[{"label":"A","label":"B"}]}]}`, `"label" is repeated`},
+		"label, the second option":  {`{"questions":[{"question":"Q?","options":[{"label":"A"},{"label":"B","label":"C"}]}]}`, `"label" is repeated`},
+		"questions in another case": {`{"questions":[{"question":"Q?"}],"Questions":[{"question":"R?"}]}`, `"Questions" is repeated`},
+		"question in another case":  {`{"questions":[{"question":"Q?","Question":"R?"}]}`, `"Question" is repeated`},
+		"label in another case":     {`{"questions":[{"question":"Q?","options":[{"label":"A","Label":"B"}]}]}`, `"Label" is repeated`},
+		"question, a Unicode fold":  {`{"questions":[{"question":"Q?","que\u017ftion":"R?"}]}`, `"queſtion" is repeated`},
+		"no repeat":                 {`{"questions":[{"question":"Q?","options":[{"label":"A"},{"label":"B"}]},{"question":"R?"}]}`, ""},
+	} {
+		got := ""
+		if _, err := Parse("t", json.RawMessage(tt.input)); err != nil {
+			got = err.Error()
+		}
+		if got != tt.want {
+			t.Errorf("%s: error %q, want %q", name, got, tt.want)
+		}
+	}
+}
+
 // The digest is the call's id and its whole input, also what the page doesn't show.
 func TestDigest(t *testing.T) {
 	digest := func(id, input string) string {
