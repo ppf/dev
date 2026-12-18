@@ -266,7 +266,7 @@ func TestResumeCommand(t *testing.T) {
 	if err := os.WriteFile(transcript, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings := `{"hooks":{"PreToolUse":[{"hooks":[{"command":"'/bin/dev' 'question' '--page'","statusMessage":"The question waits on the manager page (dev)","timeout":86460,"type":"command"}],"matcher":"AskUserQuestion"}],"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
+	settings := `{"env":{"BASH_MAX_OUTPUT_LENGTH":"12000"},"hooks":{"PreToolUse":[{"hooks":[{"command":"'/bin/dev' 'question' '--page'","statusMessage":"The question waits on the manager page (dev)","timeout":86460,"type":"command"}],"matcher":"AskUserQuestion"}],"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
 	noRC := tmux.ShellJoin("--settings", settings)
 	both := Start{Model: "sonnet", Effort: "medium"}
 	dir := t.TempDir()
@@ -948,6 +948,49 @@ func TestClaudeArgvProofEnv(t *testing.T) {
 	t.Setenv(ProofEnv, "1")
 	if got := ClaudeArgv("dev-x", ""); !slices.Equal(got, want) {
 		t.Errorf("under %s: %q, want %q", ProofEnv, got, want)
+	}
+}
+
+func TestClaudeArgvWorkerOutputLimit(t *testing.T) {
+	argv := ClaudeArgv("dev-x", "/bin/dev")
+	settingsIdx := -1
+	for i, arg := range argv {
+		if arg == "--settings" {
+			settingsIdx = i
+			break
+		}
+	}
+	if settingsIdx < 0 || settingsIdx+1 >= len(argv) {
+		t.Fatalf("ClaudeArgv(%q, %q) has no --settings argument", "dev-x", "/bin/dev")
+	}
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(argv[settingsIdx+1]), &settings); err != nil {
+		t.Fatalf("json.Unmarshal of settings: %v", err)
+	}
+	env, ok := settings["env"].(map[string]any)
+	if !ok {
+		t.Fatalf("settings has no env object or it isn't a map")
+	}
+	bashLimit, ok := env["BASH_MAX_OUTPUT_LENGTH"]
+	if !ok {
+		t.Fatalf("env has no BASH_MAX_OUTPUT_LENGTH")
+	}
+	if bashLimit != WorkerBashOutputLimit {
+		t.Errorf("env.BASH_MAX_OUTPUT_LENGTH = %q, want %q", bashLimit, WorkerBashOutputLimit)
+	}
+	if _, ok := settings["remoteControlAtStartup"]; !ok || settings["remoteControlAtStartup"] != false {
+		t.Error("settings.remoteControlAtStartup is not false")
+	}
+	if _, ok := settings["hooks"]; !ok {
+		t.Error("settings.hooks is missing")
+	}
+
+	t.Setenv(ProofEnv, "")
+	argvNoWorker := ClaudeArgv("dev-x", "")
+	for _, arg := range argvNoWorker {
+		if arg == "--settings" {
+			t.Errorf("ClaudeArgv(%q, %q) under %s=\"\" has --settings argument: %v", "dev-x", "", ProofEnv, argvNoWorker)
+		}
 	}
 }
 

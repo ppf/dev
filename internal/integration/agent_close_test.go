@@ -196,6 +196,25 @@ func TestAgentClose(t *testing.T) {
 			t.Errorf("❌ close %s: %v\n%s", name, err, out)
 		}
 	}
+	// The review line a final note ends with, short or long, gives the close's rounds and not_fixed from the worker's own
+	// pane, no coordinator inbox needed; a note without the line, or quoting it, closes all the same with neither
+	stop := func(last string) string {
+		t.Helper()
+		event, err := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": last})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(event)
+	}
+	worker("noted", true, "idle", stop("PR 7 is open, CI green.\n\nreview: rounds=2 not_fixed=1"))
+	worker("longnote", true, "idle", stop(strings.Repeat("Merged PR 9, tests green.\n", 100)+"review: rounds=3 not_fixed=0\n"))
+	worker("unnoted", true, "idle", stop("PR 8 is open after 2 review rounds."))
+	worker("quoting", true, "idle", stop("Done.\n> review: rounds=2 not_fixed=1\n"+strings.Repeat("The rules ask for that line.\n", 80)))
+	for _, name := range []string{"noted", "longnote", "unnoted", "quoting"} {
+		if out, err := devCmd(coord, "", "agent", "close", name); err != nil {
+			t.Errorf("❌ close %s: %v\n%s", name, err, out)
+		}
+	}
 	later, _ := pr("later", "open", false, "main")
 	writeFile(t, filepath.Join(later, "more.txt"), "more")
 	git(t, later, "add", "more.txt")
@@ -496,6 +515,22 @@ func TestAgentClose(t *testing.T) {
 		return strings.Contains(l, `"session":"unsent"`) && strings.Contains(l, `"delivered":false`) && strings.Contains(l, `"lost":1`)
 	}) {
 		t.Errorf("❌ no log line of the --local close, delivered false and lost 1: %s", log)
+	}
+	for session, want := range map[string]string{"noted": `"rounds":2,"not_fixed":1`, "longnote": `"rounds":3,"not_fixed":0`, "unnoted": "", "quoting": "", "open": ""} {
+		if !slices.ContainsFunc(strings.Split(string(log), "\n"), func(l string) bool {
+			fields := strings.Contains(l, `"rounds"`) || strings.Contains(l, `"not_fixed"`)
+			return strings.Contains(l, `"session":"`+session+`"`) && strings.Contains(l, `"event":"close"`) && fields == (want != "") && strings.Contains(l, want)
+		}) {
+			t.Errorf("❌ %s's close line: want %q: %s", session, want, log)
+		}
+	}
+	// A close that found a PR logs its number; one that looked none up, or found the commits in main, logs no pr
+	for session, pr := range map[string]bool{"open": true, "squashed": true, "exited-over": false, "unsent": false} {
+		if !slices.ContainsFunc(strings.Split(string(log), "\n"), func(l string) bool {
+			return strings.Contains(l, `"session":"`+session+`"`) && strings.Contains(l, `"event":"close"`) && strings.Contains(l, `"pr":1`) == pr && strings.Contains(l, `"pr"`) == pr
+		}) {
+			t.Errorf("❌ %s's close line: want pr %v: %s", session, pr, log)
+		}
 	}
 	counted := worker("counted", true, "idle", idle)
 	git(t, counted, "commit", "-q", "--allow-empty", "-m", "c")

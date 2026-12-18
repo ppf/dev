@@ -1530,3 +1530,19 @@ func TestCollectWaitTextAndDefaultReceipt(t *testing.T) {
 		t.Fatalf("default collect receipt: Fate = %+v, want Queued=true Waits=%q", f, "goes out within 2 minutes")
 	}
 }
+
+// A review line after a closing question hides the question, so the worker rules keep it off such a note.
+func TestReviewLineKeepsQuestion(t *testing.T) {
+	stop := func(last string) string {
+		in, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": last})
+		return string(in)
+	}
+	for last, want := range map[string]string{
+		"Cap reached.\nreview: rounds=3 not_fixed=2\n\nMerge PR 7 or one more round?": Asks,
+		"Cap reached. Merge PR 7 or one more round?\n\nreview: rounds=3 not_fixed=2":  Finished,
+	} {
+		if n, ok := FromHook("w", []byte(stop(last))); !ok || n.Kind != want {
+			t.Errorf("FromHook(%q) = %q, %v; want %q", last, n.Kind, ok, want)
+		}
+	}
+}

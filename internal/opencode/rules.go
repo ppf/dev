@@ -161,4 +161,4 @@ func parseRules(data []byte) []Rule {
 
 // WorkerModel is the model a worker's session runs: Google AI Ultra plan's, so a changed TUI default can't move a
 // worker to another provider.
-var WorkerModel = Model{ID: "gemini-4-hydrogen", ProviderID: "google-ai-plan"}
+var WorkerModel = Model{ID: "gemini-helium", ProviderID: "google-ai-plan"}
