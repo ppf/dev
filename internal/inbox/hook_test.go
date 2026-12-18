@@ -463,6 +463,46 @@ func TestWorkerHookFinishedWhole(t *testing.T) {
 	}
 }
 
+// A Stop puts the review line its finished message ends with on the worker's own pane, read before the note's
+// whitespace is collapsed, and unsets an earlier turn's otherwise.
+func TestWorkerHookReviewLine(t *testing.T) {
+	set, unset := "set-option -p -t %5 "+OptReview+" ", "set-option -pu -t %5 "+OptReview
+	for _, tt := range []struct {
+		name, event, last, want string
+	}{
+		{"short note", "Stop", "PR 7 open.\n\nreview: rounds=2 not_fixed=1", set + "review: rounds=2 not_fixed=1"},
+		{"note long enough for a file", "Stop", strings.Repeat("Merged PR 9, tests green.\n", 100) + "review: rounds=3 not_fixed=0\n", set + "review: rounds=3 not_fixed=0"},
+		{"indented example in a short note", "Stop", "Done.\n\n    review: rounds=2 not_fixed=1", unset},
+		{"fenced example, prose after", "Stop", "Example:\n~~~text\nreview: rounds=2 not_fixed=1\n~~~\nNo reviews ran.", unset},
+		{"no line", "Stop", "PR 8 open after 2 review rounds.", unset},
+		{"question after the line", "Stop", "Cap reached.\nreview: rounds=3 not_fixed=2\n\nMerge PR 7 or one more round?", unset},
+		{"prompt", "UserPromptSubmit", "", unset},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			var got []string
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if call := strings.Join(args, " "); strings.Contains(call, OptReview) {
+					got = append(got, call)
+				}
+				if args[0] != "display-message" {
+					return "", nil
+				}
+				if strings.Contains(args[len(args)-1], "@dev_started_by") {
+					return tmux.FormatRow("boss", "w", "", "", "", "", ""), nil
+				}
+				return tmux.FormatRow("$1", "1700000000", "boss", "1", "", "/tmp/tmux-1/default"), nil
+			})
+			clk := control.Clock{Now: func() time.Time { return time.Unix(1700000100, 0) }, Sleep: func(time.Duration) {}}
+			in, _ := json.Marshal(map[string]string{"hook_event_name": tt.event, "last_assistant_message": tt.last})
+			_ = WorkerHook(c, clk, "%5", in)
+			if strings.Join(got, "; ") != tt.want {
+				t.Errorf("tmux calls on %s = %q, want %q", OptReview, got, tt.want)
+			}
+		})
+	}
+}
+
 // A start, /clear or compaction tells an --until tick once; workers that can't be read leave it.
 func TestStartContextTicked(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())

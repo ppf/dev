@@ -38,6 +38,8 @@ type Closed struct {
 	OpenThreads []string `json:"open_threads,omitempty"`
 	// Killed is a worker close that killed the session, also when a later step failed.
 	Killed bool `json:"-"`
+	// PR is the PR/MR the worker's HEAD was found in; 0 when it is in the default branch, and for a local close.
+	PR int `json:"-"`
 }
 
 // Close closes worker a for the coordinator in pane ("" for a plain terminal, which may close only a worker nobody
@@ -93,9 +95,11 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool, finished fun
 			return done, fmt.Errorf("can't check %s's commits: %w", a.Session, err)
 		}
 		// Slow too (gh/glab): before the checks, which then only need its HEAD unchanged
-		if head, _, err = delivered(wt, base); err != nil {
+		var pr change
+		if head, pr, err = delivered(wt, base); err != nil {
 			return done, err
 		}
+		done.PR = pr.Number
 	}
 	check := func() error {
 		if err := closable(c, a, wt, head); err != nil {

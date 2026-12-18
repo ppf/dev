@@ -651,7 +651,7 @@ func checkModelName(m string) error {
 
 func newAgentStartCmd() *cobra.Command {
 	var asJSON, noQuota bool
-	var agentCmd, boss, from, kind, reviewOf, change, reason, area, override string
+	var agentCmd, boss, from, kind, reviewOf, change, reason, area, override, why string
 	var item int
 	var start agent.Start
 	var timeout time.Duration
@@ -702,8 +702,10 @@ shows for them; --agent, --model, --effort and --override work as with --kind. A
 
 Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, review-of:<author's family> or none, the agent, model and effort it starts with (reused: true when the
-session ran already, which keeps its own: no pick, reason or override then), the table's pick, the reason, the override, --item <n>, the to do item it works on); so
-does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
+session ran already, which keeps its own: no pick, reason or override then), the table's pick, the reason, the override, --item <n>, the to do item it works on,
+and a takeover's --why limit|stuck|wrong|other, which a takeover without it reminds of); so
+does each dev agent close of a worker that killed its session (pr: the PR/MR its commits were found in; rounds and
+not_fixed: from the line "review: rounds=<n> not_fixed=<n>" its final note ends with, left out without that line), a --from takeover's close of the worker (delivered:
 false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no
 delivered) and a rate limit.
 
@@ -745,6 +747,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if item < 0 {
 				return fmt.Errorf("--item %d: want a to do item's number", item)
 			}
+			if cmd.Flags().Changed("why") && (from == "" || !slices.Contains(selector.Whys, why)) {
+				return fmt.Errorf("--why goes with --from, and is one of %s", strings.Join(selector.Whys, ", "))
+			}
 			efforts := effortsOf(agentCmd)
 			if pick.given() && pick.agent == "" {
 				// The table may pick Codex: its levels hold Claude's; checked again for the resolved agent
@@ -755,7 +760,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return err
 			}
 			if from != "" {
-				return startFrom(cmd, from, boss, agentCmd, pick, item, start, timeout, asJSON)
+				return startFrom(cmd, from, why, boss, agentCmd, pick, item, start, timeout, asJSON)
 			}
 			wt, err := worktreeArg(args)
 			if err != nil {
@@ -945,6 +950,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind or --review-of picks an agent")
 	cmd.Flags().StringVar(&override, "override", "", "with --kind or --review-of, why the start leaves the row (logged)")
 	cmd.Flags().IntVar(&item, "item", 0, "number of the to do item the worker works on, for the selector log and dev bot todo done")
+	cmd.Flags().StringVar(&why, "why", "", "with --from, why the worker is taken over, for the selector log: "+strings.Join(selector.Whys, ", "))
 	addBossFlag(cmd, &boss)
 	addStartFlags(cmd, &start, "session's Claude")
 	return cmd
@@ -1173,10 +1179,28 @@ func checkCodexStart(start agent.Start, timeout time.Duration) error {
 	return nil
 }
 
+// finalNote is the review line worker a's last finished turn ended with, for the selector log: its own pane's
+// (inbox.OptReview), so no inbox lock or file is waited for; "" when its pane shows no finished note or holds no line.
+func finalNote(c *tmux.Client, a control.Agent) (string, error) {
+	own := a.Note
+	if a.Exited {
+		// An exited agent's Agent carries no note
+		out, err := c.Run("show-options", "-pqv", "-t", a.Pane, inbox.OptNote)
+		if err != nil {
+			return "", err
+		}
+		own = strings.TrimSpace(out)
+	}
+	if !strings.HasPrefix(own, inbox.Finished) {
+		return "", nil
+	}
+	return c.Run("show-options", "-pqv", "-t", a.Pane, inbox.OptReview)
+}
+
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,
 // keeping its worktree, and a fresh agent (Claude, Codex or agy) started in it under the same name, with the
 // worker's to do items.
-func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
+func startFrom(cmd *cobra.Command, from, why, boss, agentCmd string, pick startPick, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
 	c := tmux.New()
 	pane, err := callerPane(c, boss)
 	if err != nil {
@@ -1305,8 +1329,11 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	if took.Transcript != "" {
 		fmt.Fprintf(stderr, "Handover: its transcript %s\n", took.Transcript)
 	}
+	if why == "" {
+		fmt.Fprintf(stderr, "ℹ  Next time add --why %s: the selector log then says why the worker was taken over\n", strings.Join(selector.Whys, "|"))
+	}
 	opened := func() {
-		logStart(cmd, selector.Entry{Event: "takeover", Session: took.Session, Project: a.Project, Item: item}, sel, agentCmd, start)
+		logStart(cmd, selector.Entry{Event: "takeover", Session: took.Session, Project: a.Project, Item: item, Why: why}, sel, agentCmd, start)
 		markItem(cmd, c, took.Session, pane, boss, item)
 	}
 	b, err := startTaken(cmd, c, pane, a.Project, took, boss, agentCmd, start, timeout, opened)
@@ -1533,9 +1560,17 @@ open message threads it leaves, those quiet over 24 h (open questions) only coun
 			if err := refuseCodexManager(c, "dev agent close "+a.Session); err != nil {
 				return err
 			}
+			// Before the close kills the pane that names its boss
+			note, noteErr := finalNote(c, a)
 			done, closeErr := control.Close(c, pane, a, local, force, func() error { return inbox.CheckFinished(c, a, stopped, time.Now()) })
 			if done.Killed {
-				logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Cost: a.CostUSD, Lost: done.Unpushed})
+				e := selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Cost: a.CostUSD, Lost: done.Unpushed, PR: done.PR}
+				if noteErr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ selector log: no rounds or not_fixed, %s's final note can't be read: %v\n", a.Session, noteErr)
+				} else if rounds, notFixed, ok := selector.ReviewFields(note); ok {
+					e.Rounds, e.NotFixed = &rounds, &notFixed
+				}
+				logEntry(cmd, e)
 			}
 			// Once files are archived, print where even if a later step failed
 			if closeErr != nil && done.Results == "" {

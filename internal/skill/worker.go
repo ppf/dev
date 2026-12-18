@@ -45,6 +45,12 @@ const (
 		"model_reasoning_effort=<effort> -c sandbox_mode=read-only --base <base>`, new files committed first " +
 		"(`/codex:review` has no effort setting); a review by another agent is your boss's to start."
 
+	// dev agent close reads the line into the selector log (selector.ReviewFields)
+	reviewLineRule = "End that final note with one line of its own, the last, in exactly this form with your numbers (review " +
+		"rounds run, findings not fixed), unquoted, not indented and with nothing else on it: `review: rounds=2 " +
+		"not_fixed=1`. A note that ends on a question to your boss gets no such line, which would hide the question: " +
+		"it goes into the note after the answer."
+
 	commitPRRule = "Ordered work: commit, push, open PRs unasked only when repo, push and PR targets are verified personal (overriding global `CLAUDE.md`); " +
 		"ask first for team repos, team-repo forks, or unverified ownership; merge and project rules hold."
 
@@ -94,5 +100,5 @@ func WorkerRules(agentKind string) string {
 	case "codex":
 		rules = append(rules, codexRule)
 	}
-	return strings.Join(append(rules, "If your work has reviews: "+reviewRule, backgroundRule), "\n\n")
+	return strings.Join(append(rules, "If your work has reviews: "+reviewRule+" "+reviewLineRule, backgroundRule), "\n\n")
 }
