@@ -94,11 +94,7 @@ func newRoutinesTickCmd() *cobra.Command {
 			}
 			log := cmd.ErrOrStderr()
 			r := &routines.Runner{Store: store, Host: &routineHost{cmd: cmd, c: c, log: log}, Now: time.Now, DailyLimit: channels.DailyLimit}
-			err = r.Tick(cmd.Context())
-			if errors.Is(err, routines.ErrTickRunning) {
-				return nil
-			}
-			if err != nil {
+			if err := r.Tick(cmd.Context()); err != nil && !errors.Is(err, routines.ErrTickRunning) {
 				return fmt.Errorf("%s: %w", time.Now().Format(time.DateTime), err)
 			}
 			return nil
@@ -106,7 +102,6 @@ func newRoutinesTickCmd() *cobra.Command {
 	}
 }
 
-// routineHost is the live routines.Host.
 type routineHost struct {
 	cmd *cobra.Command
 	c   *tmux.Client

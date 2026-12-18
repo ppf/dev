@@ -47,31 +47,27 @@ func newRoutinesCmd() *cobra.Command {
 				return err
 			}},
 		&cobra.Command{Use: "history [id]", Short: "Show the latest 20 runs: times, agent, cost and outcome", Args: cobra.MaximumNArgs(1), RunE: routineHistory},
-		&cobra.Command{Use: "off", Short: "Stop all routines at once: nothing more starts or is delivered", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-			store, err := routines.DefaultStore()
-			if err == nil {
-				err = store.TurnOff()
-			}
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "All routines are off. A task already delivered goes on: stop it in its session.")
-			return err
-		}},
-		&cobra.Command{Use: "on", Short: "Let approved routines run again, from their next time (user only)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-			store, err := routines.DefaultStore()
-			if err == nil {
-				err = store.TurnOn()
-			}
-			if err != nil {
-				return err
-			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Routines are on. Each starts at its next time.")
-			return err
-		}},
+		&cobra.Command{Use: "off", Short: "Stop all routines at once: nothing more starts or is delivered", Args: cobra.NoArgs,
+			RunE: turnRoutines(routines.Store.TurnOff, "All routines are off. A task already delivered goes on: stop it in its session.")},
+		&cobra.Command{Use: "on", Short: "Let approved routines run again, from their next time (user only)", Args: cobra.NoArgs,
+			RunE: turnRoutines(routines.Store.TurnOn, "Routines are on. Each starts at its next time.")},
 		newRoutinesTickCmd(),
 	)
 	return root
+}
+
+func turnRoutines(turn func(routines.Store) error, done string) func(*cobra.Command, []string) error {
+	return func(cmd *cobra.Command, _ []string) error {
+		store, err := routines.DefaultStore()
+		if err == nil {
+			err = turn(store)
+		}
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(cmd.OutOrStdout(), done)
+		return err
+	}
 }
 
 func checkRoutineAccess(cmd *cobra.Command, d routines.Definition) error {

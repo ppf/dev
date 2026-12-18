@@ -99,7 +99,7 @@ func (r *Runner) Tick(ctx context.Context) error {
 	} else if err != nil {
 		return err
 	}
-	t := &tick{Runner: r, said: map[string]string{}}
+	t := &tick{Runner: r}
 	// Damaged, it only lets a warning come again
 	_ = r.Store.read(saidFile, &t.said)
 	if t.said == nil {
@@ -457,7 +457,7 @@ func (t *tick) reopen(ctx context.Context, run *Run) error {
 	if run.Tries >= maxTries {
 		return t.end(run, fmt.Sprintf("%s closed before reading the task, %d starts", run.Target, run.Tries))
 	}
-	if off, err := t.Store.Switch(); off.Off || err != nil {
+	if sw, err := t.Store.Switch(); sw.Off || err != nil {
 		return err
 	}
 	d, ok, err := t.approved(run)
