@@ -1194,6 +1194,19 @@ func TestReviewerOpenCode(t *testing.T) {
 	}
 }
 
+// Local author (opencode:local/<id>) never gets an OpenCode reviewer unless explicitly named.
+func TestOpenCodeExcludedForLocalAuthor(t *testing.T) {
+	res, err := ResolveReviewer(ReviewRequest{Author: "opencode:local/test-id", Agents: []string{"claude", "opencode"}})
+	if err != nil || res.Start.Agent != "claude" {
+		t.Fatalf("reviewer for local author = %+v, %v; want claude", res, err)
+	}
+	for _, alt := range append([]Option{res.Pick}, res.Alternatives...) {
+		if alt.Agent == "opencode" {
+			t.Errorf("local-author reviewer offered opencode option %v", alt)
+		}
+	}
+}
+
 // Regression for item #1298: dev never picks the agy-claude pool for normal picks, review fallback, or NextFallback.
 func TestNeverPicksAgyClaude(t *testing.T) {
 	now := time.Date(2026, 12, 18, 2, 0, 0, 0, time.UTC)
