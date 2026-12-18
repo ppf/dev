@@ -12,6 +12,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/textcheck"
 )
 
 type Definition struct {
@@ -51,9 +52,20 @@ func (d Definition) validate() error {
 	}
 	for _, s := range []string{d.Task, d.Done} {
 		if strings.TrimSpace(s) == "" || strings.IndexFunc(s, func(r rune) bool {
-			return r != '\n' && !unicode.IsPrint(r)
+			return r != '\n' && (!unicode.IsPrint(r) || textcheck.Invisible(r))
 		}) >= 0 {
 			return fmt.Errorf("task and done must contain visible text, with only newlines as controls")
+		}
+		blanks := 0
+		for line := range strings.SplitSeq(s, "\n") {
+			if strings.TrimSpace(line) != "" {
+				blanks = 0
+				continue
+			}
+			blanks++
+			if blanks > 2 {
+				return fmt.Errorf("task and done allow at most two consecutive blank lines")
+			}
 		}
 	}
 	return nil

@@ -59,13 +59,14 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if _, err := fmt.Fprintf(out, "Agent      %s\nModel      %s\nCost cap   USD %d.%02d per run\n\nTask\n%s\n\nDone when\n%s\n\nSHA256  %s\n",
-		e.Agent, e.Model, e.CostCapUSDCents/100, e.CostCapUSDCents%100, e.Task, e.Done, e.SHA256()); err != nil {
+		e.Agent, e.Model, e.CostCapUSDCents/100, e.CostCapUSDCents%100, routineLines(e.Task), routineLines(e.Done), e.SHA256()); err != nil {
 		return err
 	}
 	if !approve || e.State == "approved" {
 		return nil
 	}
-	if _, err := fmt.Fprintf(out, "Type \"yes\" to approve routine %s: ", e.ID); err != nil {
+	if _, err := fmt.Fprintf(out, "Task lines: %d. Done lines: %d. Type \"yes\" to approve routine %s: ",
+		strings.Count(e.Task, "\n")+1, strings.Count(e.Done, "\n")+1, e.ID); err != nil {
 		return err
 	}
 	line, err := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
@@ -80,6 +81,10 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 	}
 	_, err = fmt.Fprintf(out, "Approved routine %s.\n", e.ID)
 	return err
+}
+
+func routineLines(s string) string {
+	return "  | " + strings.ReplaceAll(s, "\n", "\n  | ")
 }
 
 func listRoutines(cmd *cobra.Command, _ []string) error {

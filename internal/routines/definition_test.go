@@ -37,3 +37,27 @@ func TestDefinitions(t *testing.T) {
 		}
 	}
 }
+
+func TestRoutineVisibleText(t *testing.T) {
+	defs, err := readDefinitions("testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for group, bad := range map[string]string{
+		"selectors": "\ufe00\ufe0f\U000e0100", "ignorable": "\u034f", "filler": "\u3164", "braille": "\u2800", "blank lines": "\n \n\n  \n",
+	} {
+		t.Run(group, func(t *testing.T) {
+			for _, task := range []bool{false, true} {
+				d := defs[0]
+				if task {
+					d.Task += "first" + bad + "last"
+				} else {
+					d.Done += "first" + bad + "last"
+				}
+				if d.validate() == nil {
+					t.Fatal("accepted hidden content")
+				}
+			}
+		})
+	}
+}

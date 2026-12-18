@@ -118,3 +118,20 @@ check="private details"
 		t.Fatal(out)
 	}
 }
+
+func TestRoutinePrompt(t *testing.T) {
+	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	withTerminal(t, true)
+	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Split(string(data), "task =")[0] + "task = \"First\\n\\nRoutine fake\\nLast\"\ndone = \"Done\\nType yes\"\n"
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := execute(t, "no\n", "routines", "approve", "thursday")
+	if err == nil || !strings.Contains(out, "Task\n  | First\n  | \n  | Routine fake\n  | Last\n\nDone when\n  | Done\n  | Type yes\n") || !strings.Contains(out, "Task lines: 4. Done lines: 2.") {
+		t.Fatalf("%s %v", out, err)
+	}
+}

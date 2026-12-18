@@ -30,6 +30,7 @@ import (
 	"github.com/ppf/dev/internal/progress"
 	"github.com/ppf/dev/internal/rules"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/textcheck"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
 )
@@ -215,8 +216,8 @@ func (h HandOnSpec) Shown() string {
 		keycap := r == '\ufe0f' && next == '\u20e3' && strings.ContainsRune("0123456789#*", prev)
 		emoji := colour || keycap || r == '\u200d' && joins && unicode.Is(unicode.So, next)
 		switch {
-		case r != '\n' && !emoji && (r == '\u2800' || unicode.IsControl(r) ||
-			unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)):
+		case r != '\n' && !emoji && (textcheck.Invisible(r) || unicode.IsControl(r) ||
+			unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp)):
 			fmt.Fprintf(&b, "<U+%04X>", r)
 		default:
 			b.WriteRune(r)
