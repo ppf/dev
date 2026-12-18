@@ -497,6 +497,14 @@ func TestAgentClose(t *testing.T) {
 	}) {
 		t.Errorf("❌ no log line of the --local close, delivered false and lost 1: %s", log)
 	}
+	// A close that found a PR logs its number; one that looked none up, or found the commits in main, logs no pr
+	for session, pr := range map[string]bool{"open": true, "squashed": true, "exited-over": false, "unsent": false} {
+		if !slices.ContainsFunc(strings.Split(string(log), "\n"), func(l string) bool {
+			return strings.Contains(l, `"session":"`+session+`"`) && strings.Contains(l, `"event":"close"`) && strings.Contains(l, `"pr":1`) == pr && strings.Contains(l, `"pr"`) == pr
+		}) {
+			t.Errorf("❌ %s's close line: want pr %v: %s", session, pr, log)
+		}
+	}
 	counted := worker("counted", true, "idle", idle)
 	git(t, counted, "commit", "-q", "--allow-empty", "-m", "c")
 	if out, err := devCmd(coord, "", "agent", "close", "counted", "--local", "--force", "--json"); err != nil || !strings.Contains(out, `"unpushed": 1`) {
