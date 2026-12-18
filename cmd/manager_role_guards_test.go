@@ -150,7 +150,7 @@ func TestCodexManagerRefusesLabelAndNoCardHandoffs(t *testing.T) {
 	// Also refuse --go, --command, --screenshot, and --chat on Codex manager (including sh wrapper).
 	checkNoCardFlags := func(t *testing.T, client *tmux.Client) {
 		t.Helper()
-		if _, err := gateHandOnFull(client, inbox.KindWork, "go ahead", "", "", "", "boss-synth", "Implement feature X", false); err == nil || !strings.Contains(err.Error(), "unavailable on codex") {
+		if _, err := gateHandOnFull(client, inbox.KindWork, "go ahead", "", "", "", "boss-synth", "go ahead: Implement feature X", false); err == nil || !strings.Contains(err.Error(), "unavailable on codex") {
 			t.Fatalf("expected --go refusal on Codex manager, got %v", err)
 		}
 		if _, err := gateHandOnFull(client, inbox.KindWork, "", "do it", "", "", "boss-synth", "do it now", false); err == nil || !strings.Contains(err.Error(), "unavailable on codex") {

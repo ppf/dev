@@ -118,9 +118,16 @@ func TestGateHandOnFlags(t *testing.T) {
 		{"question", "Tak", "", "--go goes with --kind work"},
 		{"work", "Tak", "zrób PR", "--go or --command, not both"},
 		{"work", "", "zrób PR z cache", `--command: the brief doesn't carry the user's words word for word: ` + inbox.PutUpCard},
+		{"work", "zrób PR z cache", "", `--go: the brief doesn't carry the user's words word for word: ` + inbox.PutUpCard},
 	} {
 		if _, err := gateHandOn(nil, tt.kind, tt.words, tt.command, "boss-dev", "Zrób PR"); err == nil || err.Error() != tt.want {
 			t.Errorf("%+v: %v, want %q", tt, err, tt.want)
+		}
+	}
+	// A brief carrying the words passes the flag checks (outside tmux nothing further is checked here)
+	for _, flags := range [][2]string{{"zrób PR", ""}, {"", "zrób PR"}} {
+		if _, err := gateHandOn(nil, inbox.KindWork, flags[0], flags[1], "boss-dev", `"Zrób PR"`+"\nManager's lines (not the user's words):\nz cache"); err != nil && strings.Contains(err.Error(), "word for word") {
+			t.Errorf("%q: %v", flags, err)
 		}
 	}
 }
@@ -655,7 +662,7 @@ func TestGateHandOnAgyManagerRefusesTranscriptFlagsAllowsApproval(t *testing.T) 
 		{"--screenshot refused on agy", "", "", true, "--screenshot: unavailable on agy"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := gateHandOnWithApproval(c, inbox.KindWork, tt.words, tt.command, "", "boss-dev", "start dev", tt.screenshot); err == nil || !strings.Contains(err.Error(), tt.want) {
+			if _, err := gateHandOnWithApproval(c, inbox.KindWork, tt.words, tt.command, "", "boss-dev", "Tak ruszaj: start dev", tt.screenshot); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("got %v, want substring %q", err, tt.want)
 			}
 		})
