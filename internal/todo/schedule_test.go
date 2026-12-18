@@ -431,6 +431,14 @@ func TestStartAfterUntilAndDualOverdueLine(t *testing.T) {
 		t.Error("SetSchedule with StartAt > existing Until: want error, got nil")
 	}
 
+	from := now.Unix()
+	if err := s.SetScheduleFrom(id, "Has until", PriorityHigh, 0, 0, &from, now); err == nil {
+		t.Error("a priority alone, set from a start date gone since: want error, got nil")
+	}
+	if err := s.SetScheduleFrom(id, "Has until", "", ClearDate, 0, &from, now); err != nil {
+		t.Errorf("clearing a start date gone already: %v", err)
+	}
+
 	// Shown.line: past Due + past Until renders both overdue; past Due + future Until keeps future "(until ...)"
 	pastDue := now.Add(-3 * time.Hour).Unix()
 	pastUntil := now.Add(-time.Hour).Unix()

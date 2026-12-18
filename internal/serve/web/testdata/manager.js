@@ -988,11 +988,12 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     for (const l of board.lists) for (const it of l.items) it.waiting = !it.done && !it.quiet && (it.assignee.kind === 'you' || !!it.needs_you); // Shown.WaitsOnUser
     [ctx.lists, dialogsStatus, dialogsBody] = [board.lists, 200, board.dialogs];
     await run('refreshAll(false)');
-    const cards = () => [...els['dialogs-list'].children, ...els['questions-list'].children];
+    const cards = () => [...els['dialogs-list'].children, ...els['questions-list'].children, ...els['tasks-list'].children];
     const keys = () => cards().map(c => c.dataset.key);
     const find = (n, ok) => !n || typeof n !== 'object' ? null : ok(n) ? n : (n.children || []).reduce((hit, c) => hit || find(c, ok), null);
     check('the bar counts what waits', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Czeka na Ciebie: ' + board.count);
     check('so do the column and the title', els['inbox-title'].textContent === 'Czeka na Ciebie: ' + board.count && ctx.document.title === `(${board.count}) Manager — dev`);
+    check('and says how many are decisions and how many tasks', els['inbox-split'].hidden === false && els['inbox-split'].textContent === '7 decyzji · 3 zadania');
     check('terminal prompts come first: ' + keys(), cards().length === board.cards && keys().slice(0, 3).every(k => k.startsWith('dialog:')));
     check('a prompt names the items that wait by it, which have no card of their own', textOf(cards()[0]).includes('boss-shop #1: Export orders') && textOf(cards()[0]).includes('boss-shop #2: Export returns') && !keys().includes('ask:boss-shop/1'));
     const draft = () => cards().find(c => c.dataset.key === 'ask:boss-docs/4');
@@ -3588,6 +3589,164 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     await settle();
     check('a board read that threw does not stop the next one', paths() === '/v1/board' && run('ui.boardEtag') === 'W/"b8"');
     ctx.fetch = fetchWas;
+  }
+
+  // The user's own tasks: each button on the card, and its undo on the strip that takes the card's place
+  {
+    const was = [ctx.lists, dialogsStatus, dialogsBody, ctx.fetch, ctx.boardEtag, ctx.wideMatch, ctx.clear];
+    const you = { kind: 'you' }, day = new Date();
+    const midnight = n => new Date(day.getFullYear(), day.getMonth(), day.getDate() + n) / 1000;
+    const task = (id, text, more) => ({ id, text, status: 'yours', assignee: you, column: 'todo', ...more });
+    const garden = [task(1, 'Water the beans'), task(2, 'Due today', { due: midnight(1) }), task(3, 'Dated', { start_at: midnight(-1) + 9 * 3600, due: midnight(3) }),
+      task(4, 'Under way', { doing: { text: '', at: 1 }, column: 'progress' }), { id: 5, text: 'Which seeds?', status: 'decide', options: ['Beans', 'Peas'], assignee: you },
+      { id: 6, text: 'Late', status: 'starting', start_late: true, assignee: { kind: 'boss' }, column: 'progress' }];
+    ctx.lists = [{ boss: 'boss-garden', items: garden }, { boss: 'boss-bike', closed: true, items: [task(1, 'Fetch the tube', { overdue: true })] }, { boss: 'manager', items: [task(7, 'Read the plan')] }];
+    [dialogsStatus, dialogsBody, ctx.boardEtag, ctx.wideMatch, ctx.clear] = [200, [], null, true, undefined];
+    const posts = [];
+    let answer = () => res(200, { ok: true });
+    const fetchWas = ctx.fetch;
+    ctx.fetch = async (p, opts) => {
+      if (opts.method !== 'POST') return fetchWas(p, opts);
+      posts.push([p, JSON.parse(opts.body)]);
+      return answer(p);
+    };
+    run('ui.dialogResults = []; ui.paired = true');
+    await run('refreshAll(false)');
+    const find = (n, ok) => !n || typeof n !== 'object' ? null : ok(n) ? n : (n.children || []).reduce((hit, c) => hit || find(c, ok), null);
+    const tasks = () => [...els['tasks-list'].children];
+    const card = k => tasks().find(c => c.dataset.key === 'ask:' + k);
+    const labels = k => [...card(k).querySelectorAll('[data-task-btn]')].map(textOf).join();
+    const tap = async (k, label) => { run('ui.cardsLaidAt = 0'); [...card(k).querySelectorAll('[data-task-btn]')].find(b => textOf(b) === label).on.click(); await settle(); };
+    const head = () => [els['inbox-title'].textContent, els['inbox-split'].textContent].join(' | ');
+    const order = () => tasks().map(c => c.dataset.key.slice(4)).join();
+    const set = (list, id, more) => { const l = ctx.lists.find(x => x.boss === list); l.items = l.items.map(it => it.id === id ? { ...it, ...more } : it); };
+
+    check('decisions and tasks apart, the manager’s first: ' + order(), order() === 'manager/7,boss-garden/1,boss-garden/2,boss-garden/3,boss-garden/4,boss-garden/6,boss-bike/1' && els['questions-list'].children.length === 1 && !els['inbox-decisions'].hidden && !els['inbox-tasks'].hidden);
+    check('the head counts both: ' + head(), head() === 'Czeka na Ciebie: 8 | 1 decyzja · 7 zadań');
+    check('a task has its three buttons: ' + labels('boss-garden/1'), labels('boss-garden/1') === 'Zrobione,Odłóż,Oddaj bossowi');
+    check('one due before tomorrow can’t be put off', labels('boss-garden/2') === 'Zrobione,Oddaj bossowi');
+    check('one due later can', labels('boss-garden/3') === 'Zrobione,Odłóż,Oddaj bossowi');
+    check('one the user is on isn’t handed over', labels('boss-garden/4') === 'Zrobione,Odłóż' && textOf(card('boss-garden/4')).includes('To robisz Ty.'));
+    check('a start nobody took keeps its word and the board', labels('boss-garden/6') === '' && textOf(card('boss-garden/6')).includes('Start nieodebrany') && textOf(card('boss-garden/6')).includes('Otwórz tablicę'));
+    check('a closed boss’s says so and goes to the manager', labels('boss-bike/1') === 'Zrobione,Odłóż,Oddaj managerowi' && ['Boss zamknięty', 'Po terminie', 'manager otworzy tego bossa'].every(t => textOf(card('boss-bike/1')).includes(t)));
+    check('the manager’s task isn’t a question', labels('manager/7') === 'Zrobione,Odłóż,Oddaj managerowi' && !textOf(els['tasks-list']).includes('Pytanie managera'));
+
+    // Done, with a double tap, before the board says so
+    let sent;
+    answer = () => new Promise(r => { sent = () => r(res(200, { ok: true })); });
+    await tap('boss-garden/1', 'Zrobione');
+    check('on its way all its buttons wait', labels('boss-garden/1') === 'Zapisuję…,Odłóż,Oddaj bossowi' && [...card('boss-garden/1').querySelectorAll('[data-task-btn]')].every(b => b.attrs.disabled === ''));
+    run("taskAct({ boss: 'boss-garden', item: { id: 1, text: 'Water the beans' } }, 'done')");
+    const boardBefore = run('ui.board');
+    let boardCame;
+    ctx.boardSlow = new Promise(r => { boardCame = r; });
+    set('boss-garden', 1, { done: true, waiting: false });
+    sent();
+    await settle();
+    check('taken, the card is a strip in its place, counted no more, though the board is the old one: ' + head(), run('ui.board') === boardBefore && order().startsWith('manager/7,boss-garden/1,boss-garden/2') && labels('boss-garden/1') === 'Cofnij' && textOf(card('boss-garden/1')).includes('boss-garden dostanie notatkę.') && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+    ctx.boardSlow = null;
+    boardCame();
+    await settle();
+    await run('refreshAll(false)');
+    check('sent once, as the page showed it', posts.length === 1 && posts[0][0] === '/v1/done' && JSON.stringify(posts[0][1]) === '{"boss":"boss-garden","id":1,"text":"Water the beans"}');
+    check('the strip stays over refreshes', labels('boss-garden/1') === 'Cofnij' && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+    answer = p => { set('boss-garden', 1, { done: false, waiting: true }); return res(200, { ok: true }); };
+    await tap('boss-garden/1', 'Cofnij');
+    check('undone, the card is back: ' + head(), posts.at(-1)[0] === '/v1/reopen' && labels('boss-garden/1') === 'Zrobione,Odłóż,Oddaj bossowi' && head() === 'Czeka na Ciebie: 8 | 1 decyzja · 7 zadań');
+
+    // The undo, with a double tap, while the board already has the task back
+    answer = () => { set('boss-garden', 1, { done: true, waiting: false }); return res(200, { ok: true }); };
+    await tap('boss-garden/1', 'Zrobione');
+    const before = posts.length;
+    answer = () => new Promise(r => { sent = () => r(res(200, { ok: true })); });
+    await tap('boss-garden/1', 'Cofnij');
+    run('undoTask(ui.undos[0])');
+    set('boss-garden', 1, { done: false, waiting: true });
+    await run('refreshAll(false)');
+    check('an undo on its way is sent once and shown once', posts.length === before + 1 && labels('boss-garden/1') === 'Cofam…' && tasks().filter(c => c.dataset.key === 'ask:boss-garden/1').length === 1);
+    sent();
+    await settle();
+    check('answered, the card takes its place', labels('boss-garden/1') === 'Zrobione,Odłóż,Oddaj bossowi' && run('ui.undos.length') === 0);
+
+    // Put off until tomorrow, the start date it had put back
+    answer = () => { set('boss-garden', 3, { start_at: midnight(1), waiting: false }); return res(200, { ok: true }); };
+    await tap('boss-garden/3', 'Odłóż');
+    check('put off until tomorrow: ' + JSON.stringify(posts.at(-1)), posts.at(-1)[0] === '/v1/schedule' && posts.at(-1)[1].start_at === midnight(1) && textOf(card('boss-garden/3')).includes('Odłożone do jutra'));
+    check('it is counted at the foot: ' + els['inbox-foot'].textContent, els['inbox-foot'].hidden === false && els['inbox-foot'].textContent === 'Odłożone: 1. Wróci tu w swoim dniu.' && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+    answer = () => { set('boss-garden', 3, { start_at: midnight(-1) + 9 * 3600, waiting: true }); return res(200, { ok: true }); };
+    await tap('boss-garden/3', 'Cofnij');
+    check('undone, it has its old start date: ' + JSON.stringify(posts.at(-1)), posts.at(-1)[1].start_at === midnight(-1) + 9 * 3600 && posts.at(-1)[1].start_from === midnight(1) && labels('boss-garden/3').startsWith('Zrobione') && els['inbox-foot'].hidden === true);
+    answer = () => { set('boss-bike', 1, { start_at: midnight(1), waiting: false }); return res(200, { ok: true }); };
+    await tap('boss-bike/1', 'Odłóż');
+    answer = () => { set('boss-bike', 1, { start_at: undefined, waiting: true }); return res(200, { ok: true }); };
+    await tap('boss-bike/1', 'Cofnij');
+    check('or none, as it had none', posts.at(-1)[1].start_at === 0);
+
+    // Handed over, and taken back by the start the Mac named
+    answer = () => { set('boss-bike', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); return res(200, { ok: true, started_at: 77 }); };
+    await tap('boss-bike/1', 'Oddaj managerowi');
+    check('handed to the manager', posts.at(-1)[0] === '/v1/start' && textOf(card('boss-bike/1')).includes('Oddane managerowi') && textOf(card('boss-bike/1')).includes('w 10 minut'));
+    answer = () => { throw new Error('timeout'); };
+    await tap('boss-bike/1', 'Cofnij');
+    check('an undo with no reply can be tried again', textOf(card('boss-bike/1')).includes('nie odpowiedział na czas') && labels('boss-bike/1') === 'Cofnij');
+    answer = () => res(409, { error: 'item 1: already taken up' });
+    await tap('boss-bike/1', 'Cofnij');
+    check('taken up meanwhile: said, with nothing left to undo', posts.at(-1)[0] === '/v1/unstart' && posts.at(-1)[1].started_at === 77 && textOf(card('boss-bike/1')).includes('Nie cofnięto: boss-bike już to wziął.') && labels('boss-bike/1') === '');
+    run('for (const u of ui.undos) u.until = Date.now() - 1; renderInbox()');
+    check('the strip goes after its five minutes, the task stays with the boss', !card('boss-bike/1') && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+
+    // Saved with no reply: the card goes, and the inbox says what is known
+    answer = () => { set('boss-bike', 1, { assignee: you, column: 'todo', waiting: true }); return res(200, { ok: true }); };
+    answer();
+    await run('refreshAll(false)');
+    answer = () => { throw new Error('timeout'); };
+    await tap('boss-bike/1', 'Oddaj managerowi');
+    const bike = ctx.lists.find(l => l.boss === 'boss-bike'), items = bike.items;
+    Object.assign(bike, { items: [], error: 'boom' });
+    await run('refreshAll(false)');
+    check('its list not read, nothing is said of it', els['inbox-receipt'].hidden === true);
+    delete bike.error;
+    bike.items = items;
+    set('boss-bike', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); // the Mac got to it after the board was read
+    await run('refreshAll(false)');
+    check('saved with no reply, it is said: ' + textOf(els['inbox-receipt']), !card('boss-bike/1') && els['inbox-receipt'].hidden === false && textOf(els['inbox-receipt']).includes('boss-bike #1 już na Ciebie nie czeka'));
+
+    // Taken back, but its boss couldn't be told
+    answer = () => { set('boss-garden', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); return res(200, { ok: true, started_at: 78 }); };
+    await tap('boss-garden/1', 'Oddaj bossowi');
+    check('the next button ends the last word', els['inbox-receipt'].hidden === true);
+    answer = () => { set('boss-garden', 1, { assignee: you, column: 'todo', waiting: true }); return res(200, { ok: true, untold: 'boss-garden' }); };
+    await tap('boss-garden/1', 'Cofnij');
+    check('taken back untold: ' + textOf(els['inbox-receipt']), labels('boss-garden/1').startsWith('Zrobione') && textOf(els['inbox-receipt']).includes('boss-garden nie dostał o tym notatki'));
+
+    // Not taken: the card stays and says why, for that task only
+    answer = () => res(409, { error: 'item 2 is "Due tonight" now, not "Due today": look at the list again' });
+    await tap('boss-garden/2', 'Zrobione');
+    check('refused: the card stays with the reason', labels('boss-garden/2') === 'Zrobione,Oddaj bossowi' && textOf(card('boss-garden/2')).includes('Nie zapisano: pozycja zmieniła się na Macu.') && !textOf(card('boss-garden/1')).includes('Nie zapisano'));
+    answer = () => { throw new Error('timeout'); };
+    await tap('boss-garden/2', 'Zrobione');
+    check('no reply: not said as saved or not', textOf(card('boss-garden/2')).includes('nie odpowiedział na czas') && !textOf(card('boss-garden/2')).includes('pozycja zmieniła się'));
+
+    // While the manager is cleared the Mac takes no change of its list, nor of a closed boss's until its new conversation
+    ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 };
+    await run('refreshAll(false)');
+    const off = k => [...card(k).querySelectorAll('[data-task-btn]')].every(b => b.attrs.disabled === '');
+    check('the manager being cleared, its tasks wait', off('manager/7') && !off('boss-garden/1'));
+    ctx.clear = undefined;
+
+    // The last one: the bar stays for its undo
+    ctx.lists = [{ boss: 'boss-garden', items: [task(1, 'Water the beans')] }];
+    await run('refreshAll(false)');
+    answer = () => { set('boss-garden', 1, { done: true, waiting: false }); return res(200, { ok: true }); };
+    await tap('boss-garden/1', 'Zrobione');
+    check('nothing waits, and the undo is in reach', els['inbox-title'].textContent === 'Czeka na Ciebie' && els['inbox-split'].hidden === true && els['inbox-bar'].hidden === false && els['inbox-empty'].hidden === true && labels('boss-garden/1') === 'Cofnij');
+    set('boss-garden', 1, { done: false, waiting: true });
+    await run('refreshAll(false)');
+    check('reopened elsewhere, its card takes the strip’s place', tasks().length === 1 && labels('boss-garden/1').startsWith('Zrobione'));
+    ctx.lists = [];
+    await run('refreshAll(false)');
+    check('empty: no group, no strip', els['inbox-empty'].hidden === false && els['inbox-tasks'].hidden === true && els['inbox-decisions'].hidden === true && els['inbox-bar'].hidden === true);
+    [ctx.lists, dialogsStatus, dialogsBody, ctx.fetch, ctx.boardEtag, ctx.wideMatch, ctx.clear] = was;
   }
 
   process.exit(0);

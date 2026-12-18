@@ -222,19 +222,30 @@
 
   <aside id="inbox" class="inbox" lang="pl" aria-labelledby="inbox-title">
     <div class="inbox-head">
-      <h2 id="inbox-title" tabindex="-1">Czeka na Ciebie</h2>
+      <div class="inbox-titles">
+        <h2 id="inbox-title" tabindex="-1">Czeka na Ciebie</h2>
+        <p id="inbox-split" class="inbox-split" hidden></p>
+      </div>
       <button id="inbox-close" class="inbox-x" type="button" aria-label="Zamknij skrzynkę">✕</button>
     </div>
     <p id="inbox-receipt" class="receipt" role="status" hidden></p>
     <p id="inbox-banner" class="banner" role="alert" hidden></p>
     <div id="inbox-body" class="inbox-body">
       <p id="inbox-unread" class="banner warn" role="status" hidden></p>
-      <div id="dialogs-list" class="stack"></div>
-      <div id="questions-list" class="stack"></div>
+      <section id="inbox-decisions" class="inbox-group" aria-labelledby="inbox-decisions-title" hidden>
+        <h3 id="inbox-decisions-title">Decyzje</h3>
+        <div id="dialogs-list" class="stack"></div>
+        <div id="questions-list" class="stack"></div>
+      </section>
+      <section id="inbox-tasks" class="inbox-group" aria-labelledby="inbox-tasks-title" hidden>
+        <h3 id="inbox-tasks-title">Zadania</h3>
+        <div id="tasks-list" class="stack"></div>
+      </section>
       <div id="inbox-empty" class="inbox-none" hidden>
         <p>Nic na Ciebie nie czeka.</p>
-        <p>Nowe pytania i szkice od bossów pojawią się tutaj.</p>
+        <p>Nowe pytania i zadania od bossów pojawią się tutaj.</p>
       </div>
+      <p id="inbox-foot" class="hint inbox-foot" hidden></p>
     </div>
   </aside>
 </div>

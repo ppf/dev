@@ -974,7 +974,10 @@ func AnswerPage(id int, text, answer string) Note {
 // to the Manager.
 func Started(boss string, it todo.Shown, closed bool) Note {
 	id, text := it.ID, it.Text
-	n := Note{Kind: Start, Key: fmt.Sprintf("start %s %d", boss, id)}
+	n := Note{Kind: Start, Key: startKey(boss, id)}
+	if it.Started != nil {
+		n.StartedAt = it.Started.At
+	}
 	if it.Started != nil && it.Started.Via == todo.ViaBot {
 		return startedByBot(boss, it, closed, n)
 	}
@@ -985,6 +988,105 @@ func Started(boss string, it todo.Shown, closed bool) Note {
 	}
 	n.Text = fmt.Sprintf(`#%d "%s": while it still reads so and is marked started on your list, `, id, text) + startedAction(it)
 	return n
+}
+
+func startKey(boss string, id int) string { return fmt.Sprintf("start %s %d", boss, id) }
+
+// StartTakenBack is the note telling receiver, whom the user asked to start item id, text, of boss's list, that they
+// took it back.
+func StartTakenBack(receiver, boss string, id int, text string) Note {
+	of, reopen := "", ""
+	if receiver != boss {
+		of, reopen = boss+" ", "; don't reopen "+boss+" for it"
+	}
+	return Note{Kind: User, Key: "taken back " + boss + "\x00" + text,
+		Text: fmt.Sprintf(`took back %s#%d "%s": it is the user's own to do again: don't start it, and stop what was already begun on it%s`, of, id, text, reopen)}
+}
+
+// TakeBackStart drops the note of was, the user's start of item id, text, of boss's list, that its receiver hasn't got
+// yet; one it has, or may have, is followed by StartTakenBack, unless again reports the item started anew. told is false
+// when that word couldn't be queued. A closed boss is told nothing: its list says it.
+func TakeBackStart(c *tmux.Client, clk control.Clock, socket string, was todo.Started, boss string, id int, text string, again func() (bool, error)) (told bool, err error) {
+	is := func(n Note) bool {
+		return n.Kind == Start && n.StartedAt == was.At && stripPendingMark(n.Key) == startKey(boss, id)
+	}
+	note := StartTakenBack(was.To, boss, id, text)
+	tell := func() (bool, error) {
+		anew, err := again()
+		return !anew, err
+	}
+	pend := func() error {
+		if err := AddPendingNoteIf(socket, Manager, note, tell); !errors.Is(err, ErrSuperseded) {
+			return err
+		}
+		return nil
+	}
+	dropped, left := dropPending(socket, Manager, is)
+	if was.To != Manager {
+		// The manager may still hold the one it got before the boss opened and took the start over
+		dropped, left = false, errors.Join(left, dropManagerQueued(c, is))
+	}
+	to, err := Recipient(c, was.To)
+	if errors.Is(err, ErrNoRecipient) || tmux.IsNoServer(err) {
+		if dropped || was.To != Manager {
+			return true, left
+		}
+		err = pend()
+		return err == nil, errors.Join(left, err)
+	}
+	if err != nil {
+		return false, errors.Join(left, err)
+	}
+	queued := false
+	gone, err := to.admit(c, func() error {
+		return to.Box.update(func(s *state) error {
+			n := len(s.Notes)
+			s.Notes = slices.DeleteFunc(s.Notes, is)
+			unread := dropped || len(s.Notes) < n
+			if taken := s.markTakenGone(is); unread && !taken {
+				return nil
+			}
+			ok, err := tell()
+			if err != nil {
+				return err
+			}
+			if queued = ok; ok {
+				s.add(note, clk.Now())
+			}
+			return nil
+		})
+	})
+	switch {
+	case err != nil:
+		return false, errors.Join(left, err)
+	case gone && dropped:
+		return true, left
+	case gone:
+		err = pend()
+		return err == nil, errors.Join(left, err)
+	case queued:
+		_, _, err = deliver(c, clk, to)
+	}
+	return true, errors.Join(left, err)
+}
+
+// dropManagerQueued drops the running manager's notes that is reports and it hasn't got yet.
+func dropManagerQueued(c *tmux.Client, is func(Note) bool) error {
+	to, err := Recipient(c, Manager)
+	if errors.Is(err, ErrNoRecipient) || errors.Is(err, ErrInboxOff) || errors.Is(err, ErrNotBoss) || tmux.IsNoServer(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = to.admit(c, func() error {
+		return to.Box.update(func(s *state) error {
+			s.Notes = slices.DeleteFunc(s.Notes, is)
+			s.markTakenGone(is)
+			return nil
+		})
+	})
+	return err
 }
 
 var botStartNoteEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\u2028", `\n`, "\u2029", `\n`, "\t", `\t`)
@@ -1049,6 +1151,16 @@ func UserReopened(boss string, id int, text string, newID int, closed, dropped b
 	return n
 }
 
+// isTick reports the note of the user's tick of item text on boss's list.
+func isTick(boss, text string) func(Note) bool {
+	return func(n Note) bool { return n.Kind == User && stripPendingMark(n.Key) == tickedKey(boss, text) }
+}
+
+// DropTick drops the user's tick of item text on boss's list still pending for the manager.
+func DropTick(socket, boss, text string) (dropped bool, err error) {
+	return dropPending(socket, Manager, isTick(boss, text))
+}
+
 func tickedKey(boss, text string) string { return "ticked " + boss + "\x00" + text }
 
 // WorkDoneNote is the note telling the manager that boss ticked item id (title) as done, with optional result.
@@ -1077,25 +1189,29 @@ func ofClosed(boss string, closed bool) string {
 // SendReopened is Send of UserReopened's note for item id, text, reopened as item newID, queued in the same write that
 // drops the user's tick note of it still queued.
 func (b Boss) SendReopened(c *tmux.Client, clk control.Clock, boss string, id int, text string, newID int, closed bool) (queued bool, err error) {
+	dropped := false
+	var left error
+	if b.Name == Manager {
+		// Queued while it was closed
+		dropped, left = DropTick(b.socket, boss, text)
+	}
 	if gone, err := b.admit(c, func() error {
 		return b.Box.update(func(s *state) error {
-			key := tickedKey(boss, text)
-			i := slices.IndexFunc(s.Notes, func(n Note) bool { return n.Kind == User && n.Key == key })
-			dropped := i >= 0
-			if dropped {
+			if i := slices.IndexFunc(s.Notes, isTick(boss, text)); i >= 0 {
 				s.Notes = slices.Delete(s.Notes, i, i+1)
+				dropped = true
 			}
 			s.add(UserReopened(boss, id, text, newID, closed, dropped), clk.Now())
 			return nil
 		})
 	}); err != nil {
-		return false, err
+		return false, errors.Join(left, err)
 	} else if gone {
-		err := AddPendingNote(b.socket, Manager, UserReopened(boss, id, text, newID, closed, false))
-		return err == nil, err
+		err := AddPendingNote(b.socket, Manager, UserReopened(boss, id, text, newID, closed, dropped))
+		return err == nil, errors.Join(left, err)
 	}
 	_, _, err = deliver(c, clk, b)
-	return true, err
+	return true, errors.Join(left, err)
 }
 
 // noLonger ends a UserDoing note of a stop.

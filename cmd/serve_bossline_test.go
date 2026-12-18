@@ -86,6 +86,8 @@ func TestBossLine(t *testing.T) {
 			workers: agents{{Session: "w1", StartedBy: "boss", State: agent.Waiting, Deciding: true}, {Session: "w2", StartedBy: "boss", State: agent.Idle, Note: "failed: server_error"}},
 			items:   ask("Which?") + "," + plain + "," + moved + "," + late + "," + item("Of w2", "w2", "blocked", 1),
 			want:    line("asks", "Czeka na Ciebie: 3", 0, "Which?", "w1", "Of w2")},
+		{name: "an ask put off waits from its day", items: strings.Replace(ask("Later?"), `"text"`, `"start_at":`+strconv.FormatInt(now.Add(time.Hour).Unix(), 10)+`,"text"`, 1) + "," + ask("Which?"),
+			want: line("asks", "Czeka na Ciebie: 1", 0, "Which?")},
 		{name: "a worker in state error", workers: agents{worker("w1", "error")}, want: line("asks", "Czeka na Ciebie: 1", 0, "w1")},
 		{name: "a worker's prompt its boss passes on is one", boss: control.Agent{State: agent.Waiting, Deciding: true, Questions: []control.Question{{Question: "Allow it?"}}},
 			workers: agents{{Session: "w1", StartedBy: "boss", State: agent.Waiting, Deciding: true}}, want: line("asks", "Czeka na Ciebie: 1", 0, "w1")},
