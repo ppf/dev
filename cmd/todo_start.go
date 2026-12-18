@@ -272,12 +272,14 @@ func startItemWith(c *tmux.Client, opts startOpts) (startResult, error) {
 	}
 
 	note := inbox.Started(opts.Boss, sh, closed && opts.Boss != inbox.Manager)
+	// The user may take it back meanwhile
+	stands := func() (bool, error) { return s.StartStands(opts.ID, it.Started.At, commitNow) }
 	if mgrClosed {
 		socket, serr := resolveSocket()
 		if serr != nil {
 			return startResult{}, rollback(serr)
 		}
-		if aerr := inbox.AddPendingNote(socket, inbox.Manager, note); aerr != nil {
+		if aerr := inbox.AddPendingNoteIf(socket, inbox.Manager, note, stands); aerr != nil {
 			return startResult{}, rollback(aerr)
 		}
 		return startResult{
@@ -291,9 +293,9 @@ func startItemWith(c *tmux.Client, opts startOpts) (startResult, error) {
 			Delivery:   todo.BotStartDeliveryPending,
 		}, nil
 	}
-	queued, err := to.Send(c, control.RealClock, note)
+	fate, err := to.PlaceIf(c, control.RealClock, note, stands)
 	switch {
-	case !queued:
+	case !fate.Queued:
 		return startResult{}, rollback(err)
 	case err != nil && opts.Warn != nil:
 		fmt.Fprintf(opts.Warn, "⚠ dev todo: #%d queued in %s's inbox, delivered when it next rests: %v\n", opts.ID, to.Name, err)

@@ -2,6 +2,7 @@ package serve
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -30,8 +31,12 @@ func actHandler(calls *[]call, err error) http.Handler {
 			*calls = append(*calls, call{boss, id, text, ""})
 			return err
 		},
-		Start: func(boss string, id int, text string) error {
+		Start: func(boss string, id int, text string) (int64, error) {
 			*calls = append(*calls, call{boss, id, text, "start"})
+			return 1700000000, err
+		},
+		Unstart: func(boss string, id int, text string, at int64) error {
+			*calls = append(*calls, call{boss, id, text, fmt.Sprintf("unstart %d", at)})
 			return err
 		},
 		Doing: func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
@@ -87,8 +92,11 @@ func TestActOK(t *testing.T) {
 	if w := post(h, "/v1/done", `{"boss":"boss-a","id":2,"text":"Read"}`, true); w.Code != http.StatusOK {
 		t.Errorf("done = %d %s", w.Code, w.Body)
 	}
-	if w := post(h, "/v1/start", `{"boss":"boss-a","id":3,"text":"Write the notes"}`, true); w.Code != http.StatusOK {
+	if w := post(h, "/v1/start", `{"boss":"boss-a","id":3,"text":"Write the notes"}`, true); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"started_at": 1700000000`) {
 		t.Errorf("start = %d %s", w.Code, w.Body)
+	}
+	if w := post(h, "/v1/unstart", `{"boss":"boss-a","id":3,"text":"Write the notes","started_at":1700000000}`, true); w.Code != http.StatusOK {
+		t.Errorf("unstart = %d %s", w.Code, w.Body)
 	}
 	for _, body := range []string{`{"boss":"boss-a","id":4,"text":"Send the cert","seen":{"doing":null,"started":null},"doing":"mailing ops"}`,
 		`{"boss":"boss-a","id":4,"text":"Send the cert","seen":{"doing":{"text":"mailing ops","at":5},"started":null},"stop":true}`} {
@@ -105,6 +113,7 @@ func TestActOK(t *testing.T) {
 		t.Errorf("overrule = %d %s", w.Code, w.Body)
 	}
 	want := []call{{"boss-a", 1, "Merge?", "Merge"}, {"boss-a", 1, "Merge?", "after the API one"}, {"boss-a", 2, "Read", ""}, {"boss-a", 3, "Write the notes", "start"},
+		{"boss-a", 3, "Write the notes", "unstart 1700000000"},
 		{"boss-a", 4, "Send the cert", "doing mailing ops"}, {"boss-a", 4, "Send the cert", "doing stop after mailing ops"}, {"boss-a", 5, "Read again", "reopen"},
 		{"local_1", 7, "Bot closed", "reopen"}, {"boss-a", 6, "Re-run?", "overrule Look first"}}
 	if !slices.Equal(calls, want) {
@@ -124,6 +133,9 @@ func TestActRefused(t *testing.T) {
 		{"no header, start", "/v1/start", `{"boss":"b","id":1,"text":"T"}`, false, http.StatusForbidden},
 		{"desktop boss, start", "/v1/start", `{"boss":"local_1","id":1,"text":"T"}`, true, http.StatusBadRequest},
 		{"no text, start", "/v1/start", `{"boss":"b","id":1}`, true, http.StatusBadRequest},
+		{"no header, unstart", "/v1/unstart", `{"boss":"b","id":1,"text":"T","started_at":5}`, false, http.StatusForbidden},
+		{"no start, unstart", "/v1/unstart", `{"boss":"b","id":1,"text":"T"}`, true, http.StatusBadRequest},
+		{"desktop boss, unstart", "/v1/unstart", `{"boss":"local_1","id":1,"text":"T","started_at":5}`, true, http.StatusBadRequest},
 		{"no header, doing", "/v1/doing", `{"boss":"b","id":1,"text":"T","seen":{},"doing":"x"}`, false, http.StatusForbidden},
 		{"no seen, doing", "/v1/doing", `{"boss":"b","id":1,"text":"T","doing":"x"}`, true, http.StatusBadRequest},
 		{"no text, doing", "/v1/doing", `{"boss":"b","id":1,"doing":"x"}`, true, http.StatusBadRequest},

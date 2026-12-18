@@ -498,8 +498,11 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		Done: func(boss string, id int, text string) error {
 			return pageDoneWith(c, stderr, boss, id, text)
 		},
-		Start: func(boss string, id int, text string) error {
+		Start: func(boss string, id int, text string) (int64, error) {
 			return pageStartWith(c, stderr, boss, id, text)
+		},
+		Unstart: func(boss string, id int, text string, at int64) error {
+			return pageUnstartWith(c, stderr, boss, id, text, at)
 		},
 		Doing: func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
 			return pageDoingWith(c, stderr, boss, id, text, seen, doing, stop)

@@ -40,7 +40,10 @@ type Config struct {
 	// the page why not. An answer's or overrule's reason is why the user picked it, "" for none given.
 	Answer func(boss string, id int, question, answer, reason string, device *openbot.Device) error
 	Done   func(boss string, id int, text string) error
-	Start  func(boss string, id int, text string) error
+	// Start hands item id over to be started: at is when, for Unstart
+	Start func(boss string, id int, text string) (at int64, err error)
+	// Unstart takes the start made at at back, unless it was taken up
+	Unstart func(boss string, id int, text string, at int64) error
 	// Doing marks the user's own item id in progress with doing, or ends it (stop), while it still reads text and its
 	// doing and start are as seen, and tells its boss (the manager for a closed one).
 	Doing func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error
@@ -171,12 +174,13 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/answer", cfg.Guard(fromPage(http.HandlerFunc(cfg.answer))))
 	mux.Handle("POST /v1/done", cfg.Guard(fromPage(http.HandlerFunc(cfg.done))))
 	mux.Handle("POST /v1/start", cfg.Guard(fromPage(http.HandlerFunc(cfg.start))))
+	mux.Handle("POST /v1/unstart", cfg.Guard(fromPage(http.HandlerFunc(cfg.unstart))))
 	mux.Handle("POST /v1/doing", cfg.Guard(fromPage(http.HandlerFunc(cfg.doing))))
 	mux.Handle("POST /v1/reopen", cfg.Guard(fromPage(http.HandlerFunc(cfg.reopen))))
 	mux.Handle("POST /v1/overrule", rateGuard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/done", "/v1/start", "/v1/unstart", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")

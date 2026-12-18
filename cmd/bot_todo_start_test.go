@@ -989,7 +989,7 @@ func TestBotTodoStartRacesPageStart(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-startGate
-				pageErr = pageStartWith(todoTmux(), nil, "boss-dev", id, "Race card")
+				_, pageErr = pageStartWith(todoTmux(), nil, "boss-dev", id, "Race card")
 			}()
 			go func() {
 				defer wg.Done()

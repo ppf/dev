@@ -50,6 +50,21 @@ type doneReq struct {
 	Text string `json:"text"`
 }
 
+type unstartReq struct {
+	Boss string `json:"boss"`
+	ID   int    `json:"id"`
+	Text string `json:"text"`
+	// StartedAt is the start to take back, as /v1/start answered it
+	StartedAt int64 `json:"started_at"`
+}
+
+func (req *unstartReq) check() string {
+	if req.StartedAt < 1 {
+		return "no started_at: send the one the start answered with"
+	}
+	return item(req.Boss, req.ID, req.Text)
+}
+
 type overruleReq struct {
 	Boss   string `json:"boss"`
 	ID     int    `json:"id"`
@@ -154,7 +169,20 @@ func (cfg Config) start(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, req.check) {
 		return
 	}
-	act(w, cfg.Start(req.Boss, req.ID, req.Text))
+	at, err := cfg.Start(req.Boss, req.ID, req.Text)
+	if err != nil {
+		act(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started_at": at})
+}
+
+func (cfg Config) unstart(w http.ResponseWriter, r *http.Request) {
+	var req unstartReq
+	if !decode(w, r, &req, req.check) {
+		return
+	}
+	act(w, cfg.Unstart(req.Boss, req.ID, req.Text, req.StartedAt))
 }
 
 func (cfg Config) reopen(w http.ResponseWriter, r *http.Request) {

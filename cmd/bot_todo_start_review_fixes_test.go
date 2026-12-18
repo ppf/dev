@@ -1214,7 +1214,7 @@ func TestParked2_OrdinaryPageStartOfflineParity(t *testing.T) {
 	h.mu.Unlock()
 
 	// Ordinary pageStartWith with no tmux server must fail and NOT write Started to disk (pre-PR behavior).
-	if err := pageStartWith(todoTmux(), nil, "boss-dev", id, "Offline page card"); err == nil {
+	if _, err := pageStartWith(todoTmux(), nil, "boss-dev", id, "Offline page card"); err == nil {
 		t.Fatal("Parked 2: pageStartWith succeeded with no tmux server running")
 	}
 	l, err := h.store().Read(h.now)

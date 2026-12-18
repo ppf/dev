@@ -406,7 +406,7 @@ dev todo done 4 --result "Mail sent 12:40 to accounts@…, id 19ab3f"  # tick on
 dev todo clear                                        # empty: no block
 dev todo [--json] [--boss <session|local_id>]         # print it
 dev todo --all [--json] [--disk]                      # every dev boss's list on this tmux server
-dev todo --all --waiting                              # only what waits on you, closed bosses' and open terminal prompts too, in Polish, one line each (no desktop app lists)
+dev todo --all --waiting                              # only what waits on you now (an item with a start date ahead doesn't), closed bosses' and open terminal prompts too, in Polish, one line each (no desktop app lists)
 dev todo list --boss boss-dev --disk --json           # read one saved list without contacting tmux
 dev todo show --print boss-dev 5                      # print one item, an open one's context and details too; a worker reads its boss's item so
 dev todo check                                        # look up linked PRs now, print the list with what to re-check
@@ -597,6 +597,16 @@ dev serve pair --scope all
 - The page shows its step, then how it ended, for a day or until you close it: cleared, with the handoff and proof paths; or the reason, with what is left to do. A clear you run in a shell shows too, once its save began (`$XDG_STATE_HOME/dev/handoff/manager/status.json`; the output of one the page started is in `clear.log` there).
 - While it runs you can't write to the manager from the page, change its list or answer dev's offer (the clear's end settles it), nor, until the new conversation started, answer another ask or change a closed boss's item: it would stop the clear, or the handoff or proof would miss it.
 - `GET /v1/manager/clear` is the reasons and the context share, `POST /v1/manager/clear` starts it; its status is `clear` in `/v1/manager/state`.
+
+### The "Czeka na Ciebie" panel of `/manager`
+
+The panel lists what waits on you, the same as `dev todo --all --waiting`: decisions (asks with options, terminal prompts) first, then tasks. Each task of yours has buttons, and each leaves "Cofnij" in the card's place for 5 minutes (a reload drops it):
+
+- "Zrobione" ticks it; its boss (the manager, if it is closed) gets a note.
+- "Odłóż" sets its start date to tomorrow, when it waits on you again. Nobody is told. Not offered when the item's deadline passes before then.
+- "Oddaj bossowi" starts it, like Start on the board; not taken up in 10 minutes, it waits on you again. A closed boss's item, or one on the manager's list, goes to the manager. Not offered on an item you marked as being on, or whose pull request moved.
+
+Taking a hand-over back (`POST /v1/unstart`) is refused once the boss took it up. A note of it not delivered yet is dropped; a delivered one is followed by a second note.
 
 ### Running bosses & readable permission prompts on `/manager`
 

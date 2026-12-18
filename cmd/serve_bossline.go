@@ -31,6 +31,7 @@ type bossItem struct {
 	Done     bool          `json:"done"`
 	Quiet    bool          `json:"quiet"`
 	Added    int64         `json:"added"`
+	StartAt  int64         `json:"start_at"`
 	Doing    *todo.Doing   `json:"doing"`
 	Assignee todo.Assignee `json:"assignee"`
 }
@@ -151,7 +152,7 @@ func bossLine(b serve.RunningBoss, own control.Agent, workers []control.Agent, l
 		return state
 	}
 
-	if n, titles := waitingOnUser(own, workers, list); n > 0 {
+	if n, titles := waitingOnUser(own, workers, list, now); n > 0 {
 		return &serve.BossLine{Kind: serve.BossLineAsks, Text: fmt.Sprintf("Czeka na Ciebie: %d", n), Titles: titles}
 	}
 	if line := limitLine(workers, list, now); line != nil {
@@ -228,9 +229,9 @@ func rankOf(a control.Agent) sidebar.Rank {
 	return s.Rank()
 }
 
-func waitingOnUser(own control.Agent, workers []control.Agent, list bossItems) (n int, titles []string) {
+func waitingOnUser(own control.Agent, workers []control.Agent, list bossItems, now time.Time) (n int, titles []string) {
 	for _, it := range list.Items {
-		if !it.Done && it.Status == todo.StatusDecide {
+		if !it.Done && it.Status == todo.StatusDecide && it.StartAt <= now.Unix() {
 			n++
 			titles = append(titles, it.Text)
 		}
