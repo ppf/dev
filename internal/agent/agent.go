@@ -1376,23 +1376,27 @@ func CodexPane(c *tmux.Client, input []byte, envPane string) (pane string, ok bo
 	return pane, pane != "", nil
 }
 
-// CodexHookPane reports envPane, a hook's TMUX_PANE, as the pane of the Codex session whose hook runs in cwd: only when
-// that pane's own codex runs the hook (CodexBelow), never by CodexPane's match of directories, which two sessions can
-// share. An approval goes by it.
+// CodexHookPane reports whether envPane, a hook's TMUX_PANE, is the pane of the Codex session whose hook runs in cwd:
+// only when that pane's own codex runs the hook (CodexBelow) in the pane's directory. Unlike CodexPane it never matches
+// panes by directory, which two sessions can share.
 func CodexHookPane(c *tmux.Client, cwd, envPane string) (bool, error) {
-	if envPane == "" {
+	if envPane == "" || !filepath.IsAbs(cwd) {
 		return false, nil
 	}
 	below, err := CodexBelow(c, envPane)
 	if err != nil || !below {
 		return false, err
 	}
-	input, err := json.Marshal(map[string]string{"cwd": cwd})
-	if err != nil {
-		return false, err
+	// tmux reports pane paths with symlinks resolved
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
-	pane, ok, err := CodexPane(c, input, envPane)
-	return ok && pane == envPane, err
+	if err != nil {
+		return false, fmt.Errorf("agent: hook cwd: %w", err)
+	}
+	path, err := c.Run("display-message", "-p", "-t", envPane, "#{pane_current_path}")
+	return err == nil && strings.TrimSpace(path) == cwd, err
 }
 
 // Pane is a pane as the sidebar lists it (list-panes -a).

@@ -34,9 +34,11 @@ questions switched off, after a day, or on any error it prints nothing, and the 
 
 --codex is a Codex hook (PermissionRequest) that no start command gives yet: it asks the approval of a shell command on the
 manager page and prints your decision, allow or deny, for Codex. It prints nothing, and Codex's own dialog opens in the
-terminal, for anything else Codex asks (a file change), for a command, a reason or a folder with a character you couldn't
-see, for a hook that the Codex of its own pane doesn't run, with no dev serve, no device that may answer approvals, the
-switch off, after a day, or on any error.`,
+terminal, for anything else Codex asks (a file change, or a command with a field dev doesn't know), for a command, a reason
+or a folder with a character you couldn't see, a no-break space in the command or the folder, a command too long for the
+page, outside tmux, for a hook its pane's own Codex doesn't run in that pane's folder, in a dev call's pane, with no dev
+serve, no device that may answer approvals, the questions switched off (dev serve questions switch off: it holds for
+approvals too), after a day, or on any error.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if page {

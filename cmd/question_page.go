@@ -124,6 +124,11 @@ func approveOnPage(cmd *cobra.Command) {
 		warn(err)
 		return
 	}
+	// A call's pane stays out of every relay, as its questions do
+	if call, err := inbox.CallPane(c, pane); err != nil || call {
+		warn(err)
+		return
+	}
 	holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: call, Approval: true, Cwd: approval.Cwd}, "approval", func() error {
 		h := agent.ParseHook(input)
 		h.Event, h.NotificationType = "Notification", agent.PermissionPrompt
@@ -143,18 +148,16 @@ func hookCwd(input []byte) string {
 	return cwd
 }
 
-// approvalOnPage is whether the page may answer a: its card has no buttons for a command, a reason or a folder with a
-// character a reader can't see, nor for a command too long to show, and what gets no buttons is never held.
+// approvalOnPage is whether the page may be asked a, which a card must show whole and as it runs: never with a character
+// a reader can't see (herd.MarkUnseen) in the command, the reason or the folder, a no-break space in the command or the
+// folder, which isn't the space it looks like there, or a command longer than a card takes.
 func approvalOnPage(a pageask.Approval) bool {
-	unseen := func(text string) bool {
-		_, found := herd.MarkUnseen(text)
-		return found
-	}
-	return len(a.Command) <= maxOpenCodeBody && !unseen(a.Command) && !unseen(a.Reason) && !unseen(a.Cwd)
+	_, reason := herd.MarkUnseen(a.Reason)
+	return len(a.Command) <= maxOpenCodeBody && markUnseen(a.Command) == a.Command && !reason && markUnseen(a.Cwd) == a.Cwd
 }
 
-// holdOnPage holds w, the question or approval (what) of the hook cmd is, on the page until its answer, which it prints
-// for the agent. onHeld records the pane as waiting for it there; w's pane is on the tmux server c reaches.
+// holdOnPage holds w, the hook cmd's question or approval (what names it in a warning), on the page and prints its
+// answer for the agent. onHeld records the pane as waiting once the page has it; c is the tmux server of w's pane.
 func holdOnPage(cmd *cobra.Command, c *tmux.Client, w pageask.Waiting, what string, onHeld func() error) {
 	warn := questionWarn(cmd)
 	socket, err := c.Run("display-message", "-p", "-t", w.Pane, "#{socket_path}")

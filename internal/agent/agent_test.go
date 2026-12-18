@@ -1409,12 +1409,21 @@ func TestCodexHookPane(t *testing.T) {
 	self := strconv.Itoa(os.Getpid())
 	orig := processes
 	t.Cleanup(func() { processes = orig })
-	real, _ := filepath.EvalSymlinks(t.TempDir())
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(real, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		name, envPane, ps, pid, path, cwd string
 		want                              bool
 	}{
 		{"run by the pane's codex", "%9", self + " 100 dev\n100 1 codex\n", "100", real, real, true},
+		{"its folder through a symlink", "%9", self + " 100 dev\n100 1 codex\n", "100", real, link, true},
+		{"a folder that isn't absolute", "%9", self + " 100 dev\n100 1 codex\n", "100", real, "link", false},
 		{"in another directory", "%9", self + " 100 dev\n100 1 codex\n", "100", "/elsewhere", real, false},
 		// The shared daemon runs another session's hook with the TMUX_PANE of the pane that started it
 		{"the only codex pane there, not its own", "%9", self + " 103 dev\n103 1 /x/app-server-daemon/bin/codex\n100 1 codex\n", "100", real, real, false},
@@ -1434,12 +1443,13 @@ func TestCodexHookPane(t *testing.T) {
 			case args[0] == "display-message":
 				return tt.pid + "\tcodex\n", nil
 			}
+			t.Errorf("%s: tmux was asked %q, as for a match by directory", tt.name, args)
 			return tmux.FormatRow("%9", "codex", real, ""), nil
 		})
 		if got, err := CodexHookPane(c, tt.cwd, tt.envPane); got != tt.want || err != nil {
 			t.Errorf("%s: CodexHookPane = %v, %v; want %v", tt.name, got, err, tt.want)
 		}
-		if tt.envPane == "" && asked != 0 {
+		if (tt.envPane == "" || !filepath.IsAbs(tt.cwd)) && asked != 0 {
 			t.Errorf("%s: tmux was asked %d times", tt.name, asked)
 		}
 	}

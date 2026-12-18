@@ -22,7 +22,7 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// approvalsAllowed stands for a device with the answers right, which dev serve doesn't look for yet.
+// approvalsAllowed is what the broker's check of the approvals right says (Broker.AllowedApprovals).
 var approvalsAllowed atomic.Bool
 
 const heldInput = `{"questions":[{"question":"Which secret color?","header":"Color","multiSelect":false,"options":[{"label":"Teal","description":"t"},{"label":"Plum","description":"p"}]}]}`
@@ -423,7 +423,14 @@ func codexHookInput(t *testing.T, cwd, command, reason string) string {
 type hookTmux struct {
 	mu    sync.Mutex
 	asked []string
+	cwds  []string                            // the folders the pane check got
 	reply func(args []string) (string, error) // nil: none of its own
+}
+
+func (h *hookTmux) folders() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return strings.Join(h.cwds, " ")
 }
 
 func (h *hookTmux) run(args []string) (string, error) {
@@ -456,7 +463,12 @@ func codexHookTmux(t *testing.T, own *bool) *hookTmux {
 	t.Cleanup(func() { questionTmux, codexHookPane = oldTmux, oldPane })
 	questionTmux = func() *tmux.Client { return tmux.NewFake(h.run) }
 	if own != nil {
-		codexHookPane = func(_ *tmux.Client, _, pane string) (bool, error) { return *own && pane == "%1", nil }
+		codexHookPane = func(_ *tmux.Client, cwd, pane string) (bool, error) {
+			h.mu.Lock()
+			h.cwds = append(h.cwds, cwd)
+			h.mu.Unlock()
+			return *own && pane == "%1", nil
+		}
 	}
 	return h
 }
@@ -528,6 +540,9 @@ func TestCodexApprovalOnPage(t *testing.T) {
 		held := heldApproval(t, p, h, done)
 		if a := held.Approval; a == nil || a.Command != "ls -la" || a.Reason != "Why" || a.Cwd != "/w" || held.Pane != "%1" || held.Socket != "/tmp/tmux" {
 			t.Fatalf("%s: held %+v %+v", tt.name, held, held.Approval)
+		}
+		if got := h.folders(); got != "/w" {
+			t.Errorf("%s: the pane was checked for the folder %q", tt.name, got)
 		}
 		asked := h.all()
 		if !strings.Contains(asked, "set-option -p -t %1 "+agent.OptUserAnswers+" "+held.ID+" "+strconv.Itoa(os.Getpid())) ||
@@ -620,6 +635,9 @@ func TestCodexApprovalLetGo(t *testing.T) {
 		"an unseen reason":         codexHookInput(t, "/w", "ls", "Why\u202e"),
 		"an unseen folder":         codexHookInput(t, "/w\u202e", "ls", "Why"),
 		"a command too long":       codexHookInput(t, "/w", strings.Repeat("a", maxOpenCodeBody+1), "Why"),
+		// It shows as "cat x" and runs a program of that name
+		"a no-break space":             codexHookInput(t, "/w", "cat\u00a0x", "Why"),
+		"a no-break space in a folder": codexHookInput(t, "/w\u00a0x", "ls", "Why"),
 	} {
 		silent(name, over(t, codexHook(t, "%1", input)))
 	}
@@ -634,14 +652,24 @@ func TestCodexApprovalLetGo(t *testing.T) {
 	}
 
 	// Only the exact key names the folder, for the card as for the pane
-	done = codexHook(t, "%1", `{"CWD":"/other",`+strings.TrimPrefix(ask, "{"))
-	if held = heldApproval(t, p, h, done); held.Approval == nil || held.Approval.Cwd != "/w" {
-		t.Errorf("a second folder in other letters: %+v", held.Approval)
+	done = codexHook(t, "%1", strings.TrimSuffix(ask, "}")+`,"CWD":"/other"}`)
+	if held = heldApproval(t, p, h, done); held.Approval == nil || held.Approval.Cwd != "/w" || !strings.HasSuffix(h.folders(), " /w") {
+		t.Errorf("a second folder in other letters: %+v, the pane checked for %q", held.Approval, h.folders())
 	}
 	if _, err := p.broker.ToTerminal(held.ID, held.Digest); err != nil {
 		t.Fatal(err)
 	}
 	silent("a second folder in other letters", over(t, done))
+
+	// The longest command a card takes, and a no-break space where it is only a space
+	done = codexHook(t, "%1", codexHookInput(t, "/w", strings.Repeat("a", maxOpenCodeBody), "Why\u00a0?"))
+	if held = heldApproval(t, p, h, done); held.Approval == nil || len(held.Approval.Command) != maxOpenCodeBody {
+		t.Errorf("the longest command: %d bytes held", len(held.Approval.Command))
+	}
+	if _, err := p.broker.ToTerminal(held.ID, held.Digest); err != nil {
+		t.Fatal(err)
+	}
+	silent("the longest command", over(t, done))
 }
 
 // An approval is asked only for the pane whose own codex runs the hook: never for the one Codex pane in its directory.
@@ -679,6 +707,24 @@ func TestCodexApprovalOwnPane(t *testing.T) {
 	if end := over(t, codexHook(t, "%1", ask)); end.out != "" || end.errOut != "" || end.err != nil || len(p.broker.List()) != 0 || strings.Contains(h.all(), "#{socket_path}") {
 		t.Errorf("not its own pane: %+v", end)
 	}
+	codexHookPane = func(*tmux.Client, string, string) (bool, error) { return true, errors.New("no ps") }
+	if end := over(t, codexHook(t, "%1", ask)); end.out != "" || !strings.Contains(end.errOut, "no ps") || end.err != nil || len(p.broker.List()) != 0 || strings.Contains(h.all(), "#{socket_path}") {
+		t.Errorf("a pane check that fails: %+v", end)
+	}
+
+	// A call's pane: its own, and still kept from the page
+	own = true
+	h = codexHookTmux(t, &own)
+	h.reply = func(args []string) (string, error) {
+		if args[len(args)-1] == "#{@dev_call}" {
+			return "1\n", nil
+		}
+		return "", nil
+	}
+	if end := over(t, codexHook(t, "%1", ask)); end.out != "" || end.errOut != "" || end.err != nil || len(p.broker.List()) != 0 || !strings.Contains(h.all(), "#{@dev_call}") || strings.Contains(h.all(), "#{socket_path}") {
+		t.Errorf("a call's pane: %+v\n%s", end, h.all())
+	}
+
 	codexHookPane = func(*tmux.Client, string, string) (bool, error) { panic("boom") }
 	if end := over(t, codexHook(t, "%1", ask)); end.out != "" || !strings.Contains(end.errOut, "boom") || end.err != nil {
 		t.Errorf("a panic, which would exit 2 and deny: %+v", end)
