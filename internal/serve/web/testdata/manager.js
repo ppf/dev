@@ -278,6 +278,7 @@ const ctx = {
     }
     if (p === '/v1/manager/messages?limit=200' && ctx.olderMessages) return res(200, { messages: ctx.olderMessages, has_more: false, next_cursor: 'c2', session_id: 's1' });
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
+    if (p === '/v1/manager/push' && ctx.pushState) return res(200, ctx.pushState);
     return res(404, { error: 'not found' });
   },
   EventSource: class {
@@ -1090,6 +1091,17 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ctx.dialogsUnread = false;
     await run('refreshAll(false)');
     check('all read: nothing waits', els['inbox-empty'].hidden === false && els['inbox-unread'].hidden === true && els['inbox-bar'].hidden === true);
+    // An installed page that could notify and doesn't keeps the panel in reach: the button is at its bottom
+    ctx.navigator.standalone = true;
+    Object.assign(ctx, { PushManager: class {}, Notification: { permission: 'default' } });
+    ctx.navigator.serviceWorker = { getRegistration: async () => undefined };
+    ctx.pushState = { on: true, key: 'k', subscribed: false };
+    await run('push.at = 0; loadPush()');
+    check('with notifications to turn on the bar says so', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Powiadomienia są wyłączone' && els['inbox-bar'].classList.contains('calm') && els['push-row'].hidden === false && els['push-btn'].textContent === 'Włącz powiadomienia');
+    ctx.pushState = { on: false };
+    await run('push.at = 0; loadPush()');
+    check('and goes with the switch on the Mac', els['inbox-bar'].hidden === true && els['push-row'].hidden === true);
+    delete ctx.navigator.standalone;
     [ctx.lists, dialogsStatus, dialogsBody] = was;
     ctx.replyPosts = [];
     await run('refreshAll(false)');

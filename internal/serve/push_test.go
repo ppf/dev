@@ -1,8 +1,13 @@
 package serve
 
 import (
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +58,135 @@ func TestPushSubs(t *testing.T) {
 	}
 	if _, err := PushSubs(dir); err == nil {
 		t.Error("a broken file: no error")
+	}
+}
+
+func TestPushSubTaken(t *testing.T) {
+	dir := t.TempDir()
+	if err := SetPushSub(dir, PushSub{PairID: "a", Endpoint: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetPushSub(dir, PushSub{PairID: "b", Endpoint: "one"}); !errors.Is(err, ErrPushTaken) {
+		t.Errorf("another device's address: %v, want ErrPushTaken", err)
+	}
+	if err := SetPushSub(dir, PushSub{PairID: "a", Endpoint: "one", Origin: "again"}); err != nil {
+		t.Errorf("the same device again: %v", err)
+	}
+	// Gone is for the subscription that was refused, not for one the device made since
+	if err := DropPushGone(dir, PushSub{PairID: "a", Endpoint: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	if subs, err := PushSubs(dir); err != nil || len(subs) != 1 {
+		t.Fatalf("an older subscription dropped the newer one: %v, %v", subs, err)
+	}
+	if err := DropPushGone(dir, PushSub{PairID: "a", Endpoint: "one", Origin: "again"}); err != nil {
+		t.Fatal(err)
+	}
+	if subs, err := PushSubs(dir); err != nil || len(subs) != 0 {
+		t.Errorf("after the drop: %v, %v", subs, err)
+	}
+}
+
+func TestPushSwitch(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "serve")
+	for _, want := range []bool{false, true, true, false, false} {
+		if err := PushSwitch(dir, want); err != nil {
+			t.Fatal(err)
+		}
+		if on, err := PushOn(dir); err != nil || on != want {
+			t.Errorf("%v, %v, want %v", on, err, want)
+		}
+	}
+}
+
+// A device that is unpaired, or whose pairing another replaced, gets no notification
+func TestUnpairDropsPush(t *testing.T) {
+	s := newAuthed(t)
+	for _, device := range []string{"phone", "pad", "watch"} {
+		if w := s.pair(s.code(t), device); w.Code != http.StatusOK {
+			t.Fatalf("pair %s: %d %s", device, w.Code, w.Body)
+		}
+	}
+	sessions, err := readSessions(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, sess := range sessions {
+		if err := SetPushSub(s.dir, PushSub{PairID: sess.PairID, Endpoint: sess.Device}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	targets := func() string {
+		t.Helper()
+		got, err := PushTargets(s.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, target := range got {
+			names = append(names, target.Device+"="+target.Endpoint)
+		}
+		slices.Sort(names)
+		return strings.Join(names, " ")
+	}
+	if got := targets(); got != "pad=pad phone=phone watch=watch" {
+		t.Fatalf("targets: %s", got)
+	}
+	if _, err := Unpair(s.dir, "phone"); err != nil {
+		t.Fatal(err)
+	}
+	subs, err := PushSubs(s.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(subs) != 2 || targets() != "pad=pad watch=watch" {
+		t.Errorf("after unpair phone: %d subscriptions, targets %s", len(subs), targets())
+	}
+	if w := s.pair(s.code(t), "pad"); w.Code != http.StatusOK {
+		t.Fatalf("pair pad again: %d", w.Code)
+	}
+	if got := targets(); got != "watch=watch" {
+		t.Errorf("after pad paired anew: %s", got)
+	}
+	// A subscriptions file that can't be read doesn't keep a device paired
+	if err := os.WriteFile(filepath.Join(s.dir, pushFile), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Unpair(s.dir, ""); err == nil || len(got) != 2 {
+		t.Errorf("unpair all with a broken file: %v, %v, want both dropped and an error", got, err)
+	}
+	if sessions, err := readSessions(s.dir); err != nil || len(sessions) != 0 {
+		t.Errorf("sessions left: %v, %v", sessions, err)
+	}
+}
+
+// A test server shows the row but stores nothing: its one device is no one's phone
+func TestPushTestDevice(t *testing.T) {
+	dir := t.TempDir()
+	if err := PushSwitch(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	h := Handler(Config{Guard: TestGuard, PushGuard: TestGuard, PushDir: dir, Pair: TestPairRefused()})
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Host = "127.0.0.1:1"
+		req.Header.Set("Origin", "http://127.0.0.1:1")
+		req.Header.Set("X-Dev-Page", "1")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		return w
+	}
+	if w := do(http.MethodGet, "/v1/manager/push", ""); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"on": true`) {
+		t.Errorf("state: %d %s", w.Code, w.Body)
+	}
+	for _, path := range []string{"/v1/manager/push/subscribe", "/v1/manager/push/unsubscribe"} {
+		if w := do(http.MethodPost, path, `{}`); w.Code != http.StatusForbidden {
+			t.Errorf("%s: %d, want 403", path, w.Code)
+		}
+	}
+	// Without a guard the routes refuse, as a server that never heard of notifications
+	h = Handler(Config{Guard: TestGuard, PushDir: dir, Pair: TestPairRefused()})
+	if w := do(http.MethodGet, "/v1/manager/push", ""); w.Code != http.StatusForbidden {
+		t.Errorf("no guard: %d, want 403", w.Code)
 	}
 }

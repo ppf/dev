@@ -419,10 +419,10 @@ func Unpair(dir, device string) ([]string, error) {
 		return nil, err
 	}
 	var kept []session
-	var dropped []string
+	var dropped, pairIDs []string
 	for _, s := range sessions {
 		if device == "" || s.Device == device || s.Device == stored {
-			dropped = append(dropped, s.Device)
+			dropped, pairIDs = append(dropped, s.Device), append(pairIDs, s.PairID)
 		} else {
 			kept = append(kept, s)
 		}
@@ -430,7 +430,14 @@ func Unpair(dir, device string) ([]string, error) {
 	if len(dropped) == 0 {
 		return nil, nil
 	}
-	return dropped, writeFile(dir, sessionFile, kept)
+	if err := writeFile(dir, sessionFile, kept); err != nil {
+		return dropped, err
+	}
+	// After the sessions: a subscription left behind gets nothing (PushTargets), a device left paired would
+	if err := dropPushSubsLocked(dir, func(s PushSub) bool { return slices.Contains(pairIDs, s.PairID) }); err != nil {
+		return dropped, fmt.Errorf("unpaired, but the notification subscriptions weren't dropped: %w", err)
+	}
+	return dropped, nil
 }
 
 type PairedDeviceInfo struct {
