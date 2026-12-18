@@ -406,6 +406,12 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 			wantAns, pickErr := todo.Pick(was.Options, answerArg)
 			expectedLine := fmt.Sprintf("#%d %s: %s", was.ID, inbox.FirstLine(was.Text), was.Answer)
 			if pickErr == nil && wantAns == was.Answer {
+				// The same message again after its answer was handed on (a retry that lost the race, or a repeat): nothing
+				// is left to send, and "the card stays open" would be false. Delivered says queued, not read by the boss.
+				if was.ChatDelivery != nil && was.ChatDelivery.Delivered && was.ChatDelivery.MsgUUID == msg.UUID {
+					fmt.Fprintf(out, "#%d was answered (via %s) by this message already: not sent to %s again\n", id, was.ChatDelivery.Channel, name)
+					return nil
+				}
 				var retryQuote, retrySource, retryPageID string
 				recoverable := false
 				if was.ChatDelivery != nil && !was.ChatDelivery.Delivered && was.ChatDelivery.MsgUUID == msg.UUID {
