@@ -466,3 +466,90 @@ func TestRulesShell(t *testing.T) {
 		}
 	}
 }
+
+// A local model's worker: Rules, then the local ones, their denials after their allows; the Google plan's as they were.
+func TestRulesForLocal(t *testing.T) {
+	base, local := Rules(), RulesFor("local/test")
+	if !slices.Equal(RulesFor(""), base) || !slices.Equal(RulesFor("gemini-4-neon"), base) {
+		t.Error("the Google plan's rules changed")
+	}
+	if len(local) <= len(base) || !slices.Equal(local[:len(base)], base) {
+		t.Fatal("local rules don't start with Rules")
+	}
+	denies := false
+	for _, r := range local[len(base):] {
+		if r.Effect != "allow" && r.Effect != "deny" || r.Action == "" || r.Resource == "" {
+			t.Errorf("bad local rule %+v", r)
+		}
+		if r.Effect == "allow" && (denies || r.Resource != "*" || r.Action != "edit" && r.Action != "shell") {
+			t.Errorf("local allow %+v", r)
+		}
+		denies = denies || r.Effect == "deny"
+	}
+	for resource, want := range map[string]string{"/home/test/.ssh/*": "deny", "/home/test/.aws/*": "deny", "/srv/other/*": "ask", "/home/test/*": "ask"} {
+		if got := decide(local, "external_directory", resource); got != want {
+			t.Errorf("external_directory %s: %s, want %s", resource, got, want)
+		}
+	}
+	for action, want := range map[string]string{"skill": "deny", "subagent": "ask", "webfetch": "ask"} {
+		if got := decide(local, action, "x"); got != want {
+			t.Errorf("%s: %s, want %s", action, got, want)
+		}
+	}
+}
+
+// Resources as OpenCode 2.6.3 gives them: a path relative to the worktree, absolute outside it.
+func TestLocalRulesFiles(t *testing.T) {
+	rules := RulesFor("local/test")
+	for path, want := range map[string]string{
+		"main.go": "allow", "internal/opencode/new.go": "allow", "scripts/lint.sh": "allow", "docs/environment.md": "allow", "/home/test/x.txt": "allow",
+		".git": "deny", ".git/config": "deny", "sub/.git/hooks/pre-commit": "deny", ".env": "deny", ".env.local": "deny", "sub/.env": "deny",
+		"id_rsa": "deny", "certs/server.pem": "deny", "x.key": "deny", ".ssh/config": "deny", "AGENTS.md": "deny", "sub/CLAUDE.md": "deny",
+		".claude/settings.json": "deny", "sub/.claude/x": "deny", ".github/workflows/ci.yml": "deny",
+	} {
+		if got := decide(rules, "edit", path); got != want {
+			t.Errorf("edit %s: %s, want %s", path, got, want)
+		}
+	}
+	for path, want := range map[string]string{"main.go": "allow", "AGENTS.md": "allow", ".env": "deny", "sub/.env.local": "deny", "id_rsa": "deny", "/home/test/.ssh/config": "deny"} {
+		if got := decide(rules, "read", path); got != want {
+			t.Errorf("read %s: %s, want %s", path, got, want)
+		}
+	}
+}
+
+// One resource per command of a chain or pipe (OpenCode splits at &&, ;, | and a newline, and leaves out a cd
+// into the worktree), so each is decided alone.
+func TestLocalRulesShell(t *testing.T) {
+	rules := RulesFor("local/test")
+	deny := []string{
+		"git push origin main", "git push origin master", "git push -u origin main", "git push origin HEAD:main", "git push origin feature:main",
+		"git push origin refs/heads/x:refs/heads/main", "git push origin main:main", "git push origin main feature", "git push origin \"main\"", "git push origin 'main'",
+		"git push -f", "git push -f origin x", "git push origin x -f", "git push --force origin x", "git push origin x --force", "git push --force-with-lease origin x",
+		"git push -uf origin x", "git push -nuf origin x", "git push origin +x", "git push origin +HEAD:x", "git push origin :x", "git push origin --delete x",
+		"git push -d origin x", "git push --mirror", "git push --all", "git -C sub push origin main", "git -c a.b=c push -f origin x",
+		"gh pr merge 1", "gh pr merge --squash 1", "gh pr -R o/r merge 1", "gh release create v0", "gh release list", "gh repo delete o/r --yes",
+		"gh api -X DELETE repos/o/r", "gh api repos/o/r --method PATCH", "gh api repos/o/r -f a=b", "gh api repos/o/r --input f",
+		"sudo -n true", "sudo", "/usr/bin/sudo -n true", "go install ./...", "go install", "go -C sub install ./...", "launchctl list", "tmux", "tmux kill-server", "/opt/homebrew/bin/tmux ls",
+		"cat .env", "cat sub/.env", "cat .env.local", "cat ~/.ssh/config", "cat /home/test/.aws/credentials", "ls ~/.ssh/", "cat id_rsa", "cat server.pem", "cat ~/.netrc",
+		"echo x >> AGENTS.md", "echo x > .git/config", "echo x > .github/workflows/ci.yml",
+	}
+	allow := []string{
+		"git push origin feature-x", "git push -u origin feature-x", "git push origin HEAD", "git push", "git push origin maintenance",
+		"git push origin main-fix", "git push --set-upstream origin feature-x", "git push --dry-run origin feature-x", "git push --follow-tags origin feature-x",
+		"git add -A", "git commit -m \"merge main, no sudo, tmux or force push -f\"", "git commit --allow-empty -m 'push to main later'",
+		"gh pr create --title x --body \"do not merge; release soon\"", "gh pr view 1", "gh api repos/o/r/pulls", "go test ./...", "go vet ./...", "go build ./...",
+		"./scripts/lint.sh", "git grep x", "wc -l", "rm y", "echo hi > out.txt", "cat main.go", "ls -la", "git diff main", "git log --oneline -3 -- AGENTS.md", "cat AGENTS.md",
+		"echo sudo tmux launchctl", "git add docs/tmux.md", "go test -run TestInstall ./...", "git checkout -b main-fix",
+		// not expressible in the rules: each of these runs (README)
+		"FOO=1 git push origin main", "command git push origin main", "git push origin ma\\in", "sh -c \"git push origin main\"", "git push origin $(echo main)",
+		"env sudo -n true", "Sudo -n true", "eval \"sudo -n true\"", "git push -vnuf origin x", "cat .e*", "cat .en''v", "rm -f /home/test/x", "tee -a sub/CLAUDE.md",
+	}
+	for want, commands := range map[string][]string{"deny": deny, "allow": allow} {
+		for _, command := range commands {
+			if got := decide(rules, "shell", command); got != want {
+				t.Errorf("%q: %s, want %s", command, got, want)
+			}
+		}
+	}
+}
