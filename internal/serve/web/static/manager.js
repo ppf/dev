@@ -31,7 +31,7 @@ const QUEUE_REASON_LABELS = {
 const ui = {
   paired: true,
   reachable: true,
-  view: 'chat', // 'chat' | 'board'
+  view: 'chat', // 'chat' | 'board' | 'rules'
   boardLoaded: false,
   managerState: null,
   board: null,
@@ -313,11 +313,11 @@ function renderSidebarNav(qs) {
 
 function setView(nextView) {
   closeInbox(false);
-  const wasBoard = ui.view === 'board';
-  ui.view = nextView === 'board' ? 'board' : 'chat';
-  const showBoard = ui.view === 'board';
+  const wasAway = ui.view !== 'chat'; // the board or the rules took the chat's place
+  ui.view = ['board', 'rules'].includes(nextView) ? nextView : 'chat';
+  const away = ui.view !== 'chat', showBoard = ui.view === 'board', showRulesPane = ui.view === 'rules';
   const lane = byId('scroll-lane');
-  if (!wasBoard && showBoard) {
+  if (!wasAway && away) {
     if (isMobileDrawerOpen() && ui.drawerSavedScrollTop != null) {
       lane.scrollTop = ui.drawerSavedScrollTop;
       ui.laneTop = lane.scrollTop;
@@ -328,21 +328,25 @@ function setView(nextView) {
     ui.savedScrollTop = lane.scrollTop;
   }
   byId('board-pane').hidden = !showBoard;
-  lane.hidden = showBoard;
-  byId('composer-dock').hidden = showBoard;
+  byId('rules-pane').hidden = !showRulesPane;
+  byId('crumb-rules').hidden = !showRulesPane;
+  lane.hidden = away;
+  byId('composer-dock').hidden = away;
 
   const toggle = byId('board-toggle');
   toggle.setAttribute('aria-pressed', String(showBoard));
   toggle.textContent = showBoard ? 'Czat' : 'Tablica';
-  byId('nav-view-chat').classList.toggle('is-active', !showBoard);
+  byId('nav-view-chat').classList.toggle('is-active', !away);
   byId('nav-view-board').classList.toggle('is-active', showBoard);
-  closeMobileDrawer({ restoreScroll: !showBoard && !wasBoard });
+  byId('nav-view-rules').classList.toggle('is-active', showRulesPane);
+  closeMobileDrawer({ restoreScroll: !away && !wasAway });
 
   if (showBoard && !ui.boardLoaded) {
     byId('board-frame').src = '/?embed=1';
     ui.boardLoaded = true;
   }
-  if (wasBoard && !showBoard) {
+  if (showRulesPane) showRules(); // rules.js
+  if (wasAway && !away) {
     markCutCommands();
     if (ui.pendingScrollBottom) {
       scrollToBottomNow();
@@ -4869,9 +4873,9 @@ function closeMobileDrawer({ restoreScroll = true, restoreFocus = false } = {}) 
   }
 }
 
-// The inbox is a column from 1280 px, a drawer below it and while the board, which needs the width, is shown
+// The inbox is a column from 1280 px, a drawer below it and while the board or the rules, which need the width, are shown
 const wide = matchMedia('(min-width: 1280px)');
-function isInboxColumn() { return wide.matches && ui.view !== 'board'; }
+function isInboxColumn() { return wide.matches && ui.view === 'chat'; }
 function isInboxOpen() { return byId('shell').classList.contains('inbox-open'); }
 function inboxShown() { return isInboxColumn() || isInboxOpen(); }
 // syncPanels keeps the keyboard in the drawer that is open
@@ -4995,6 +4999,7 @@ byId('board-toggle').addEventListener('click', () => {
 });
 byId('nav-view-chat').addEventListener('click', () => setView('chat'));
 byId('nav-view-board').addEventListener('click', () => setView('board'));
+byId('nav-view-rules').addEventListener('click', () => setView('rules'));
 
 byId('composer').addEventListener('submit', sendMessage);
 byId('queue-clear-all')?.addEventListener('click', cancelAllQueued);
