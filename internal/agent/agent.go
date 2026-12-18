@@ -927,7 +927,7 @@ func ClaudeArgv(session, workerExe string, args ...string) []string {
 	return append(argv, "--remote-control="+session)
 }
 
-// pageHookTimeout is the page hook's in seconds, past the day it waits at most (pageask.Limit).
+// pageHookTimeout, in seconds, outlasts the day a question waits on the page at most (pageask.Limit).
 const pageHookTimeout = 24*60*60 + 60
 
 // Hooks is the hooks setting of a Claude dev starts, beside the user's own hooks: exe's dev state after a compaction, which

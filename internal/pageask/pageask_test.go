@@ -126,3 +126,60 @@ func TestLetGo(t *testing.T) {
 		t.Errorf("dev serve stopped: %+v", o)
 	}
 }
+
+// A call the page couldn't show whole, or answer without doubt, isn't held.
+func TestParseRefuses(t *testing.T) {
+	q := func(fields string) string { return `{"questions":[{"question":"Q?","header":"H",` + fields + `}]}` }
+	for name, tt := range map[string]struct{ id, input string }{
+		"no id":                          {"", threeParts},
+		"an unknown field in a question": {"t", q(`"danger":"x","options":[{"label":"A"}]`)},
+		"an unknown field in an option":  {"t", q(`"options":[{"label":"A","danger":"x"}]`)},
+		"a label twice":                  {"t", q(`"options":[{"label":"A"},{"label":"A"}]`)},
+		"a question twice":               {"t", `{"questions":[{"question":"Q?"},{"question":"Q?"}]}`},
+		"no questions":                   {"t", `{"questions":[]}`},
+		"not an object":                  {"t", `[]`},
+	} {
+		if c, err := Parse(tt.id, json.RawMessage(tt.input)); err == nil {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+}
+
+// The digest is the call's id and its whole input, also what the page doesn't show.
+func TestDigest(t *testing.T) {
+	digest := func(id, input string) string {
+		c, err := Parse(id, json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Digest
+	}
+	same := digest("t", threeParts)
+	if digest("t", strings.ReplaceAll(threeParts, "\n ", "")) != same {
+		t.Error("spaces between fields change it")
+	}
+	if digest("u", threeParts) == same || digest("t", strings.Replace(threeParts, "Later", "Later\u200b", 1)) == same || digest("t", strings.Replace(threeParts, `{"questions"`, `{"metadata":1,"questions"`, 1)) == same {
+		t.Error("another id or input has the same digest")
+	}
+}
+
+func TestAnswersAsTheDialogAllows(t *testing.T) {
+	c, err := Parse("t", json.RawMessage(threeParts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]Pick{
+		"two of a single choice":    {Options: []int{0, 1}},
+		"a pick and words of it":    {Options: []int{0}, Text: "x"},
+		"no such option":            {Options: []int{2}},
+		"a negative one":            {Options: []int{-1}},
+		"nothing, or only a space ": {Text: " "},
+	} {
+		if got, err := c.Answers([]Pick{p, picks[1], picks[2]}); err == nil {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if got, err := c.Answers([]Pick{picks[0], {Options: []int{1, 1}}, picks[2]}); err == nil {
+		t.Errorf("an option twice: %v", got)
+	}
+}

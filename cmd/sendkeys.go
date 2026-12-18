@@ -11,8 +11,9 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// gateSendKeys refuses keys to a, a worker whose decision went to the manager (inbox.HandedToManager), from a Claude
-// in any pane but the manager's coordinator, until it is answered, and from any Claude to one whose question the user answers themselves; the user in a shell is let through.
+// gateSendKeys refuses any Claude's keys to a while the user answers its question themselves, and, once a's decision went
+// to the manager (inbox.HandedToManager) and until it is answered, those from any pane but the manager's coordinator. The
+// user in a shell is let through.
 func gateSendKeys(c *tmux.Client, a control.Agent) error {
 	// Only a decision can be handed over: keys to a working or idle agent (Esc) aren't looked into
 	if !agent.InAgent() || a.State != agent.Waiting {

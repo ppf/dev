@@ -60,7 +60,7 @@ func askOnPage(cmd *cobra.Command) {
 	ctx, cancel := context.WithTimeout(ctx, pageask.Limit)
 	defer cancel()
 	held := false
-	answered, let, err := pageask.Hold(ctx, pageask.Waiting{
+	_, let, err := pageask.Hold(ctx, pageask.Waiting{
 		Dir: dir, Socket: strings.TrimSpace(socket), Pane: pane, ID: id, Input: toolInput,
 		OnHeld: func() {
 			held = true
@@ -71,15 +71,14 @@ func askOnPage(cmd *cobra.Command) {
 			return err
 		},
 	})
-	if held && !answered {
-		// No boss relays a question the user took to the terminal; any other goes the way it did before the page had it
-		if let == pageask.LetTerminal {
-			warn(agent.SetUserAnswers(c, pane, id, agent.InTerminal))
-		}
+	if !held {
+		return // without a dev serve the dial's error is no news
 	}
-	if held {
-		warn(err) // without a dev serve the dial's error is no news
+	// No boss relays a question the user took to the terminal; any other goes the way it did before the page had it
+	if let == pageask.LetTerminal {
+		warn(agent.SetUserAnswers(c, pane, id, agent.InTerminal))
 	}
+	warn(err)
 }
 
 // waitOnPage records pane as waiting on the user's answer to the call id, in the PreToolUse hook's input, on the page, as

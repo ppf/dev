@@ -822,7 +822,8 @@ func viaLoginShell(shell, dir, kind string, argv []string) []string {
 		" && export " + agent.MarkerEnv + "=" + kind + " && exec " + tmux.ShellJoin(argv...)}
 }
 
-// coordinatorSettings is the coordinator's --settings: agent.Hooks; for the manager also its claude.ai connectors (Slack, mail, Linear…) off: project sources are its bosses' to read.
+// coordinatorSettings is the coordinator's --settings: agent.Hooks; for the manager also its claude.ai connectors (Slack, mail,
+// Linear…) off: project sources are its bosses' to read.
 func coordinatorSettings(exe string, manager bool) string {
 	settings := map[string]any{"hooks": agent.Hooks(exe)}
 	if manager {

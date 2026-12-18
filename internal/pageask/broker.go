@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -196,11 +197,7 @@ func (b *Broker) watch(ctx context.Context) {
 func (b *Broker) holdings() []*holding {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var hs []*holding
-	for _, h := range b.held {
-		hs = append(hs, h)
-	}
-	return hs
+	return slices.Collect(maps.Values(b.held))
 }
 
 // Recheck lets every held question go if the switch is off or no device may answer.
@@ -280,14 +277,14 @@ func (b *Broker) serve(ctx context.Context, c *conn) {
 	defer func() {
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if b.held[h.ID] == h {
-			if h.Answering {
-				b.end(h, Unknown)
-			} else if ctx.Err() == nil {
-				b.end(h, Gone)
-			} else {
-				delete(b.held, h.ID) // its hook finds the next dev serve
-			}
+		switch {
+		case b.held[h.ID] != h:
+		case h.Answering:
+			b.end(h, Unknown)
+		case ctx.Err() == nil:
+			b.end(h, Gone)
+		default:
+			delete(b.held, h.ID) // its hook finds the next dev serve
 		}
 	}()
 	if c.say(message{Held: true}) != nil {
@@ -382,16 +379,16 @@ func (b *Broker) Answer(id, digest string, picks []Pick) (string, error) {
 	}
 	select {
 	case took := <-h.took:
-		how := Sent
+		result, how := Sent, Sent
 		if !took {
-			how = Changed
+			result, how = Changed, Gone
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
 		if b.held[id] == h {
-			b.end(h, map[bool]string{true: Sent, false: Gone}[took])
+			b.end(h, how)
 		}
-		return how, nil
+		return result, nil
 	case <-h.conn.closed:
 	case <-time.After(ackWait):
 	}

@@ -277,6 +277,7 @@ type promptRig struct {
 	cmds     []string
 	pasted   string
 	pasteErr error
+	captures int
 }
 
 func (r *promptRig) client() *tmux.Client {
@@ -287,8 +288,9 @@ func (r *promptRig) client() *tmux.Client {
 			if len(r.statuses) > 1 {
 				r.statuses = r.statuses[1:]
 			}
-			return tmux.FormatRow(st.Command, st.State, st.StateCmd, st.Prompts, st.WaitingFor, st.Since, st.Session, st.Active), nil
+			return tmux.FormatRow(st.Command, st.State, st.StateCmd, st.Prompts, st.WaitingFor, st.Since, st.Session, st.Active, st.Question, st.Answers), nil
 		case "capture-pane":
+			r.captures++
 			if len(r.screens) == 0 {
 				return r.screen, nil
 			}

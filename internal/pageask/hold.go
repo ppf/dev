@@ -93,22 +93,28 @@ func wait(ctx context.Context, c *conn, call Call, w Waiting, at time.Time) (ans
 				w.OnHeld()
 			}
 		case m.Digest != "":
-			took := false
-			var out []byte
-			if m.Digest == call.Digest {
-				var answers map[string]string
-				if answers, err = call.Answers(m.Picks); err == nil {
-					out, err = call.Output(answers)
-				}
-				if err == nil {
-					err = w.Take(out)
-				}
+			took := m.Digest == call.Digest
+			if took {
+				err = take(call, m.Picks, w.Take)
 				took = err == nil
 			}
 			_ = c.say(message{Took: &took}) // the answer counts either way; the page then says it doesn't know
 			return took, "", held, err
 		}
 	}
+}
+
+// take hands Claude the output that answers call with picks.
+func take(call Call, picks []Pick, hand func(output []byte) error) error {
+	answers, err := call.Answers(picks)
+	if err != nil {
+		return err
+	}
+	out, err := call.Output(answers)
+	if err != nil {
+		return err
+	}
+	return hand(out)
 }
 
 // List is the questions the dev serve on dir holds; none without one.

@@ -1693,8 +1693,8 @@ function renderDialogs() {
   });
   placeCards(box, rows);
   for (const k of Array.from(ui.expandedCmds)) if (!activeKeys.has(k)) ui.expandedCmds.delete(k);
-  const open_ = new Set((ui.dialogs || []).map(dialogID));
-  for (const k of Array.from(ui.askDrafts.keys())) if (!open_.has(k)) ui.askDrafts.delete(k);
+  const openIDs = new Set((ui.dialogs || []).map(dialogID));
+  for (const k of Array.from(ui.askDrafts.keys())) if (!openIDs.has(k)) ui.askDrafts.delete(k);
   for (const k of Array.from(ui.nowrapCmds)) if (!activeKeys.has(k)) ui.nowrapCmds.delete(k);
   markCutCommands();
   if (focused) focusDialogButton(focused);

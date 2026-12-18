@@ -1131,6 +1131,9 @@ func NoticeOpen(c *tmux.Client, pane string, failed bool) (bool, error) {
 	if rests {
 		return marks.Notified == "" || marks.Notified == st.Since, nil // Claude's idle reminder, if nothing came since
 	}
+	if agent.UserAnswers(st.Answers, st.Question) == agent.OnPage {
+		return true, nil // no dialog on its screen
+	}
 	deciding, codex := agent.Deciding(trusted, st.WaitingFor), agent.CodexCommand(st.Command)
 	if codex || !deciding && agent.ClaudeCommand(st.Command) {
 		open, err := dialogShown(c, pane, deciding, codex)
