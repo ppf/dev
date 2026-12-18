@@ -71,6 +71,28 @@ func Parse(id string, input json.RawMessage) (Call, error) {
 	if err := dec.Decode(&c.Asks); err != nil || len(c.Asks) == 0 {
 		return c, errors.New("the call's questions have a form dev doesn't know")
 	}
+	// Of a repeated key the last one wins here: the page would show another text than Claude's own window
+	var asks []json.RawMessage
+	if err := json.Unmarshal(c.input["questions"], &asks); err != nil {
+		return c, err
+	}
+	objects := append([]json.RawMessage{input}, asks...)
+	for _, ask := range asks {
+		var a struct {
+			Options []json.RawMessage `json:"options"`
+		}
+		if err := json.Unmarshal(ask, &a); err != nil {
+			return c, err
+		}
+		objects = append(objects, a.Options...)
+	}
+	for _, o := range objects {
+		if dup, err := repeatedKey(o); err != nil {
+			return c, err
+		} else if dup != "" {
+			return c, fmt.Errorf(`%q is repeated`, dup)
+		}
+	}
 	seen := map[string]bool{}
 	for _, a := range c.Asks {
 		// Claude takes the answers by the question's text
