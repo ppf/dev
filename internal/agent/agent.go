@@ -761,7 +761,8 @@ func AgyPermission(c *tmux.Client, pane, since, prompts, active, tool, what, tit
 	if what == "" {
 		fallbackTool = "dialog"
 	}
-	q = Question{Tool: cmp.Or(tool, fallbackTool), Description: cut(title)}
+	truncated := len([]rune(what)) > maxDetail || len([]rune(title)) > maxDetail
+	q = Question{Tool: cmp.Or(tool, fallbackTool), Truncated: truncated, Description: cut(title)}
 	if what != "" && (strings.Contains(strings.ToLower(title), "file") || tool == "File access") {
 		q.File = cut(what)
 	} else {
