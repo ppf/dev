@@ -249,8 +249,9 @@ func TestMessageIdleClose(t *testing.T) {
 	sent(t)(s.Post("boss-a", "boss-b", "Started", false, now.Add(-30*time.Hour))) // m8: its last message counts, fresh stays
 	sent(t)(s.Reply("boss-b", "m8", "Noted.", false, now.Add(-10*time.Hour), nil))
 	block := "\n\n" + ListStateHeading + " boss-b's list at 10:00:\nOpen asks: none\nIn progress: "
-	sent(t)(s.Post("boss-a", "boss-b", "Can you take X?"+block+"none", false, old))   // m10: asks before dev's list block, stays
-	sent(t)(s.Post("boss-a", "boss-b", "Take X."+block+"#3 Which port?", false, old)) // m11: a "?" in the block asks nothing
+	sent(t)(s.Post("boss-a", "boss-b", "Can you take X?"+block+"none", false, old))                     // m10: asks before dev's list block, stays
+	sent(t)(s.Post("boss-a", "boss-b", "Take X."+block+"#3 Which port?", false, old))                   // m11: a "?" in the block asks nothing
+	sent(t)(s.Post("boss-a", "boss-b", "Update\n\n"+ListStateHeading+" Is staging ready?", false, old)) // m12: no block, asks
 	ts, err := s.Threads("", now)
 	if err != nil {
 		t.Fatal(err)
@@ -260,7 +261,7 @@ func TestMessageIdleClose(t *testing.T) {
 		got[th.ID] = th.State
 	}
 	want := map[string]string{"m1": ThreadIdle, "m2": ThreadOpen, "m3": ThreadOpen, "m4": ThreadIdle, "m6": ThreadOpen, "m8": ThreadOpen,
-		"m10": ThreadOpen, "m11": ThreadIdle}
+		"m10": ThreadOpen, "m11": ThreadIdle, "m12": ThreadOpen}
 	if !maps.Equal(got, want) {
 		t.Errorf("states = %v, want %v", got, want)
 	}
@@ -272,11 +273,13 @@ func TestMessageIdleClose(t *testing.T) {
 	for _, th := range m.openThreads("boss-a", now) {
 		open = append(open, th.ID)
 	}
-	if !slices.Equal(open, []string{"m3", "m8", "m10", "m6", "m2"}) {
-		t.Errorf("open threads in summaries = %v, want m3 m8 m10 m6 m2", open)
+	if !slices.Equal(open, []string{"m3", "m8", "m12", "m10", "m6", "m2"}) {
+		t.Errorf("open threads in summaries = %v, want m3 m8 m12 m10 m6 m2", open)
 	}
-	if _, err := s.Reply("boss-b", "m1", "late", false, now, nil); err == nil || !strings.Contains(err.Error(), "closed by itself after 24h") {
-		t.Errorf("reply to an idle thread = %v", err)
+	// A late reply to an idle thread opens it again
+	sent(t)(s.Reply("boss-b", "m1", "Late result.", false, now, nil))
+	if ts, _ := s.Threads("", now); ts[0].ID != "m1" || ts[0].State != ThreadOpen {
+		t.Errorf("after a late reply: %s %s, want m1 open", ts[0].ID, ts[0].State)
 	}
 	sent(t)(s.Reply("boss-b", "m2", "Yes.", true, now, nil))
 	// OpenBot threads never go idle: the user's request keeps its reply

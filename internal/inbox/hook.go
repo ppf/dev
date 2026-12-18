@@ -624,7 +624,7 @@ func managerThreads(open []Thread, running map[string]bool, now time.Time) strin
 		parts = append(parts, "Your open threads: "+strings.Join(fresh, "; ")+".")
 	}
 	if len(waiting) > 0 {
-		parts = append(parts, "Open questions quiet over 24 h, on your turn: "+strings.Join(waiting, "; ")+".")
+		parts = append(parts, "Open threads quiet over 24 h, on your turn: "+strings.Join(waiting, "; ")+".")
 	}
 	if len(parts) > 0 {
 		parts = append(parts, answerOpenThreads+" Yours carry --kind; one with a closed boss waits for its next start.")

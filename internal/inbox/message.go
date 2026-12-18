@@ -43,7 +43,7 @@ const (
 	ThreadFYI  = "fyi"  // its first message was sent --fyi: it takes no reply
 	ThreadDone = "done" // a reply closed it (a reply without --more)
 	ThreadFull = "full" // it holds ThreadCap messages
-	ThreadIdle = "idle" // no message for idleThreads and its last one asks nothing (asks): it closed by itself
+	ThreadIdle = "idle" // no message for idleThreads and its last one asks nothing (Asks): closed by itself, a late reply opens it again
 )
 
 // answeredHint ends a batch holding an answer.
@@ -245,7 +245,7 @@ func threadState(msgs []Msg, now time.Time) string {
 		return ThreadDone
 	case len(msgs) >= ThreadCap:
 		return ThreadFull
-	case now.Sub(time.Unix(last.At, 0)) > idleThreads && !last.asks() && first.From != OpenBotPeer && first.To != OpenBotPeer:
+	case now.Sub(time.Unix(last.At, 0)) > idleThreads && !last.Asks() && first.From != OpenBotPeer && first.To != OpenBotPeer:
 		return ThreadIdle
 	}
 	return ThreadOpen
@@ -254,14 +254,13 @@ func threadState(msgs []Msg, now time.Time) string {
 // ListStateHeading starts the list state dev appends to a brief of work (dev agent prompt/message/reply --kind work).
 const ListStateHeading = "--- dev:"
 
-// asks reports m a question: its text, without dev's list state block, ends with "?". As a thread's last message it is
+// listState is dev's list state block at the end of a brief of work: "--- dev: boss-a's list at 15:04:", then its rows.
+var listState = regexp.MustCompile(`(?s)\n\n` + regexp.QuoteMeta(ListStateHeading) + ` \S+'s list at \d{2}:\d{2}:\nOpen asks: .*$`)
+
+// Asks reports m a question: its text, without dev's list state block, ends with "?". As a thread's last message it is
 // unanswered, so the thread stays open.
-func (m Msg) asks() bool {
-	text := m.Text
-	if i := strings.LastIndex(text, "\n\n"+ListStateHeading); i >= 0 {
-		text = text[:i]
-	}
-	return strings.HasSuffix(strings.TrimSpace(text), "?")
+func (m Msg) Asks() bool {
+	return strings.HasSuffix(strings.TrimSpace(listState.ReplaceAllString(m.Text, "")), "?")
 }
 
 // Threads are the threads viewer is in, the most recently active first; every thread for the Manager or viewer "".
@@ -391,8 +390,6 @@ func (m *msgFile) reply(from, id string, done, bot bool, now time.Time) (Msg, er
 		return Msg{}, fmt.Errorf("thread %s was closed by a reply: start a new thread only if it is needed, else ask the user", to.Thread)
 	case st == ThreadFull:
 		return Msg{}, fmt.Errorf("thread %s holds %d messages, the cap: ask the user instead", to.Thread, ThreadCap)
-	case st == ThreadIdle:
-		return Msg{}, fmt.Errorf("thread %s closed by itself after %s without a message: start a new thread only if it is needed", to.Thread, Span(idleThreads))
 	case from == Manager && first.From != Manager && slices.ContainsFunc(thread, func(x Msg) bool { return x.From == Manager }):
 		return Msg{}, fmt.Errorf("the manager already wrote in thread %s, which it didn't start: ask the user instead", to.Thread)
 	case from == Manager && first.From != Manager && !done:

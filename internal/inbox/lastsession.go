@@ -441,8 +441,8 @@ func FreshThreads(open []Thread, now time.Time) (fresh []Thread, left string) {
 	return fresh, left
 }
 
-// idleLeft counts the open threads left out as quiet: open questions, the other ones close by themselves (ThreadIdle).
-const idleLeft = "%d open question(s) quiet over 24 h left out: dev agent messages lists them."
+// idleLeft counts the open threads left out as quiet: questions and OpenBot requests, the others close by themselves (ThreadIdle).
+const idleLeft = "%d open thread(s) quiet over 24 h left out: dev agent messages lists them."
 
 // idle reports t without a message for idleThreads at now.
 func (t Thread) idle(now time.Time) bool {

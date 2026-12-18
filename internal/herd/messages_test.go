@@ -82,17 +82,19 @@ func TestMessageBlockLayout(t *testing.T) {
 	}
 }
 
-// Only open threads show; an open one quiet past a day is a question still unanswered.
+// Only open threads show; one quiet past a day only while it asks.
 func TestOpenThreads(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	thread := func(id, state string, ago time.Duration) inbox.Thread {
-		return inbox.Thread{ID: id, State: state, Messages: []inbox.Msg{{ID: id, At: now.Add(-ago).Unix()}}}
+		return inbox.Thread{ID: id, State: state, Messages: []inbox.Msg{{ID: id, Text: "Which?", At: now.Add(-ago).Unix()}}}
 	}
+	quietBot := thread("m7", inbox.ThreadOpen, 25*time.Hour)
+	quietBot.Messages[0].Text = "Done."
 	got := openThreads([]inbox.Thread{
 		thread("m1", inbox.ThreadOpen, time.Hour), thread("m2", inbox.ThreadDone, time.Minute),
 		thread("m3", inbox.ThreadFYI, time.Minute), thread("m4", inbox.ThreadFull, time.Minute),
-		thread("m5", inbox.ThreadOpen, 25*time.Hour), thread("m6", inbox.ThreadIdle, 25*time.Hour),
-	})
+		thread("m5", inbox.ThreadOpen, 25*time.Hour), thread("m6", inbox.ThreadIdle, 25*time.Hour), quietBot,
+	}, now)
 	if len(got) != 2 || got[0].ID != "m1" || got[1].ID != "m5" {
 		t.Errorf("openThreads = %+v, want m1 and m5", got)
 	}

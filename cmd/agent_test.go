@@ -1097,7 +1097,7 @@ func TestPrintLeft(t *testing.T) {
 	stale, fresh := thread("m1", 25*time.Hour), thread("m2", time.Hour)
 	const (
 		listed  = "Open threads it left (in its last-session file; a reply to it is refused until it starts again):\n- m2 with manager, waits on manager: Which?\n"
-		counted = "Open threads it left: 1 open question(s) quiet over 24 h left out: dev agent messages lists them.\n"
+		counted = "Open threads it left: 1 open thread(s) quiet over 24 h left out: dev agent messages lists them.\n"
 	)
 	for _, tt := range []struct {
 		name string
