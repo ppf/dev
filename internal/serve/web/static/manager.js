@@ -1408,6 +1408,7 @@ const REPLY_RESULTS = {
   sent: { tag: 'Wysłane', tone: ' ok' },
   changed: { tag: 'Nie wysłane', tone: ' wait', text: 'Worker pyta już o coś innego niż to, na co odpowiadasz. Nowe pytanie jest niżej.' },
   gone: { tag: 'Nie wysłane', tone: '', text: 'Tego pytania już nie ma: ktoś odpowiedział w terminalu albo worker je zamknął.' },
+  denied: { tag: 'Nie wysłane', tone: '', text: 'Tego pytania już nie ma: minął czas, po którym Claude sam odmawia. Jeśli nikt nie odpowiedział w terminalu, Claude odmówił.' },
   refused: { tag: 'Nie wysłane', tone: ' wait' },
   unknown: { tag: 'Nie wiadomo, czy wysłane', tone: ' wait', text: 'Mac nie potwierdził. Sprawdź w terminalu, zanim odpowiesz jeszcze raz.' },
 };
@@ -1440,7 +1441,7 @@ async function replyDialog(d, o) {
     const res = await api('POST', '/v1/manager/dialogs/reply', {
       session: d.session, nonce: d.nonce, key: d.key, command_sha256: d.command_sha256 || '', option: o.num, confirmed: !!o.permanent,
     }, REPLY_TIMEOUT_MS);
-    if (res.data?.result) [result, text] = [res.data.result, optionText(o)];
+    if (res.data?.result) [result, text] = [res.data.counted_out ? 'denied' : res.data.result, optionText(o)];
     else if (res.status >= 400 && res.status < 500) [result, text] = ['refused', res.data?.error || `Mac odmówił (${res.status}).`];
   } catch {} // no answer: unknown
   ui.pendingReply.delete(id);
@@ -1450,7 +1451,7 @@ async function replyDialog(d, o) {
   if (result === 'open') {
     if (shown()) shown().answered = shown().read_only = true; // the card itself says it
   } else ui.dialogResults.push({ id, dialog: d, result, text });
-  if (result === 'sent' || result === 'gone' || result === 'changed') ui.dialogs = (ui.dialogs || []).filter(x => dialogID(x) !== id);
+  if (result === 'sent' || result === 'gone' || result === 'denied' || result === 'changed') ui.dialogs = (ui.dialogs || []).filter(x => dialogID(x) !== id);
   renderInbox();
   await refreshAll(false);
   if (result === 'open' && !shown()) {
@@ -1688,6 +1689,7 @@ function renderDialogs() {
       d.url && el('p', { class: 'qctx' }, 'URL: ', el('code', null, d.url)),
       dialogText(d, key),
       d.note && el('p', { class: 'qctx' }, d.note),
+      d.denies_at && el('p', { class: 'qctx' }, `Claude sam odmówi około ${new Date(d.denies_at * 1000).toLocaleTimeString('pl-PL')}, jeśli nikt nie odpowie.`),
       d.questions ? null : picked ? dialogConfirm(d, picked) : d.read_only !== false ? dialogTerminal(d) : dialogOptions(d),
       pending && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
     );
