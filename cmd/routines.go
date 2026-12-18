@@ -12,6 +12,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/channels"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/routines"
 	"github.com/ppf/dev/internal/selector"
@@ -114,6 +115,16 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 	}
 	if err := checkRoutineAccess(cmd, e.Definition); err != nil {
 		return err
+	}
+	if e.Approved != nil && *e.Approved != e.Definition {
+		diff := channels.DiffSnapshots(e.Approved.Snapshot(), e.Snapshot())
+		if _, err := fmt.Fprintln(out, "\nChanges from last approved definition:\n"+sanitizeTerminal(diff)); err != nil {
+			return err
+		}
+	} else if e.State == "changed" {
+		if _, err := fmt.Fprintln(out, "The previous approval stored only a hash. No comparison is available."); err != nil {
+			return err
+		}
 	}
 	if _, err := fmt.Fprintf(out, "Task lines: %d. Done lines: %d. Type \"yes\" to approve routine %s: ",
 		strings.Count(e.Task, "\n")+1, strings.Count(e.Done, "\n")+1, e.ID); err != nil {

@@ -83,9 +83,13 @@ func (d Definition) validate() error {
 	return nil
 }
 
-func (d Definition) SHA256() string {
+func (d Definition) Snapshot() string {
 	data, _ := json.Marshal(d) // Only strings and an integer.
-	return fmt.Sprintf("%x", sha256.Sum256(data))
+	return string(data)
+}
+
+func (d Definition) SHA256() string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(d.Snapshot())))
 }
 
 func readDefinitions(path string) ([]Definition, error) {

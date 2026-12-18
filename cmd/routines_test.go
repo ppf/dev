@@ -183,3 +183,50 @@ claude = ["sonnet"]
 		t.Fatal(err)
 	}
 }
+
+func TestRoutineReapproval(t *testing.T) {
+	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	withTerminal(t, true)
+	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filepath.Dir(cfg), "routines.toml")
+	write := func(task string) {
+		t.Helper()
+		body := strings.Replace(strings.Split(string(data), "task =")[0], `target = "manager"`, "target = \"boss-demo\"\nproject = \"demo\"", 1)
+		if err := os.WriteFile(path, []byte(body+"task = \""+task+"\"\ndone = \"Report all completed items\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("Check all active projects")
+	out, _, err := execute(t, "yes\n", "routines", "approve", "thursday")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Project    demo\n", "  | Check all active projects\n", "  | Report all completed items\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in %s", want, out)
+		}
+	}
+	write("Check all archived projects")
+	out, _, err = execute(t, "yes\n", "routines", "approve", "thursday")
+	if err != nil || !strings.Contains(out, `-  "Task": "Check all active projects"`) || !strings.Contains(out, `+  "Task": "Check all archived projects"`) {
+		t.Fatalf("missing diff: %s %v", out, err)
+	}
+}
+
+func TestRoutineRequiresYes(t *testing.T) {
+	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	withTerminal(t, true)
+	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := execute(t, "yikes\n", "routines", "approve", "thursday"); err == nil || !strings.Contains(err.Error(), "not approved") {
+		t.Fatalf("accepted yikes: %v", err)
+	}
+}

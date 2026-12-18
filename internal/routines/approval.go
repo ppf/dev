@@ -35,16 +35,18 @@ func DefaultStore() (Store, error) {
 
 type Entry struct {
 	Definition
+	Approved *Definition
 	State    string
 	revision int
 }
 
 // Journal checksums pin record JSON. Never rename or reorder fields, and append new ones with omitempty.
 type record struct {
-	ID       string    `json:"ID"`
-	SHA256   string    `json:"SHA256"`
-	Withdraw bool      `json:"Withdraw"`
-	At       time.Time `json:"At"`
+	ID       string      `json:"ID"`
+	SHA256   string      `json:"SHA256"`
+	Withdraw bool        `json:"Withdraw"`
+	At       time.Time   `json:"At"`
+	Snapshot *Definition `json:"Snapshot,omitempty"`
 }
 
 // Keep the full history and its checksum in a single atomically replaced file.
@@ -62,6 +64,10 @@ func (j journal) digest() (string, error) {
 }
 
 const approvals = "approvals.json"
+
+func (s Store) unavailable(err error) error {
+	return fmt.Errorf("routine approvals unavailable, no routine is approved: %s: %w. Moving the file aside returns every routine to waiting", filepath.Join(s.StateDir, approvals), err)
+}
 
 func readJournal(dir int) (journal, error) {
 	fd, err := unix.Openat(dir, approvals, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
@@ -91,6 +97,11 @@ func readJournal(dir int) (journal, error) {
 	sum, err := j.digest()
 	if err != nil || sum != j.Checksum {
 		return journal{}, errors.New("damaged routine approvals")
+	}
+	for _, r := range j.Records {
+		if d := r.Snapshot; d != nil && (d.ID != r.ID || d.SHA256() != r.SHA256) {
+			return journal{}, errors.New("routine snapshot does not match approval")
+		}
 	}
 	return j, nil
 }
@@ -133,6 +144,7 @@ func (j journal) entry(d Definition) Entry {
 			continue
 		}
 		e.revision = i + 1
+		e.Approved = r.Snapshot
 		switch {
 		case r.Withdraw:
 			e.State = "withdrawn"
@@ -159,10 +171,10 @@ func (s Store) List() ([]Entry, error) {
 		defer func() { _ = unix.Close(dir) }()
 		j, err = readJournal(dir)
 		if err != nil {
-			return nil, err
+			return nil, s.unavailable(err)
 		}
 	} else if !errors.Is(err, unix.ENOENT) {
-		return nil, err
+		return nil, s.unavailable(err)
 	}
 	entries := make([]Entry, len(defs))
 	for i, d := range defs {
@@ -201,7 +213,7 @@ func (s Store) Approve(shown Entry) error {
 			if current.State == "approved" {
 				return record{}, errors.New("routine already approved")
 			}
-			return record{ID: d.ID, SHA256: d.SHA256()}, nil
+			return record{ID: d.ID, SHA256: d.SHA256(), Snapshot: &d}, nil
 		}
 		return record{}, errors.New("routine definition or approval changed since it was shown")
 	})
@@ -214,7 +226,7 @@ func (s Store) Withdraw(id string) error {
 		if e.revision == 0 || e.State == "withdrawn" {
 			return record{}, fmt.Errorf("routine %q has no approval", id)
 		}
-		return record{ID: id, SHA256: j.Records[e.revision-1].SHA256, Withdraw: true}, nil
+		return record{ID: id, SHA256: j.Records[e.revision-1].SHA256, Snapshot: e.Approved, Withdraw: true}, nil
 	})
 }
 
@@ -223,19 +235,19 @@ func (s Store) update(change func(journal) (record, error)) error {
 		return errors.New("routine approval changes refused in an agent session")
 	}
 	if err := os.MkdirAll(s.StateDir, 0700); err != nil {
-		return err
+		return s.unavailable(err)
 	}
 	dir, err := unix.Open(s.StateDir, dirFlags, 0)
 	if err != nil {
-		return err
+		return s.unavailable(err)
 	}
 	defer func() { _ = unix.Close(dir) }()
 	if err := unix.Flock(dir, unix.LOCK_EX); err != nil {
-		return err
+		return s.unavailable(err)
 	}
 	j, err := readJournal(dir)
 	if err != nil {
-		return err
+		return s.unavailable(err)
 	}
 	r, err := change(j)
 	if err != nil {

@@ -36,4 +36,7 @@ not a program that modifies the approvals file or strips its agent markers on pu
 
 Approval history lives in `$XDG_STATE_HOME/dev/routines/approvals.json`
 (default `~/.local/state/dev/routines/approvals.json`). It records hashes,
-IDs, actions and timestamps without copying task text.
+IDs, actions, timestamps and the full approved definitions, including task
+and completion text. Withdrawal retains that history. Keep secrets out of
+definitions. Re-approval shows changes from the last saved definition.
+If the journal is damaged, moving it aside returns every routine to `waiting`.

@@ -1,6 +1,7 @@
 package routines
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -87,5 +88,127 @@ func TestApprovalGolden(t *testing.T) {
 	s := Store{ConfigPath: "testdata/thursday.toml", StateDir: "testdata"}
 	if e, err := s.Find("thursday"); err != nil || e.State != "approved" {
 		t.Fatalf("stored approval: %s, %v", e.State, err)
+	}
+}
+
+func testStore(t *testing.T) (Store, Entry) {
+	t.Helper()
+	for _, key := range []string{"CLAUDECODE", agent.MarkerEnv, agent.CodexManagerEnv, agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
+		t.Setenv(key, "")
+	}
+	s := Store{ConfigPath: "testdata/thursday.toml", StateDir: t.TempDir()}
+	e, err := s.Find("thursday")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, e
+}
+
+func TestApprovalBindsDestination(t *testing.T) {
+	_, e := testStore(t)
+	for _, field := range []string{"project", "target"} {
+		d := e.Definition
+		if field == "project" {
+			d.Project = "demo"
+		} else {
+			d.Target = "boss-demo"
+		}
+		if d.SHA256() == e.SHA256() {
+			t.Errorf("hash ignores %s", field)
+		}
+	}
+}
+
+func TestApprovalMarkers(t *testing.T) {
+	s, e := testStore(t)
+	for _, key := range []string{"CLAUDECODE", agent.MarkerEnv, agent.CodexManagerEnv, agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv(key, "1")
+			for _, err := range []error{s.Approve(e), s.Withdraw(e.ID)} {
+				if err == nil || !strings.Contains(err.Error(), "agent session") {
+					t.Fatalf("marker ignored: %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestApprovalConcurrent(t *testing.T) {
+	s, _ := testStore(t)
+	data, err := os.ReadFile(s.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config strings.Builder
+	for i := range 12 {
+		config.WriteString(strings.Replace(string(data), "thursday", fmt.Sprintf("job%d", i), 1))
+	}
+	s.ConfigPath = filepath.Join(t.TempDir(), "routines.toml")
+	if err := os.WriteFile(s.ConfigPath, []byte(config.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := s.List()
+	if err != nil || len(entries) != 12 {
+		t.Fatalf("list: %v, %d", err, len(entries))
+	}
+	results := make(chan error, len(entries))
+	start := make(chan struct{})
+	for _, e := range entries {
+		go func() { <-start; results <- s.Approve(e) }()
+	}
+	close(start)
+	for range entries {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+	for _, e := range entries {
+		if current, err := s.Find(e.ID); err != nil || current.State != "approved" {
+			t.Errorf("lost %s: %v", e.ID, err)
+		}
+	}
+}
+
+func TestApprovalDamagedUpdate(t *testing.T) {
+	s, e := testStore(t)
+	path := filepath.Join(s.StateDir, approvals)
+	if err := os.WriteFile(path, []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, err := range []error{s.Approve(e), s.Withdraw(e.ID)} {
+		if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "waiting") {
+			t.Errorf("missing recovery details: %v", err)
+		}
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != "broken" {
+		t.Fatalf("overwrote journal: %v", err)
+	}
+}
+
+func TestApprovalFileType(t *testing.T) {
+	for _, kind := range []string{"symlink", "nonregular"} {
+		t.Run(kind, func(t *testing.T) {
+			s, e := testStore(t)
+			path := filepath.Join(s.StateDir, approvals)
+			if kind == "symlink" {
+				src, err := filepath.Abs("testdata/approvals.json")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(src, path); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if entries, err := s.List(); err == nil || len(entries) != 0 || !strings.Contains(err.Error(), path) {
+				t.Fatalf("file type: %v", err)
+			} else if kind == "nonregular" && !strings.Contains(err.Error(), "regular file") {
+				t.Fatalf("missing regular file check: %v", err)
+			}
+			if s.Approve(e) == nil {
+				t.Fatal("overwrote invalid file")
+			}
+		})
 	}
 }
