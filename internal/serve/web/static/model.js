@@ -198,18 +198,26 @@ function lanes(xs, now = Date.now()) {
 // doneAt is when a card was ticked; one still in its list's items (ticked under 5 s ago) has none yet: the newest.
 const doneAt = x => x.it.done_at || Infinity;
 
-// urgency orders by overdue (earliest deadline first) -> priority (high -> normal -> low) -> nearest upcoming deadline -> 0.
-function urgency(a, b, now = Date.now()) {
-  const oa = isOverdue(a, now), ob = isOverdue(b, now);
-  if (oa !== ob) return ob - oa;
-  const da = deadlineOf(a), db = deadlineOf(b);
-  if (oa && ob && da !== db) return da - db;
-  const pr = prioRank(a.priority) - prioRank(b.priority);
-  if (pr) return pr;
-  if (!!da !== !!db) return !!db - !!da;
-  if (da && db && da !== db) return da - db;
-  return 0;
+// waitGroup ranks an item for the user: 0 a decision (an ask with options, or a hand-on), 1 overdue, 2 due today, 3 the rest.
+function waitGroup(it, now = Date.now()) {
+  if (it.options?.length || it.hand_on) return 0;
+  if (isOverdue(it, now)) return 1;
+  const dl = deadlineOf(it), end = new Date(now).setHours(24, 0, 0, 0) / 1000;
+  return dl && dl <= end ? 2 : 3;
 }
+
+// urgency is the one order of what waits on the user, the board's lanes and the panel's list alike: group (waitGroup),
+// then the nearest deadline first (undated after dated), then 0 (callers tie-break by oldest added).
+function urgency(a, b, now = Date.now()) {
+  const g = waitGroup(a, now) - waitGroup(b, now);
+  if (g) return g;
+  const da = deadlineOf(a), db = deadlineOf(b);
+  if (!!da !== !!db) return !!db - !!da;
+  return da - db;
+}
+
+// waitOrder is urgency, then the oldest added.
+const waitOrder = (a, b, now = Date.now()) => urgency(a, b, now) || (a.added || 0) - (b.added || 0);
 
 const TICKABLE = ['yours', 'starting', 'check', 'boss closed'];
 // A desktop app boss's list is read here, never answered, ticked or started: the Mac refuses it.
