@@ -955,6 +955,42 @@ func TestInAgent(t *testing.T) {
 	}
 }
 
+// A Codex or Antigravity dev did not start is an agent by the variable it sets in its tools' shells; the user's own
+// settings for them, and an emptied marker, are not one. A bot built on either stays a bot.
+func TestInAgentToolMarkers(t *testing.T) {
+	clean := func(t *testing.T) {
+		for _, k := range append([]string{"CLAUDECODE", MarkerEnv, CodexManagerEnv, OpenBotMarkerEnv, BotMarkerEnv}, ToolMarkers...) {
+			t.Setenv(k, "")
+		}
+	}
+	for _, tt := range []struct {
+		key, val string
+		want     bool
+	}{
+		{"CODEX_THREAD_ID", "01a2880b-8c9f-7f00-a5ca-7fecf64b2a9c", true},
+		{"CODEX_SANDBOX", "seatbelt", true},
+		{"ANTIGRAVITY_AGENT", "1", true},
+		{"CODEX_HOME", "/Users/me/.codex", false},
+		{"CODEX_SHELL", "1", false},
+		{"ANTIGRAVITY_SERVER_CSRF_TOKEN", "x", false},
+	} {
+		t.Run(tt.key, func(t *testing.T) {
+			clean(t)
+			if InAgent() {
+				t.Fatal("a clean environment is an agent's")
+			}
+			t.Setenv(tt.key, tt.val)
+			if got := InAgent(); got != tt.want {
+				t.Errorf("InAgent = %v, want %v", got, tt.want)
+			}
+			t.Setenv(BotMarkerEnv, "1")
+			if !BotCaller() {
+				t.Error("a bot with it is no BotCaller")
+			}
+		})
+	}
+}
+
 // Bot-only commands take OpenBot's marker anywhere, the neutral one only outside a dev agent's session.
 func TestBotCaller(t *testing.T) {
 	for _, tt := range []struct {

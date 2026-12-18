@@ -230,6 +230,9 @@ func TestRulesAgentAndTerminalGuards(t *testing.T) {
 		{"CLAUDECODE", "1"},
 		{agent.MarkerEnv, agent.Codex},
 		{agent.MarkerEnv, agent.Agy},
+		{"CODEX_THREAD_ID", "01a2880b"},
+		{"CODEX_SANDBOX", "seatbelt"},
+		{"ANTIGRAVITY_AGENT", "1"},
 	} {
 		t.Run(env.key+"="+env.val, func(t *testing.T) {
 			t.Setenv("CLAUDECODE", "")

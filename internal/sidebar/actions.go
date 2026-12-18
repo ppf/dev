@@ -70,7 +70,8 @@ func userEnv(env []string) []string {
 		return strings.HasPrefix(kv, "CLAUDECODE=") ||
 			strings.HasPrefix(kv, agent.MarkerEnv+"=") ||
 			strings.HasPrefix(kv, agent.OpenBotMarkerEnv+"=") ||
-			strings.HasPrefix(kv, agent.BotMarkerEnv+"=")
+			strings.HasPrefix(kv, agent.BotMarkerEnv+"=") ||
+			agent.IsToolMarker(kv)
 	})
 }
 
