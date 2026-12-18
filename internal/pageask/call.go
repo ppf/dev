@@ -5,6 +5,7 @@ package pageask
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -32,6 +33,9 @@ type Approval struct {
 	Reason  string `json:"reason"`
 	Sandbox string `json:"sandbox"`
 }
+
+// DeniedOnPage is the message for a denied Codex approval.
+const DeniedOnPage = "Denied by the user on the manager page"
 
 type Ask struct {
 	Question    string   `json:"question"`
@@ -143,6 +147,69 @@ func (c Call) Output(answers map[string]string) ([]byte, error) {
 	input["answers"] = answers
 	return json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
 		"hookEventName": "PreToolUse", "permissionDecision": "allow", "updatedInput": input,
+	}})
+}
+
+// HookApproval extracts a Codex approval call from the hook's input. ok=false for non-JSON, wrong event, or missing keys.
+func HookApproval(input []byte) (id string, call json.RawMessage, ok bool) {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(input, &obj); err != nil {
+		return "", nil, false
+	}
+	hookEventRaw, ok := obj["hook_event_name"]
+	if !ok || string(hookEventRaw) != `"PermissionRequest"` {
+		return "", nil, false
+	}
+	turnIDRaw, ok := obj["turn_id"]
+	if !ok {
+		return "", nil, false
+	}
+	var turnID string
+	if err := json.Unmarshal(turnIDRaw, &turnID); err != nil || strings.TrimSpace(turnID) == "" {
+		return "", nil, false
+	}
+	toolNameRaw, ok := obj["tool_name"]
+	if !ok {
+		return "", nil, false
+	}
+	var toolName string
+	if err := json.Unmarshal(toolNameRaw, &toolName); err != nil || strings.TrimSpace(toolName) == "" {
+		return "", nil, false
+	}
+	toolInputRaw, ok := obj["tool_input"]
+	if !ok {
+		return "", nil, false
+	}
+	var toolInput map[string]json.RawMessage
+	if err := json.Unmarshal(toolInputRaw, &toolInput); err != nil || toolInput == nil {
+		return "", nil, false
+	}
+	if dup, err := repeatedKey(input); err != nil || dup != "" {
+		return "", nil, false
+	}
+	callObj, err := json.Marshal(map[string]json.RawMessage{"tool_name": toolNameRaw, "tool_input": toolInputRaw})
+	if err != nil {
+		return "", nil, false
+	}
+	sum := sha256.Sum256(callObj)
+	hexSum := hex.EncodeToString(sum[:])
+	randomBytes := make([]byte, 4)
+	if _, err := rand.Read(randomBytes); err != nil {
+		return "", nil, false
+	}
+	hexRandom := hex.EncodeToString(randomBytes)
+	id = turnID + "-" + hexSum[:16] + "-" + hexRandom
+	return id, callObj, true
+}
+
+// Decision returns the hook output for a Codex approval: allow or deny.
+func (c Call) Decision(allow bool) ([]byte, error) {
+	decision := map[string]any{"behavior": "allow"}
+	if !allow {
+		decision = map[string]any{"behavior": "deny", "message": DeniedOnPage}
+	}
+	return json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{
+		"hookEventName": "PermissionRequest", "decision": decision,
 	}})
 }
 
