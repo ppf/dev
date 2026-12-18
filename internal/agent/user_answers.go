@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -39,4 +40,20 @@ func UserAnswers(v, question string) string {
 func SetUserAnswers(c *tmux.Client, pane, id, where string) error {
 	_, err := c.Run("set-option", "-p", "-t", pane, OptUserAnswers, id+" "+where)
 	return err
+}
+
+// TakenToTerminal is the call id of q, a dialog's PermissionRequest, which Claude sends without one, when the user took
+// that call from the manager page to the terminal; else "".
+func TakenToTerminal(c *tmux.Client, pane string, q Question) (string, error) {
+	row, err := tmux.Display[struct {
+		Question string `tmux:"@agent_question"`
+		Answers  string `tmux:"@dev_user_answers"`
+	}](c, pane)
+	if err != nil || UserAnswers(row.Answers, row.Question) != InTerminal {
+		return "", err
+	}
+	if was, ok := ParseQuestion(row.Question); ok && reflect.DeepEqual(was.Questions, q.Questions) {
+		return was.Nonce, nil
+	}
+	return "", nil
 }

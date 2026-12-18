@@ -63,12 +63,17 @@ questions switched off, after a day, or on any error it prints nothing, and the 
 			if !ok {
 				return nil
 			}
+			c := tmux.New()
+			if q.Tool == agent.AskUserQuestion && q.Nonce == "" {
+				if q.Nonce, err = agent.TakenToTerminal(c, pane, q); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev question: "+err.Error())
+				}
+			}
 			q.EnsureNonce()
 			detail, hasDetail := agent.HookQuestionDetail(input, now)
 			if hasDetail {
 				detail.Nonce = q.Nonce
 			}
-			c := tmux.New()
 			nested, err := agent.Nested(c, pane, os.Getenv("CLAUDE_PID"))
 			if err == nil && !nested {
 				if call, err := inbox.CallPane(c, pane); err != nil || call {
