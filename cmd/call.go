@@ -187,16 +187,21 @@ func runCall(cmd *cobra.Command, project, kind, topic, details string, timeout t
 	prompt := input + "\n\nTemat sesji: " + topic + "\nNotatka sesji: " + note +
 		"\nCzytaj i zapisuj wyłącznie swoją notatkę pod tą ścieżką, także gdy opis podaje inną. Nie czytaj notatek innych sesji. Odpowiedz dokładnie: " + inbox.CallReady
 	err = callTurn(c, session, boss, kind, prompt, sameOwner, timeout)
-	if urls, e := boardURLs(); e != nil {
-		fmt.Fprintln(cmd.ErrOrStderr(), "⚠ mobile board unavailable")
-	} else if urls.Tailnet != "" {
-		fmt.Fprintln(out, urls.Tailnet)
-	}
+	phoneBoard(out, cmd.ErrOrStderr())
 	if err != nil {
 		return fmt.Errorf("%w — dev goto %s (inspect before retrying)", err, session)
 	}
 	fmt.Fprintln(out, inbox.CallReady)
 	return nil
+}
+
+// phoneBoard prints the tailnet board for the phone, if there is one.
+func phoneBoard(out, errOut io.Writer) {
+	if urls, err := boardURLs(); err != nil {
+		fmt.Fprintln(errOut, "⚠ mobile board unavailable")
+	} else if urls.Tailnet != "" {
+		fmt.Fprintln(out, urls.Tailnet)
+	}
 }
 
 // Concurrent git worktree add commands race to write the same branch configuration.

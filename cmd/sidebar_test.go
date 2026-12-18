@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +23,7 @@ func TestBoardURLs(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	orig := boardsServed
 	t.Cleanup(func() { boardsServed = orig })
+	fakeTailscale(t, `{}`, nil)
 	running := func(addrs ...string) func(string, func(netip.Addr) bool, time.Duration) ([]serve.Running, error) {
 		return func(string, func(netip.Addr) bool, time.Duration) ([]serve.Running, error) {
 			var live []serve.Running
@@ -60,6 +63,7 @@ func TestBoardURLs(t *testing.T) {
 
 func TestBoardURLsBySocket(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	fakeTailscale(t, `{}`, nil)
 	dir, err := authDir()
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +89,68 @@ func TestBoardURLsBySocket(t *testing.T) {
 		t.Setenv("TMUX", socket+",42,0")
 		if got, err := boardURLs(); err != nil || got.Mac != url {
 			t.Errorf("socket %s: got %v, %v; want %s", socket, got, err, url)
+		}
+	}
+}
+
+// fakeTailscale makes tailscale serve status --json give out, or fail with err.
+func fakeTailscale(t *testing.T, out string, err error) {
+	orig := tailscaleServeStatus
+	t.Cleanup(func() { tailscaleServeStatus = orig })
+	tailscaleServeStatus = func() ([]byte, error) { return []byte(out), err }
+}
+
+// The tailnet board is the HTTPS address tailscale serve proxies at its root to the loopback dev serve, also for
+// dev call's phone link; without one it is the tailnet bind's, as before.
+func TestBoardURLsTailscaleServe(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	orig := boardsServed
+	t.Cleanup(func() { boardsServed = orig })
+	boardsServed = func(string, func(netip.Addr) bool, time.Duration) ([]serve.Running, error) {
+		var live []serve.Running
+		for _, a := range []string{"100.96.1.2:8417", "127.0.0.1:8417"} {
+			live = append(live, serve.Running{Addr: netip.MustParseAddrPort(a), Version: "v1"})
+		}
+		return live, nil
+	}
+	web := func(hostPort, proxy string) string {
+		return fmt.Sprintf(`{"TCP":{"443":{"HTTPS":true}},"Web":{%q:{"Handlers":{"/":{"Proxy":%q}}},`+
+			`"mac.tail1.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:9120"}}}}}`, hostPort, proxy)
+	}
+	const mac, bind = "http://127.0.0.1:8417/manager", "http://100.96.1.2:8417/manager"
+	for _, c := range []struct {
+		name, status string
+		err          error
+		tailnet      string
+		fails        bool
+	}{
+		{"https", web("mac.tail1.ts.net:443", "http://127.0.0.1:8417"), nil, "https://mac.tail1.ts.net/manager", false},
+		{"localhost", web("mac.tail1.ts.net:443", "http://localhost:8417"), nil, "https://mac.tail1.ts.net/manager", false},
+		{"other port", web("mac.tail1.ts.net:10000", "http://127.0.0.1:8417"), nil, "https://mac.tail1.ts.net:10000/manager", false},
+		{"another server", web("mac.tail1.ts.net:443", "http://127.0.0.1:8418"), nil, bind, false},
+		{"https target", web("mac.tail1.ts.net:443", "https+insecure://127.0.0.1:8417"), nil, bind, false},
+		{"no serve", `{}`, nil, bind, false},
+		{"no CLI", ``, exec.ErrNotFound, bind, false},
+		{"CLI fails", ``, errors.New("tailscale serve status: not running"), "", true},
+		{"bad JSON", `{`, nil, "", true},
+	} {
+		fakeTailscale(t, c.status, c.err)
+		got, err := boardURLs()
+		want := sidebar.BoardURLs{Mac: mac, Tailnet: c.tailnet}
+		if c.fails {
+			want = sidebar.BoardURLs{}
+		}
+		if got != want || (err != nil) != c.fails {
+			t.Errorf("%s: %+v %v, want %+v error %v", c.name, got, err, want, c.fails)
+		}
+		var out, errOut strings.Builder
+		phoneBoard(&out, &errOut)
+		wantOut := ""
+		if c.tailnet != "" {
+			wantOut = c.tailnet + "\n"
+		}
+		if out.String() != wantOut || strings.Contains(errOut.String(), "unavailable") != c.fails {
+			t.Errorf("%s: dev call printed %q, stderr %q", c.name, out.String(), errOut.String())
 		}
 	}
 }
