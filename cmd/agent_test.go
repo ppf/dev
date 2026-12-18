@@ -1183,13 +1183,26 @@ func TestLocalSlotAcrossProjects(t *testing.T) {
 	}
 }
 
-// A worker whose own pane shows no finished note gets none from the inbox, which may hold an earlier session's.
+// A worker's review line comes from its own pane alone: no boss is looked up, so a held inbox lock or another worker's
+// note file can't reach a close. One whose pane shows no finished note gets none.
 func TestFinalNoteOwnPane(t *testing.T) {
 	for _, note := range []string{"", "asks: Rebase or merge?", "waits: until 14:00"} {
-		// A nil client: the inbox must not be reached
+		// A nil client: tmux must not be reached
 		if got, err := finalNote(nil, control.Agent{Session: "w", Pane: "%1", Note: note}); got != "" || err != nil {
 			t.Errorf("finalNote with pane note %q = %q, %v; want none", note, got, err)
 		}
+	}
+	var calls []string
+	own := tmux.NewFake(func(args []string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return selector.ReviewLine + "\n", nil
+	})
+	got, err := finalNote(own, control.Agent{Session: "w", Pane: "%1", Note: inbox.Finished + ": PR 7 open."})
+	if rounds, notFixed, ok := selector.ReviewFields(got); err != nil || !ok || rounds != 2 || notFixed != 1 {
+		t.Errorf("finalNote of a finished worker = %q, %v; want %q", got, err, selector.ReviewLine)
+	}
+	if want := []string{"show-options -pqv -t %1 " + inbox.OptReview}; !slices.Equal(calls, want) {
+		t.Errorf("tmux calls = %q, want only %q", calls, want)
 	}
 	// An exited agent's note is read from its pane
 	var asked []string

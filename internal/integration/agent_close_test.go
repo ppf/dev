@@ -196,8 +196,8 @@ func TestAgentClose(t *testing.T) {
 			t.Errorf("❌ close %s: %v\n%s", name, err, out)
 		}
 	}
-	// The final note's review line, short (in the coordinator's inbox only) or long (in a file of inbox/notes), gives
-	// the close's rounds and not_fixed; a note without the line, or quoting it, closes all the same with neither
+	// The review line a final note ends with, short or long, gives the close's rounds and not_fixed from the worker's own
+	// pane, no coordinator inbox needed; a note without the line, or quoting it, closes all the same with neither
 	stop := func(last string) string {
 		t.Helper()
 		event, err := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": last})
@@ -206,8 +206,6 @@ func TestAgentClose(t *testing.T) {
 		}
 		return string(event)
 	}
-	// Only a boss has an inbox to keep its workers' notes
-	d.T("set-option", "-t", "=coord:", "@dev_herd", "1")
 	worker("noted", true, "idle", stop("PR 7 is open, CI green.\n\nreview: rounds=2 not_fixed=1"))
 	worker("longnote", true, "idle", stop(strings.Repeat("Merged PR 9, tests green.\n", 100)+"review: rounds=3 not_fixed=0\n"))
 	worker("unnoted", true, "idle", stop("PR 8 is open after 2 review rounds."))
@@ -217,7 +215,6 @@ func TestAgentClose(t *testing.T) {
 			t.Errorf("❌ close %s: %v\n%s", name, err, out)
 		}
 	}
-	d.T("set-option", "-u", "-t", "=coord:", "@dev_herd")
 	later, _ := pr("later", "open", false, "main")
 	writeFile(t, filepath.Join(later, "more.txt"), "more")
 	git(t, later, "add", "more.txt")

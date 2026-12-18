@@ -463,19 +463,28 @@ func TestWorkerHookFinishedWhole(t *testing.T) {
 	}
 }
 
-// A worker's last finished note stays readable after its boss took it: its line, or the whole message from its file.
-func TestLastFinished(t *testing.T) {
-	long := strings.Repeat("Merged PR 9, tests green.\n", 100) + "review: rounds=3 not_fixed=0"
+// A Stop puts the review line its finished message ends with on the worker's own pane, read before the note's
+// whitespace is collapsed, and unsets an earlier turn's otherwise.
+func TestWorkerHookReviewLine(t *testing.T) {
+	set, unset := "set-option -p -t %5 "+OptReview+" ", "set-option -pu -t %5 "+OptReview
 	for _, tt := range []struct {
-		name, last, want string
+		name, event, last, want string
 	}{
-		{"line", "PR 7 open.\n\nreview: rounds=2 not_fixed=1", "PR 7 open. review: rounds=2 not_fixed=1"},
-		{"file", long, long + "\n"},
-		{"question", "Rebase or merge?", ""},
+		{"short note", "Stop", "PR 7 open.\n\nreview: rounds=2 not_fixed=1", set + "review: rounds=2 not_fixed=1"},
+		{"note long enough for a file", "Stop", strings.Repeat("Merged PR 9, tests green.\n", 100) + "review: rounds=3 not_fixed=0\n", set + "review: rounds=3 not_fixed=0"},
+		{"indented example in a short note", "Stop", "Done.\n\n    review: rounds=2 not_fixed=1", unset},
+		{"fenced example, prose after", "Stop", "Example:\n~~~text\nreview: rounds=2 not_fixed=1\n~~~\nNo reviews ran.", unset},
+		{"no line", "Stop", "PR 8 open after 2 review rounds.", unset},
+		{"question after the line", "Stop", "Cap reached.\nreview: rounds=3 not_fixed=2\n\nMerge PR 7 or one more round?", unset},
+		{"prompt", "UserPromptSubmit", "", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			var got []string
 			c := tmux.NewFake(func(args []string) (string, error) {
+				if call := strings.Join(args, " "); strings.Contains(call, OptReview) {
+					got = append(got, call)
+				}
 				if args[0] != "display-message" {
 					return "", nil
 				}
@@ -485,23 +494,10 @@ func TestLastFinished(t *testing.T) {
 				return tmux.FormatRow("$1", "1700000000", "boss", "1", "", "/tmp/tmux-1/default"), nil
 			})
 			clk := control.Clock{Now: func() time.Time { return time.Unix(1700000100, 0) }, Sleep: func(time.Duration) {}}
-			// An older long note of the same worker: not the one read
-			for _, last := range []string{strings.Repeat("Older. ", 400) + "\nreview: rounds=1 not_fixed=5", tt.last} {
-				in, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": last})
-				_ = WorkerHook(c, clk, "%5", in)
-			}
-			b, _, ok, err := BossOf(c, "%5")
-			if !ok || err != nil {
-				t.Fatalf("BossOf = %v, %v", ok, err)
-			}
-			if _, err := b.Box.Take(); err != nil {
-				t.Fatal(err)
-			}
-			if got, err := b.Box.LastFinished("w"); err != nil || got != tt.want {
-				t.Errorf("LastFinished = %q, %v; want %q", got, err, tt.want)
-			}
-			if got, err := b.Box.LastFinished("other"); err != nil || got != "" {
-				t.Errorf("LastFinished of another worker = %q, %v; want none", got, err)
+			in, _ := json.Marshal(map[string]string{"hook_event_name": tt.event, "last_assistant_message": tt.last})
+			_ = WorkerHook(c, clk, "%5", in)
+			if strings.Join(got, "; ") != tt.want {
+				t.Errorf("tmux calls on %s = %q, want %q", OptReview, got, tt.want)
 			}
 		})
 	}

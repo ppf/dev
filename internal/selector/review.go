@@ -2,7 +2,6 @@ package selector
 
 import (
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 )
@@ -10,37 +9,29 @@ import (
 // ReviewLine is the fixed line a worker's final note ends with, as the standing worker rules show it.
 const ReviewLine = "review: rounds=2 not_fixed=1"
 
-const reviewForm = `review: rounds=(\d{1,3}) not_fixed=(\d{1,3})`
+var reviewLine = regexp.MustCompile(`^review: rounds=(\d{1,3}) not_fixed=(\d{1,3})$`)
 
-var (
-	reviewLine = regexp.MustCompile(`^` + reviewForm + `$`)
-	// A note kept as one line (its whitespace collapsed) has no lines to tell apart: only its end counts
-	reviewEnd = regexp.MustCompile(`(?:^|\s)` + reviewForm + `$`)
-)
-
-// ReviewFields reads a close's rounds and not_fixed from a worker's final note: its last line that is ReviewLine's
-// form and nothing else, outside a code fence and not indented, or for a note of one line that form at its end, after
-// no quote or list mark. ok is false without one. A one-line note that names the form unquoted at its very end is read.
+// ReviewFields reads a close's rounds and not_fixed from a worker's final message, its line breaks kept: only its last
+// nonblank line, when that is ReviewLine's form and nothing else, not indented and not in a code fence left open. ok is
+// false otherwise.
 func ReviewFields(note string) (rounds, notFixed int, ok bool) {
-	note = strings.TrimSpace(note)
-	var m []string
-	if lines := strings.Split(note, "\n"); len(lines) > 1 {
-		fenced := false
-		for _, l := range lines {
-			l = strings.TrimRight(l, " \t\r")
-			if strings.HasPrefix(strings.TrimSpace(l), "```") {
-				fenced = !fenced
-			} else if found := reviewLine.FindStringSubmatch(l); found != nil && !fenced {
-				m = found
-			}
+	var last, fence string
+	for l := range strings.SplitSeq(note, "\n") {
+		l = strings.TrimRight(l, " \t\r")
+		if l == "" {
+			continue
 		}
-	} else if m = reviewEnd.FindStringSubmatch(note); m != nil {
-		before := strings.Fields(note[:len(note)-len(strings.TrimSpace(m[0]))])
-		if len(before) > 0 && slices.Contains([]string{">", "-", "*", "+", "•"}, before[len(before)-1]) {
-			m = nil
+		last = l
+		mark := strings.TrimLeft(l, " ")
+		switch {
+		case fence != "" && strings.HasPrefix(mark, fence):
+			fence = ""
+		case fence == "" && (strings.HasPrefix(mark, "```") || strings.HasPrefix(mark, "~~~")):
+			fence = mark[:3]
 		}
 	}
-	if m == nil {
+	m := reviewLine.FindStringSubmatch(last)
+	if m == nil || fence != "" {
 		return 0, 0, false
 	}
 	rounds, _ = strconv.Atoi(m[1])

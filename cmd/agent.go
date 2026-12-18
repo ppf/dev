@@ -1165,8 +1165,8 @@ func checkCodexStart(start agent.Start, timeout time.Duration) error {
 	return nil
 }
 
-// finalNote is worker a's last finished note as its boss's inbox holds it, for the selector log; "" without a boss or
-// such a note, or when a's own pane shows none: the inbox may still hold that of an earlier session of its name.
+// finalNote is the review line worker a's last finished turn ended with, for the selector log: its own pane's
+// (inbox.OptReview), so no inbox lock or file is waited for; "" when its pane shows no finished note or holds no line.
 func finalNote(c *tmux.Client, a control.Agent) (string, error) {
 	own := a.Note
 	if a.Exited {
@@ -1180,11 +1180,7 @@ func finalNote(c *tmux.Client, a control.Agent) (string, error) {
 	if !strings.HasPrefix(own, inbox.Finished) {
 		return "", nil
 	}
-	b, _, ok, err := inbox.BossOf(c, a.Pane)
-	if err != nil || !ok {
-		return "", err
-	}
-	return b.Box.LastFinished(a.Session)
+	return c.Run("show-options", "-pqv", "-t", a.Pane, inbox.OptReview)
 }
 
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,

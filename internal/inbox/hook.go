@@ -880,7 +880,21 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		summary = clean(summary)
 	}
 	// After the boss's note, which a pane that can't take its own doesn't hold up; a new prompt has none
-	return errors.Join(askErr, outageErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
+	return errors.Join(askErr, outageErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary), setReview(c, pane, n, e.Name))
+}
+
+// setReview records on pane (OptReview) the review line the whole message of a Stop's finished note n ends with, read
+// before its whitespace is collapsed; any other Stop unsets it.
+func setReview(c *tmux.Client, pane string, n Note, event string) error {
+	if event != "Stop" {
+		return nil
+	}
+	if rounds, notFixed, ok := selector.ReviewFields(n.full); ok && n.Kind == Finished {
+		_, err := c.Run("set-option", "-p", "-t", pane, OptReview, fmt.Sprintf("review: rounds=%d not_fixed=%d", rounds, notFixed))
+		return err
+	}
+	_, err := c.Run("set-option", "-pu", "-t", pane, OptReview)
+	return err
 }
 
 // queueClosedManagerHook queues a boss's urgent hook note (Asks, Decision, Failed) to the closed
