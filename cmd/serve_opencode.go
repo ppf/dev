@@ -94,10 +94,15 @@ func openCodePrompt(api *opencode.Client, p opencode.Permission) (openCodeText, 
 	c := openCodeCard(p, call, found && err == nil)
 	body, cut := clip(c.body, maxOpenCodeBody)
 	c.whole = c.whole && !cut
-	c.body, _ = herd.MarkUnseen(body)
-	c.head, _ = herd.MarkUnseen(c.head)
-	c.note, _ = herd.MarkUnseen(c.note)
+	c.title, c.head, c.body, c.note = markUnseen(c.title), markUnseen(c.head), markUnseen(body), markUnseen(c.note)
 	return c, err
+}
+
+// markUnseen is s with what a reader can't see written out (herd.MarkUnseen), a no-break space too: in a command or
+// path it isn't the space it looks like.
+func markUnseen(s string) string {
+	s, _ = herd.MarkUnseen(s)
+	return strings.ReplaceAll(s, "\u00a0", "[U+00A0]")
 }
 
 // clip is s cut to its first limit bytes, less a character split there, with "…" after; cut reports that it was longer.

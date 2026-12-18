@@ -797,6 +797,7 @@ type health struct {
 	Full      bool   `json:"full,omitempty"`       // a high context note went out, until its use drops back
 	WaitEnd   int64  `json:"wait_end,omitempty"`   // when a planned wait it still worked through ended: its stuck clock starts there
 	Handed    string `json:"handed,omitempty"`     // the wait (@agent_since) whose decision went to the Manager (handOver)
+	OnPage    bool   `json:"on_page,omitempty"`    // Handed's decision is one the user can answer on the page (Note.OnPage)
 }
 
 // Box is one boss's inbox file; session is its tmux session key (<id>-<created>) when known.
@@ -1930,7 +1931,7 @@ func (b Box) unhand(worker string) error {
 	}
 	return b.update(func(s *state) error {
 		if h := s.Workers[worker]; h != nil {
-			h.Handed = ""
+			h.Handed, h.OnPage = "", false
 		}
 		return nil
 	})

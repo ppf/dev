@@ -223,9 +223,13 @@ func TestOpenCodeCardNotOpenCode(t *testing.T) {
 
 // Characters a reader can't see are written out, in all the card shows of the request.
 func TestOpenCodeCardUnseen(t *testing.T) {
-	d := newOpenCodePane(t, shellAsk, toolMessage("shell", map[string]string{"command": "ls \u202e a", "workdir": "/w\u200b"})).shown(t)
-	if d.Body != "ls [U+202E] a" || d.Head != "In /w[U+200B]" {
+	d := newOpenCodePane(t, shellAsk, toolMessage("shell", map[string]string{"command": "ls \u202e a\u00a0b", "workdir": "/w\u200b\u00a0x"})).shown(t)
+	if d.Body != "ls [U+202E] a[U+00A0]b" || d.Head != "In /w[U+200B][U+00A0]x" {
 		t.Errorf("card = %q, %q", d.Body, d.Head)
+	}
+	d = newOpenCodePane(t, strings.Replace(folderAsk, "external_directory", `web\u202efetch`, 1), "").shown(t)
+	if d.Title != "Allow web[U+202E]fetch?" {
+		t.Errorf("title = %q", d.Title)
 	}
 	d = newOpenCodePane(t, folderAsk, toolMessage("read", map[string]string{"path": "/a\u202e"})).shown(t)
 	if d.Note != "Asked for read /a[U+202E]" {

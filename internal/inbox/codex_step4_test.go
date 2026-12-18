@@ -622,9 +622,12 @@ func TestStep4_CodexManagerDialogDirectOnly(t *testing.T) {
 			mgr := Boss{Name: Manager, Box: mgrBox, socket: sock}
 			w := workerView{Session: "synth-w1", Since: "1700000000"}
 
-			handed, err := handOver(c, clk, boss, w, Note{Worker: "synth-w1", Kind: Decision, Text: "Bash: echo hi"})
+			handed, err := handOver(c, clk, boss, w, Note{Worker: "synth-w1", Kind: Decision, Text: "Bash: echo hi", OnPage: true})
 			if err != nil || !handed {
 				t.Fatalf("handOver = (%v, %v), want (true, nil)", handed, err)
+			}
+			if s, err := bossBox.locked(); err != nil || s.Workers["synth-w1"] == nil || !s.Workers["synth-w1"].OnPage {
+				t.Fatalf("handOver didn't keep that the page answers it: %v", err)
 			}
 			bt, err := mgr.Box.Take()
 			if err != nil || len(bt.Notes) != 1 {

@@ -362,9 +362,20 @@ func TestObserveDecisionHanded(t *testing.T) {
 	if want := plain + "; " + leaveToManager; got != want || len(holding) != 1 || !strings.HasSuffix(holding[0], leaveToManager) {
 		t.Errorf("handed = %q, holding %q; want %q", got, holding, want)
 	}
+	// One the user can answer on the page stays so in the reminder, whose Manager's copy says it
+	o.s.health("w").OnPage = true
+	notes := o.s.observe(o.now.Add(time.Second), map[string]bool{"w": true}, []sight{w})
+	if len(notes) != 1 || !notes[0].Handed || !notes[0].OnPage {
+		t.Fatalf("handed, on the page = %+v", notes)
+	}
+	copied := notes[0]
+	copied.Handed, copied.Of = false, "boss-a"
+	if got := copied.String(); !strings.Contains(got, onPage) || strings.Contains(got, "ask the user") {
+		t.Errorf("the Manager's reminder = %q, want it to say the page answers", got)
+	}
 	w.managed = false
-	if got, _ := o.round(time.Minute, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 4m, unanswered" {
-		t.Errorf("Manager gone = %q, want the plain note", got)
+	if got, _ := o.round(time.Minute, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 4m, unanswered" || o.s.health("w").OnPage {
+		t.Errorf("Manager gone = %q, on the page %v; want the plain note", got, o.s.health("w").OnPage)
 	}
 	w.managed = true
 	if got, holding := o.round(time.Minute, w); got != "" || len(holding) != 1 || strings.HasSuffix(holding[0], leaveToManager) {
