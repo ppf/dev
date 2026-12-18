@@ -176,7 +176,7 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 		if err != nil || e.Guard != nil {
 			_, gone := c.Run("has-session", "-t", tmux.SessionTarget(target))
 			// An exit status is tmux's answer; a tmux that didn't run says nothing
-			if _, ok := errors.AsType[*exec.ExitError](gone); ok {
+			if _, ok := errors.AsType[*exec.ExitError](gone); ok && !tmux.TimedOut(gone) {
 				err = nil
 			} else if err == nil {
 				return false, record, nil
@@ -200,9 +200,13 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 			return false, record, err
 		}
 	}
-	// has-session below decides whether it is gone; killErr matters only if not
+	// has-session below decides whether it is gone; killErr matters only if not. One killed at its time limit (a hung
+	// server) leaves it open as far as anybody knows: its worktree must stay
 	killErr := kill()
 	_, err = c.Run("has-session", "-t", tmux.SessionTarget(target))
+	if tmux.TimedOut(err) {
+		return false, record, errors.Join(killErr, err)
+	}
 	if killed = err != nil; !killed && killErr != nil {
 		return false, record, killErr
 	}

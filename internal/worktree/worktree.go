@@ -515,7 +515,7 @@ func gitCmd(dir string, args ...string) *exec.Cmd {
 var gitLimit = time.Minute
 
 // fetchLimit is gitLimit for FetchDefault's fetch.
-const fetchLimit = 2 * time.Minute
+var fetchLimit = 2 * time.Minute
 
 // gitQuery is git -C dir args, killed after gitLimit.
 func gitQuery(dir string, args ...string) (*exec.Cmd, context.CancelFunc) {

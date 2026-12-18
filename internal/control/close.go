@@ -947,15 +947,19 @@ func killWorker(c *tmux.Client, session, to string, record sidebar.Ended) (dir s
 	}
 	// Any exit status is no such session or no server, whatever tmux's words
 	_, gone := c.Run("has-session", "-t", tmux.SessionTarget(session))
-	if _, ok := errors.AsType[*exec.ExitError](gone); ok {
+	if _, ok := errors.AsType[*exec.ExitError](gone); ok && !tmux.TimedOut(gone) {
 		return dir, true, fmt.Errorf("killed %s, but its worktree remains: %w", session, err)
 	}
 	return dir, false, fmt.Errorf("killing %s: %w", session, err)
 }
 
 // kill switches the clients attached to session over to to, so they aren't detached with it, then closes it
-// for good with record (sidebar.CloseUnasked), returning the record's directory.
+// for good with record (sidebar.CloseUnasked), returning the record's directory. A guarded kill moves no client: one
+// attached since the last check is the user looking at it, which its guard refuses (Rest).
 func kill(c *tmux.Client, session, to string, record sidebar.Ended) (string, error) {
+	if record.Guard != nil {
+		return sidebar.CloseUnasked(c, session, record)
+	}
 	clients, err := c.Run("list-clients", "-t", tmux.SessionTarget(session), "-F", "#{client_name}")
 	if err != nil {
 		return "", err

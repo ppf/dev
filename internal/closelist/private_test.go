@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -13,9 +14,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 // A kill queues `<this binary> resurrect snapshot` on the server: the test binary must not run its tests again.
@@ -26,14 +29,18 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// On a private server: the dry run lists and closes nothing; with the switch on a finished worker and a finished boss
-// are closed, once, and every session something holds stays.
-func TestPrivateCloseList(t *testing.T) {
-	dir := isolate(t)
-	wt := checkout(t)
+func box(typed string) string {
+	return "printf '" + rule + "❯ " + typed + "\n" + rule + "'; exec sleep 300"
+}
+
+func socketName(name string) string { return fmt.Sprintf("close-list-%s-%d", name, os.Getpid()) }
+
+// private starts a server of the test's own with a manager in root, and returns its client and a Run that fails the test.
+func private(t *testing.T, name, dir, root string) (*tmux.Client, func(args ...string) string) {
+	t.Helper()
 	sidebar.BossEnding = inbox.BossClosing
 	t.Cleanup(func() { sidebar.BossEnding = nil })
-	c := tmux.NewIsolated(fmt.Sprintf("close-list-%d", os.Getpid()), "/dev/null", "DEV_PROOF=1")
+	c := tmux.NewIsolated(socketName(name), "/dev/null", "DEV_PROOF=1")
 	run := func(args ...string) string {
 		t.Helper()
 		out, err := c.Run(args...)
@@ -41,10 +48,6 @@ func TestPrivateCloseList(t *testing.T) {
 			t.Fatal(err)
 		}
 		return strings.TrimSpace(out)
-	}
-	root := t.TempDir()
-	box := func(typed string) string {
-		return "printf '" + rule + "❯ " + typed + "\n" + rule + "'; exec sleep 300"
 	}
 	run("new-session", "-d", "-s", "manager", "-c", root, box(""))
 	t.Cleanup(func() {
@@ -55,6 +58,26 @@ func TestPrivateCloseList(t *testing.T) {
 	run("set-option", "-g", "@resurrect-dir", filepath.Join(dir, "resurrect"))
 	run("set-option", "-g", "base-index", "1")
 	run("move-window", "-s", "manager:0", "-t", "manager:1")
+	return c, run
+}
+
+// rested marks session name's pane an agent at rest for an hour at at, with options over that.
+func rested(run func(args ...string) string, name string, at time.Time, options ...string) {
+	stamp := func(d time.Duration) string { return strconv.FormatInt(at.Add(d).Unix(), 10) }
+	options = append([]string{"@agent_cmd", "sleep", "@agent_state", "idle", "@agent_since", stamp(-time.Hour), "@agent_prompts", "1",
+		"@agent_prompt_at", stamp(-2 * time.Hour), "@agent_background", "0", "@agent_session", "conversation-" + name}, options...)
+	for i := 0; i < len(options); i += 2 {
+		run("set-option", "-p", "-t", name, options[i], options[i+1])
+	}
+}
+
+// On a private server: the dry run lists and closes nothing; with the switch on a finished worker and a finished boss
+// are closed, once, and every session something holds stays.
+func TestPrivateCloseList(t *testing.T) {
+	dir := isolate(t)
+	wt := checkout(t)
+	root := t.TempDir()
+	c, run := private(t, "list", dir, root)
 	// After the sessions are made: a tick from before a session started says nothing of it
 	at := time.Now().Add(time.Minute)
 	stamp := func(d time.Duration) string { return strconv.FormatInt(at.Add(d).Unix(), 10) }
@@ -89,12 +112,7 @@ func TestPrivateCloseList(t *testing.T) {
 		if name != "manager" {
 			run("new-session", "-d", "-s", name, "-c", cwd, box(typed))
 		}
-		options := []string{"@agent_cmd", "sleep", "@agent_state", "idle", "@agent_since", stamp(-time.Hour), "@agent_prompts", "1",
-			"@agent_prompt_at", stamp(-2 * time.Hour), "@agent_background", "0", "@agent_session", "conversation-" + name}
-		options = append(options, workers[name]...)
-		for i := 0; i < len(options); i += 2 {
-			run("set-option", "-p", "-t", name, options[i], options[i+1])
-		}
+		rested(run, name, at, workers[name]...)
 		switch {
 		case strings.HasPrefix(name, "boss-"):
 			run("set-option", "-t", name, "@dev_started_by", "manager")
@@ -188,4 +206,129 @@ func TestPrivateCloseList(t *testing.T) {
 		t.Errorf("the closed boss's last-session file: %v", err)
 	}
 	git(t, filepath.Join(filepath.Dir(wt), "dirty"), "rev-parse", "HEAD")
+}
+
+// A prompt that comes after the close's last check finds the kill itself refused: the worker and the boss stay, the
+// worktree and its branch too, and nothing says they were closed.
+func TestPrivateGuardRefuses(t *testing.T) {
+	dir := isolate(t)
+	wt := checkout(t)
+	root := t.TempDir()
+	c, run := private(t, "guard", dir, root)
+	at := time.Now().Add(time.Minute)
+	for _, name := range []string{"manager", "boss-test", "boss-done", "finished"} {
+		switch name {
+		case "manager":
+		case "finished":
+			run("new-session", "-d", "-s", name, "-c", wt, box(""))
+			run("set-option", "-t", name, "@dev_started_by", "boss-test")
+			addItem(t, c, "boss-test", name, true, "", at)
+		default:
+			run("new-session", "-d", "-s", name, "-c", root, box(""))
+			run("set-option", "-t", name, "@dev_started_by", "manager")
+		}
+		if name != "finished" {
+			run("set-option", "-t", name, "@dev_herd", "1")
+		}
+		rested(run, name, at)
+	}
+	sessions := func() string { return strings.Join(strings.Fields(run("list-sessions", "-F", "#{session_name}")), " ") }
+	all := sessions()
+	for _, ts := range []time.Time{at, at.Add(Interval)} {
+		if err := Tick(c, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := read(filepath.Join(dir, "close-list.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := inspect(c, at.Add(2*Interval), h, func(Result) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	attached := func(session string) string { return run("display-message", "-p", "-t", tmux.SessionTarget(session), "#{session_attached}") }
+	var tried []string
+	for _, r := range rows {
+		if r.Verdict != would {
+			continue
+		}
+		tried = append(tried, r.Session)
+		for _, arrival := range []struct {
+			name   string
+			arrive func() (leave func())
+		}{
+			{"a prompt", func() func() {
+				run("set-option", "-p", "-t", r.agent.Pane, "@agent_prompts", "2")
+				return func() { run("set-option", "-p", "-t", r.agent.Pane, "@agent_prompts", "1") }
+			}},
+			{"the user", func() func() {
+				// A control client is one as any other
+				client := exec.Command("tmux", "-L", socketName("guard"), "-f", "/dev/null", "-C", "attach-session", "-t", tmux.SessionTarget(r.Session))
+				client.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "TMUX") })
+				stdin, err := client.StdinPipe()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := client.Start(); err != nil {
+					t.Fatal(err)
+				}
+				for end := time.Now().Add(10 * time.Second); attached(r.Session) != "1"; time.Sleep(50 * time.Millisecond) {
+					if time.Now().After(end) {
+						t.Fatal("no client attached")
+					}
+				}
+				return func() {
+					if attached(r.Session) != "1" {
+						t.Errorf("%s: the user's client was taken off it", r.Session)
+					}
+					_ = stdin.Close()
+					_ = client.Wait()
+				}
+			}},
+		} {
+			// The second check is the last one before the kill
+			checks, leave := 0, func() {}
+			last := func() error {
+				if checks++; checks == 2 {
+					leave = arrival.arrive()
+				}
+				return nil
+			}
+			var done control.Closed
+			if r.agent.Boss {
+				_, err = control.CloseBossRested(c, r.owner, r.agent, r.rest, last)
+			} else {
+				done, err = control.CloseRested(c, r.owner, r.agent, r.rest, last)
+			}
+			t.Log("guard:", r.Session, "|", arrival.name, "|", err)
+			if err == nil || done.Killed || done.Branch != "" || checks != 2 {
+				t.Errorf("%s, %s: closed %+v after %d checks: %v", r.Session, arrival.name, done, checks, err)
+			}
+			if now := sessions(); now != all {
+				t.Fatalf("%s: sessions %s, want %s", arrival.name, now, all)
+			}
+			leave()
+		}
+	}
+	if got := strings.Join(tried, " "); got != "boss-done finished" {
+		t.Fatalf("tried to close %q", got)
+	}
+	if now := sessions(); now != all {
+		t.Errorf("sessions %s, want %s", now, all)
+	}
+	if git(t, wt, "rev-parse", "--abbrev-ref", "HEAD") != "test" {
+		t.Error("the worker's branch is gone")
+	}
+	if records, bad, err := sidebar.Records(); err != nil || bad != nil || len(records) != 0 {
+		t.Errorf("archive records %+v, %v, %v", records, bad, err)
+	}
+	store, err := todo.ForPane(c, tmux.SessionTarget("boss-done"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Its later close writes the file anew
+	if start, unwritten, err := store.SessionStart(); err != nil || start == 0 || !unwritten {
+		t.Errorf("the boss's last-session file counts as written: start %d, unwritten %v, %v", start, unwritten, err)
+	}
 }

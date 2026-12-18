@@ -60,6 +60,12 @@ func IsNoSession(err error) bool {
 	return ok && strings.Contains(e.Stderr, "no current target")
 }
 
+// TimedOut reports a tmux call killed at the client's time limit (WithTimeout): its exit status says nothing of the
+// server, least of all that a session is gone.
+func TimedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
 type runner func(args, env []string, dir string) (stdout, stderr []byte, err error)
 
 // Client runs tmux commands against one server.

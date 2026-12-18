@@ -2,6 +2,7 @@ package control
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -326,10 +327,12 @@ func TestKillWorker(t *testing.T) {
 		has    error // has-session's after the kill
 		killed bool
 		want   string
+		cause  string
 	}{
-		{"gone, in other words", &tmux.Error{Stderr: "server went away", Err: exit1}, true, "killed w, but its worktree remains: "},
-		{"still there", nil, false, "killing w: "},
-		{"tmux didn't run", errors.New("no tmux"), false, "killing w: "},
+		{"gone, in other words", &tmux.Error{Stderr: "server went away", Err: exit1}, true, "killed w, but its worktree remains: ", "update failed"},
+		{"still there", nil, false, "killing w: ", "update failed"},
+		{"tmux didn't run", errors.New("no tmux"), false, "killing w: ", "update failed"},
+		{"tmux hung", &tmux.Error{Err: errors.Join(context.DeadlineExceeded, exit1)}, false, "killing w: ", "deadline"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -352,10 +355,39 @@ func TestKillWorker(t *testing.T) {
 				return "", nil
 			})
 			_, got, err := killWorker(c, "w", "boss", sidebar.Ended{})
-			if got != tt.killed || err == nil || !strings.HasPrefix(err.Error(), tt.want) || !strings.Contains(err.Error(), "update failed") {
-				t.Errorf("killWorker = %v, %v; want %v, %q with the update's error", got, err, tt.killed, tt.want)
+			if got != tt.killed || err == nil || !strings.HasPrefix(err.Error(), tt.want) || !strings.Contains(err.Error(), tt.cause) {
+				t.Errorf("killWorker = %v, %v; want %v, %q with %q", got, err, tt.killed, tt.want, tt.cause)
 			}
 		})
+	}
+}
+
+// A rest that is no number makes no kill condition: its text would go into a tmux format as it is.
+func TestRestGuard(t *testing.T) {
+	a := Agent{Session: "w", Pane: "%2"}
+	rest := Rest{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3"}
+	g, err := rest.guard(a)
+	if err != nil || g.Pane != "%2" || g.Session != "$2" {
+		t.Fatalf("guard %+v, %v", g, err)
+	}
+	for _, want := range []string{"$2-1799980000}", "#{==:#{session_attached},0}", "#{==:#{@agent_prompts},3}", "#{==:#{@agent_since},1799989000}"} {
+		if !strings.Contains(g.If, want) {
+			t.Errorf("condition %q lacks %q", g.If, want)
+		}
+	}
+	// No prompt yet: the count is unset, and is compared as that
+	rest.Prompts = ""
+	if g, err := rest.guard(a); err != nil || !strings.Contains(g.If, "#{==:#{@agent_prompts},}") {
+		t.Errorf("no prompt yet: %+v, %v", g, err)
+	}
+	for _, bad := range []Rest{
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3,1}"},
+		{ID: "$2", Created: "1799980000", Since: "", Prompts: "3"},
+		{ID: "$2", Created: "#{pane_id}", Since: "1799989000", Prompts: "3"},
+	} {
+		if g, err := bad.guard(a); err == nil || g != nil || !strings.Contains(err.Error(), "not closed") {
+			t.Errorf("%+v: guard %+v, %v", bad, g, err)
+		}
 	}
 }
 

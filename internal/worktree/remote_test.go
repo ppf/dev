@@ -2,7 +2,9 @@ package worktree
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -47,5 +49,29 @@ func TestHungGitFails(t *testing.T) {
 	}
 	if took := time.Since(start); took > 10*time.Second {
 		t.Errorf("waited %s for a hung git", took)
+	}
+}
+
+// A fetch that never ends fails FetchDefault: a close waiting on it is refused, not held.
+func TestHungFetchFails(t *testing.T) {
+	root := newRepo(t, "", "")
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\ncase \" $* \" in *\" fetch \"*) exec sleep 60 ;; esac\nexec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	fetchLimit = 100 * time.Millisecond
+	t.Cleanup(func() { fetchLimit = 2 * time.Minute })
+	start := time.Now()
+	if _, origin, err := FetchDefault(root); err == nil || !origin || !strings.Contains(err.Error(), "git fetch origin") {
+		t.Errorf("FetchDefault: origin %v, %v", origin, err)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("waited %s for a hung fetch", took)
 	}
 }

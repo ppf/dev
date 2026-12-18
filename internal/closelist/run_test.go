@@ -151,6 +151,30 @@ func TestOnLeavesAnotherRest(t *testing.T) {
 	git(t, wt, "rev-parse", "HEAD")
 }
 
+// A close that fails on something else than a refusal (here: origin can't be fetched) leaves the worker, logs a fixed
+// reason and gives its error to the caller.
+func TestOnLogsAFailedClose(t *testing.T) {
+	isolate(t)
+	wt := checkout(t)
+	boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
+	boss["@dev_herd"], w["pane_current_path"] = "1", wt
+	c := server(t, boss, w)
+	link(t, c, "%1", "w", true, "")
+	r := check(t, c, "w", would, "finished")
+	gone := filepath.Join(t.TempDir(), "gone.git")
+	git(t, wt, "remote", "set-url", "origin", gone)
+	var lines []logLine
+	err := r.close(c, now, history{}, func(l logLine) error { lines = append(lines, l); return nil })
+	if err == nil || !strings.Contains(err.Error(), "git fetch origin") {
+		t.Fatalf("close: %v", err)
+	}
+	if len(lines) != 2 || lines[0].Verdict != closing || lines[1].Verdict != notClosed || lines[1].Reason != "the close itself refused or failed" ||
+		lines[1].Record != "" || lines[1].Results != "" {
+		t.Fatalf("log %+v", lines)
+	}
+	git(t, wt, "rev-parse", "HEAD")
+}
+
 func TestNoteKeepsManagerClosed(t *testing.T) {
 	isolate(t)
 	w := sessionFields("w", "2", "boss-gone")
