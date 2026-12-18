@@ -17,10 +17,19 @@ import (
 
 // Call is one AskUserQuestion call, whole.
 type Call struct {
-	ID     string
-	Digest string // of ID and the call's input: an answer names it, so it counts for this very call only
-	Asks   []Ask
-	input  map[string]json.RawMessage
+	ID       string
+	Digest   string // of ID and the call's input: an answer names it, so it counts for this very call only
+	Asks     []Ask
+	Approval *Approval
+	input    map[string]json.RawMessage
+}
+
+// Approval is a Codex approval of a shell command.
+type Approval struct {
+	Tool    string `json:"tool"`
+	Command string `json:"command"`
+	Reason  string `json:"reason"`
+	Sandbox string `json:"sandbox"`
 }
 
 type Ask struct {
@@ -72,16 +81,24 @@ func Parse(id string, input json.RawMessage) (Call, error) {
 			labels[o.Label] = true
 		}
 	}
+	d, err := digest(id, input)
+	if err != nil {
+		return c, err
+	}
+	c.Digest = d
+	return c, nil
+}
+
+func digest(id string, input json.RawMessage) (string, error) {
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, input); err != nil {
-		return c, err
+		return "", err
 	}
 	// Encoding a message escapes HTML's characters on the way to the broker: both sides hash the same form
 	var same bytes.Buffer
 	json.HTMLEscape(&same, compact.Bytes())
 	sum := sha256.Sum256(append([]byte(id+"\n"), same.Bytes()...))
-	c.Digest = hex.EncodeToString(sum[:])
-	return c, nil
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // Answers is the picks as Claude takes them, by question; an error for any question left out or answered in a way its
@@ -141,4 +158,78 @@ func HookCall(input []byte) (id string, toolInput json.RawMessage, ok bool) {
 		return "", nil, false
 	}
 	return e.ID, e.Input, true
+}
+
+// ParseApproval parses a Codex approval of a shell command.
+func ParseApproval(id string, input json.RawMessage) (Call, error) {
+	c := Call{ID: id}
+	if strings.TrimSpace(id) == "" {
+		return c, errors.New("the call has no id")
+	}
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(input, &obj); err != nil {
+		return c, errors.New("the input isn't a JSON object")
+	}
+	if obj == nil {
+		return c, errors.New("the input isn't a JSON object")
+	}
+	toolRaw, ok := obj["tool_name"]
+	if !ok {
+		return c, errors.New(`the input lacks "tool_name"`)
+	}
+	var tool string
+	if err := json.Unmarshal(toolRaw, &tool); err != nil || tool != "Bash" {
+		return c, errors.New(`"tool_name" isn't exactly "Bash"`)
+	}
+	toolInputRaw, ok := obj["tool_input"]
+	if !ok {
+		return c, errors.New(`the input lacks "tool_input"`)
+	}
+	var toolInput map[string]json.RawMessage
+	if err := json.Unmarshal(toolInputRaw, &toolInput); err != nil {
+		return c, errors.New(`"tool_input" isn't a JSON object`)
+	}
+	if toolInput == nil {
+		return c, errors.New(`"tool_input" isn't a JSON object`)
+	}
+	allowedFields := map[string]bool{"command": true, "description": true, "sandbox_permissions": true}
+	for k := range toolInput {
+		if !allowedFields[k] {
+			return c, fmt.Errorf(`"tool_input" has an unknown field %q`, k)
+		}
+	}
+	commandRaw, ok := toolInput["command"]
+	if !ok {
+		return c, errors.New(`"tool_input" lacks "command"`)
+	}
+	var command string
+	if err := json.Unmarshal(commandRaw, &command); err != nil {
+		return c, errors.New(`"command" isn't a string`)
+	}
+	if strings.TrimSpace(command) == "" {
+		return c, errors.New(`"command" is blank`)
+	}
+	reason := ""
+	if descRaw, ok := toolInput["description"]; ok {
+		var desc string
+		if err := json.Unmarshal(descRaw, &desc); err != nil {
+			return c, errors.New(`"description" isn't a string`)
+		}
+		reason = desc
+	}
+	sandbox := ""
+	if sandboxRaw, ok := toolInput["sandbox_permissions"]; ok {
+		var sandboxVal string
+		if err := json.Unmarshal(sandboxRaw, &sandboxVal); err != nil || sandboxVal != "require_escalated" {
+			return c, errors.New(`"sandbox_permissions" isn't exactly "require_escalated"`)
+		}
+		sandbox = sandboxVal
+	}
+	d, err := digest(id, input)
+	if err != nil {
+		return c, err
+	}
+	c.Digest = d
+	c.Approval = &Approval{Tool: "Bash", Command: command, Reason: reason, Sandbox: sandbox}
+	return c, nil
 }
