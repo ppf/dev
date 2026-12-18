@@ -1545,11 +1545,17 @@ function askReadOnly(d) {
     d.questions.map(q => el('div', { class: 'qset' },
       el('p', { class: 'qtitle ask-text' }, q.question),
       q.options?.length && el('ul', { class: 'ask-ro' }, q.options.map(o => el('li', null, askOptionText(o)))))),
-    d.no_right
-      ? [el('p', { class: 'ro-line' }, 'Pytanie czeka na stronie, ale to urządzenie nie może na nie odpowiedzieć. Odpowiedz na tym, które ma to prawo, albo nadaj je w zwykłym terminalu:'),
-        el('div', { class: 'ro-cmd' }, el('code', { class: 'goto-code' }, 'dev serve questions'), copyButton('dev serve questions', 'Kopiuj komendę', 'btn small subtle'))]
-      : el('p', { class: 'ro-line' }, 'Wysłane, ale Claude jeszcze nie potwierdził. Sprawdź w terminalu.'),
+    askReadOnlyNote(d),
   ];
+}
+
+function askReadOnlyNote(d) {
+  if (d.no_right) {
+    return [el('p', { class: 'ro-line' }, 'Pytanie czeka na stronie, ale to urządzenie nie może na nie odpowiedzieć. Odpowiedz na tym, które ma to prawo, albo nadaj je w zwykłym terminalu:'),
+      el('div', { class: 'ro-cmd' }, el('code', { class: 'goto-code' }, 'dev serve questions'), copyButton('dev serve questions', 'Kopiuj komendę', 'btn small subtle'))];
+  }
+  if (d.answered) return el('p', { class: 'ro-line' }, 'Wysłane, ale Claude jeszcze nie potwierdził. Sprawdź w terminalu.');
+  return dialogTerminal(d);
 }
 
 function askCard(d, pending) {

@@ -1288,6 +1288,9 @@ func AnswerOpenCode(c *tmux.Client, pane string, n int) error {
 	}
 	session, req, ok := strings.Cut(strings.TrimSpace(ask), " ")
 	if !ok {
+		if form, _ := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptForm+"}"); strings.TrimSpace(form) != "" {
+			return errors.New("the OpenCode worker asks a question, not for a permission: it is answered in its terminal")
+		}
 		return errors.New("the OpenCode worker waits on no permission request")
 	}
 	// The request may be a subagent's session's, on the worker's server all the same

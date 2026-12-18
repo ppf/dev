@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,11 +23,13 @@ import (
 // Command is the OpenCode binary, and a pane's command while its TUI runs.
 const Command = "opencode"
 
-// OptSession is the pane option holding the id of the session a worker pane's TUI shows, and OptAsk the
-// "<session> <request>" of the permission request it waits on.
+// OptSession is the pane option holding the id of the session a worker pane's TUI shows, OptAsk the
+// "<session> <request>" of the permission request it waits on, and OptForm the "<session> <form>" of the form it
+// waits on with no request.
 const (
 	OptSession = "@opencode_session"
 	OptAsk     = "@opencode_ask"
+	OptForm    = "@opencode_form"
 )
 
 // Service is where a worker's OpenCode server listens, its password (HTTP basic auth, user "opencode") and process.
@@ -258,6 +261,57 @@ func (c *Client) PendingRequest(id, req string) (p Permission, ok bool, err erro
 	return p, err == nil && p.ID == req, err
 }
 
+// Form is what a session's question tool asks the user: a question a field. Raw is the form as the server gave it,
+// with what dev doesn't read of it too.
+type Form struct {
+	ID        string      `json:"id"`
+	SessionID string      `json:"sessionID"`
+	Fields    []FormField `json:"fields"`
+	Raw       []byte      `json:"-"`
+}
+
+// FormField is one question of a Form: Title its short header, Description its text, Type "string" for one choice and
+// "multiselect" for many, Custom whether the user may answer in their own words.
+type FormField struct {
+	Key         string       `json:"key"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"`
+	Type        string       `json:"type"`
+	Options     []FormOption `json:"options"`
+	Custom      bool         `json:"custom"`
+}
+
+// FormOption is a choice of a FormField: Value is what an answer names it by.
+type FormOption struct {
+	Value       string `json:"value"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+func (f *Form) UnmarshalJSON(data []byte) error {
+	type plain Form
+	if err := json.Unmarshal(data, (*plain)(f)); err != nil {
+		return err
+	}
+	f.Raw = slices.Clone(data)
+	return nil
+}
+
+func (c *Client) Forms(id string) ([]Form, error) {
+	var out []Form
+	err := c.call(http.MethodGet, "/api/session/"+id+"/form", nil, &out)
+	return out, err
+}
+
+// PendingForm is the form of session id the server waits on now; ok=false once it is answered or gone.
+func (c *Client) PendingForm(id, form string) (f Form, ok bool, err error) {
+	forms, err := c.Forms(id)
+	if i := slices.IndexFunc(forms, func(x Form) bool { return x.ID == form }); i >= 0 {
+		return forms[i], true, err
+	}
+	return Form{}, false, err
+}
+
 // ToolCall is a tool call of the model: the tool and, of its input, what a permission request for it is about.
 type ToolCall struct {
 	Name  string
@@ -387,6 +441,18 @@ func (c *Client) PendingOf(ids []string) ([]Permission, error) {
 			return nil, err
 		}
 		all = append(all, p...)
+	}
+	return all, nil
+}
+
+func (c *Client) FormsOf(ids []string) ([]Form, error) {
+	var all []Form
+	for _, id := range ids {
+		f, err := c.Forms(id)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, f...)
 	}
 	return all, nil
 }

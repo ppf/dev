@@ -68,9 +68,10 @@ type dialogPane struct {
 	Answered  string `tmux:"@dev_answered"`
 	InMode    int    `tmux:"pane_in_mode"`
 	Synced    bool   `tmux:"pane_synchronized"`
-	// The last ones: an OpenCode worker's session and the request it waits on
+	// The last ones: an OpenCode worker's session and the request, or the form, it waits on
 	OpenCode string `tmux:"@opencode_session"`
 	Ask      string `tmux:"@opencode_ask"`
+	Form     string `tmux:"@opencode_form"`
 }
 
 // list is every open dialog, with an error too for the panes it couldn't read; read-only where /manager can't answer it; full commands of closed ones are dropped.
@@ -165,8 +166,11 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	if err != nil {
 		return v, false, err
 	}
-	if r.Ask != "" && agent.OpenCodeCommand(r.Command) && agent.Trusted(agent.OpenCode, r.StateCmd, r.Command) != "" {
-		return d.readOpenCode(r, capture)
+	if (r.Ask != "" || r.Form != "") && agent.OpenCodeCommand(r.Command) && agent.Trusted(agent.OpenCode, r.StateCmd, r.Command) != "" {
+		if r.Ask != "" {
+			return d.readOpenCode(r, capture)
+		}
+		return d.readOpenCodeForm(r, capture)
 	}
 	q, ok := agent.ParseQuestion(r.Question)
 	if !ok {

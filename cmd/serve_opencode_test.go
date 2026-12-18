@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -30,6 +31,8 @@ type openCodePane struct {
 	stateCmd string            // @agent_cmd
 	ask      string            // @opencode_ask
 	answered string            // @dev_answered
+	form     string            // @opencode_form
+	forms    string            // the server's forms, a JSON list; "": none
 	pending  map[string]string // the server's pending requests, as JSON by ID
 	messages map[string]string // its messages, as JSON by ID
 	replies  []string          // the replies it got: "<path> <body>"
@@ -74,6 +77,8 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 		case password != "pw" || !strings.HasPrefix(r.URL.Path, "/api/session/ses_kid/"):
 		case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "permission":
 			data, found = p.pending[parts[1]]
+		case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "form":
+			data, found = cmp.Or(p.forms, "[]"), true
 		case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "message":
 			data, found = p.messages[parts[1]]
 		case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "permission" && parts[2] == "reply":
@@ -102,7 +107,7 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 	row := func(format string) string {
 		vals := map[string]string{"#{session_name}": "w", "#{session_id}": "$1", "#{pane_id}": "%9", "#{@project}": "dev", "#{@agent_question}": `{"tool":"shell","command":"echo x…"}`,
 			"#{socket_path}": "/tmp/s", "#{pane_current_command}": p.command, "#{@dev_started_by}": "boss-dev", "#{@agent_cmd}": p.stateCmd,
-			"#{@dev_answered}": p.answered, "#{pane_in_mode}": "0", "#{pane_synchronized}": "0", "#{@opencode_session}": "ses_root", "#{@opencode_ask}": p.ask}
+			"#{@dev_answered}": p.answered, "#{pane_in_mode}": "0", "#{pane_synchronized}": "0", "#{@opencode_session}": "ses_root", "#{@opencode_ask}": p.ask, "#{@opencode_form}": p.form}
 		var row []string
 		for _, f := range strings.Split(strings.TrimSuffix(format, tmux.Sep), tmux.Sep) {
 			row = append(row, vals[f])

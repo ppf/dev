@@ -17,6 +17,10 @@ func (f *fakeFx) Asked(p Permission) error {
 	f.got = append(f.got, "asked "+p.ID+" "+p.Action)
 	return nil
 }
+func (f *fakeFx) AskedForm(form Form) error {
+	f.got = append(f.got, "form "+form.ID)
+	return nil
+}
 func (f *fakeFx) Answered() error               { f.got = append(f.got, "answered"); return nil }
 func (f *fakeFx) Finished(last string) error    { f.got = append(f.got, "finished "+last); return nil }
 func (f *fakeFx) Failed(why, last string) error { f.got = append(f.got, "failed "+why); return nil }
@@ -205,7 +209,7 @@ func TestBridgeResync(t *testing.T) {
 	}
 	for i, st := range steps {
 		fx.got = nil
-		if err := b.Resync(nil, st.running, st.pending); err != nil {
+		if err := b.Resync(nil, st.running, st.pending, nil); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(fx.got, st.want) {
@@ -324,7 +328,7 @@ func TestBridgeResyncGap(t *testing.T) {
 	// A subagent started while the stream was down, and asks too: the one shown stays first
 	fx.got = nil
 	if err := b.Resync([]string{"ses_kid"}, map[string]bool{"ses_root": true, "ses_kid": true},
-		[]Permission{{ID: "per_k", SessionID: "ses_kid"}, {ID: "per_r", SessionID: "ses_root"}}); err != nil {
+		[]Permission{{ID: "per_k", SessionID: "ses_kid"}, {ID: "per_r", SessionID: "ses_root"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if fx.got != nil || b.Pending()[0].ID != "per_r" || len(b.Pending()) != 2 {
@@ -335,7 +339,7 @@ func TestBridgeResyncGap(t *testing.T) {
 		ev("permission.replied", map[string]any{"sessionID": "ses_root", "requestID": "per_r"}),
 		ev("session.execution.succeeded", sid("ses_root")),
 	)
-	if err := b.Resync(nil, map[string]bool{"ses_kid": true}, nil); err != nil {
+	if err := b.Resync(nil, map[string]bool{"ses_kid": true}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.succeeded", sid("ses_kid")))
@@ -348,7 +352,7 @@ func TestBridgeResyncGap(t *testing.T) {
 	}
 	// A turn a resync started isn't started again by its event
 	fx.got = nil
-	if err := b.Resync(nil, map[string]bool{"ses_root": true}, nil); err != nil {
+	if err := b.Resync(nil, map[string]bool{"ses_root": true}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.started", sid("ses_root")))
@@ -361,14 +365,14 @@ func TestBridgeResyncGap(t *testing.T) {
 func TestBridgeReplayAfterResync(t *testing.T) {
 	fx := &fakeFx{}
 	b := NewBridge("ses_root", fx)
-	if err := b.Resync(nil, map[string]bool{"ses_root": true}, []Permission{{ID: "per_1", SessionID: "ses_root", Action: "edit"}}); err != nil {
+	if err := b.Resync(nil, map[string]bool{"ses_root": true}, []Permission{{ID: "per_1", SessionID: "ses_root", Action: "edit"}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b,
 		ev("session.execution.started", sid("ses_root")),
 		ev("permission.asked", map[string]any{"id": "per_1", "sessionID": "ses_root", "action": "edit"}),
 	)
-	if err := b.Resync(nil, nil, nil); err != nil {
+	if err := b.Resync(nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.succeeded", sid("ses_root")))
@@ -383,7 +387,7 @@ func TestBridgeResyncOnlySubagent(t *testing.T) {
 	fx := &fakeFx{}
 	b := NewBridge("ses_root", fx)
 	run(t, b, ev("session.execution.started", sid("ses_root")))
-	if err := b.Resync([]string{"ses_kid"}, map[string]bool{"ses_kid": true}, nil); err != nil {
+	if err := b.Resync([]string{"ses_kid"}, map[string]bool{"ses_kid": true}, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.succeeded", sid("ses_kid")))
@@ -395,7 +399,7 @@ func TestBridgeResyncOnlySubagent(t *testing.T) {
 	}
 	// Idle, nothing running: it stays idle
 	fx.got = nil
-	if err := b.Resync(nil, nil, nil); err != nil {
+	if err := b.Resync(nil, nil, nil, nil); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.started", sid("ses_root")))
@@ -647,5 +651,89 @@ func TestLocalRulesOddWorktree(t *testing.T) {
 				t.Errorf("%q in %q: %s, want %s", command, dir, got, want)
 			}
 		}
+	}
+}
+
+func formEv(id, session string) Event {
+	return ev("form.created", map[string]any{"form": map[string]any{"id": id, "sessionID": session, "fields": []any{map[string]any{"key": "q0"}}}})
+}
+
+func TestBridgeForm(t *testing.T) {
+	for typ, want := range map[string][]string{
+		"form.replied":   {"started", "form frm_1", "answered", "finished "},
+		"form.cancelled": {"started", "form frm_1", "answered", "finished "},
+	} {
+		fx := &fakeFx{}
+		b := NewBridge("ses_root", fx)
+		run(t, b,
+			ev("session.execution.started", sid("ses_root")),
+			formEv("frm_1", "ses_root"),
+			formEv("frm_1", "ses_root"),
+			formEv("frm_9", "ses_other"),
+			ev(typ, map[string]any{"id": "frm_9", "sessionID": "ses_other"}),
+			ev(typ, map[string]any{"id": "frm_1", "sessionID": "ses_root"}),
+			ev("session.execution.succeeded", sid("ses_root")),
+		)
+		if !slices.Equal(fx.got, want) {
+			t.Errorf("%s: got %q, want %q", typ, fx.got, want)
+		}
+	}
+}
+
+// A permission request is shown before a form, whichever came first, and the form again once it is answered.
+func TestBridgeFormAfterPermissions(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b,
+		ev("session.execution.started", sid("ses_root")),
+		ev("session.created", map[string]any{"sessionID": "ses_kid", "parentID": "ses_root"}),
+		ev("session.execution.started", sid("ses_kid")),
+		formEv("frm_1", "ses_root"),
+		ev("permission.asked", map[string]any{"id": "per_1", "sessionID": "ses_kid", "action": "shell"}),
+		formEv("frm_2", "ses_kid"),
+		ev("permission.replied", map[string]any{"sessionID": "ses_kid", "requestID": "per_1"}),
+		// The subagent's stopped turn takes its form along
+		ev("session.execution.interrupted", sid("ses_kid")),
+		ev("form.replied", map[string]any{"id": "frm_1", "sessionID": "ses_root"}),
+	)
+	want := []string{"started", "form frm_1", "asked per_1 shell", "form frm_1", "answered"}
+	if !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+}
+
+func TestBridgeFormEndsWithTurn(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b,
+		ev("session.execution.started", sid("ses_root")),
+		formEv("frm_1", "ses_root"),
+		ev("session.execution.interrupted", sid("ses_root")),
+		ev("session.execution.started", sid("ses_root")),
+		formEv("frm_2", "ses_root"),
+	)
+	want := []string{"started", "form frm_1", "interrupted", "started", "form frm_2"}
+	if !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
+	}
+	if err := b.Handle(ev("form.created", map[string]any{"form": map[string]any{"sessionID": "ses_root"}}), t0); err == nil {
+		t.Error("a form.created without a form's id is no error")
+	}
+}
+
+// After a stream break the server's forms are the worker's: one opened meanwhile is shown, one answered meanwhile goes.
+func TestBridgeResyncForms(t *testing.T) {
+	fx := &fakeFx{}
+	b := NewBridge("ses_root", fx)
+	run(t, b, ev("session.execution.started", sid("ses_root")))
+	running := map[string]bool{"ses_root": true}
+	forms := []Form{{ID: "frm_1", SessionID: "ses_root"}, {ID: "frm_9", SessionID: "ses_other"}}
+	for _, step := range [][]Form{forms, forms, nil} {
+		if err := b.Resync(nil, running, nil, step); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []string{"started", "form frm_1", "answered"}; !slices.Equal(fx.got, want) {
+		t.Fatalf("got %q, want %q", fx.got, want)
 	}
 }

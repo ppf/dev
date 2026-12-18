@@ -17,7 +17,9 @@ type Effects interface {
 	Started() error
 	// Asked: the session (or one of its subagents') waits on permission request p.
 	Asked(p Permission) error
-	// Answered: no permission request is pending any more, and the turn goes on.
+	// AskedForm: it waits on the answers to form f, the questions of its question tool, and on no permission request.
+	AskedForm(f Form) error
+	// Answered: no permission request and no form is pending any more, and the turn goes on.
 	Answered() error
 	// Finished: the turn ended, last being its final text.
 	Finished(last string) error
@@ -36,6 +38,7 @@ type Bridge struct {
 	tree    map[string]bool
 	running map[string]bool
 	pending []Permission
+	forms   []Form
 	// last is the root session's latest text; ended is set when the root's turn ended while a subagent still ran,
 	// endDue once none runs either: a turn the server doesn't start again by then has ended.
 	last   string
@@ -61,6 +64,8 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 		SessionID string          `json:"sessionID"`
 		ParentID  string          `json:"parentID"`
 		RequestID string          `json:"requestID"`
+		ID        string          `json:"id"`
+		Form      *Form           `json:"form"`
 		Text      string          `json:"text"`
 		Error     json.RawMessage `json:"error"`
 	}
@@ -74,11 +79,18 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 		b.tree[d.SessionID] = true
 		return nil
 	}
+	if e.Type == "form.created" {
+		// A form's event names its session in the form
+		if d.Form == nil || d.Form.ID == "" {
+			return fmt.Errorf("opencode: form.created without a form: %s", e.Data)
+		}
+		d.SessionID = d.Form.SessionID
+	}
 	if !b.tree[d.SessionID] {
 		return nil
 	}
 	root := d.SessionID == b.Root
-	mine := func(p Permission) bool { return p.SessionID == d.SessionID }
+	mine := func(_, session string) bool { return session == d.SessionID }
 	switch e.Type {
 	case "session.execution.started":
 		wasBusy := b.busy()
@@ -103,14 +115,21 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 			// A resync took it
 			return nil
 		}
+		// Shown once those before it are answered, but before a form
+		shown := b.shown()
 		b.pending = append(b.pending, p)
-		if len(b.pending) > 1 {
-			// Shown once the one before it is answered
+		return b.show(shown)
+	case "permission.replied":
+		return b.drop(func(id, _ string) bool { return id == d.RequestID })
+	case "form.created":
+		if slices.ContainsFunc(b.forms, func(f Form) bool { return f.ID == d.Form.ID }) {
 			return nil
 		}
-		return b.fx.Asked(p)
-	case "permission.replied":
-		return b.drop(func(p Permission) bool { return p.ID == d.RequestID })
+		shown := b.shown()
+		b.forms = append(b.forms, *d.Form)
+		return b.show(shown)
+	case "form.replied", "form.cancelled":
+		return b.drop(func(id, _ string) bool { return id == d.ID })
 	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
 		if !b.running[d.SessionID] {
 			// Ended by a resync already, or begun before the bridge followed it
@@ -143,6 +162,7 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 
 // handled are the event types Handle reads.
 var handled = []string{"session.created", "session.execution.started", "session.text.ended", "permission.asked", "permission.replied",
+	"form.created", "form.replied", "form.cancelled",
 	"session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"}
 
 // Tick ends, at now, a turn the server didn't start again within subagentGrace after its last subagent ended.
@@ -159,39 +179,51 @@ func (b *Bridge) busy() bool { return len(b.running) > 0 || b.ended }
 // end forgets the turn, returning its last text.
 func (b *Bridge) end() string {
 	last := b.last
-	b.ended, b.endDue, b.running, b.pending, b.last = false, time.Time{}, map[string]bool{}, nil, ""
+	b.ended, b.endDue, b.running, b.pending, b.forms, b.last = false, time.Time{}, map[string]bool{}, nil, nil, ""
 	return last
 }
 
-// drop removes the pending requests gone matches: the last one's removal tells Effects.Answered, and the removal of
-// the one shown while others wait asks the next.
-func (b *Bridge) drop(gone func(Permission) bool) error {
-	if len(b.pending) == 0 {
-		return nil
-	}
-	shown := b.pending[0].ID
-	b.pending = slices.DeleteFunc(b.pending, gone)
+// drop removes the pending requests and forms gone matches, by ID and session: the last one's removal tells
+// Effects.Answered, and the removal of the one shown while others wait asks the next.
+func (b *Bridge) drop(gone func(id, session string) bool) error {
+	shown := b.shown()
+	b.pending = slices.DeleteFunc(b.pending, func(p Permission) bool { return gone(p.ID, p.SessionID) })
+	b.forms = slices.DeleteFunc(b.forms, func(f Form) bool { return gone(f.ID, f.SessionID) })
 	return b.show(shown)
 }
 
-// show tells Effects of the request shown now, the one before being shown.
-func (b *Bridge) show(shown string) error {
+// shown is the ID of what the worker's pane shows it waits on: its oldest permission request, without one its oldest
+// form; "" for neither.
+func (b *Bridge) shown() string {
 	switch {
-	case len(b.pending) == 0 && shown != "":
+	case len(b.pending) > 0:
+		return b.pending[0].ID
+	case len(b.forms) > 0:
+		return b.forms[0].ID
+	}
+	return ""
+}
+
+// show tells Effects of what is shown now, was being shown before.
+func (b *Bridge) show(was string) error {
+	switch now := b.shown(); {
+	case now == was:
+		return nil
+	case now == "":
 		return b.fx.Answered()
-	case len(b.pending) > 0 && b.pending[0].ID != shown:
+	case len(b.pending) > 0:
 		return b.fx.Asked(b.pending[0])
 	}
-	return nil
+	return b.fx.AskedForm(b.forms[0])
 }
 
 // Sessions are the worker's session and its subagents'.
 func (b *Bridge) Sessions() []string { return slices.Sorted(maps.Keys(b.tree)) }
 
 // Resync takes the server's word, after the event stream broke or when the worker's TUI comes back to its session:
-// sessions, the worker's session's subagents', running, the sessions that run a turn now, and pending, their
-// permission requests. A turn that ended meanwhile ends, one that started starts.
-func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Permission) error {
+// sessions, the worker's session's subagents', running, the sessions that run a turn now, and pending and forms, their
+// permission requests and forms. A turn that ended meanwhile ends, one that started starts.
+func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Permission, forms []Form) error {
 	for _, id := range sessions {
 		b.tree[id] = true
 	}
@@ -212,14 +244,12 @@ func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Pe
 	b.running = now
 	// Its turn ended, the worker's subagents may run on: the last one's end starts the grace
 	b.endDue, b.ended = time.Time{}, len(now) > 0 && !now[b.Root]
-	shown, known := "", map[string]int{}
+	shown, known := b.shown(), map[string]int{}
 	for i, p := range b.pending {
 		known[p.ID] = i + 1
 	}
-	if len(b.pending) > 0 {
-		shown = b.pending[0].ID
-	}
 	b.pending = slices.DeleteFunc(pending, func(p Permission) bool { return !b.tree[p.SessionID] })
+	b.forms = slices.DeleteFunc(forms, func(f Form) bool { return !b.tree[f.SessionID] })
 	// Those known keep their order, oldest first; the new ones come after
 	slices.SortStableFunc(b.pending, func(x, y Permission) int {
 		return cmp.Compare(cmp.Or(known[x.ID], len(known)+1), cmp.Or(known[y.ID], len(known)+1))

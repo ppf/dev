@@ -272,13 +272,13 @@ func TestOutputRulesNone(t *testing.T) {
 	}
 }
 
-// A local worker has no question tool: its ask would block the worker, as dev shows no such question. The plan's asks.
-func TestLocalRulesNoQuestion(t *testing.T) {
-	if got := decide(RulesFor("local/test", "/wt/dev", ""), "question", "*"); got != "deny" {
-		t.Errorf("local question: %s, want deny", got)
-	}
-	if got := decide(Rules(), "question", "*"); got != "ask" {
-		t.Errorf("plan question: %s, want ask", got)
+// A worker's question tool runs unasked, a local one's too: dev shows the form it opens, and the permission prompt
+// before it says nothing of the question.
+func TestRulesAllowQuestion(t *testing.T) {
+	for name, rules := range map[string][]Rule{"local": RulesFor("local/test", "/wt/dev", ""), "plan": Rules()} {
+		if got := decide(rules, "question", "*"); got != "allow" {
+			t.Errorf("%s question: %s, want allow", name, got)
+		}
 	}
 }
 

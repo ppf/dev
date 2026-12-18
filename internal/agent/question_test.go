@@ -269,3 +269,22 @@ func TestQuestionShowsOwnBar(t *testing.T) {
 		t.Error("not shown")
 	}
 }
+
+func TestOpenCodeForm(t *testing.T) {
+	long := strings.Repeat("ż", maxDetail+5)
+	asks := []Ask{{Question: "Which style?", Header: "Style", Options: []Choice{{Label: "Diff", Description: long}, {Label: "Code"}}}, {Question: long, MultiSelect: true}}
+	q := OpenCodeForm(asks)
+	if q.Tool != OpenCodeAsk || q.Ask() != "Which style? (Diff / Code) +1 more" {
+		t.Errorf("tool %q asks %q", q.Tool, q.Ask())
+	}
+	if n := len([]rune(q.Questions[0].Options[0].Description)); n != maxDetail || len([]rune(q.Questions[1].Question)) != maxDetail || !q.Questions[1].MultiSelect {
+		t.Errorf("texts not cut to %d: %d", maxDetail, n)
+	}
+	if asks[0].Options[0].Description != long {
+		t.Error("the caller's options were cut")
+	}
+	// A permission request for the tool itself, as OpenCode asks without dev's rule, has no questions
+	if got := OpenCodeQuestion("question", []string{"*"}).Ask(); got != "allow question: *" {
+		t.Errorf("permission asks %q", got)
+	}
+}

@@ -366,11 +366,16 @@ func resync(api *opencode.Client, b *opencode.Bridge) error {
 	if err != nil {
 		return err
 	}
-	pending, err := api.PendingOf(append(kids, b.Root))
+	sessions := append(kids, b.Root)
+	pending, err := api.PendingOf(sessions)
 	if err != nil {
 		return err
 	}
-	return b.Resync(kids, running, pending)
+	forms, err := api.FormsOf(sessions)
+	if err != nil {
+		return err
+	}
+	return b.Resync(kids, running, pending, forms)
 }
 
 // ready gives the worker its start text (standing rules, shared memory) as an instruction entry, as OpenCode runs no
@@ -436,7 +441,7 @@ func (fx *openCodeEffects) Asked(p opencode.Permission) error {
 	if err := agent.RecordQuestion(fx.c, fx.pane, q); err != nil {
 		return err
 	}
-	if _, err := fx.c.Run("set-option", "-p", "-t", fx.pane, opencode.OptAsk, p.SessionID+" "+p.ID); err != nil {
+	if _, err := fx.c.Run("set-option", "-p", "-t", fx.pane, opencode.OptAsk, p.SessionID+" "+p.ID, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptForm); err != nil {
 		return err
 	}
 	fields := map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
@@ -476,8 +481,38 @@ func answersDevice() (bool, error) {
 	return slices.ContainsFunc(devices, func(d serve.PairedDeviceInfo) bool { return d.Answers }), err
 }
 
+// AskedForm records the form's questions as what the pane waits on. Its card on /manager is read-only, so the boss is
+// told as of any question the user answers in the terminal.
+func (fx *openCodeEffects) AskedForm(f opencode.Form) error {
+	if live, err := fx.live(); !live {
+		return err
+	}
+	q := formQuestion(f)
+	if err := agent.RecordQuestion(fx.c, fx.pane, q); err != nil {
+		return err
+	}
+	if _, err := fx.c.Run("set-option", "-p", "-t", fx.pane, opencode.OptForm, f.SessionID+" "+f.ID, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptAsk); err != nil {
+		return err
+	}
+	return fx.record(agent.Waiting, map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
+		"title": "Asks a question", "message": q.Ask()}, true)
+}
+
+func formQuestion(f opencode.Form) agent.Question {
+	var asks []agent.Ask
+	for _, field := range f.Fields {
+		a := agent.Ask{Question: field.Description, Header: field.Title, MultiSelect: field.Type == "multiselect"}
+		for _, o := range field.Options {
+			a.Options = append(a.Options, agent.Choice{Label: o.Label, Description: o.Description})
+		}
+		asks = append(asks, a)
+	}
+	return agent.OpenCodeForm(asks)
+}
+
 func (fx *openCodeEffects) Answered() error {
-	if _, err := fx.c.Run("set-option", "-pu", "-t", fx.pane, agent.OptQuestion, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptAsk); err != nil {
+	if _, err := fx.c.Run("set-option", "-pu", "-t", fx.pane, agent.OptQuestion, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptAsk,
+		";", "set-option", "-pu", "-t", fx.pane, opencode.OptForm); err != nil {
 		return err
 	}
 	return fx.record(agent.Working, map[string]string{"hook_event_name": "PostToolUse"}, false)
@@ -500,7 +535,7 @@ func (fx *openCodeEffects) ended(fields map[string]string, tell bool) error {
 	if live, err := fx.live(); !live {
 		return err
 	}
-	if _, err := fx.c.Run("set-option", "-pu", "-t", fx.pane, opencode.OptAsk); err != nil {
+	if _, err := fx.c.Run("set-option", "-pu", "-t", fx.pane, opencode.OptAsk, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptForm); err != nil {
 		return err
 	}
 	return fx.record(agent.Idle, fields, tell)
