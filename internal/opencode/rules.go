@@ -32,15 +32,35 @@ var localJSON []byte
 func Rules() []Rule { return parseRules(rulesJSON) }
 
 // RulesFor are the rules of a worker on model in the worktree dir: for a local one ("local/<id>") Rules, then
-// localJSON with outsideRules after its allows. Its denials come last, as the last match wins; a deny also holds
-// against an approval OpenCode saved, an ask doesn't.
-func RulesFor(model, dir string) []Rule {
+// localJSON with outsideRules and outputRules after its allows. Its denials come last, as the last match wins; a
+// deny also holds against an approval OpenCode saved, an ask doesn't.
+func RulesFor(model, dir, output string) []Rule {
 	if !strings.HasPrefix(model, "local/") {
 		return Rules()
 	}
 	local := parseRules(localJSON)
 	allows := slices.IndexFunc(local, func(r Rule) bool { return r.Effect != "allow" })
-	return slices.Concat(Rules(), local[:allows], outsideRules(dir), local[allows:])
+	return slices.Concat(Rules(), local[:allows], outsideRules(dir), outputRules(output), local[allows:])
+}
+
+// outputRules let a worker read output, the folder of its project's shell output ("": no rule): OpenCode asks the
+// same for a read, a write and a cd there, so its file tools' writes are denied again. A shell command after a cd
+// into it, or with it as workdir, runs unasked: its rule sees the command alone.
+func outputRules(output string) []Rule {
+	if output == "" {
+		return nil
+	}
+	return []Rule{
+		{Action: "external_directory", Resource: output + "/*", Effect: "allow"},
+		{Action: "edit", Resource: output + "/*", Effect: "deny"},
+	}
+}
+
+// plainPath reports that the absolute path dir, written into a rule, matches itself only.
+func plainPath(dir string) bool {
+	return filepath.IsAbs(dir) && dir != "/" && !strings.ContainsFunc(dir, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-", r)
+	})
 }
 
 // fileCommands change or read the files they name: one that names a path outside the worktree asks. A name
@@ -61,9 +81,7 @@ func outsideRules(dir string) []Rule {
 		}
 	}
 	dir = filepath.Clean(dir)
-	own := filepath.IsAbs(dir) && dir != "/" && !strings.ContainsFunc(dir, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-", r)
-	})
+	own := plainPath(dir)
 	null := "/dev/null"
 	// A redirect of any command
 	add("ask", "*>/*", "*> /*")

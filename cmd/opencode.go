@@ -127,18 +127,39 @@ func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model stri
 			return id, nil
 		}
 	}
-	m := opencode.WorkerModel
-	if id, local := strings.CutPrefix(model, "local/"); local {
-		m.ProviderID, m.ID = "local", id
-	} else if model != "" {
-		m.ID = model
-	}
-	id, err = api.CreateSession(opencode.NewSession{Title: name, Directory: dir, Model: m, Rules: opencode.RulesFor(model, dir)})
+	id, unread, err := api.NewWorkerSession(name, dir, model)
 	if err != nil {
 		return "", err
 	}
+	if unread != nil {
+		if err := logOpenCode(pane, id, unread); err != nil {
+			return "", err
+		}
+	}
 	_, err = c.Run("set-option", "-p", "-t", pane, opencode.OptSession, id)
 	return id, err
+}
+
+// logOpenCode adds err to openCodeLog, as dev opencode-bridge writes its own.
+func logOpenCode(pane, id string, err error) error {
+	log, logErr := openCodeLogFile()
+	if logErr != nil {
+		return logErr
+	}
+	_, logErr = fmt.Fprintf(log, "%s %s %s: %v\n", time.Now().Format(time.DateTime), pane, id, err)
+	return errors.Join(logErr, log.Close())
+}
+
+// openCodeLogFile opens openCodeLog in dev's state directory to add to it.
+func openCodeLogFile() (*os.File, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(dir, openCodeLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 }
 
 // startOpenCodeBridge starts dev opencode-bridge for session id in its own process group, its errors going to
@@ -148,14 +169,7 @@ func startOpenCodeBridge(id string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := config.StateDir()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	log, err := os.OpenFile(filepath.Join(dir, openCodeLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	log, err := openCodeLogFile()
 	if err != nil {
 		return err
 	}
