@@ -488,7 +488,7 @@ func TestWorkerRules(t *testing.T) {
 	for _, want := range []string{
 		"Every brief to a worker also carries the network rule (the Preconditions paragraph below has the general form):\n\n> " + networkRule + "\n",
 		"Every brief to a Claude worker also carries the advisor rule (your own subagent prompts say \"Do not call the advisor.\"):\n\n> " + advisorRule + "\n",
-		"Every brief to a Claude worker also carries the subagent model rule:\n\n> " + claudeSubagentRule + "\n",
+		"Every brief to a Claude worker also carries the reading and subagent rule:\n\n> " + claudeSubagentRule + "\n",
 		"\nA brief for work with reviews says: " + review + "\n",
 		"For important texts (request, agreement, date, document; not thanks/confirmations/live): check if we have it first, then load `dev agent skill second-reader` for a fresh Claude review before showing the user.",
 		"commit, push and open the PR unasked only when repo, push and PR targets are verified personal",
@@ -522,6 +522,30 @@ func TestWorkerRules(t *testing.T) {
 	for _, want := range []string{"do not call the advisor.", `Every subagent prompt you write says "Do not call the advisor."`, "Agent tool", "`model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "Never `fable` unless the project's rules name it.", "A review subagent runs on `opus`"} {
 		if !strings.Contains(claude, want) {
 			t.Errorf("Claude WorkerRules missing %q:\n%s", want, claude)
+		}
+	}
+	const reading = "goes to a subagent that returns conclusions with file:line"
+	const codexReading = "hand it to a `spawn_agent` subagent that returns conclusions with file:line"
+	for _, tt := range []struct {
+		kind, text                             string
+		wantClaude, wantCodex, wantSaveContext int
+	}{
+		{"claude", claude, 1, 0, 1},
+		{"codex", codex, 0, 1, 1},
+		{"agy", agy, 0, 0, 0},
+		{"other", other, 0, 0, 0},
+	} {
+		gotClaude := strings.Count(tt.text, reading)
+		gotCodex := strings.Count(tt.text, codexReading)
+		gotSaveContext := strings.Count(tt.text, saveContextRule)
+		if gotClaude != tt.wantClaude || gotCodex != tt.wantCodex || gotSaveContext != tt.wantSaveContext {
+			t.Errorf("%s worker: reading rule %d, Codex reading rule %d, save-context rule %d times, want %d, %d, %d",
+				tt.kind, gotClaude, gotCodex, gotSaveContext, tt.wantClaude, tt.wantCodex, tt.wantSaveContext)
+		}
+	}
+	for name, text := range byName {
+		if n := strings.Count(text, "Large research and the mockup or build that follows it are separate orders"); n != 1 {
+			t.Errorf("%s/SKILL.md: the separate-orders rule %d times, want once", name, n)
 		}
 	}
 	for _, gone := range []string{"call it before", "report done", "when stuck", "before you start"} {

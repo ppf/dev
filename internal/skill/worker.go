@@ -51,24 +51,34 @@ const (
 	secondReaderRule = "Important texts to people (not thanks/confirmations/live): check if we have it first, then load " +
 		"`dev agent skill second-reader` for a new Claude."
 
-	claudeSubagentRule = "For the Agent tool, pass `model` `sonnet` (or `haiku` for plain file finding) on subagents for lighter " +
-		"work (searching, reading, checking a list, a simple edit to a clear spec); keep `opus` for reviews, hard bugs, " +
-		"security or consent code, and text for people. Never `fable` unless the project's rules name it."
+	saveContextRule = "Read yourself only the parts you change or must prove. Long command or test output goes to a file: read " +
+		"only the part you need. Once you know your way around, write your findings to an untracked file, so a handover " +
+		"loses nothing. "
+
+	claudeSubagentRule = "Broad reading (several files, how something works) goes to a subagent that returns conclusions with " +
+		"file:line, except for a small fix in a known place. " + saveContextRule +
+		"For the Agent tool, pass `model` `sonnet` (`haiku` for plain file finding) for lighter work (searching, reading, " +
+		"a simple edit to a clear spec); keep `opus` for reviews, hard bugs, security or consent code, and text for " +
+		"people. Never `fable` unless the project's rules name it."
 
 	agyRule = "For `invoke_subagent`, pass `Model` `flash` (or `flash_lite` for trivial lookups) on subagents that search, " +
 		"read or check; keep `inherit` only for a security or consent review, or a hard bug. " +
 		"Compact after exploring, when the context passes about 200k tokens, with the plan and findings saved to a file first."
 
-	codexRule = "For every `spawn_agent` call, always pass `fork_turns: \"none\"` (never copy full parent conversation history into subagents). " +
-		"On Codex (overriding the per-role split in `AGENTS.md` and global workflow rules), AG8 specialist review runs at most 2–3 combined subagents total per round (grouping all applicable roles across them) instead of spawning separate subagents per role."
+	// Codex's own tool text and the user's AGENTS.md hold subagents back unless asked for: the rule asks.
+	codexRule = "Broad reading (several files, how something works) is a substantial track of its own: you are asked to hand it " +
+		"to a `spawn_agent` subagent that returns conclusions with file:line, except for a small fix in a known place. " +
+		saveContextRule + "Every `spawn_agent` call passes `fork_turns: \"none\"` (no parent conversation history). " +
+		"AG8 specialist review (overriding the per-role split in `AGENTS.md` and global workflow rules) runs at most 2–3 " +
+		"combined subagents total per round, grouping all applicable roles."
 
 	backgroundRule = "Before your last message, stop every background command or subagent you no longer need: while one runs, " +
 		"your boss is not told that you finished."
 )
 
-// WorkerRules is the start text of a worker: for a Claude the advisor and subagent model rules too and a network rule
-// that plans a wait; for an agy worker the subagent model and compaction rule; for a Codex worker the spawn_agent
-// fork_turns and review fan-out rule.
+// WorkerRules is the start text of a worker: for a Claude the advisor, reading and subagent model rules too and a
+// network rule that plans a wait; for an agy worker the subagent model and compaction rule; for a Codex worker the
+// reading, spawn_agent fork_turns and review fan-out rule.
 func WorkerRules(agentKind string) string {
 	network := networkRuleOther
 	if agentKind == "claude" {
