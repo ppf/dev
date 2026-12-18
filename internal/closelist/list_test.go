@@ -27,7 +27,7 @@ var now = time.Unix(1800000000, 0)
 type fields map[string]string
 
 func sessionFields(name, id, starter string) fields {
-	return fields{"socket_path": socket, "session_name": name, "session_id": "$" + id, "session_created": "1799980000", "session_attached": "0", "window_index": "1", "pane_id": "%" + id, "pane_current_command": "claude", "@agent_cmd": "claude", "@agent_state": "idle", "@agent_since": "1799989000", "@agent_prompts": "3", "@agent_prompt_at": "1799985000", "@dev_started_by": starter, "@agent_background": "0", "pane_dead": "0", "capture": blank}
+	return fields{"socket_path": socket, "session_name": name, "session_id": "$" + id, "session_created": "1799980000", "session_attached": "0", "window_index": "1", "pane_id": "%" + id, "pane_current_command": "claude", "@agent_cmd": "claude", "@agent_state": "idle", "@agent_since": "1799989000", "@agent_prompts": "3", "@agent_prompt_at": "1799985000", "@agent_session": "c1", "@dev_started_by": starter, "@agent_background": "0", "pane_dead": "0", "capture": blank}
 }
 
 // Only read operations exist on this server. A kill, a state repair or a
@@ -67,6 +67,9 @@ func server(t *testing.T, rows ...fields) *tmux.Client {
 					return "", fmt.Errorf("no capture")
 				}
 				return row["capture"], nil
+			}
+			if key, ok := strings.CutPrefix(format, "#{"); ok && !strings.Contains(format, tmux.Sep) && target != "" {
+				return row[strings.TrimSuffix(key, "}")] + "\n", nil
 			}
 			var vals []string
 			for _, key := range strings.Split(strings.TrimSuffix(format, tmux.Sep), tmux.Sep) {
@@ -113,7 +116,10 @@ func checkout(t *testing.T) string {
 	git(t, dir, "add", "file")
 	git(t, dir, "commit", "-m", "base")
 	git(t, dir, "remote", "add", "origin", "https://github.com/example/project.git")
-	git(t, dir, "config", "url."+dir+".insteadOf", "https://github.com/example/project.git")
+	// Its own repository: a fetch from the checkout itself would list the remote refs it just made
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	git(t, dir, "clone", "-q", "--bare", dir, origin)
+	git(t, dir, "config", "url."+origin+".insteadOf", "https://github.com/example/project.git")
 	wt := filepath.Join(dir, ".claude/worktrees/test")
 	git(t, dir, "worktree", "add", "-b", "test", wt)
 	write(t, filepath.Join(dir, "gh"), `#!/bin/sh
@@ -163,6 +169,10 @@ func check(t *testing.T, c *tmux.Client, session, verdict, why string) observati
 		if r.Session == session {
 			if r.Verdict != verdict || !strings.Contains(r.Reason, why) {
 				t.Errorf("got %+v, want %s / %s", r, verdict, why)
+			}
+			// A close runs it right before the kill: whatever keeps a session off the list stops its close too
+			if _, err := recheck(c, now, prev, prev.Sessions[session]); (err == nil) != (verdict == would) {
+				t.Errorf("recheck of a %s session: %v", verdict, err)
 			}
 			return r
 		}
@@ -230,6 +240,7 @@ func TestWorkerSafety(t *testing.T) {
 		{"new work", "@agent_prompt_at", "1800000000", report, "prompted after"},
 		{"prompt time unknown", "@agent_prompt_at", "", refused, "prompt time unknown"},
 		{"prompt time damaged", "@agent_prompt_at", "x", failed, "prompt time"},
+		{"no conversation", "@agent_session", "", refused, "conversation id unknown"},
 		{"self", "@dev_started_by", "$2", refused, "by itself"},
 		{"no agent", "pane_current_command", "zsh", report, NoAgent},
 		{"bad created", "session_created", "x", failed, "creation time"},
@@ -242,7 +253,7 @@ func TestWorkerSafety(t *testing.T) {
 			t.Setenv("GH_LOG", ghLog)
 			boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
 			boss["@dev_herd"] = "1"
-			w["pane_current_path"], w["@dev_wait_reason"], w["@dev_resume_prompts"] = wt, "later", "3"
+			w["pane_current_path"], w["@dev_wait_reason"], w["@dev_resume_prompts"], w["@dev_resume_session"] = wt, "later", "3", "c1"
 			w[tt.key] = tt.value
 			rows := []fields{boss, w}
 			if tt.name == "other worker" {

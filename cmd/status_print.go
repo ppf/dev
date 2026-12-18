@@ -66,6 +66,7 @@ var closeReasons = map[string]string{
 	"cannot fetch or verify origin HEAD":                       "nie pobrano zmian ze zdalnego repozytorium",
 	"last prompt time unknown":                                 "nie wiadomo, kiedy dostał ostatnie polecenie",
 	"prompted after its last item was ticked":                  "dostał polecenie po odhaczeniu pozycji",
+	"conversation id unknown":                                  "nie wiadomo, jak wznowić jego rozmowę",
 }
 
 // closeReason is closelist's reason in Polish, its own words when there are none.

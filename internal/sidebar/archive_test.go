@@ -48,6 +48,10 @@ func TestArchive(t *testing.T) {
 		{"a live conversation beats an earlier pane's ended one", []map[string]string{
 			pane("", "", "", ""), pane("", "", "old", "/t/old"), pane("live", "/t/live", "", "")}, "live", "/t/live"},
 		{"else the ended one", []map[string]string{pane("", "", "", ""), pane("", "", "old", "/t/old")}, "old", "/t/old"},
+		{"a Codex worker's, which its hooks keep apart", []map[string]string{
+			{"session_name": "app/x", "@project": "app", "session_path": "/app", "pane_current_command": "codex", "@agent_codex_session": "thread-1"}}, "thread-1", ""},
+		{"a Codex boss's thread", []map[string]string{
+			{"session_name": "app/x", "@project": "app", "session_path": "/app", "@dev_boss_agent": "codex", "@dev_codex_thread": "thread-2", "@dev_codex_transcript": "/t/rollout"}}, "thread-2", "/t/rollout"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			w := &actWorld{panes: tt.panes}
@@ -124,6 +128,14 @@ func TestArchiveStarterAndBossEnding(t *testing.T) {
 		}
 		if !slices.Equal(ended, []string{"boss-x 1700000000"}) || e.Note != "its last-session file isn't written: disk full" {
 			t.Errorf("BossEnding calls = %v, note %q", ended, e.Note)
+		}
+		// A close nobody asked for doesn't go on without the file
+		if _, _, err := archive(c, "boss-x", Ended{NeedsFile: true}); err == nil || !strings.Contains(err.Error(), "disk full") {
+			t.Errorf("archive without its last-session file = %v, want the failure", err)
+		}
+		BossEnding = nil
+		if _, _, err := archive(c, "boss-x", Ended{NeedsFile: true}); err == nil {
+			t.Error("archive with nothing to write the last-session file passed")
 		}
 	}
 }

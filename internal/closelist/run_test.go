@@ -105,29 +105,50 @@ func TestRefusalNotes(t *testing.T) {
 
 func TestSwitch(t *testing.T) {
 	dir := isolate(t)
-	for _, tt := range []struct {
-		config  string
-		want    bool
-		problem string
-	}{
-		{"", true, ""},
-		{`auto_close = "list"`, true, ""},
-		{`auto_close = "off"`, false, ""},
-		{`auto_close = "on"`, false, "not built yet"},
-		{`auto_close = "bad"`, false, "off or list"},
-		{"[section]\nauto_close = \"off\"", false, "top"},
+	for _, tt := range []struct{ config, want, problem string }{
+		{"", list, ""},
+		{"other = 1", list, ""},
+		{`auto_close = "list"`, list, ""},
+		{`auto_close = "off"`, off, ""},
+		{`auto_close = "on"`, on, ""},
+		{`auto_close = "bad"`, "", "off, list or on"},
+		{`auto_close = true`, "", "auto_close"},
+		{"[section]\nauto_close = \"off\"", "", "top"},
 	} {
 		write(t, filepath.Join(dir, "config.toml"), tt.config)
-		on, err := enabled()
-		if on != tt.want || (err != nil) != (tt.problem != "") || err != nil && !strings.Contains(err.Error(), tt.problem) {
-			t.Errorf("%q: enabled %v err %v", tt.config, on, err)
+		got, err := mode()
+		if got != tt.want || (err != nil) != (tt.problem != "") || err != nil && !strings.Contains(err.Error(), tt.problem) {
+			t.Errorf("%q: mode %q err %v", tt.config, got, err)
 		}
-		if !on && err == nil {
+		if got == off {
 			if err := Tick(nil, now); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
+}
+
+// With the switch on, a worker that took a prompt after it was listed stays: its close runs every refusal again, and
+// the server here fails the test on any kill.
+func TestOnLeavesAnotherRest(t *testing.T) {
+	dir := isolate(t)
+	write(t, filepath.Join(dir, "config.toml"), `auto_close = "on"`)
+	wt := checkout(t)
+	boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
+	boss["@dev_herd"], w["pane_current_path"] = "1", wt
+	c := server(t, boss, w)
+	link(t, c, "%1", "w", true, "")
+	r := check(t, c, "w", would, "finished")
+	w["@agent_prompts"] = "4"
+	var lines []logLine
+	if err := r.close(c, now, history{}, func(l logLine) error { lines = append(lines, l); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 || lines[0].Verdict != closing || lines[0].Resume != "claude --resume c1" || lines[0].Path != wt ||
+		lines[1].Verdict != notClosed || lines[1].Reason != "another rest" {
+		t.Fatalf("log %+v", lines)
+	}
+	git(t, wt, "rev-parse", "HEAD")
 }
 
 func TestNoteKeepsManagerClosed(t *testing.T) {

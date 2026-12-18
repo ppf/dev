@@ -4,21 +4,36 @@ package closelist
 
 import (
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 )
 
+// A kill queues `<this binary> resurrect snapshot` on the server: the test binary must not run its tests again.
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "resurrect" {
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// On a private server: the dry run lists and closes nothing; with the switch on a finished worker and a finished boss
+// are closed, once, and every session something holds stays.
 func TestPrivateCloseList(t *testing.T) {
 	dir := isolate(t)
 	wt := checkout(t)
-	socketName := fmt.Sprintf("close-list-%d", os.Getpid())
-	c := tmux.NewIsolated(socketName, "/dev/null", "DEV_PROOF=1")
+	sidebar.BossEnding = inbox.BossClosing
+	t.Cleanup(func() { sidebar.BossEnding = nil })
+	c := tmux.NewIsolated(fmt.Sprintf("close-list-%d", os.Getpid()), "/dev/null", "DEV_PROOF=1")
 	run := func(args ...string) string {
 		t.Helper()
 		out, err := c.Run(args...)
@@ -28,7 +43,10 @@ func TestPrivateCloseList(t *testing.T) {
 		return strings.TrimSpace(out)
 	}
 	root := t.TempDir()
-	run("new-session", "-d", "-s", "boss-test", "-c", root, "sleep 300")
+	box := func(typed string) string {
+		return "printf '" + rule + "❯ " + typed + "\n" + rule + "'; exec sleep 300"
+	}
+	run("new-session", "-d", "-s", "manager", "-c", root, box(""))
 	t.Cleanup(func() {
 		if _, err := c.Run("kill-server"); err != nil {
 			t.Error(err)
@@ -36,32 +54,76 @@ func TestPrivateCloseList(t *testing.T) {
 	})
 	run("set-option", "-g", "@resurrect-dir", filepath.Join(dir, "resurrect"))
 	run("set-option", "-g", "base-index", "1")
-	run("move-window", "-s", "boss-test:0", "-t", "boss-test:1")
-	run("set-option", "-t", "boss-test", "@dev_herd", "1")
-	for _, name := range []string{"finished", "waiting", "limited", "manual"} {
-		cwd := root
-		switch name {
-		case "finished":
-			cwd = wt
-		case "waiting", "limited":
+	run("move-window", "-s", "manager:0", "-t", "manager:1")
+	// After the sessions are made: a tick from before a session started says nothing of it
+	at := time.Now().Add(time.Minute)
+	stamp := func(d time.Duration) string { return strconv.FormatInt(at.Add(d).Unix(), 10) }
+	// Each worker but the first is held by one thing
+	workers := map[string][]string{
+		"finished":   nil,
+		"waiting":    {"@dev_wait_until", stamp(2 * time.Hour), "@dev_wait_reason", "CI"},
+		"limited":    {"@dev_limit_stopped", "1"},
+		"background": {"@agent_background", "2"},
+		"prompted":   {"@agent_prompt_at", stamp(time.Minute)},
+		"unknown":    {"@agent_session", ""},
+		"typed":      nil,
+		"open":       nil,
+		"dirty":      nil,
+	}
+	want := map[string]string{"manager": "manager has its own rules", "manual": "started by hand", "boss-test": "has workers",
+		"boss-done": "idle and finished", "finished": "idle and finished", "waiting": "planned wait", "limited": "usage limit",
+		"background": "background task or monitor", "prompted": reworked, "unknown": "conversation id unknown",
+		"typed": "typed text", "open": "item #", "dirty": "uncommitted files"}
+	// A worker's item needs its boss
+	for _, name := range append([]string{"manager", "boss-test", "boss-done", "manual"}, slices.Sorted(maps.Keys(workers))...) {
+		cwd, typed := root, ""
+		if _, worker := workers[name]; worker && name != "finished" {
 			cwd = filepath.Join(filepath.Dir(wt), name)
 			git(t, wt, "worktree", "add", "-b", name, cwd)
+		} else if worker {
+			cwd = wt
 		}
-		run("new-session", "-d", "-s", name, "-c", cwd, "printf '"+blank+"'; exec sleep 300")
-		if name != "manual" {
+		if name == "typed" {
+			typed = "draft"
+		}
+		if name != "manager" {
+			run("new-session", "-d", "-s", name, "-c", cwd, box(typed))
+		}
+		options := []string{"@agent_cmd", "sleep", "@agent_state", "idle", "@agent_since", stamp(-time.Hour), "@agent_prompts", "1",
+			"@agent_prompt_at", stamp(-2 * time.Hour), "@agent_background", "0", "@agent_session", "conversation-" + name}
+		options = append(options, workers[name]...)
+		for i := 0; i < len(options); i += 2 {
+			run("set-option", "-p", "-t", name, options[i], options[i+1])
+		}
+		switch {
+		case strings.HasPrefix(name, "boss-"):
+			run("set-option", "-t", name, "@dev_started_by", "manager")
+			run("set-option", "-t", name, "@dev_herd", "1")
+		case name == "manager":
+			run("set-option", "-t", name, "@dev_herd", "1")
+		case name != "manual":
 			run("set-option", "-t", name, "@dev_started_by", "boss-test")
+			addItem(t, c, "boss-test", name, name != "open", "", at)
 		}
 	}
-	at := time.Now()
-	for _, name := range []string{"boss-test", "finished", "waiting", "limited", "manual"} {
-		for k, v := range map[string]string{"@agent_cmd": "sleep", "@agent_state": "idle", "@agent_since": strconv.FormatInt(at.Add(-time.Hour).Unix(), 10), "@agent_prompts": "1", "@agent_prompt_at": strconv.FormatInt(at.Add(-2*time.Hour).Unix(), 10), "@agent_background": "0"} {
-			run("set-option", "-p", "-t", name, k, v)
+	write(t, filepath.Join(filepath.Dir(wt), "dirty", "new.go"), "uncommitted")
+	sessions := func() string { return strings.Join(strings.Fields(run("list-sessions", "-F", "#{session_name}")), " ") }
+	logged := func(verdict string) []string {
+		data, err := os.ReadFile(filepath.Join(dir, "close-list.jsonl"))
+		if err != nil {
+			t.Fatal(err)
 		}
+		var lines []string
+		for line := range strings.Lines(string(data)) {
+			if strings.Contains(line, `"verdict":"`+verdict+`"`) {
+				lines = append(lines, strings.TrimSpace(line))
+			}
+		}
+		return lines
 	}
-	run("set-option", "-p", "-t", "waiting", "@dev_wait_until", strconv.FormatInt(at.Add(2*time.Hour).Unix(), 10))
-	run("set-option", "-p", "-t", "waiting", "@dev_wait_reason", "CI")
-	run("set-option", "-p", "-t", "limited", "@dev_limit_stopped", "1")
-	addItem(t, c, "boss-test", "finished", true, "", at)
+	all := sessions()
+
+	// The default, a dry run
 	for _, ts := range []time.Time{at, at.Add(Interval)} {
 		if err := Tick(c, ts); err != nil {
 			t.Fatal(err)
@@ -71,16 +133,59 @@ func TestPrivateCloseList(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"boss-test": "started by hand", "finished": "idle and finished", "waiting": "planned wait", "limited": "usage limit", "manual": "started by hand"}
 	for _, r := range list {
-		t.Log(r.Session, r.Verdict, r.Reason)
-		if r.Reason != want[r.Session] {
-			t.Errorf("want %s", want[r.Session])
+		t.Log("dry run:", r.Session, "|", r.Verdict, "|", r.Reason)
+		if !strings.HasPrefix(r.Reason, want[r.Session]) {
+			t.Errorf("%s: want %s", r.Session, want[r.Session])
 		}
 		delete(want, r.Session)
 	}
 	if len(want) != 0 {
 		t.Errorf("lost %v", want)
 	}
-	git(t, wt, "rev-parse", "HEAD")
+	if now := sessions(); now != all || len(logged(closing)) != 0 {
+		t.Fatalf("the dry run closed something: %s", now)
+	}
+
+	// Switched on: twice, the second finds nothing more
+	write(t, filepath.Join(dir, "config.toml"), `auto_close = "on"`)
+	for _, ts := range []time.Time{at.Add(2 * Interval), at.Add(3 * Interval)} {
+		if err := Tick(c, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	left := strings.Join(slices.DeleteFunc(strings.Fields(all), func(name string) bool { return name == "finished" || name == "boss-done" }), " ")
+	if now := sessions(); now != left {
+		t.Errorf("sessions %s, want %s", now, left)
+	}
+	t.Log("left open:", sessions())
+	closes := logged(closed)
+	for _, line := range closes {
+		t.Log("close log:", strings.ReplaceAll(line, filepath.Dir(dir), "<state>"))
+	}
+	if len(closes) != 2 || len(logged(closing)) != 2 || len(logged(notClosed)) != 0 ||
+		!strings.Contains(closes[0]+closes[1], `"resume":"claude --resume conversation-finished"`) ||
+		!strings.Contains(closes[0]+closes[1], `"resume":"claude --resume conversation-boss-done"`) {
+		t.Errorf("close log: %q, not closed: %q", closes, logged(notClosed))
+	}
+	if _, err := os.Stat(wt); !os.IsNotExist(err) {
+		t.Errorf("the closed worker's worktree: %v", err)
+	}
+	records, bad, err := sidebar.Records()
+	if err != nil || bad != nil || len(records) != 2 {
+		t.Fatalf("archive records %+v, %v, %v", records, bad, err)
+	}
+	for _, r := range records {
+		if r.Conversation != "conversation-"+r.Session || !strings.Contains(r.Note, "closed by dev itself") {
+			t.Errorf("record %+v", r)
+		}
+	}
+	file, err := inbox.LastSessionPath(run("display-message", "-p", "#{socket_path}"), "boss-done")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if text, err := os.ReadFile(file); err != nil || !strings.Contains(string(text), "boss-done") {
+		t.Errorf("the closed boss's last-session file: %v", err)
+	}
+	git(t, filepath.Join(filepath.Dir(wt), "dirty"), "rev-parse", "HEAD")
 }

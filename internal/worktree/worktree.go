@@ -271,8 +271,11 @@ func FetchDefault(root string) (base string, origin bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
-	// A credential prompt would hang the coordinator's call
-	fetch := exec.Command("git", "-C", root, "fetch", "--quiet", "origin")
+	// A credential prompt would hang the coordinator's call, a dead connection dev serve's close
+	ctx, cancel := context.WithTimeout(context.Background(), fetchLimit)
+	defer cancel()
+	fetch := exec.CommandContext(ctx, "git", "-C", root, "fetch", "--quiet", "origin")
+	fetch.WaitDelay = time.Second
 	fetch.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if out, err := fetch.CombinedOutput(); err != nil {
 		return "", true, fmt.Errorf("git fetch origin: %w: %s", err, strings.TrimSpace(string(out)))
@@ -510,6 +513,9 @@ func gitCmd(dir string, args ...string) *exec.Cmd {
 
 // gitLimit is how long a git query may take: one that hangs (a stale lock, a dead mount) fails, not holds its caller.
 var gitLimit = time.Minute
+
+// fetchLimit is gitLimit for FetchDefault's fetch.
+const fetchLimit = 2 * time.Minute
 
 // gitQuery is git -C dir args, killed after gitLimit.
 func gitQuery(dir string, args ...string) (*exec.Cmd, context.CancelFunc) {

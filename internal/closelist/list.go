@@ -1,8 +1,9 @@
-// Package closelist reports what could safely be closed. It has no close operation.
+// Package closelist reports what could safely be closed, and with auto_close = "on" closes it (run.go).
 package closelist
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -63,6 +64,13 @@ type observation struct {
 	forgotten bool
 
 	inbox string // the running recipient's, "" when it is closed
+
+	// What its close takes, for one that would close
+	agent        control.Agent
+	owner        string // its boss's or the manager's pane
+	rest         control.Rest
+	conversation string
+	review       string
 }
 
 type session struct {
@@ -88,6 +96,11 @@ type pane struct {
 	Background string `tmux:"@agent_background"`
 	Dead       string `tmux:"pane_dead"`
 	Attached   string `tmux:"session_attached"`
+	// The conversation a resume takes: Claude's or agy's, a Codex boss's thread, a Codex worker's
+	Session string `tmux:"@agent_session"`
+	Thread  string `tmux:"@dev_codex_thread"`
+	Codex   string `tmux:"@agent_codex_session"`
+	Review  string `tmux:"@dev_review_line"`
 }
 
 type scan struct {
@@ -99,41 +112,77 @@ type scan struct {
 	previous history
 }
 
-// inspect gives found each row once it is read.
-func inspect(c *tmux.Client, now time.Time, previous history, found func(Result)) ([]observation, error) {
+// look reads the server as it is now; no sessions without one.
+func look(c *tmux.Client, now time.Time, previous history) (scan, error) {
 	if c.Timeout() == 0 {
 		c = c.WithTimeout(tmuxLimit)
 	}
-	sessions, err := tmux.Query[session](c, "list-sessions")
-	if tmux.IsNoServer(err) || err == nil && len(sessions) == 0 {
-		return []observation{}, nil
+	s := scan{c: c, now: now, byName: map[string]session{}, agents: map[string]control.Agent{}, previous: previous}
+	var err error
+	s.sessions, err = tmux.Query[session](c, "list-sessions")
+	if tmux.IsNoServer(err) || err == nil && len(s.sessions) == 0 {
+		return s, nil
 	}
 	if err != nil {
-		return nil, err
+		return s, err
 	}
 	agents, err := control.ListFast(c)
 	if err != nil {
-		return nil, err
+		return s, err
 	}
-	s := scan{c, now, sessions, map[string]session{}, map[string]control.Agent{}, previous}
-	for _, v := range sessions {
+	for _, v := range s.sessions {
 		s.byName[v.Name] = v
 	}
 	for _, a := range agents {
 		s.agents[a.Session] = a
 	}
-	rows := make([]observation, 0, len(sessions))
-	for _, v := range sessions {
-		r := observation{Result: Result{Session: v.Name}, Identity: v.Socket + "/" + v.ID + "/" + v.Created, socket: v.Socket}
-		r.Verdict, r.Reason = s.verdict(v, &r)
-		r.recipient = cmp.Or(r.recipient, sidebar.Manager)
-		if to := s.byName[r.recipient]; s.agents[r.recipient].Boss && to.Off != "off" {
-			r.inbox = to.ID + "-" + to.Created
-		}
+	return s, nil
+}
+
+func (s scan) row(v session) observation {
+	r := observation{Result: Result{Session: v.Name}, Identity: v.Socket + "/" + v.ID + "/" + v.Created, socket: v.Socket}
+	r.Verdict, r.Reason = s.verdict(v, &r)
+	r.recipient = cmp.Or(r.recipient, sidebar.Manager)
+	if to := s.byName[r.recipient]; s.agents[r.recipient].Boss && to.Off != "off" {
+		r.inbox = to.ID + "-" + to.Created
+	}
+	return r
+}
+
+// inspect gives found each row once it is read.
+func inspect(c *tmux.Client, now time.Time, previous history, found func(Result)) ([]observation, error) {
+	s, err := look(c, now, previous)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([]observation, 0, len(s.sessions))
+	for _, v := range s.sessions {
+		r := s.row(v)
 		rows = append(rows, r)
 		found(r.Result)
 	}
 	return rows, nil
+}
+
+// recheck is every refusal again for want, a row that would close, on a fresh read of the server: an error unless it
+// still would, the same session in the same rest.
+func recheck(c *tmux.Client, now time.Time, previous history, want observation) (observation, error) {
+	s, err := look(c, now, previous)
+	if err != nil {
+		return observation{}, errors.New("cannot read the server")
+	}
+	v, ok := s.byName[want.Session]
+	if !ok {
+		return observation{}, errors.New("session gone")
+	}
+	r := s.row(v)
+	switch {
+	case r.Identity != want.Identity || r.Prompts != want.Prompts || !r.IdleSince.Equal(want.IdleSince):
+		return r, errors.New("another rest")
+	case r.Verdict != would:
+		return r, errors.New(r.Verdict + ": " + r.Reason)
+	}
+	return r, nil
 }
 
 func (s scan) verdict(v session, r *observation) (string, string) {
@@ -341,9 +390,16 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		r.forgotten = !a.Boss
 		return refused, stillOpen
 	}
+	// Without it the log of its close couldn't say how to go on with it
+	if r.conversation = cmp.Or(p.Session, p.Thread, p.Codex); r.conversation == "" {
+		r.silent = true
+		return refused, "conversation id unknown"
+	}
 	if !r.Confirmed {
 		return later, "need a second check of the same rest"
 	}
+	r.agent, r.owner, r.review = a, owner.Pane, p.Review
+	r.rest = control.Rest{ID: v.ID, Created: v.Created, Since: p.Since, Prompts: p.Prompts}
 	return would, "idle and finished"
 }
 

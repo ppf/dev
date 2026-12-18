@@ -272,7 +272,13 @@ type Hook struct {
 	Socket string `json:"-"`
 	// PID is the Claude process running the hook, from its environment (CLAUDE_PID).
 	PID string `json:"-"`
+	// CodexSession is the Codex conversation the hook reports on (OptCodexSession).
+	CodexSession string `json:"-"`
 }
+
+// OptCodexSession is the pane option holding a Codex agent's conversation, which codex resume takes: its close keeps
+// it in the archive record. Not @agent_session, which is Claude's and agy's to resume after a restore.
+const OptCodexSession = "@agent_codex_session"
 
 // OptSocket and OptMode are the pane options holding Claude's messaging socket (Hook.Socket) and permission
 // mode, for the boss inbox.
@@ -450,6 +456,9 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 			cmds = append(cmds, unset("@agent_background"))
 		}
 		cmds = append(cmds, unset(optEndedBackground))
+	}
+	if h.CodexSession != "" {
+		cmds = append(cmds, set(OptCodexSession, h.CodexSession))
 	}
 	if s.ID == "" {
 		cmds = append(cmds, unset("@agent_session"), unset("@agent_transcript"))

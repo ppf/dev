@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -40,7 +41,12 @@ type Closed struct {
 	Killed bool `json:"-"`
 	// PR is the PR/MR the worker's HEAD was found in; 0 when it is in the default branch, and for a local close.
 	PR int `json:"-"`
+	// Record is its archive record's directory, "" when it wasn't killed.
+	Record string `json:"-"`
 }
+
+// restedNote is in the sidebar record of a session dev closed by itself (CloseRested, CloseBossRested).
+const restedNote = "closed by dev itself: idle and finished"
 
 // Close closes worker a for the coordinator in pane ("" for a plain terminal, which may close only a worker nobody
 // started, or whose starter is closed: starterClosed), archiving its untracked files. It refuses a worker another
@@ -51,6 +57,42 @@ type Closed struct {
 // (without an origin remote, not in the main checkout's branch) is refused unless force, which loses them.
 // finished is the caller's own refusal, checked with the rest before and after the canary wait.
 func Close(c *tmux.Client, pane string, a Agent, local, force bool, finished func() error) (Closed, error) {
+	return closeWorker(c, pane, a, local, force, nil, finished)
+}
+
+// Rest is the rest a close nobody asked for was decided in: session ID made at Created, at rest since Since
+// (@agent_since) after Prompts prompts (@agent_prompts).
+type Rest struct{ ID, Created, Since, Prompts string }
+
+var restValue = regexp.MustCompile(`^[0-9]+$`)
+
+// guard kills only while a's pane still shows r with no client attached, in one tmux command: nothing comes in between.
+func (r Rest) guard(a Agent) (*sidebar.Guard, error) {
+	// No prompt yet leaves its count unset
+	for _, v := range []string{r.Created, r.Since, cmp.Or(r.Prompts, "0")} {
+		if !restValue.MatchString(v) {
+			return nil, fmt.Errorf("%s: its rest (%q) is no number: not closed", a.Session, v)
+		}
+	}
+	all := []string{
+		"#{==:" + channelMarkFormat + "," + r.ID + "-" + r.Created + "}",
+		"#{==:#{session_attached},0}",
+		"#{==:#{@agent_prompts}," + r.Prompts + "}",
+		"#{==:#{@agent_since}," + r.Since + "}",
+	}
+	cond := all[len(all)-1]
+	for _, c := range slices.Backward(all[:len(all)-1]) {
+		cond = "#{&&:" + c + "," + cond + "}"
+	}
+	return &sidebar.Guard{Pane: a.Pane, If: cond, Session: r.ID}, nil
+}
+
+// CloseRested is Close by dev itself for the coordinator in pane, never local or forced, its kill only in rest r (Rest).
+func CloseRested(c *tmux.Client, pane string, a Agent, r Rest, finished func() error) (Closed, error) {
+	return closeWorker(c, pane, a, false, false, &r, finished)
+}
+
+func closeWorker(c *tmux.Client, pane string, a Agent, local, force bool, rest *Rest, finished func() error) (Closed, error) {
 	done := Closed{Session: a.Session}
 	own := ""
 	if pane != "" {
@@ -153,7 +195,14 @@ func Close(c *tmux.Client, pane string, a Agent, local, force bool, finished fun
 	if done.Results != "" {
 		record.Note = "untracked files copied to " + done.Results
 	}
+	if rest != nil {
+		if record.Guard, err = rest.guard(a); err != nil {
+			return done, err
+		}
+		record.Note = strings.TrimSuffix(restedNote+"; "+record.Note, "; ")
+	}
 	dir, killed, err := killWorker(c, a.Session, own, record)
+	done.Record = dir
 	done.Killed = killed
 	if err != nil {
 		return done, err
@@ -353,22 +402,33 @@ func settled(c *tmux.Client, a Agent) error {
 // when free (nil: none) refuses it, all but the first checked again after the canary wait.
 // Its list stays, open asks too, for a boss reopened under its name.
 func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {
+	_, err := closeBoss(c, pane, a, nil, free)
+	return err
+}
+
+// CloseBossRested is CloseBoss by dev itself for the manager in pane, its kill only in rest r (Rest); it returns the
+// archive record's directory.
+func CloseBossRested(c *tmux.Client, pane string, a Agent, r Rest, free func() error) (string, error) {
+	return closeBoss(c, pane, a, &r, free)
+}
+
+func closeBoss(c *tmux.Client, pane string, a Agent, rest *Rest, free func() error) (string, error) {
 	own, err := c.Run("display-message", "-p", "-t", pane, "#{session_name}")
 	if err != nil {
-		return err
+		return "", err
 	}
 	own = strings.TrimSpace(own)
 	autoAdopted := own == sidebar.Manager && a.Session != sidebar.Manager && a.StartedBy == ""
 	if autoAdopted {
 		off, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(a.Session), "#{@dev_boss_inbox}")
 		if err != nil {
-			return err
+			return "", err
 		}
 		if strings.TrimSpace(off) == "off" {
-			return fmt.Errorf("%s has @dev_boss_inbox=off (opted out of manager supervision): close it with × on its sidebar row", a.Session)
+			return "", fmt.Errorf("%s has @dev_boss_inbox=off (opted out of manager supervision): close it with × on its sidebar row", a.Session)
 		}
 	} else if a.StartedBy != own {
-		return fmt.Errorf("%s wasn't started or adopted by this session (%s), but by %q: close only your own bosses", a.Session, own, a.StartedBy)
+		return "", fmt.Errorf("%s wasn't started or adopted by this session (%s), but by %q: close only your own bosses", a.Session, own, a.StartedBy)
 	}
 	closable := func() error {
 		if autoAdopted {
@@ -388,17 +448,23 @@ func CloseBoss(c *tmux.Client, pane string, a Agent, free func() error) error {
 		return bossClosable(c, a)
 	}
 	if err := closable(); err != nil {
-		return err
+		return "", err
 	}
 	if err := selfreload.WaitCanary(c, a.Session, sayErr); err != nil {
-		return err
+		return "", err
 	}
 	// Again: the boss may have taken a prompt during the wait
 	if err := closable(); err != nil {
-		return err
+		return "", err
 	}
-	_, err = kill(c, a.Session, own, sidebar.Ended{ClosedBy: own})
-	return err
+	record := sidebar.Ended{ClosedBy: own}
+	if rest != nil {
+		if record.Guard, err = rest.guard(a); err != nil {
+			return "", err
+		}
+		record.Note, record.NeedsFile = restedNote, true
+	}
+	return kill(c, a.Session, own, record)
 }
 
 // OptChannelBoss is the session option of a boss dev channels poll made, its ChannelMark: nobody's, it closes itself

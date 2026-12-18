@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,7 +43,9 @@ type Ended struct {
 	Socket   string `json:"socket,omitempty"`
 	// Guard, when set, makes the kill conditional (CloseUnasked)
 	Guard *Guard `json:"-"`
-	log   bool   // write a worker's close to the selector log (logClose): not for dev agent close, which writes its own
+	// NeedsFile refuses the close of a boss whose last-session file can't be written (BossEnding), which else is only noted.
+	NeedsFile bool `json:"-"`
+	log       bool // write a worker's close to the selector log (logClose): not for dev agent close, which writes its own
 }
 
 // Guard kills session Session (its tmux id) only while If, a tmux format condition evaluated at Pane, holds, both in
@@ -75,6 +78,7 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 		BossAgent       string `tmux:"@dev_boss_agent"`
 		Role            string `tmux:"@dev_boss_pane"`
 		Thread          string `tmux:"@dev_codex_thread"`
+		CodexSession    string `tmux:"@agent_codex_session"`
 		Rollout         string `tmux:"@dev_codex_transcript"`
 		CodexHome       string `tmux:"@dev_codex_home"`
 		Command         string `tmux:"pane_current_command"`
@@ -113,6 +117,10 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 		if e.Conversation == "" && p.ID != "" {
 			e.Conversation, e.Transcript = p.ID, p.Transcript
 		}
+		if e.Conversation == "" && e.Agent == agent.Codex {
+			// Its hooks give no @agent_session: a boss's thread, else what codex resume takes
+			e.Conversation, e.Transcript = cmp.Or(p.Thread, p.CodexSession), p.Rollout
+		}
 		if endedID == "" && p.EndedID != "" {
 			endedID, endedTranscript = p.EndedID, p.EndedTranscript
 		}
@@ -138,9 +146,13 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 			e.addNote("its starter's name: " + err.Error())
 		}
 		if BossEnding != nil && p.Herd != "" {
-			if undo, err = BossEnding(c, session, created); err != nil {
+			if undo, err = BossEnding(c, session, created); err != nil && e.NeedsFile {
+				return "", undo, fmt.Errorf("its last-session file isn't written: %w", err)
+			} else if err != nil {
 				e.addNote("its last-session file isn't written: " + err.Error())
 			}
+		} else if e.NeedsFile && p.Herd != "" {
+			return "", nil, errors.New("nothing writes its last-session file")
 		}
 	}
 	if dir, err = config.StateDir(); err != nil {
