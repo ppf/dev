@@ -705,3 +705,19 @@ func TestBotFoldersTable(t *testing.T) {
 		})
 	}
 }
+
+// bot_decision_ratings opens no list, card or triage read: a bot sees the same with it as with no switch on.
+func TestBotDecisionRatingsOpensNoReads(t *testing.T) {
+	reads := func(config string) []string {
+		rightsEnv(t, config)
+		var outs []string
+		for _, args := range [][]string{{"todo", "lists"}, {"todo", "cards"}, {"triage", "list"}, {"todo", "done", "1", "--list", "boss-dev", "--text", "x", "--reason", "stale now"}} {
+			out, _, _ := execute(t, "", append(append([]string{"bot"}, args...), "--by", "Planner")...)
+			outs = append(outs, out)
+		}
+		return outs
+	}
+	if off, on := reads(rightsConfig("", allSwitches)), reads(rightsConfig("bot_decision_ratings = true", allSwitches)); !reflect.DeepEqual(off, on) {
+		t.Errorf("with bot_decision_ratings on dev:\n%q\nwith no switch:\n%q", on, off)
+	}
+}

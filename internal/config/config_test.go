@@ -166,7 +166,6 @@ func TestOldBotKeys(t *testing.T) {
 		{"bot_todo_read_agents", []string{BotTodoHistory}, false},
 		{"bot_todo_agents", []string{BotTodo, BotTodoHistory}, true},
 		{"bot_todo_start_agents", []string{BotTodoStart}, true},
-		{"bot_decision_rating_agents", []string{BotDecisionRatings}, false},
 		{"Bot_Todo_Agents", []string{BotTodo, BotTodoHistory}, true}, // the decoder takes keys in any case
 	} {
 		for _, value := range []string{`["Planner"]`, `[]`, `[""]`, `["a\tb"]`, `"Planner"`, `7`, `[1, "x"]`, `{ a = 1 }`} {

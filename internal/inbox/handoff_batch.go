@@ -156,7 +156,7 @@ func HandoffStateHash(h Handoff) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// RateNoCardFromChatBatch records an unverified OpenBot chat-batch rating on a delivered no-card handoff.
+// RateNoCardFromChatBatch records an unverified bot chat-batch rating on a delivered no-card handoff.
 // Deduplicates by (BatchID, BatchHash) under lock across Ratings history, enforces ExpectedBoss and ExpectedStateHash,
 // never overwrites personal ratings or stopped/cancelling handoffs, and never alters work or card policy.
 func (s Handoffs) RateNoCardFromChatBatch(in HandoffChatRatingInput, now time.Time) (HandoffChatRatingResult, error) {

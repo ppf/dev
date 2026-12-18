@@ -1,5 +1,5 @@
 // Package ratingbatch manages immutable batches of proposed decision ratings
-// for OpenBot chat confirmation: pending queue listing with secret
+// confirmed in a bot chat: pending queue listing with secret
 // screening, canonical batch hashing, 24 h expiry, one state-wide append-only
 // hash-chained log under a single lock, history reconciliation, and user-only undo.
 package ratingbatch

@@ -17,7 +17,7 @@ import (
 func newBotDecisionsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "decisions",
-		Short: "Propose, apply, and inspect batch decision ratings from OpenBot chat",
+		Short: "Propose, apply, and inspect batch decision ratings confirmed in a bot chat",
 		Long:  "List unrated decisions, freeze a rating proposal batch, apply user-confirmed chat ratings, or inspect batch status. Off by default; requires bot_decision_ratings = true on project dev in projects.toml.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return botFailure(cmd, 2, errors.New("use dev bot decisions pending, propose, apply or status"))
@@ -113,7 +113,7 @@ func newBotDecisionsPendingCmd() *cobra.Command {
 	var asJSON bool
 	cmd := &cobra.Command{
 		Use:   "pending --project <project> --by <bot> [--json]",
-		Short: "List unrated decisions and no-card handoffs for an opted-in project (all ages, secret-filtered)",
+		Short: "List unrated decisions and no-card handoffs for project dev (all ages, secret-filtered)",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if err := cobra.NoArgs(cmd, args); err != nil {
 				return botFailure(cmd, 2, err)
@@ -142,9 +142,9 @@ func newBotDecisionsPendingCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.Flags().StringVar(&project, "project", "", "opted-in project name (required)")
+	cmd.Flags().StringVar(&project, "project", "", "project: only dev (required)")
 	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
-	cmd.Flags().BoolVar(&asJSON, "json", true, "emit JSON output (always JSON)")
+	cmd.Flags().BoolVar(&asJSON, "json", true, "accepted for symmetry; output is always JSON")
 	return cmd
 }
 
@@ -198,7 +198,7 @@ func newBotDecisionsProposeCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.Flags().StringVar(&project, "project", "", "opted-in project name (required)")
+	cmd.Flags().StringVar(&project, "project", "", "project: only dev (required)")
 	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's signature, for history only (required)")
 	cmd.Flags().StringVar(&requestID, "request-id", "", "idempotency key for this proposal (required)")
 	cmd.Flags().StringVar(&input, "input", "", "JSON proposal payload file or - for stdin (required)")
@@ -219,6 +219,10 @@ func newBotDecisionsApplyCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			by, err := botDecisionAgent(cmd, rawBy)
 			if err != nil {
+				return err
+			}
+			// Batches are only ever dev's: with its switch off, no batch or signature shows.
+			if _, err := botDecisionProjectGate(cmd, ratingbatch.AllowedProject); err != nil {
 				return err
 			}
 			normID, err := ratingbatch.ParseBatchID(batchID)
@@ -282,6 +286,10 @@ func newBotDecisionsStatusCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			by, err := botDecisionAgent(cmd, rawBy)
 			if err != nil {
+				return err
+			}
+			// Batches are only ever dev's: with its switch off, no batch or signature shows.
+			if _, err := botDecisionProjectGate(cmd, ratingbatch.AllowedProject); err != nil {
 				return err
 			}
 			normID, err := ratingbatch.ParseBatchID(batchID)

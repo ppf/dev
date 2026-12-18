@@ -87,10 +87,10 @@ path = "/tmp/dev"
 bot = false
 `
 
-	// 1. Off by default, and an old name key keeps the switch off.
+	// 1. Off by default, whatever bot names the file lists.
 	for name, body := range map[string]string{
-		"off by default": disabledToml,
-		"old key":        "bot_decision_rating_agents = [\"Rater One\"]\n" + enabledToml,
+		"off by default":        disabledToml,
+		"names opening nothing": "bot_decision_rating_agents = [\"Rater One\"]\n" + disabledToml,
 	} {
 		t.Run(name, func(t *testing.T) {
 			setupBotDecisionsCLI(t, body)
@@ -964,4 +964,57 @@ func TestIncomplete_BroadenIgnoresChatAndPageButtonsPersist(t *testing.T) {
 			}
 		}
 	})
+}
+
+// With the switch off every subcommand answers the same refusal: no batch, owner or rating shows or is written.
+func TestBotDecisionsSwitchOffHidesBatches(t *testing.T) {
+	onToml := "[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot = false\nbot_decision_ratings = true\n"
+	sock, cfgPath := setupBotDecisionsCLI(t, onToml)
+	ds, err := todo.DecisionStore("dev", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ds.WithJournalActor("boss:boss-dev", "cli").Decide(todo.Item{Text: "Flag name?", Options: []string{"A (Recommended)", "B"}, Type: "local_check"},
+		todo.DecisionReason{Knew: "k", Why: "w", Basis: "b", Unless: "u"}, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	recs, err := ds.ReadDecisions(todo.DecisionReadOptions{}, time.Now())
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("ReadDecisions: %d, %v", len(recs), err)
+	}
+	ref := fmt.Sprintf("dev:%d", recs[0].Seq)
+	t.Setenv(agent.OpenBotMarkerEnv, "1")
+	propIn := fmt.Sprintf(`{"items":[{"ref":%q,"group":"green","proposed_verdict":"agree","rationale":"Routine."}]}`, ref)
+	out, _, err := runRootCLI(propIn, "bot", "decisions", "propose", "--project", "dev", "--by", "Rater One", "--request-id", "req-off-p", "--input", "-")
+	if err != nil {
+		t.Fatalf("propose: %v %s", err, out)
+	}
+	var prop ratingbatch.ProposeOutput
+	if err := json.Unmarshal([]byte(out), &prop); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte(strings.Replace(onToml, "bot_decision_ratings = true\n", "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	applyIn := fmt.Sprintf(`{"approve_green":true,"confirmed_refs":[%q],"user_reply":"ok","confirm_reply":"tak"}`, ref)
+	for _, by := range []string{"Rater One", "Other Bot"} {
+		for name, call := range map[string][]string{
+			"pending": {"bot", "decisions", "pending", "--project", "dev", "--by", by},
+			"propose": {"bot", "decisions", "propose", "--project", "dev", "--by", by, "--request-id", "req-off-p2", "--input", "-"},
+			"apply":   {"bot", "decisions", "apply", "--batch", prop.BatchID, "--batch-hash", prop.BatchHash, "--by", by, "--request-id", "req-off-a", "--input", "-"},
+			"status":  {"bot", "decisions", "status", "--batch", prop.BatchID, "--by", by},
+			"unknown": {"bot", "decisions", "status", "--batch", "rb99", "--by", by},
+		} {
+			stdin := map[string]string{"propose": propIn, "apply": applyIn}[name]
+			out, _, err := runRootCLI(stdin, call...)
+			if exitCode(err) != 3 || !strings.Contains(out, `"code":"forbidden_project"`) || !strings.Contains(out, `bot_decision_ratings is off for project \"dev\"`) ||
+				strings.Contains(out, "Rater One") || strings.Contains(out, "belongs") || strings.Contains(out, "not found") {
+				t.Errorf("%s by %s: code=%d out=%s, want the same off refusal", name, by, exitCode(err), out)
+			}
+		}
+	}
+	recs, err = ds.ReadDecisions(todo.DecisionReadOptions{}, time.Now())
+	if err != nil || len(recs) != 1 || recs[0].Rating != nil {
+		t.Fatalf("decision after refused apply: %+v, %v", recs, err)
+	}
 }

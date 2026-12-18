@@ -165,7 +165,6 @@ var oldBotKeys = []oldBotKey{
 	{"bot_todo_read_agents", false, []string{BotTodoHistory}},
 	{"bot_todo_agents", true, []string{BotTodo, BotTodoHistory}},
 	{"bot_todo_start_agents", true, []string{BotTodoStart}},
-	{"bot_decision_rating_agents", false, []string{BotDecisionRatings}},
 }
 
 // OldBotKeyErr is the old key that keeps bot switch key off in the project, and what to do; nil for none.

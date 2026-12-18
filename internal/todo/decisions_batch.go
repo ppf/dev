@@ -18,7 +18,7 @@ import (
 	"github.com/ppf/dev/internal/sidebar"
 )
 
-// AllowedChatBatchProject is the only project allowed for OpenBot chat batch ratings under the contract.
+// AllowedChatBatchProject is the only project bots may rate in batches (config.BotDecisionRatings).
 const AllowedChatBatchProject = "dev"
 
 // Outcomes returned by Store.RateFromChatBatch.
@@ -38,7 +38,7 @@ const (
 	ChatUndoKeptNewer     = "kept_newer"
 )
 
-// ChatRatingInput holds one unverified rating from an OpenBot chat batch.
+// ChatRatingInput holds one unverified rating from a bot chat batch.
 type ChatRatingInput struct {
 	DecisionSeq       uint64
 	Verdict           string
@@ -106,11 +106,14 @@ func allowedChatBatchProject(project string) error {
 	return nil
 }
 
-func validateDevJournalEvent(project string, ev openbot.Event) error {
+// validateDevJournalEvent refuses a row of another project or a corrupt rating row. botFacing also refuses a settle row
+// of an unexpected actor, whose text could be another project's; the user's undo and batch view send nothing to a bot,
+// so such a row must not block them.
+func validateDevJournalEvent(project string, ev openbot.Event, botFacing bool) error {
 	if ev.Project != project {
 		return fmt.Errorf("journal row %d belongs to project %q, not %q", ev.Seq, ev.Project, project)
 	}
-	if ev.Type == "settle" {
+	if botFacing && ev.Type == "settle" {
 		if ev.Actor != "boss:boss-"+project && ev.Actor != sidebar.Manager {
 			return fmt.Errorf("journal settle row %s:%d has unexpected actor %q", project, ev.Seq, ev.Actor)
 		}
@@ -300,7 +303,7 @@ func DecisionStateHashes(events []openbot.Event, project string) map[uint64]stri
 	return out
 }
 
-// RateFromChatBatch appends an unverified OpenBot chat-batch rating row to s's project journal.
+// RateFromChatBatch appends an unverified bot chat-batch rating row to s's project journal.
 // It never pauses active rules or acquires draft-rule.lock, deduplicates by (BatchID, BatchHash) under lock,
 // skips items whose state changed, contain secrets, or already have an overrule or rating, and allows only "dev".
 func (s Store) RateFromChatBatch(in ChatRatingInput, now time.Time) (ChatRatingResult, error) {
@@ -359,7 +362,7 @@ func (s Store) RateFromChatBatch(in ChatRatingInput, now time.Time) (ChatRatingR
 			}
 
 			for _, ev := range events {
-				if err := validateDevJournalEvent(project, ev); err != nil {
+				if err := validateDevJournalEvent(project, ev, true); err != nil {
 					return err
 				}
 				if ev.Type != "rating" {
@@ -587,7 +590,7 @@ func (s Store) UndoChatBatch(batchID, batchHash string, allowedSeqs []uint64, re
 			var order []uint64
 
 			for _, ev := range events {
-				if err := validateDevJournalEvent(project, ev); err != nil {
+				if err := validateDevJournalEvent(project, ev, false); err != nil {
 					return err
 				}
 				if ev.Type != "rating" {
@@ -634,7 +637,10 @@ func (s Store) UndoChatBatch(batchID, batchHash string, allowedSeqs []uint64, re
 			var appendIdx []int
 			for _, dseq := range order {
 				br := batchRows[dseq]
-				rec := recBySeq[dseq]
+				rec, ok := recBySeq[dseq]
+				if !ok {
+					return fmt.Errorf("journal has batch %s rating row %s:%d for decision %d, which is missing", batchID, project, br.ratingSeq, dseq)
+				}
 				it := ChatUndoItem{
 					Project:     project,
 					DecisionSeq: dseq,
@@ -733,8 +739,8 @@ func (s Store) UndoChatBatch(batchID, batchHash string, allowedSeqs []uint64, re
 
 // ReadJournalChecked reads events from s's project journal strictly: enforces project == "dev",
 // refuses missing journals expected by the todo list, missing source bindings, owner mismatches,
-// foreign settle actors, or corrupt rating rows.
-func (s Store) ReadJournalChecked(now time.Time) ([]openbot.Event, error) {
+// foreign settle actors (botFacing only), or corrupt rating rows.
+func (s Store) ReadJournalChecked(now time.Time, botFacing bool) ([]openbot.Event, error) {
 	project, ok := s.recordProject()
 	if !ok {
 		return nil, errors.New("this list has no decision journal")
@@ -772,7 +778,7 @@ func (s Store) ReadJournalChecked(now time.Time) ([]openbot.Event, error) {
 			}
 			events = j.Events(0, int(j.Tail()))
 			for _, ev := range events {
-				if err := validateDevJournalEvent(project, ev); err != nil {
+				if err := validateDevJournalEvent(project, ev, botFacing); err != nil {
 					return err
 				}
 			}
@@ -816,7 +822,7 @@ func (s Store) BatchHistory(batchID, batchHash string, decisionSeqs []uint64, no
 	if err := allowedChatBatchProject(project); err != nil {
 		return nil, err
 	}
-	events, err := s.ReadJournalChecked(now)
+	events, err := s.ReadJournalChecked(now, false)
 	if err != nil {
 		return nil, err
 	}
@@ -833,7 +839,10 @@ func (s Store) BatchHistory(batchID, batchHash string, decisionSeqs []uint64, no
 
 	out := make(map[uint64]BatchHistoryEntry, len(decisionSeqs))
 	for _, seq := range decisionSeqs {
-		rec := recBySeq[seq]
+		rec, ok := recBySeq[seq]
+		if !ok {
+			return nil, fmt.Errorf("decision %s:%d of batch %s is missing from the journal", project, seq, batchID)
+		}
 		out[seq] = BatchHistoryEntry{
 			DecisionSeq:   seq,
 			CurrentRating: rec.Rating,
@@ -858,7 +867,10 @@ func (s Store) BatchHistory(batchID, batchHash string, decisionSeqs []uint64, no
 			e.RatingSeq = ev.Seq
 			e.BatchHash = rt.BatchHash
 			e.Verdict = rt.Verdict
-			rec := recBySeq[rt.DecisionSeq]
+			rec, ok := recBySeq[rt.DecisionSeq]
+			if !ok {
+				return nil, fmt.Errorf("journal row %s:%d rates decision %d, which is missing", project, ev.Seq, rt.DecisionSeq)
+			}
 			e.CurrentRating = rec.Rating
 			e.Overruled = rec.Overrule != nil
 			e.SupersededByPersonal = rec.Overrule != nil || rec.Rating.IsPersonal()
@@ -869,7 +881,10 @@ func (s Store) BatchHistory(batchID, batchHash string, decisionSeqs []uint64, no
 			e.DecisionSeq = rt.DecisionSeq
 			e.Undone = true
 			e.UndoSeq = ev.Seq
-			rec := recBySeq[rt.DecisionSeq]
+			rec, ok := recBySeq[rt.DecisionSeq]
+			if !ok {
+				return nil, fmt.Errorf("journal row %s:%d rates decision %d, which is missing", project, ev.Seq, rt.DecisionSeq)
+			}
 			e.CurrentRating = rec.Rating
 			e.Overruled = rec.Overrule != nil
 			e.SupersededByPersonal = rec.Overrule != nil || rec.Rating.IsPersonal()

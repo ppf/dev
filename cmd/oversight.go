@@ -393,7 +393,7 @@ func oversightDecisions(project string, f oversight.Filter, since time.Time) ([]
 		}
 		at := time.Unix(h.At, 0).Format("2006-01-02 15:04")
 		switch {
-		case h.IsNoCardWork() && h.Rating != nil:
+		case h.IsNoCardWork() && h.Rating.IsPersonal():
 			rated++
 		case h.IsNoCardWork():
 			row, err := f.Row(h, fmt.Sprintf("%s %s %s | user's words: %s | why: %s | stopped: %t | brief: %s",

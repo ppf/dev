@@ -427,7 +427,9 @@ type liveHistoryRefs struct {
 	handoffs []inbox.HandoffLiveBatchRef
 }
 
-func (s Store) loadLivePending(project string, now time.Time) (
+// loadLivePending reads dev's unrated items; botFacing refuses rows whose text could be another project's (see
+// todo.ReadJournalChecked), which only the user's undo and batch view may pass over.
+func (s Store) loadLivePending(project string, now time.Time, botFacing bool) (
 	items []PendingItem,
 	byRef map[string]PendingItem,
 	skippedSecrets []string,
@@ -442,7 +444,7 @@ func (s Store) loadLivePending(project string, now time.Time) (
 	if err != nil {
 		return nil, nil, nil, PendingCounts{}, liveHistoryRefs{}, err
 	}
-	events, err := ds.ReadJournalChecked(now)
+	events, err := ds.ReadJournalChecked(now, botFacing)
 	if err != nil {
 		return nil, nil, nil, PendingCounts{}, liveHistoryRefs{}, err
 	}
@@ -640,7 +642,7 @@ func (s Store) Pending(project string, now time.Time) (PendingOutput, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	items, _, skipped, counts, _, err := s.loadLivePending(project, now)
+	items, _, skipped, counts, _, err := s.loadLivePending(project, now, true)
 	if err != nil {
 		return PendingOutput{}, err
 	}
@@ -755,7 +757,7 @@ func (s Store) Propose(req ProposeRequest, now time.Time) (ProposeOutput, error)
 	if err != nil {
 		return ProposeOutput{}, err
 	}
-	_, liveByRef, skippedSecrets, _, liveRefs, err := s.loadLivePending(req.Project, now)
+	_, liveByRef, skippedSecrets, _, liveRefs, err := s.loadLivePending(req.Project, now, true)
 	if err != nil {
 		return ProposeOutput{}, err
 	}
@@ -918,7 +920,7 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 	if err := recheckPolicy(); err != nil {
 		return ApplyOutput{}, err
 	}
-	if _, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now); err != nil {
+	if _, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now, true); err != nil {
 		return ApplyOutput{}, err
 	} else if err := s.verifyHistoryAgainstLog(st, liveRefs); err != nil {
 		return ApplyOutput{}, err
@@ -1135,7 +1137,7 @@ func (s Store) Apply(req ApplyRequest, now time.Time) (ApplyOutput, error) {
 		results = append(results, itemRes)
 	}
 
-	remItems, _, remSecrets, _, _, remErr := s.loadLivePending(batch.Project, now)
+	remItems, _, remSecrets, _, _, remErr := s.loadLivePending(batch.Project, now, true)
 	remRefs := make([]string, 0, len(remItems))
 	if remErr != nil {
 		if firstUnknownErr == nil {
@@ -1317,7 +1319,7 @@ func (s Store) Status(batchID, by string, checkBy bool, checkProject func(string
 		}
 	}
 
-	remItems, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now)
+	remItems, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now, checkBy)
 	if err != nil {
 		return StatusOutput{}, err
 	}
@@ -1478,7 +1480,7 @@ func (s Store) Undo(batchID, reason string, now time.Time) (UndoOutput, error) {
 		return UndoOutput{}, err
 	}
 
-	_, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now)
+	_, _, _, _, liveRefs, err := s.loadLivePending(batch.Project, now, false)
 	if err != nil {
 		return UndoOutput{}, err
 	}
@@ -1506,45 +1508,49 @@ func (s Store) Undo(batchID, reason string, now time.Time) (UndoOutput, error) {
 			return UndoOutput{}, err
 		}
 	}
+	// After undo_begin, a failure may leave some ratings cleared: say so, and how to finish.
+	unfinished := func(err error) error {
+		return fmt.Errorf("undo of %s is unfinished (apply stays blocked; some ratings may be cleared already), run dev todo decisions undo %s again: %w", batch.ID, batch.ID, err)
+	}
 	// Always use the first recorded undo reason on retry so journal, handoffs, and report agree.
 	effectiveReason := batch.UndoReason
 	decisionSeqs, handoffIDs := batchRefLists(*batch)
 
 	ds, err := todo.DecisionStore(batch.Project, s.socket)
 	if err != nil {
-		return UndoOutput{}, err
+		return UndoOutput{}, unfinished(err)
 	}
 	dItems, err := ds.UndoChatBatch(batch.ID, batch.BatchHash, decisionSeqs, effectiveReason, now)
 	if err != nil {
-		return UndoOutput{}, err
+		return UndoOutput{}, unfinished(err)
 	}
 	if s.OnBeforeUndoHandoffs != nil {
 		if err := s.OnBeforeUndoHandoffs(); err != nil {
-			return UndoOutput{}, err
+			return UndoOutput{}, unfinished(err)
 		}
 	}
 	hs, err := inbox.OpenHandoffs(s.socket)
 	if err != nil {
-		return UndoOutput{}, err
+		return UndoOutput{}, unfinished(err)
 	}
 	hItems, err := hs.UndoChatBatch(batch.ID, batch.BatchHash, "boss-"+batch.Project, handoffIDs, effectiveReason, now)
 	if err != nil {
-		return UndoOutput{}, err
+		return UndoOutput{}, unfinished(err)
 	}
 
 	// Reconcile both stores to confirm zero active chat ratings remain for batch before publishing undo_done.
 	dHistAfter, hHistAfter, err := s.loadBatchStoreHistories(*batch, now)
 	if err != nil {
-		return UndoOutput{}, err
+		return UndoOutput{}, unfinished(err)
 	}
 	if err := ensureBatchClearedInHistory(*batch, dHistAfter, hHistAfter); err != nil {
-		return UndoOutput{}, err
+		return UndoOutput{}, unfinished(err)
 	}
 
 	if batch.Status == StatusUndoing {
 		if s.OnBeforeUndoDone != nil {
 			if err := s.OnBeforeUndoDone(); err != nil {
-				return UndoOutput{}, err
+				return UndoOutput{}, unfinished(err)
 			}
 		}
 		if err := s.appendEntry(st, logEntry{
@@ -1552,7 +1558,7 @@ func (s Store) Undo(batchID, reason string, now time.Time) (UndoOutput, error) {
 			Kind:    kindUndoDone,
 			BatchID: batch.ID,
 		}); err != nil {
-			return UndoOutput{}, err
+			return UndoOutput{}, unfinished(err)
 		}
 	}
 

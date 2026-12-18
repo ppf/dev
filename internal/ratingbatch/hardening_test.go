@@ -68,10 +68,31 @@ func TestF1_ExactDevOnlyAndForeignActorRefused(t *testing.T) {
 		}
 	}
 
+	// Only refs on dev's live unrated list may be frozen; a missing decision never reads as unrated or undone.
+	t.Run("foreign, rated or missing refs refused", func(t *testing.T) {
+		e := newTestEnv(t)
+		seq := e.addBossDecision("Rated already?", e.now)
+		ref := fmt.Sprintf("dev:%d", seq)
+		e.applyGreen(e.proposeGreen("req-f1-rated-p", ref), "req-f1-rated-a", ref)
+		vitayH := e.addHandoff("boss-vitay", "typed go", "Foreign work", "brief", "go", e.now)
+		for _, bad := range []string{vitayH, "vitay:1", ref, "dev:999"} {
+			_, err := e.store.Propose(ProposeRequest{Project: "dev", By: testBot, RequestID: "req-f1-bad-" + strings.ReplaceAll(bad, ":", "-"),
+				Items: []ProposeItemInput{{Ref: bad, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "ok"}}}, e.now.Add(time.Second))
+			if err == nil {
+				t.Errorf("Propose(%s) accepted", bad)
+			}
+		}
+		if _, err := e.dev.BatchHistory("rb1", "", []uint64{999}, e.now.Add(time.Second)); err == nil || !strings.Contains(err.Error(), "missing") {
+			t.Errorf("BatchHistory of a missing decision: %v", err)
+		}
+	})
+
 	// Foreign boss actor in dev journal refused.
 	t.Run("foreign settle actor in dev journal", func(t *testing.T) {
 		e := newTestEnv(t)
-		_ = e.addBossDecision("Legit dev decision?", e.now)
+		seq := e.addBossDecision("Legit dev decision?", e.now)
+		prop := e.proposeGreen("req-f1-actor-p", fmt.Sprintf("dev:%d", seq))
+		e.applyGreen(prop, "req-f1-actor-a", fmt.Sprintf("dev:%d", seq))
 		jPath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "openbot", "dev", "events.jsonl")
 		raw, err := os.ReadFile(jPath)
 		if err != nil {
@@ -89,6 +110,10 @@ func TestF1_ExactDevOnlyAndForeignActorRefused(t *testing.T) {
 		}
 		if _, err := e.store.Pending("dev", e.now.Add(time.Second)); err == nil || !strings.Contains(err.Error(), "unexpected actor") {
 			t.Fatalf("Pending with foreign actor: got %v, want unexpected actor error", err)
+		}
+		// Nothing of it goes to a bot on the user's undo, so the row does not block it.
+		if out, err := e.store.Undo(prop.BatchID, "check by hand", e.now.Add(2*time.Second)); err != nil || out.UndoneCount != 1 || out.Status != StatusUndone {
+			t.Fatalf("Undo with foreign settle actor: %+v, %v", out, err)
 		}
 	})
 
