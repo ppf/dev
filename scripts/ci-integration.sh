@@ -13,6 +13,15 @@ test -n "$selected"
 grep -qxF "$big" <<<"$selected" || { echo "$big is not an integration package"; exit 1; }
 
 case "$part" in
+matrix)
+  # The workflow's matrix must list "others" and shards 0..n-1 of one n, each once
+  line=$(grep -E '^ +args: \[' .github/workflows/ci.yml)
+  parts=$(grep -oE 'others|shard [0-9]+ [0-9]+' <<<"$line")
+  n=$(grep -oE 'shard [0-9]+ [0-9]+' <<<"$parts" | awk '{print $3}' | sort -u)
+  [ "$(grep -c . <<<"$n")" = 1 ] || { echo "shards disagree on the count"; exit 1; }
+  want=$(printf 'others\n'; for k in $(seq 0 $((n - 1))); do echo "shard $k $n"; done)
+  [ "$(sort <<<"$parts")" = "$(sort <<<"$want")" ] || { echo "matrix is not others + shards 0..$((n - 1)) of $n: $line"; exit 1; }
+  ;;
 others)
   others=()
   while IFS= read -r pkg; do
@@ -36,6 +45,7 @@ shard)
   test "$want" -gt 0
   regex="^($(paste -sd'|' - <<<"$mine"))\$"
   out=$(mktemp)
+  trap 'rm -f "$out"' EXIT
   go test -tags integration -count=1 -timeout 15m -v -run "$regex" "$big" 2>&1 | tee "$out"
   # -run must have matched every test of the shard (a top-level result line per test)
   got=$(grep -cE '^--- (PASS|FAIL|SKIP): Test[^/ ]* ' "$out" || true)
