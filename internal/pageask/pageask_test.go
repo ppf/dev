@@ -507,6 +507,175 @@ func TestParseApproval(t *testing.T) {
 			t.Error("want error")
 		}
 	})
+	// Fix 1: extra top-level key
+	t.Run("extra top-level key", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"echo x"},"cwd":"/"}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	// Fix 2: repeated keys
+	t.Run("repeated command", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"echo x","command":"echo y"}}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	t.Run("repeated tool_input", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"echo x"},"tool_input":{}}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	t.Run("repeated tool_name", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_name":"Bash","tool_input":{"command":"echo x"}}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	// Fix 3: null description
+	t.Run("null description", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"echo x","description":null}}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	// Fix 4: invalid UTF-8 byte
+	t.Run("invalid utf8 byte", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"\xff"}}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	// Fix 4: RuneError from \ud800
+	t.Run("runeerror escape", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"\ud800"}}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	// Additional error cases
+	t.Run("id is whitespace", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"echo x"}}`
+		if _, err := ParseApproval(" ", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	t.Run("input is null", func(t *testing.T) {
+		if _, err := ParseApproval("call-1", nil); err == nil {
+			t.Error("want error")
+		}
+	})
+	t.Run("command is null", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":null}}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	t.Run("no tool_name", func(t *testing.T) {
+		input := `{"tool_input":{"command":"echo x"}}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	t.Run("no tool_input", func(t *testing.T) {
+		input := `{"tool_name":"Bash"}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	t.Run("sandbox_permissions number", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"echo x","sandbox_permissions":1}}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
+			t.Error("want error")
+		}
+	})
+	// Good cases
+	t.Run("spaces preserved in command", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":" echo x "}}`
+		c, err := ParseApproval("call-1", json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Approval.Command != " echo x " {
+			t.Errorf("Command: %q", c.Approval.Command)
+		}
+	})
+	t.Run("no description gives empty Reason", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"echo x"}}`
+		c, err := ParseApproval("call-1", json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Approval.Reason != "" {
+			t.Errorf("Reason: %q", c.Approval.Reason)
+		}
+	})
+	t.Run("no sandbox_permissions gives empty Sandbox", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"echo x"}}`
+		c, err := ParseApproval("call-1", json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Approval.Sandbox != "" {
+			t.Errorf("Sandbox: %q", c.Approval.Sandbox)
+		}
+	})
+	t.Run("different description gives different digest", func(t *testing.T) {
+		input1 := `{"tool_name":"Bash","tool_input":{"command":"echo x","description":"desc1"}}`
+		input2 := `{"tool_name":"Bash","tool_input":{"command":"echo x","description":"desc2"}}`
+		c1, err := ParseApproval("call-1", json.RawMessage(input1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c2, err := ParseApproval("call-1", json.RawMessage(input2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c1.Digest == c2.Digest {
+			t.Error("different description has same digest")
+		}
+	})
+	t.Run("different sandbox gives different digest", func(t *testing.T) {
+		input1 := `{"tool_name":"Bash","tool_input":{"command":"echo x","sandbox_permissions":"require_escalated"}}`
+		input2 := `{"tool_name":"Bash","tool_input":{"command":"echo x"}}`
+		c1, err := ParseApproval("call-1", json.RawMessage(input1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c2, err := ParseApproval("call-1", json.RawMessage(input2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c1.Digest == c2.Digest {
+			t.Error("different sandbox has same digest")
+		}
+	})
+	t.Run("another description and another sandbox value", func(t *testing.T) {
+		input1 := `{"tool_name":"Bash","tool_input":{"command":"echo x","description":"why","sandbox_permissions":"require_escalated"}}`
+		input2 := `{"tool_name":"Bash","tool_input":{"command":"echo x","description":"another","sandbox_permissions":"require_escalated"}}`
+		c1, err := ParseApproval("call-1", json.RawMessage(input1))
+		if err != nil {
+			t.Fatal(err)
+		}
+		c2, err := ParseApproval("call-1", json.RawMessage(input2))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c1.Digest == c2.Digest {
+			t.Error("another description has same digest")
+		}
+	})
+	t.Run("with another sandbox value without require_escalated", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":{"command":"echo x"}}`
+		c, err := ParseApproval("call-1", json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if c.Approval.Sandbox != "" {
+			t.Errorf("Sandbox: %q", c.Approval.Sandbox)
+		}
+	})
 }
 
 func TestNotHeld(t *testing.T) {
