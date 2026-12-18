@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -140,15 +141,15 @@ func boardURLs() (sidebar.BoardURLs, error) {
 		if r.Socket != "" && r.Socket != socket {
 			continue
 		}
-		url := "http://" + r.Addr.String() + "/manager"
+		board := "http://" + r.Addr.String() + "/manager"
 		switch _, kind, _ := serve.Check(r.Addr.String()); {
 		case kind == serve.Loopback:
 			loopback = append(loopback, r.Addr)
 			if b.Mac == "" {
-				b.Mac = url
+				b.Mac = board
 			}
 		case kind == serve.Tailnet && b.Tailnet == "":
-			b.Tailnet = url
+			b.Tailnet = board
 		}
 	}
 	if len(loopback) == 0 {
@@ -156,7 +157,7 @@ func boardURLs() (sidebar.BoardURLs, error) {
 	}
 	https, err := tailscaleBoard(loopback)
 	if err != nil {
-		return sidebar.BoardURLs{}, fmt.Errorf("web boards: %w", err)
+		return b, fmt.Errorf("web boards: %w", err) // the boards found still answer
 	}
 	if https != "" {
 		b.Tailnet = https
@@ -176,7 +177,8 @@ var tailscaleServeStatus = func() ([]byte, error) {
 	return out, err
 }
 
-// tailscaleBoard is the HTTPS board tailscale serve proxies at its root to one of the loopback dev serves; "" for none.
+// tailscaleBoard is the HTTPS board tailscale serve proxies, at its root and /manager, to one of the loopback dev serves;
+// "" for none. Of several, port 443's first.
 func tailscaleBoard(loopback []netip.AddrPort) (string, error) {
 	out, err := tailscaleServeStatus()
 	if errors.Is(err, exec.ErrNotFound) {
@@ -186,6 +188,7 @@ func tailscaleBoard(loopback []netip.AddrPort) (string, error) {
 		return "", err
 	}
 	var status struct {
+		TCP map[string]struct{ HTTPS bool }
 		Web map[string]struct {
 			Handlers map[string]struct{ Proxy string }
 		}
@@ -195,12 +198,13 @@ func tailscaleBoard(loopback []netip.AddrPort) (string, error) {
 	}
 	var boards []string
 	for hostPort, web := range status.Web {
-		if !proxiesTo(web.Handlers["/"].Proxy, loopback) {
-			continue
-		}
 		host, port, err := net.SplitHostPort(hostPort)
 		if err != nil {
 			return "", fmt.Errorf("tailscale serve status: %w", err)
+		}
+		if !status.TCP[port].HTTPS || !proxiesTo(web.Handlers["/"].Proxy, loopback) ||
+			!proxiesTo(web.Handlers[mountFor("/manager", web.Handlers)].Proxy, loopback) {
+			continue
 		}
 		if port != "443" {
 			host = hostPort
@@ -210,8 +214,23 @@ func tailscaleBoard(loopback []netip.AddrPort) (string, error) {
 	if len(boards) == 0 {
 		return "", nil
 	}
-	slices.Sort(boards) // the map's order is random: the same board each lookup
+	// The map's order is random: the same board each lookup
+	slices.SortFunc(boards, func(a, b string) int {
+		return cmp.Or(cmp.Compare(strings.Count(a, ":"), strings.Count(b, ":")), cmp.Compare(a, b))
+	})
 	return boards[0], nil
+}
+
+// mountFor is the handler mount that serves path: the longest one equal to it or above it.
+func mountFor[V any](path string, handlers map[string]V) string {
+	var best string
+	for mount := range handlers {
+		dir := strings.TrimSuffix(mount, "/")
+		if (path == dir || strings.HasPrefix(path, dir+"/")) && len(mount) > len(best) {
+			best = mount
+		}
+	}
+	return best
 }
 
 // proxiesTo reports whether a tailscale serve proxy target is plain HTTP to one of the loopback addresses.
