@@ -62,8 +62,8 @@ func (q PoolQuota) showing(from PoolQuota) PoolQuota {
 	return q
 }
 
-// claudeAccount is the account's key in claudeLimitsFile, so two don't mix figures: its config directory, "" for the default.
-func claudeAccount() string {
+// ClaudeAccount is the account's key in claudeLimitsFile, so two don't mix figures: its config directory, "" for the default.
+func ClaudeAccount() string {
 	dir := os.Getenv("CLAUDE_CONFIG_DIR")
 	if dir == "" {
 		return ""
@@ -84,7 +84,7 @@ type accountWindows struct {
 // RecordClaudeLimits keeps the account's limits of a status line's st in stateDir. Every session gives its own last
 // figures, idle ones old ones: of the same reset the highest use counts, and a later reset replaces it.
 func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
-	account, path := claudeAccount(), filepath.Join(stateDir, claudeLimitsFile)
+	account, path := ClaudeAccount(), filepath.Join(stateDir, claudeLimitsFile)
 	merge := func() (map[string]accountWindows, bool, error) {
 		all, err := readClaudeLimits(path)
 		// One that can't be parsed is started anew
@@ -158,7 +158,7 @@ func readClaudeLimits(path string) (map[string]accountWindows, error) {
 // remaining percentage so picks enforce min_remaining_pct and (when fresh) pace balancing.
 func readClaudePool(stateDir string, now time.Time) PoolQuota {
 	all, err := readClaudeLimits(filepath.Join(stateDir, claudeLimitsFile))
-	w := all[claudeAccount()]
+	w := all[ClaudeAccount()]
 	q := ClaudeQuota(stateDir, now).showing(PoolQuota{FiveHour: w.FiveHour, Week: w.Week})
 	if !q.Known {
 		if tight := tightestActiveWindow(w.FiveHour, w.Week, now); tight != nil {

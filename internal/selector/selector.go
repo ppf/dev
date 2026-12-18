@@ -249,7 +249,7 @@ type Request struct {
 	Quota                *QuotaSnapshot      // nil skips quota filtering
 	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
-	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model, see Fable.apply
+	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model or --model fable, see Fable.apply
 }
 
 // SkippedOption records a row option skipped because its quota pool is below the threshold.
@@ -431,7 +431,7 @@ type ReviewRequest struct {
 	Quota                *QuotaSnapshot      // nil skips quota filtering
 	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
-	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model, see Fable.apply
+	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model or --model fable, see Fable.apply
 }
 
 // ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google", "local")
@@ -511,7 +511,7 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 		return Result{}, fmt.Errorf("sensitive area %q cannot be reviewed as --change simple; use --change normal or --change hard", area)
 	}
 	fableNote := ""
-	if r.Model == "" {
+	if r.Fable.takes(r.Model) {
 		base, fableNote = r.Fable.apply(base, r.Models)
 	}
 	var opts []Option
@@ -782,7 +782,7 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 		}
 	}
 	fableNote := ""
-	if r.Model == "" {
+	if r.Fable.takes(r.Model) {
 		row.Options, fableNote = r.Fable.apply(row.Options, r.Models)
 	}
 	allowed, err := Allowed(r.Agents)
