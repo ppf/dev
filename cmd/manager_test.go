@@ -36,9 +36,14 @@ func TestNeutralWakeEnvStripsAgentMarkers(t *testing.T) {
 		agent.BotMarkerEnv + "=1",
 		"XDG_STATE_HOME=/tmp/state",
 	}
+	banned := []string{"TMUX_PANE=", "CLAUDECODE=", agent.MarkerEnv + "=", agent.OpenBotMarkerEnv + "=", agent.BotMarkerEnv + "="}
+	for _, k := range agent.ToolMarkers {
+		base = append(base, k+"=1")
+		banned = append(banned, k+"=")
+	}
 	got := neutralWakeEnv(base, "/tmp/custom-sock")
 	joined := strings.Join(got, "\n")
-	for _, banned := range []string{"TMUX_PANE=", "CLAUDECODE=", agent.MarkerEnv + "=", agent.OpenBotMarkerEnv + "=", agent.BotMarkerEnv + "="} {
+	for _, banned := range banned {
 		if strings.Contains(joined, banned) {
 			t.Errorf("neutralWakeEnv kept %s:\n%s", banned, joined)
 		}

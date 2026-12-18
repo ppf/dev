@@ -333,7 +333,7 @@ func TestServeConfigGuard(t *testing.T) {
 	}{{serve.LAN, "192.168.1.89:8417"}, {serve.Tailnet, "100.101.102.103:8417"}, {serve.Loopback, "127.0.0.1:8417"}} {
 		dir := t.TempDir()
 		h := serve.Handler(serveConfig(io.Discard, dir, tc.kind))
-		for _, path := range []string{"/v1/answer", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule"} {
+		for _, path := range []string{"/v1/answer", "/v1/done", "/v1/start", "/v1/unstart", "/v1/doing", "/v1/reopen", "/v1/overrule"} {
 			want := http.StatusUnauthorized
 			if path == "/v1/overrule" && tc.kind == serve.LAN {
 				want = http.StatusForbidden

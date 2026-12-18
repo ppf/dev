@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -50,6 +51,21 @@ type doneReq struct {
 	Text string `json:"text"`
 }
 
+type unstartReq struct {
+	Boss string `json:"boss"`
+	ID   int    `json:"id"`
+	Text string `json:"text"`
+	// StartedAt is the start to take back, as /v1/start answered it
+	StartedAt int64 `json:"started_at"`
+}
+
+func (req *unstartReq) check() string {
+	if req.StartedAt < 1 {
+		return "no started_at: send the one the start answered with"
+	}
+	return item(req.Boss, req.ID, req.Text)
+}
+
 type overruleReq struct {
 	Boss   string `json:"boss"`
 	ID     int    `json:"id"`
@@ -82,11 +98,20 @@ type scheduleReq struct {
 	Priority *string `json:"priority"`
 	Start    *string `json:"start"`
 	Due      *string `json:"due"`
+	// StartAt is Start in unix seconds, whatever the page's time zone (0 clears it)
+	StartAt *int64 `json:"start_at"`
+	// StartFrom, when sent, is the start date the change is made from (0 for none)
+	StartFrom *int64 `json:"start_from"`
 }
 
 func (req *scheduleReq) check() string {
-	if req.Priority == nil && req.Start == nil && req.Due == nil {
+	switch {
+	case req.Priority == nil && req.Start == nil && req.StartAt == nil && req.Due == nil:
 		return "send at least one of priority, start or due"
+	case req.Start != nil && req.StartAt != nil:
+		return "send start or start_at, not both"
+	case req.StartAt != nil && *req.StartAt < 0:
+		return "start_at must be unix seconds, or 0 for none"
 	}
 	return item(req.Boss, req.ID, req.Text)
 }
@@ -154,7 +179,25 @@ func (cfg Config) start(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, req.check) {
 		return
 	}
-	act(w, cfg.Start(req.Boss, req.ID, req.Text))
+	at, err := cfg.Start(req.Boss, req.ID, req.Text)
+	if err != nil {
+		act(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "started_at": at})
+}
+
+func (cfg Config) unstart(w http.ResponseWriter, r *http.Request) {
+	var req unstartReq
+	if !decode(w, r, &req, req.check) {
+		return
+	}
+	untold, err := cfg.Unstart(req.Boss, req.ID, req.Text, req.StartedAt)
+	if err != nil || untold == "" {
+		act(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "untold": untold})
 }
 
 func (cfg Config) reopen(w http.ResponseWriter, r *http.Request) {
@@ -233,6 +276,9 @@ func (cfg Config) schedule(w http.ResponseWriter, r *http.Request) {
 			startAt = t.Unix()
 		}
 	}
+	if req.StartAt != nil {
+		startAt = cmp.Or(*req.StartAt, todo.ClearDate)
+	}
 	var due int64
 	if req.Due != nil {
 		s := strings.TrimSpace(*req.Due)
@@ -247,7 +293,7 @@ func (cfg Config) schedule(w http.ResponseWriter, r *http.Request) {
 			due = t.Unix()
 		}
 	}
-	act(w, cfg.Schedule(req.Boss, req.ID, req.Text, priority, startAt, due))
+	act(w, cfg.Schedule(req.Boss, req.ID, req.Text, priority, startAt, due, req.StartFrom))
 }
 
 func (req *doingReq) check() string {

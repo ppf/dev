@@ -11,8 +11,10 @@ import (
 	"github.com/ppf/dev/internal/agent"
 )
 
+var approvalMarkers = append([]string{"CLAUDECODE", agent.MarkerEnv, agent.CodexManagerEnv, agent.OpenBotMarkerEnv, agent.BotMarkerEnv}, agent.ToolMarkers...)
+
 func TestApproval(t *testing.T) {
-	for _, key := range []string{"CLAUDECODE", agent.MarkerEnv, agent.CodexManagerEnv, "OPENBOT_AGENT_PROCESS", agent.BotMarkerEnv} {
+	for _, key := range approvalMarkers {
 		t.Setenv(key, "")
 	}
 	s := Store{filepath.Join(t.TempDir(), "routines.toml"), t.TempDir()}
@@ -94,7 +96,7 @@ func TestApprovalGolden(t *testing.T) {
 
 func testStore(t *testing.T) (Store, Entry) {
 	t.Helper()
-	for _, key := range []string{"CLAUDECODE", agent.MarkerEnv, agent.CodexManagerEnv, agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
+	for _, key := range approvalMarkers {
 		t.Setenv(key, "")
 	}
 	s := Store{ConfigPath: "testdata/thursday.toml", StateDir: t.TempDir()}
@@ -122,7 +124,7 @@ func TestApprovalBindsDestination(t *testing.T) {
 
 func TestApprovalMarkers(t *testing.T) {
 	s, e := testStore(t)
-	for _, key := range []string{"CLAUDECODE", agent.MarkerEnv, agent.CodexManagerEnv, agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
+	for _, key := range approvalMarkers {
 		t.Run(key, func(t *testing.T) {
 			t.Setenv(key, "1")
 			for _, err := range []error{s.Approve(e), s.Withdraw(e.ID)} {

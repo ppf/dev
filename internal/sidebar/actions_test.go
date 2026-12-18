@@ -499,6 +499,9 @@ func TestUserEnv(t *testing.T) {
 		agent.BotMarkerEnv + "=1",
 		"TMUX=/tmp/tmux-1/default,1,0",
 	}
+	for _, k := range agent.ToolMarkers {
+		in = append(in, k+"=1")
+	}
 	inCopy := slices.Clone(in)
 	got := userEnv(in)
 	want := []string{"PATH=/usr/bin", "TMUX=/tmp/tmux-1/default,1,0"}

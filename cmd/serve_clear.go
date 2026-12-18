@@ -174,7 +174,7 @@ func spawnClear(lock *os.File) error {
 	c := exec.Command("/bin/sh", "-c", `"$0" agent clear `+sidebar.Manager+` &`, exe)
 	c.Env = append(slices.DeleteFunc(os.Environ(), func(kv string) bool {
 		k, _, _ := strings.Cut(kv, "=")
-		return slices.Contains([]string{"CLAUDECODE", agent.MarkerEnv, "TMUX_PANE"}, k)
+		return slices.Contains([]string{"CLAUDECODE", agent.MarkerEnv, "TMUX_PANE"}, k) || agent.IsToolMarker(kv)
 	}), envClearLockFd+"=3")
 	c.Stdout, c.Stderr, c.Dir = out, out, "/"
 	c.ExtraFiles = []*os.File{lock} // fd 3

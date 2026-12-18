@@ -33,7 +33,7 @@ func printWaiting(out, stderr io.Writer, c *tmux.Client) error {
 	var lines, warnings []string
 	seen := map[string]int{}
 	for _, bl := range shown {
-		items := waitingItems(bl)
+		items := waitingItems(bl, now)
 		seen[bl.Boss] = len(items)
 		for _, it := range items {
 			lines = append(lines, waitingLine(bl, it, now))
@@ -41,7 +41,7 @@ func printWaiting(out, stderr io.Writer, c *tmux.Client) error {
 	}
 	n := 0
 	for _, bl := range all {
-		waiting := len(waitingItems(bl))
+		waiting := len(waitingItems(bl, now))
 		n += waiting
 		if hidden := waiting - seen[bl.Boss]; hidden > 0 {
 			lines = append(lines, fmt.Sprintf("- %s: pytania w OpenBot: %d", bl.Boss, hidden))
@@ -57,7 +57,7 @@ func printWaiting(out, stderr io.Writer, c *tmux.Client) error {
 		fmt.Fprintln(stderr, "⚠ dev todo: the terminal prompts not read: "+err.Error())
 		warnings = append(warnings, "⚠ nie odczytano pytań z terminala, któreś może czekać na Ciebie")
 	}
-	for _, d := range loosePrompts(all, dialogs) {
+	for _, d := range loosePrompts(all, dialogs, now) {
 		n++
 		lines = append(lines, fmt.Sprintf("- %s: pytanie z terminala: %s", d.Session, oneLine(cmp.Or(d.Title, d.Tool))))
 	}
@@ -72,10 +72,10 @@ func printWaiting(out, stderr io.Writer, c *tmux.Client) error {
 }
 
 // waitingItems are bl's open items that wait on the user (todo.Shown.WaitsOnUser).
-func waitingItems(bl bossList) []todo.Shown {
+func waitingItems(bl bossList, now time.Time) []todo.Shown {
 	var items []todo.Shown
 	for _, it := range bl.Items {
-		if it.WaitsOnUser() {
+		if it.WaitsOnUser(now) {
 			items = append(items, it)
 		}
 	}
@@ -90,10 +90,10 @@ func itemHolds(it todo.Shown, d serve.LiveDialog) bool {
 }
 
 // loosePrompts are the open dialogs no waiting item of lists stands for.
-func loosePrompts(lists []bossList, dialogs []serve.LiveDialog) []serve.LiveDialog {
+func loosePrompts(lists []bossList, dialogs []serve.LiveDialog, now time.Time) []serve.LiveDialog {
 	return slices.DeleteFunc(slices.Clone(dialogs), func(d serve.LiveDialog) bool {
 		return slices.ContainsFunc(lists, func(bl bossList) bool {
-			return slices.ContainsFunc(waitingItems(bl), func(it todo.Shown) bool { return itemHolds(it, d) })
+			return slices.ContainsFunc(waitingItems(bl, now), func(it todo.Shown) bool { return itemHolds(it, d) })
 		})
 	})
 }

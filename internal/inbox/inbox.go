@@ -149,6 +149,8 @@ type Note struct {
 	// AnswerRev identifies the exact todo.Item answer revision for an Answered note, so delayed reopens only
 	// withdraw the exact revision they reopened and pull/delivery can drop obsolete answers.
 	AnswerRev string `json:"answer_rev,omitempty"`
+	// StartedAt is the start (todo.Started.At) a Start note tells of; 0 from an older dev.
+	StartedAt int64 `json:"started_at,omitempty"`
 	// SkipSession names a closing manager session (<id>-<created>) that must not drain this note
 	// back before tmux kills it; only a replacement session (or an undo on failed kill) claims it.
 	SkipSession string `json:"skip_session,omitempty"`

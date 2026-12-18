@@ -1949,6 +1949,51 @@ func (s Store) UnstartWith(id int, at int64, to, requestID string, prev Item, no
 	})
 }
 
+// ErrStartTaken refuses TakeBackStart once the start was taken up.
+var ErrStartTaken = errors.New("already taken up")
+
+// TakeBackStart ends the start the user made at at of their own open item id, only while it still reads text and nobody
+// took it up: the start it had, nil when the item is the user's again already.
+func (s Store) TakeBackStart(id int, text string, at int64, now time.Time) (was *Started, err error) {
+	err = s.update(now, refusing(func(f *file) error {
+		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 })
+		if i < 0 {
+			return fmt.Errorf("no open item %d", id)
+		}
+		p := &f.Items[i]
+		switch {
+		case !Own(p.On, p.Session, s.boss):
+			return fmt.Errorf("item %d: %w", id, ErrStartTaken)
+		case p.Text != text:
+			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, p.Text, text)
+		case p.Started == nil:
+			return nil
+		case p.Started.At != at:
+			return fmt.Errorf("item %d was started again since: look at the list again", id)
+		}
+		was, p.Started = p.Started, nil
+		return nil
+	}))
+	return was, err
+}
+
+// StartStands reports open item id still started at at. It takes no lock: a note's inbox is locked around it, and the
+// list's lock goes before an inbox's.
+func (s Store) StartStands(id int, at int64, now time.Time) (bool, error) {
+	l, err := s.Read(now)
+	return err == nil && slices.ContainsFunc(l.Items, func(it Shown) bool {
+		return it.ID == id && !it.Done && it.Started != nil && it.Started.At == at
+	}), err
+}
+
+// StartedNow reports open item id started, by whichever start. Like StartStands it takes no lock.
+func (s Store) StartedNow(id int, now time.Time) (bool, error) {
+	l, err := s.Read(now)
+	return err == nil && slices.ContainsFunc(l.Items, func(it Shown) bool {
+		return it.ID == id && !it.Done && it.Started != nil
+	}), err
+}
+
 // Handed moves open item id's start made at at from session from to session to, keeping its time; moved reports it did.
 func (s Store) Handed(id int, at int64, from, to string, now time.Time) (moved bool, err error) {
 	err = s.update(now, func(f *file) error {
