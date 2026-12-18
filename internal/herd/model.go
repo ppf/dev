@@ -239,6 +239,10 @@ func (m Model) refreshed(ok bool) (Model, tea.Cmd) {
 			cmds = append(cmds, m.arm())
 		}
 		m.asleep = !m.snap.visible
+		// The alert is about hidden refreshes: shown, it would only keep the pane from collapsing
+		if !m.asleep && strings.HasPrefix(m.msg.text, wakeAlert) {
+			m.msg = message{}
+		}
 	}
 	again, seq := m.chain.Done()
 	if again {

@@ -104,3 +104,16 @@ func TestPreviewsWakeArmRetried(t *testing.T) {
 		t.Errorf("arms %d, alerts %d, wakeErr %v, alert left %v; want 3 arms (2 failed), 1 alert, taken back", arms, alerts, m.wakeErr, m.msg.alert)
 	}
 }
+
+// Shown, the previews drop the wake alert: it is about hidden refreshes.
+func TestPreviewsAwakeDropWakeAlert(t *testing.T) {
+	m := board4()
+	m.chain = sidebar.NewChain()
+	m.asleep, m.wakeErr, m.msg = true, errors.New("no server"), alert(wakeAlert+"no server")
+	shown := board4().snap
+	shown.visible = true
+	next, _ := m.Update(refreshMsg{snap: shown, inputs: m.inputs})
+	if m = next.(Model); m.msg.alert {
+		t.Errorf("awake previews still show %q", m.msg.text)
+	}
+}

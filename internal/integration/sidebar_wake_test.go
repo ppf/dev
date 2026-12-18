@@ -72,7 +72,12 @@ func TestSidebarSleepsAndWakes(t *testing.T) {
 		}
 		return -1
 	}
-	// Woken: b is current well inside one sleeping poll, which only the hook can do
+	// Woken: b is current well inside one sleeping poll, which only the hook can do. Right after a poll of b showed
+	// sync1, so its next poll is a SleepInterval away
+	d.T("new-session", "-d", "-s", "sync1")
+	if within(sidebar.SleepInterval+time.Second, "sync1") < 0 {
+		t.Fatal("❌ hidden b never showed sync1")
+	}
 	d.T("new-session", "-d", "-s", "fresh1")
 	d.T("switch-client", "-c", client, "-t", "=b:")
 	if took := within(sidebar.SleepInterval/2, "fresh1"); took < 0 {
@@ -94,7 +99,9 @@ func TestSidebarSleepsAndWakes(t *testing.T) {
 		d.T("new-session", "-d", "-s", s)
 		lags = append(lags, within(sidebar.SleepInterval+time.Second, s))
 	}
-	if slices.Max(lags) < 300*time.Millisecond {
+	if slices.Min(lags) < 0 {
+		t.Errorf("❌ hidden sidebar lags %v: one never showed", lags)
+	} else if slices.Max(lags) < 300*time.Millisecond {
 		t.Errorf("❌ hidden sidebar lags %v: not asleep", lags)
 	} else {
 		t.Logf("✅ hidden sidebar lags %v", lags)
