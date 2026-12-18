@@ -703,12 +703,13 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 		}
 		st.Queue, st.QueueWaitReason = managerQueueState(c, drainer)
 		sessions := managerSessions(c)
-		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.Bosses, st.State, st.Context, st.Clear)
+		st.DialogsVersion = serve.DialogsVersion(dlgs, derr)
+		st.DecisionsVersion = serve.StreamVersionWithDecisions("-", decisionStamps)
+		// The whole prompts list, not only who asks: the page reads it again only on a tick
+		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.Bosses, st.State, st.Context, st.Clear) + st.DialogsVersion
 		withHandoffs := serve.StreamVersionWithHandoffs(baseVer, st.RecentHandoffs, st.HandOnPolicy)
 		withDecisions := serve.StreamVersionWithDecisions(withHandoffs, decisionStamps)
 		st.StreamVersion = serve.StreamVersionWithQueue(withDecisions, st.Queue, st.QueueWaitReason)
-		st.DialogsVersion = serve.DialogsVersion(dlgs, derr)
-		st.DecisionsVersion = serve.StreamVersionWithDecisions("-", decisionStamps)
 		return st, nil
 	}
 }

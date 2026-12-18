@@ -221,3 +221,20 @@ func TestCodexManagerPageFirstSend(t *testing.T) {
 		t.Fatalf("ID only %+v %v %v", res, err, sent)
 	}
 }
+
+// A box ticked in a prompt moves the prompts' version and the stream's: the page reads the prompts only on such a tick.
+func TestManagerStateDialogsVersion(t *testing.T) {
+	c, _, _ := codexPageRig(t)
+	state := func(checked bool) serve.ManagerState {
+		d := []serve.LiveDialog{{Session: "work-1", Nonce: "n1", Options: []serve.LiveDialogOption{{Num: 1, Label: "a", Checkbox: true, Checked: checked}}}}
+		st, err := managerStateFn(c, func() (json.RawMessage, error) { return json.RawMessage("[]"), nil }, func() ([]serve.LiveDialog, error) { return d, nil })()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	was, now := state(false), state(true)
+	if was.DialogsVersion == "" || was.DialogsVersion == now.DialogsVersion || was.StreamVersion == now.StreamVersion {
+		t.Errorf("dialogs %q → %q, stream %q → %q", was.DialogsVersion, now.DialogsVersion, was.StreamVersion, now.StreamVersion)
+	}
+}

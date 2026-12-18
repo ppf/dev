@@ -2993,6 +2993,7 @@ async function fetchBoard() {
   if (res.status === 401) {
     ui.paired = ui.boardFailed = false;
     ui.boardRead = Math.max(ui.boardRead, seq);
+    ui.dialogsRead = ui.dialogsSeq; // asked for with it: the same session's
     return;
   }
   if (seq <= ui.boardRead) return;
@@ -3017,7 +3018,7 @@ async function fetchBoard() {
 let boardReading = null, boardReadNext = null;
 
 function readBoard() {
-  boardReading = fetchBoard().then(renderInbox).catch(() => {}).finally(() => { boardReading = null; });
+  boardReading = fetchBoard().catch(() => { ui.boardFailed = true; }).then(renderInbox).finally(() => { boardReading = null; });
   return boardReading;
 }
 
@@ -3038,6 +3039,7 @@ async function fetchDialogs() {
   if (res.status === 401) {
     ui.paired = ui.dialogsFailed = false;
     ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
+    ui.boardRead = ui.boardSeq;
     return false;
   }
   if (seq <= ui.dialogsRead) return false;
@@ -3079,6 +3081,12 @@ async function fetchMessages(reset = false) {
     if (firstLoad || !res.data.has_more) break;
     firstLoad = false;
   }
+}
+
+// overruleEnded: a decision shown as overrulable has passed its 24 hours, which changes no journal.
+function overruleEnded() {
+  const now = Date.now() / 1000;
+  return ui.decisions.some(d => d.overrulable && parseDecisionUnix(d.at) + 24 * 3600 <= now);
 }
 
 // fetchDecisions is whether it read them.
@@ -3128,7 +3136,7 @@ function queueRefresh(full, resetFeed) {
   }
   if (!ui.refreshing) return startRefresh(full, resetFeed);
   const next = ui.refreshNext = { full, resetFeed };
-  next.done = ui.refreshing.then(() => {
+  next.done = ui.refreshing.catch(() => {}).then(() => {
     ui.refreshNext = null;
     return startRefresh(next.full, next.resetFeed);
   });
@@ -3151,9 +3159,9 @@ async function runRefresh(full, resetFeed) {
       const dialogsKey = `${st.dialogs_version}${st.answers_prompts}`;
       const decisionsKey = `${st.decisions_version}${st.may_rate}`;
       const reads = [fetchMessages(resetFeed)];
-      if (full) reads.push(fetchBoard());
+      if (full || ui.boardFailed) reads.push(fetchBoard()); // a failed read has no tick of its own to retry it
       if (full || dialogsKey !== ui.dialogsKey) reads.push(fetchDialogs().then(ok => { ui.dialogsKey = ok ? dialogsKey : null; }));
-      if (full || decisionsKey !== ui.decisionsKey) reads.push(fetchDecisions().then(ok => { ui.decisionsKey = ok ? decisionsKey : null; }));
+      if (full || decisionsKey !== ui.decisionsKey || overruleEnded()) reads.push(fetchDecisions().then(ok => { ui.decisionsKey = ok ? decisionsKey : null; }));
       await Promise.all(reads);
       ui.reachable = true;
     }
@@ -3211,7 +3219,7 @@ function connectSSE() {
   });
   es.addEventListener('board', ev => {
     resetQuiet();
-    if (ui.board && ev.data && ev.data === ui.boardEtag) return;
+    if (ui.board && ev.data && ev.data === ui.boardEtag && ui.boardRead === ui.boardSeq) return; // none on the way to replace it
     boardOnTick();
   });
   es.addEventListener('manager', ev => {

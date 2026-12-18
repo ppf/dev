@@ -211,7 +211,7 @@ const api = (_method, path) => {
   // 3. Later 401 drops earlier in-flight board and dialogs responses.
   const r5 = startFetch(), r6 = startFetch();
   r6.b.resolve({ ok: false, status: 401, data: {} });
-  r6.d.resolve({ ok: false, status: 401, data: {} });
+  r6.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'after-401' }] });
   await r6.done;
   r5.b.resolve({ ok: true, status: 200, data: { lists: [{ boss: 'leaked', items: [] }] } });
   r5.d.resolve({ ok: true, status: 200, data: [{ session: 'boss-a', nonce: 'leaked' }] });
