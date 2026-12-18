@@ -48,6 +48,10 @@ type Entry struct {
 	PR int `json:"pr,omitempty"`
 	// Why is a takeover's --why (Whys); left out when the coordinator gave none
 	Why string `json:"why,omitempty"`
+	// Rounds and NotFixed are a close's review rounds and findings left, from the worker's final note (ReviewFields);
+	// both left out, never zero, when the note has no such line or the close found no note
+	Rounds   *int `json:"rounds,omitempty"`
+	NotFixed *int `json:"not_fixed,omitempty"`
 }
 
 // Whys are the values of dev agent start --from's --why: the old worker hit its limit, got stuck, delivered wrong

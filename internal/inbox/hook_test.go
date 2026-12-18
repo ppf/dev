@@ -463,6 +463,50 @@ func TestWorkerHookFinishedWhole(t *testing.T) {
 	}
 }
 
+// A worker's last finished note stays readable after its boss took it: its line, or the whole message from its file.
+func TestLastFinished(t *testing.T) {
+	long := strings.Repeat("Merged PR 9, tests green.\n", 100) + "review: rounds=3 not_fixed=0"
+	for _, tt := range []struct {
+		name, last, want string
+	}{
+		{"line", "PR 7 open.\n\nreview: rounds=2 not_fixed=1", "PR 7 open. review: rounds=2 not_fixed=1"},
+		{"file", long, long + "\n"},
+		{"question", "Rebase or merge?", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] != "display-message" {
+					return "", nil
+				}
+				if strings.Contains(args[len(args)-1], "@dev_started_by") {
+					return tmux.FormatRow("boss", "w", "", "", "", "", ""), nil
+				}
+				return tmux.FormatRow("$1", "1700000000", "boss", "1", "", "/tmp/tmux-1/default"), nil
+			})
+			clk := control.Clock{Now: func() time.Time { return time.Unix(1700000100, 0) }, Sleep: func(time.Duration) {}}
+			// An older long note of the same worker: not the one read
+			for _, last := range []string{strings.Repeat("Older. ", 400) + "\nreview: rounds=1 not_fixed=5", tt.last} {
+				in, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": last})
+				_ = WorkerHook(c, clk, "%5", in)
+			}
+			b, _, ok, err := BossOf(c, "%5")
+			if !ok || err != nil {
+				t.Fatalf("BossOf = %v, %v", ok, err)
+			}
+			if _, err := b.Box.Take(); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := b.Box.LastFinished("w"); err != nil || got != tt.want {
+				t.Errorf("LastFinished = %q, %v; want %q", got, err, tt.want)
+			}
+			if got, err := b.Box.LastFinished("other"); err != nil || got != "" {
+				t.Errorf("LastFinished of another worker = %q, %v; want none", got, err)
+			}
+		})
+	}
+}
+
 // A start, /clear or compaction tells an --until tick once; workers that can't be read leave it.
 func TestStartContextTicked(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())

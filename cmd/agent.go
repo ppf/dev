@@ -703,7 +703,8 @@ Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, review-of:<author's family> or none, the agent, model and effort it starts with (reused: true when the
 session ran already, which keeps its own: no pick, reason or override then), the table's pick, the reason, the override, --item <n>, the to do item it works on,
 and a takeover's --why limit|stuck|wrong|other, which a takeover without it reminds of); so
-does each dev agent close of a worker that killed its session (pr: the PR/MR its commits were found in), a --from takeover's close of the worker (delivered:
+does each dev agent close of a worker that killed its session (pr: the PR/MR its commits were found in; rounds and
+not_fixed: from the line "review: rounds=<n> not_fixed=<n>" its final note ends with, left out without that line), a --from takeover's close of the worker (delivered:
 false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no
 delivered) and a rate limit.
 
@@ -1164,6 +1165,20 @@ func checkCodexStart(start agent.Start, timeout time.Duration) error {
 	return nil
 }
 
+// finalNote is worker a's last finished note as its boss's inbox holds it, for the selector log; "" without a boss or
+// such a note, and with a warning when the inbox can't be read: the close goes on.
+func finalNote(cmd *cobra.Command, c *tmux.Client, a control.Agent) string {
+	b, _, ok, err := inbox.BossOf(c, a.Pane)
+	var note string
+	if err == nil && ok {
+		note, err = b.Box.LastFinished(a.Session)
+	}
+	if err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), "⚠ selector log: no rounds or not_fixed, "+a.Session+"'s final note can't be read: "+err.Error())
+	}
+	return note
+}
+
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,
 // keeping its worktree, and a fresh agent (Claude, Codex or agy) started in it under the same name, with the
 // worker's to do items.
@@ -1519,9 +1534,15 @@ open message threads it leaves, those quiet over 24 h (open questions) only coun
 			if err := refuseCodexManager(c, "dev agent close "+a.Session); err != nil {
 				return err
 			}
+			// Before the close kills the pane that names its boss
+			note := finalNote(cmd, c, a)
 			done, closeErr := control.Close(c, pane, a, local, force, func() error { return inbox.CheckFinished(c, a, stopped, time.Now()) })
 			if done.Killed {
-				logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Cost: a.CostUSD, Lost: done.Unpushed, PR: done.PR})
+				e := selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Cost: a.CostUSD, Lost: done.Unpushed, PR: done.PR}
+				if rounds, notFixed, ok := selector.ReviewFields(note); ok {
+					e.Rounds, e.NotFixed = &rounds, &notFixed
+				}
+				logEntry(cmd, e)
 			}
 			// Once files are archived, print where even if a later step failed
 			if closeErr != nil && done.Results == "" {

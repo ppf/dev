@@ -471,6 +471,48 @@ func (b Box) spill(n Note) (string, error) {
 	return fmt.Sprintf("%s (whole note, %d characters: %s)", head, len(r), shown(path)), nil
 }
 
+// spilled is the end spill gives a note's line once its whole message is in a file.
+var spilled = regexp.MustCompile(`… \(whole note, \d+ characters: .+\)$`)
+
+// LastFinished is worker's last note when that is a finished one, "" otherwise or when the inbox has none of it: the
+// note's line, its whitespace collapsed, or for one spill put in a file the whole message with its line breaks, "" when
+// no file of the notes directory holds it.
+func (b Box) LastFinished(worker string) (string, error) {
+	s, err := b.read()
+	if err != nil {
+		return "", err
+	}
+	text, ok := strings.CutPrefix(s.Last[worker], Finished+"\x00")
+	if !ok {
+		return "", nil
+	}
+	end := spilled.FindStringIndex(text)
+	if end == nil {
+		return text, nil
+	}
+	// The line's path may be quoted for a shell: the worker's files are read instead, the newest first
+	files, err := filepath.Glob(filepath.Join(b.notesDir(), unsafe.ReplaceAllString(worker, "_")+"-*.txt"))
+	if err != nil {
+		return "", err
+	}
+	var whole string
+	var newest time.Time
+	for _, f := range files {
+		info, err := os.Stat(f)
+		if err != nil || !info.ModTime().After(newest) {
+			continue
+		}
+		body, err := os.ReadFile(f)
+		if err != nil {
+			return "", err
+		}
+		if strings.HasPrefix(strings.Join(strings.Fields(string(body)), " "), text[:end[0]]) {
+			whole, newest = string(body), info.ModTime()
+		}
+	}
+	return whole, nil
+}
+
 // keepNotes is how long a file of the notes directory stays at least after its last write, longer while a list names it;
 // it goes at the next finished note long enough for a file (spill).
 const keepNotes = 90 * 24 * time.Hour
