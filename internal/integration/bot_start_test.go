@@ -7,9 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/ppf/dev/internal/managerwake"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -431,6 +434,13 @@ bot_todo_start = true
 	})
 }
 
+// wakeEnded matches the line dev manager wake ends its log with: its outcome, or the error of a refusal before one.
+var wakeEnded = regexp.MustCompile(`(?m)^(?:❌ |(?:` + strings.Join([]string{
+	string(managerwake.OutcomeAlreadyRunning), string(managerwake.OutcomeDisabled), string(managerwake.OutcomeNoPending),
+	string(managerwake.OutcomeLocked), string(managerwake.OutcomeDailyCap), string(managerwake.OutcomeCooldown),
+	string(managerwake.OutcomeQuotaLow), string(managerwake.OutcomeStarted), string(managerwake.OutcomeFailed),
+}, "|") + `)\b).*\n`)
+
 func TestBotTodoStartNoTmuxServerClosedManager(t *testing.T) {
 	tmp := t.TempDir()
 	stateDir := filepath.Join(tmp, "state")
@@ -516,4 +526,12 @@ bot_todo_start = true
 	if code != 0 || !strings.Contains(startOut, `"delivery":"pending"`) || !strings.Contains(startOut, `"committed":true`) {
 		t.Fatalf("offline start: code=%d out=%s err=%s", code, startOut, stderr)
 	}
+
+	// The start spawned a detached dev manager wake, which writes under stateDir: let it end before the cleanup
+	// removes the directory. Its outcome line comes after its last state write; a refusal before that is a ❌ line.
+	wakeLog := filepath.Join(stateDir, "dev", "manager", "wake.log")
+	waitForCondition(t, 3*time.Minute, "the spawned dev manager wake to log its outcome", func() bool {
+		raw, _ := os.ReadFile(wakeLog)
+		return wakeEnded.Match(raw)
+	})
 }
