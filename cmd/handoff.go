@@ -83,6 +83,8 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		return nil, errors.New("--command goes with --kind work")
 	case command != "" && !inbox.Quotes(text, command):
 		return nil, errors.New("--command: the brief doesn't carry the user's words word for word: " + inbox.PutUpCard)
+	case words != "" && !inbox.Quotes(text, words):
+		return nil, errors.New("--go: the brief doesn't carry the user's words word for word: " + inbox.PutUpCard)
 	case why != "" && words == "" && command == "":
 		return nil, errors.New("--why goes with --go or --command")
 	}
