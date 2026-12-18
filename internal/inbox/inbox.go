@@ -284,7 +284,7 @@ func FromHook(worker string, input []byte) (Note, bool) {
 			Description string `json:"description"`
 		}
 		_ = json.Unmarshal(e.ToolInput, &in) // tool_input may be a string (a patch) without a description
-		n = Note{Kind: Decision, Text: cmp.Or(clean(in.Description), strings.TrimSpace("permission request "+e.Tool))}
+		n = Note{Kind: Decision, Text: cmp.Or(clean(in.Description), strings.TrimSpace("permission request "+e.Tool)), OnPage: e.OnPage == "1"}
 	default:
 		return Note{}, false
 	}
