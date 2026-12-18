@@ -6,11 +6,14 @@ Thursday at 09:00 and USD 5 per run are examples only. Nothing is installed or r
 
 - Give each routine a unique `id`. Set `schedule` to `daily` or a three-letter
   weekday (`Mon` through `Sun`), a space and local 24-hour `HH:MM`.
+  Local means the Mac's time zone at run time. A zone change can repeat or skip a time.
 - Use `target = "manager"` without a project, or pair `project = "demo"`
   with `target = "boss-demo"`.
 - Choose `agent` (`claude`, `codex` or `agy`) and a `model`. Names start with
   an ASCII letter or digit and may also contain dots, underscores and hyphens.
   This checks syntax only. Project access and model availability are separate.
+- Optional `effort` for Claude and Codex accepts `low`, `medium`, `high`, `xhigh`
+  or `max`. Codex also accepts `ultra`. Omit it for agy.
 - Write the literal task in `task` and completion criteria in `done`. Both
   accept multiple lines. Use a positive integer for `cost_cap_usd_cents`.
 

@@ -59,6 +59,7 @@ check="private details"
 		t.Fatal(err)
 	}
 	path := filepath.Join(filepath.Dir(cfg), "routines.toml")
+	data = append(data, "effort = \"medium\"\n"...)
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -87,7 +88,7 @@ check="private details"
 		t.Fatal(err)
 	}
 	shown := run("", "show", "thursday")
-	for _, want := range []string{"[waiting]", "Thu 09:00 (local)", "manager", "claude", "opus", "USD 5.00", "Ask boss-dev", "Report the review", "SHA256"} {
+	for _, want := range []string{"[waiting]", "Thu 09:00 (local, Mac's time zone at run time)", "manager", "claude", "opus", "Effort     medium", "USD 5.00", "Ask boss-dev", "Report the review", "SHA256"} {
 		if !strings.Contains(shown, want) {
 			t.Fatal(shown)
 		}

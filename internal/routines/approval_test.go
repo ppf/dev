@@ -45,6 +45,8 @@ func TestApproval(t *testing.T) {
 	}
 	write(original + "\n# comment\n" + strings.Replace(original, "thursday", "another", 1))
 	get("approved")
+	write(original + "effort = \"high\"\n")
+	get("changed")
 	for field, changed := range map[string]string{
 		"Thu": "Fri", "09:00": "09:01", "opus": "sonnet", "500": "501",
 		"Report": "List", "Ask": "Tell", "claude": "agy",

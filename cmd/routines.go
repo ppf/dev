@@ -50,7 +50,7 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	out := cmd.OutOrStdout()
-	if _, err := fmt.Fprintf(out, "Routine    %s [%s]\nSchedule   %s (local)\nTarget     %s\n", e.ID, e.State, e.Schedule, e.Target); err != nil {
+	if _, err := fmt.Fprintf(out, "Routine    %s [%s]\nSchedule   %s (local, Mac's time zone at run time)\nTarget     %s\n", e.ID, e.State, e.Schedule, e.Target); err != nil {
 		return err
 	}
 	if e.Project != "" {
@@ -58,8 +58,12 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	if _, err := fmt.Fprintf(out, "Agent      %s\nModel      %s\nCost cap   USD %d.%02d per run\n\nTask\n%s\n\nDone when\n%s\n\nSHA256  %s\n",
-		e.Agent, e.Model, e.CostCapUSDCents/100, e.CostCapUSDCents%100, routineLines(e.Task), routineLines(e.Done), e.SHA256()); err != nil {
+	effort := e.Effort
+	if effort == "" {
+		effort = "unspecified"
+	}
+	if _, err := fmt.Fprintf(out, "Agent      %s\nModel      %s\nEffort     %s\nCost cap   USD %d.%02d per run\n\nTask\n%s\n\nDone when\n%s\n\nSHA256  %s\n",
+		e.Agent, e.Model, effort, e.CostCapUSDCents/100, e.CostCapUSDCents%100, routineLines(e.Task), routineLines(e.Done), e.SHA256()); err != nil {
 		return err
 	}
 	if !approve || e.State == "approved" {

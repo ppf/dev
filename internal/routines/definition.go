@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -26,6 +27,7 @@ type Definition struct {
 	Task            string `toml:"task" json:"Task"`
 	Done            string `toml:"done" json:"Done"`
 	CostCapUSDCents int64  `toml:"cost_cap_usd_cents" json:"CostCapUSDCents"`
+	Effort          string `toml:"effort" json:"Effort,omitempty"`
 }
 
 var (
@@ -50,6 +52,15 @@ func (d Definition) validate() error {
 		return fmt.Errorf("invalid model")
 	case d.CostCapUSDCents <= 0:
 		return fmt.Errorf("cost_cap_usd_cents must be positive")
+	}
+	if d.Effort != "" {
+		levels := agent.Efforts
+		if d.Agent == agent.Codex {
+			levels = agent.CodexEfforts
+		}
+		if d.Agent == agent.Agy || !slices.Contains(levels, d.Effort) {
+			return fmt.Errorf("unsupported effort %q for %s", d.Effort, d.Agent)
+		}
 	}
 	for _, s := range []string{d.Task, d.Done} {
 		if strings.TrimSpace(s) == "" || strings.IndexFunc(s, func(r rune) bool {
