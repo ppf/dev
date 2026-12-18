@@ -127,7 +127,10 @@ func tellOwner(c *tmux.Client, name string, closed bool, warn io.Writer, what st
 			socket, serr := tmuxSocket(c)
 			if serr == nil {
 				note, nerr := pending(socket)
-				if serr = errors.Join(nerr, inbox.AddPendingNote(socket, inbox.Manager, note)); serr == nil {
+				if serr = inbox.AddPendingNote(socket, inbox.Manager, note); serr == nil {
+					if nerr != nil {
+						fmt.Fprintf(warn, "⚠ dev todo: %s, queued for %s, but an older note of it may reach it too: %v\n", what, recipient, nerr)
+					}
 					return
 				}
 			}

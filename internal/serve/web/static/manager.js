@@ -674,9 +674,11 @@ const taskLabel = (act, t) => ({ done: 'Zrobione', later: 'Odłóż', back: toMa
 function refusal(res, boss) {
   const why = res.data?.error || '';
   if (/already taken up/.test(why)) return `${boss} już to wziął.`;
-  if (/ now, not "|changed while it was read|again since|^no (open|ticked) item/.test(why)) return 'pozycja zmieniła się na Macu.';
+  if (/ now, not "|changed while it was read|again since|changed since|^no (open|ticked) item/.test(why)) return 'pozycja zmieniła się na Macu.';
   if (/being cleared/.test(why)) return 'manager jest właśnie czyszczony. Spróbuj za chwilę.';
   if (/no manager takes it|manager is closed/.test(why)) return 'manager jest zamknięty, nie ma kto tego wziąć.';
+  if (/^no list for /.test(why)) return `lista ${boss} jest niedostępna na Macu.`;
+  if (/^not done: see dev serve/.test(why)) return 'błąd na Macu, szczegóły są w logu dev serve.';
   return why || `błąd ${res.status}.`;
 }
 
@@ -704,6 +706,12 @@ function focusTask(k) {
   (btn || byId('inbox-title')).focus({ preventScroll: true });
 }
 
+// clearInboxNotes ends what the inbox said of the last button.
+function clearInboxNotes() {
+  ui.receipt = '';
+  setInboxBanner('');
+}
+
 // taskAct sends button act of task t. Taken, the card becomes a strip that offers to undo it: t, the act, when the strip
 // ends, the start it made, and the cards that lay before it, the nearest first.
 async function taskAct(t, act) {
@@ -711,10 +719,12 @@ async function taskAct(t, act) {
   if (ui.taskBusy.has(k)) return;
   ui.taskBusy.set(k, act);
   ui.taskErrors.delete(k);
+  clearInboxNotes();
   renderInbox();
+  const startAt = tomorrow() / 1000;
   const [path, extra] = {
     done: ['/v1/done'],
-    later: ['/v1/schedule', { start: formatDateTime(tomorrow() / 1000).slice(0, 10) }],
+    later: ['/v1/schedule', { start_at: startAt }],
     back: ['/v1/start'],
   }[act];
   const { error, data } = await postTask(path, t, extra, 'Nie zapisano');
@@ -724,7 +734,7 @@ async function taskAct(t, act) {
     const keys = [...byId('tasks-list').children].map(c => c.dataset.key);
     ui.acted.set(k, ui.boardSeq);
     ui.undos = ui.undos.filter(u => u.k !== k);
-    ui.undos.push({ ...t, k, act, startedAt: data?.started_at, until: Date.now() + UNDO_MS, before: keys.slice(0, Math.max(0, keys.indexOf('ask:' + k))).reverse(), busy: false, error: '', final: false });
+    ui.undos.push({ ...t, k, act, startedAt: data?.started_at, startAt, until: Date.now() + UNDO_MS, before: keys.slice(0, Math.max(0, keys.indexOf('ask:' + k))).reverse(), busy: false, error: '', final: false });
   }
   renderInbox();
   focusTask(k);
@@ -735,13 +745,15 @@ async function undoTask(u) {
   if (u.busy) return;
   u.busy = true;
   u.error = '';
+  clearInboxNotes();
   renderInbox();
   const [path, extra] = {
     done: ['/v1/reopen'],
-    later: ['/v1/schedule', { start: u.item.start_at ? formatDateTime(u.item.start_at) : '' }],
+    later: ['/v1/schedule', { start_at: u.item.start_at || 0, start_from: u.startAt }],
     back: ['/v1/unstart', { started_at: u.startedAt }],
   }[u.act];
-  const { error, final } = await postTask(path, u, extra, 'Nie cofnięto');
+  const { error, final, data } = await postTask(path, u, extra, 'Nie cofnięto');
+  if (data?.untold) ui.receipt = `Cofnięto #${u.item.id}, ale ${data.untold} nie dostał o tym notatki. Daj mu znać.`;
   if (ui.paired) await boardOnTick(); // the strip stays until its card is back
   u.busy = false;
   if (error) [u.error, u.final] = [error, !!final];
@@ -750,12 +762,16 @@ async function undoTask(u) {
   focusTask(u.k);
 }
 
-// dropUndos ends the strips whose time is up, and those whose task waits again.
+// dropUndos ends the strips whose time is up, and those whose task waits again, and the errors of tasks gone since.
 function dropUndos() {
   for (const [k, seq] of ui.acted) if (ui.boardRead > seq) ui.acted.delete(k);
   const waits = new Set(waitingItems().map(x => `${x.boss}/${x.item.id}`));
   ui.undos = ui.undos.filter(u => u.busy || u.until > Date.now() && !waits.has(u.k));
-  for (const k of ui.taskErrors.keys()) if (!waits.has(k)) ui.taskErrors.delete(k);
+  for (const [k, error] of ui.taskErrors) {
+    if (waits.has(k)) continue;
+    ui.taskErrors.delete(k);
+    if (error === NO_REPLY) ui.receipt = `${k.replace('/', ' #')} już na Ciebie nie czeka, choć Mac nie odpowiedział na czas. Sprawdź na tablicy.`;
+  }
   clearTimeout(ui.undoTimer);
   if (ui.undos.length) ui.undoTimer = setTimeout(renderInbox, Math.max(1000, Math.min(...ui.undos.map(u => u.until)) - Date.now()));
 }

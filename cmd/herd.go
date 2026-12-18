@@ -515,8 +515,14 @@ func askStarts(c *tmux.Client, session string, warn io.Writer) error {
 		}
 		queued := false
 		if err == nil {
-			note := inbox.Started(session, sh, false)
-			queued, err = to.Send(c, control.RealClock, note)
+			// The user may take it back meanwhile
+			stands := func() (bool, error) { return s.StartStands(it.ID, it.Started.At, now) }
+			var fate inbox.Fate
+			fate, err = to.PlaceIf(c, control.RealClock, inbox.Started(session, sh, false), stands)
+			queued = fate.Queued
+		}
+		if errors.Is(err, inbox.ErrSuperseded) {
+			continue
 		}
 		switch {
 		case !queued:

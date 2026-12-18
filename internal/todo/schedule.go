@@ -193,6 +193,11 @@ func CompareUrgency(a, b Shown) int { return compareUrgency(a, b) }
 // Empty priority leaves priority unchanged; "normal" resets it to default.
 // startAt or due == 0 leaves the field unchanged; ClearDate clears it; positive unix seconds sets it.
 func (s Store) SetSchedule(id int, text, priority string, startAt, due int64, now time.Time) error {
+	return s.SetScheduleFrom(id, text, priority, startAt, due, nil, now)
+}
+
+// SetScheduleFrom is SetSchedule, refused unless the start date is still from (0 for none; nil: any) or startAt already.
+func (s Store) SetScheduleFrom(id int, text, priority string, startAt, due int64, from *int64, now time.Time) error {
 	return s.update(now, refusing(func(f *file) error {
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == id && it.Done == 0 })
 		switch {
@@ -200,6 +205,8 @@ func (s Store) SetSchedule(id int, text, priority string, startAt, due int64, no
 			return fmt.Errorf("no open item %d", id)
 		case f.Items[i].Text != text:
 			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, f.Items[i].Text, text)
+		case from != nil && f.Items[i].StartAt != *from && f.Items[i].StartAt != max(startAt, 0):
+			return fmt.Errorf("item %d's start date changed since: look at the list again", id)
 		}
 		it := f.Items[i]
 		if priority != "" {

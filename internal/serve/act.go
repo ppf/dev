@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"io"
@@ -97,11 +98,20 @@ type scheduleReq struct {
 	Priority *string `json:"priority"`
 	Start    *string `json:"start"`
 	Due      *string `json:"due"`
+	// StartAt is Start in unix seconds, whatever the page's time zone (0 clears it)
+	StartAt *int64 `json:"start_at"`
+	// StartFrom, when sent, is the start date the change is made from (0 for none)
+	StartFrom *int64 `json:"start_from"`
 }
 
 func (req *scheduleReq) check() string {
-	if req.Priority == nil && req.Start == nil && req.Due == nil {
+	switch {
+	case req.Priority == nil && req.Start == nil && req.StartAt == nil && req.Due == nil:
 		return "send at least one of priority, start or due"
+	case req.Start != nil && req.StartAt != nil:
+		return "send start or start_at, not both"
+	case req.StartAt != nil && *req.StartAt < 0:
+		return "start_at must be unix seconds, or 0 for none"
 	}
 	return item(req.Boss, req.ID, req.Text)
 }
@@ -182,7 +192,12 @@ func (cfg Config) unstart(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, req.check) {
 		return
 	}
-	act(w, cfg.Unstart(req.Boss, req.ID, req.Text, req.StartedAt))
+	untold, err := cfg.Unstart(req.Boss, req.ID, req.Text, req.StartedAt)
+	if err != nil || untold == "" {
+		act(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "untold": untold})
 }
 
 func (cfg Config) reopen(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +276,9 @@ func (cfg Config) schedule(w http.ResponseWriter, r *http.Request) {
 			startAt = t.Unix()
 		}
 	}
+	if req.StartAt != nil {
+		startAt = cmp.Or(*req.StartAt, todo.ClearDate)
+	}
 	var due int64
 	if req.Due != nil {
 		s := strings.TrimSpace(*req.Due)
@@ -275,7 +293,7 @@ func (cfg Config) schedule(w http.ResponseWriter, r *http.Request) {
 			due = t.Unix()
 		}
 	}
-	act(w, cfg.Schedule(req.Boss, req.ID, req.Text, priority, startAt, due))
+	act(w, cfg.Schedule(req.Boss, req.ID, req.Text, priority, startAt, due, req.StartFrom))
 }
 
 func (req *doingReq) check() string {

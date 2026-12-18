@@ -501,7 +501,7 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		Start: func(boss string, id int, text string) (int64, error) {
 			return pageStartWith(c, stderr, boss, id, text)
 		},
-		Unstart: func(boss string, id int, text string, at int64) error {
+		Unstart: func(boss string, id int, text string, at int64) (string, error) {
 			return pageUnstartWith(c, stderr, boss, id, text, at)
 		},
 		Doing: func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
@@ -513,8 +513,8 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		Overrule: func(boss string, id int, text, option, reason string, device *openbot.Device) error {
 			return pageOverruleWith(c, stderr, boss, id, text, option, reason, device)
 		},
-		Schedule: func(boss string, id int, text, priority string, startAt, due int64) error {
-			return pageScheduleWith(c, stderr, boss, id, text, priority, startAt, due)
+		Schedule: func(boss string, id int, text, priority string, startAt, due int64, from *int64) error {
+			return pageScheduleWith(c, stderr, boss, id, text, priority, startAt, due, from)
 		},
 		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
 		ManagerStateWithLimit: stateWithLimitFn,

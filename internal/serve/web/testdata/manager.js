@@ -3596,7 +3596,6 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     const was = [ctx.lists, dialogsStatus, dialogsBody, ctx.fetch, ctx.boardEtag, ctx.wideMatch, ctx.clear];
     const you = { kind: 'you' }, day = new Date();
     const midnight = n => new Date(day.getFullYear(), day.getMonth(), day.getDate() + n) / 1000;
-    const iso = n => { const d = new Date(midnight(n) * 1000), p = x => String(x).padStart(2, '0'); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; };
     const task = (id, text, more) => ({ id, text, status: 'yours', assignee: you, column: 'todo', ...more });
     const garden = [task(1, 'Water the beans'), task(2, 'Due today', { due: midnight(1) }), task(3, 'Dated', { start_at: midnight(-1) + 9 * 3600, due: midnight(3) }),
       task(4, 'Under way', { doing: { text: '', at: 1 }, column: 'progress' }), { id: 5, text: 'Which seeds?', status: 'decide', options: ['Beans', 'Peas'], assignee: you },
@@ -3655,19 +3654,33 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     await tap('boss-garden/1', 'Cofnij');
     check('undone, the card is back: ' + head(), posts.at(-1)[0] === '/v1/reopen' && labels('boss-garden/1') === 'Zrobione,Odłóż,Oddaj bossowi' && head() === 'Czeka na Ciebie: 8 | 1 decyzja · 7 zadań');
 
+    // The undo, with a double tap, while the board already has the task back
+    answer = () => { set('boss-garden', 1, { done: true, waiting: false }); return res(200, { ok: true }); };
+    await tap('boss-garden/1', 'Zrobione');
+    const before = posts.length;
+    answer = () => new Promise(r => { sent = () => r(res(200, { ok: true })); });
+    await tap('boss-garden/1', 'Cofnij');
+    run('undoTask(ui.undos[0])');
+    set('boss-garden', 1, { done: false, waiting: true });
+    await run('refreshAll(false)');
+    check('an undo on its way is sent once and shown once', posts.length === before + 1 && labels('boss-garden/1') === 'Cofam…' && tasks().filter(c => c.dataset.key === 'ask:boss-garden/1').length === 1);
+    sent();
+    await settle();
+    check('answered, the card takes its place', labels('boss-garden/1') === 'Zrobione,Odłóż,Oddaj bossowi' && run('ui.undos.length') === 0);
+
     // Put off until tomorrow, the start date it had put back
     answer = () => { set('boss-garden', 3, { start_at: midnight(1), waiting: false }); return res(200, { ok: true }); };
     await tap('boss-garden/3', 'Odłóż');
-    check('put off until tomorrow: ' + JSON.stringify(posts.at(-1)), posts.at(-1)[0] === '/v1/schedule' && posts.at(-1)[1].start === iso(1) && textOf(card('boss-garden/3')).includes('Odłożone do jutra'));
+    check('put off until tomorrow: ' + JSON.stringify(posts.at(-1)), posts.at(-1)[0] === '/v1/schedule' && posts.at(-1)[1].start_at === midnight(1) && textOf(card('boss-garden/3')).includes('Odłożone do jutra'));
     check('it is counted at the foot: ' + els['inbox-foot'].textContent, els['inbox-foot'].hidden === false && els['inbox-foot'].textContent === 'Odłożone: 1. Wróci tu w swoim dniu.' && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
     answer = () => { set('boss-garden', 3, { start_at: midnight(-1) + 9 * 3600, waiting: true }); return res(200, { ok: true }); };
     await tap('boss-garden/3', 'Cofnij');
-    check('undone, it has its old start date: ' + JSON.stringify(posts.at(-1)), posts.at(-1)[1].start === iso(-1) + ' 09:00' && labels('boss-garden/3').startsWith('Zrobione') && els['inbox-foot'].hidden === true);
+    check('undone, it has its old start date: ' + JSON.stringify(posts.at(-1)), posts.at(-1)[1].start_at === midnight(-1) + 9 * 3600 && posts.at(-1)[1].start_from === midnight(1) && labels('boss-garden/3').startsWith('Zrobione') && els['inbox-foot'].hidden === true);
     answer = () => { set('boss-bike', 1, { start_at: midnight(1), waiting: false }); return res(200, { ok: true }); };
     await tap('boss-bike/1', 'Odłóż');
     answer = () => { set('boss-bike', 1, { start_at: undefined, waiting: true }); return res(200, { ok: true }); };
     await tap('boss-bike/1', 'Cofnij');
-    check('or none, as it had none', posts.at(-1)[1].start === '');
+    check('or none, as it had none', posts.at(-1)[1].start_at === 0);
 
     // Handed over, and taken back by the start the Mac named
     answer = () => { set('boss-bike', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); return res(200, { ok: true, started_at: 77 }); };
@@ -3681,6 +3694,24 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     check('taken up meanwhile: said, with nothing left to undo', posts.at(-1)[0] === '/v1/unstart' && posts.at(-1)[1].started_at === 77 && textOf(card('boss-bike/1')).includes('Nie cofnięto: boss-bike już to wziął.') && labels('boss-bike/1') === '');
     run('for (const u of ui.undos) u.until = Date.now() - 1; renderInbox()');
     check('the strip goes after its five minutes, the task stays with the boss', !card('boss-bike/1') && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+
+    // Saved with no reply: the card goes, and the inbox says what is known
+    answer = () => { set('boss-bike', 1, { assignee: you, column: 'todo', waiting: true }); return res(200, { ok: true }); };
+    answer();
+    await run('refreshAll(false)');
+    answer = () => { throw new Error('timeout'); };
+    await tap('boss-bike/1', 'Oddaj managerowi');
+    set('boss-bike', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); // the Mac got to it after the board was read
+    await run('refreshAll(false)');
+    check('saved with no reply, it is said: ' + textOf(els['inbox-receipt']), !card('boss-bike/1') && els['inbox-receipt'].hidden === false && textOf(els['inbox-receipt']).includes('boss-bike #1 już na Ciebie nie czeka'));
+
+    // Taken back, but its boss couldn't be told
+    answer = () => { set('boss-garden', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); return res(200, { ok: true, started_at: 78 }); };
+    await tap('boss-garden/1', 'Oddaj bossowi');
+    check('the next button ends the last word', els['inbox-receipt'].hidden === true);
+    answer = () => { set('boss-garden', 1, { assignee: you, column: 'todo', waiting: true }); return res(200, { ok: true, untold: 'boss-garden' }); };
+    await tap('boss-garden/1', 'Cofnij');
+    check('taken back untold: ' + textOf(els['inbox-receipt']), labels('boss-garden/1').startsWith('Zrobione') && textOf(els['inbox-receipt']).includes('boss-garden nie dostał o tym notatki'));
 
     // Not taken: the card stays and says why, for that task only
     answer = () => res(409, { error: 'item 2 is "Due tonight" now, not "Due today": look at the list again' });

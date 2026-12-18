@@ -42,8 +42,8 @@ type Config struct {
 	Done   func(boss string, id int, text string) error
 	// Start hands item id over to be started: at is when, for Unstart
 	Start func(boss string, id int, text string) (at int64, err error)
-	// Unstart takes the start made at at back, unless it was taken up
-	Unstart func(boss string, id int, text string, at int64) error
+	// Unstart takes the start made at at back, unless it was taken up; untold is who couldn't be told of it, if anyone
+	Unstart func(boss string, id int, text string, at int64) (untold string, err error)
 	// Doing marks the user's own item id in progress with doing, or ends it (stop), while it still reads text and its
 	// doing and start are as seen, and tells its boss (the manager for a closed one).
 	Doing func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error
@@ -56,7 +56,8 @@ type Config struct {
 	// over, while it still reads text, and tells its boss.
 	Overrule func(boss string, id int, text, option, reason string, device *openbot.Device) error
 	// Schedule updates priority, start_at and due on open item id while it still reads text.
-	Schedule func(boss string, id int, text, priority string, startAt, due int64) error
+	// With from set, only while its start date is still that (todo.Store.SetScheduleFrom).
+	Schedule func(boss string, id int, text, priority string, startAt, due int64, from *int64) error
 	// Manager endpoints exposed exclusively for the focused Manager UI (never sub-sessions or workers).
 	HasManagerScope       func(*http.Request) bool
 	ManagerAnswer         func(boss string, id int, question, answer string, handOnRev int, handOnSHA, reason string, device *openbot.Device) error

@@ -118,35 +118,40 @@ func pageStartWith(c *tmux.Client, stderr io.Writer, boss string, id int, text s
 }
 
 // pageUnstart takes the user's hand-over of their own item back from the web page.
-func pageUnstart(stderr io.Writer) func(boss string, id int, text string, at int64) error {
-	return func(boss string, id int, text string, at int64) error {
+func pageUnstart(stderr io.Writer) func(boss string, id int, text string, at int64) (string, error) {
+	return func(boss string, id int, text string, at int64) (string, error) {
 		return pageUnstartWith(tmux.New(), stderr, boss, id, text, at)
 	}
 }
 
-func pageUnstartWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string, at int64) error {
+func pageUnstartWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string, at int64) (untold string, err error) {
 	if err := clearTold(c, boss); err != nil {
-		return err
+		return "", err
 	}
 	s, err := pageList(c, stderr, boss)
 	if err != nil {
-		return err
+		return "", err
 	}
 	was, err := s.WithJournalActor("user", "page").TakeBackStart(id, text, at, time.Now())
 	if err != nil {
-		return refused(err)
+		return "", refused(err)
 	}
 	if was == nil {
-		return nil
+		return "", nil
 	}
+	told := false
 	socket, err := tmuxSocket(c)
 	if err == nil {
-		err = inbox.TakeBackStart(c, control.RealClock, socket, was.To, boss, id, text)
+		again := func() (bool, error) { return s.StartedNow(id, time.Now()) }
+		told, err = inbox.TakeBackStart(c, control.RealClock, socket, *was, boss, id, text, again)
 	}
 	if err != nil {
-		fmt.Fprintf(stderr, "⚠ dev todo: #%d taken back, %s may not know: %v\n", id, was.To, err)
+		fmt.Fprintf(stderr, "⚠ dev todo: #%d taken back, %s told: %v: %v\n", id, was.To, told, err)
 	}
-	return nil
+	if !told {
+		return was.To, nil
+	}
+	return "", nil
 }
 
 // pageList is boss's list for a change of an open item on it, a closed boss's too.
@@ -236,13 +241,13 @@ func pageOverruleWith(c *tmux.Client, stderr io.Writer, boss string, id int, tex
 }
 
 // pageSchedule updates priority, start_at and due on an open item from the web page.
-func pageSchedule(stderr io.Writer) func(boss string, id int, text, priority string, startAt, due int64) error {
-	return func(boss string, id int, text, priority string, startAt, due int64) error {
-		return pageScheduleWith(tmux.New(), stderr, boss, id, text, priority, startAt, due)
+func pageSchedule(stderr io.Writer) func(boss string, id int, text, priority string, startAt, due int64, from *int64) error {
+	return func(boss string, id int, text, priority string, startAt, due int64, from *int64) error {
+		return pageScheduleWith(tmux.New(), stderr, boss, id, text, priority, startAt, due, from)
 	}
 }
 
-func pageScheduleWith(c *tmux.Client, stderr io.Writer, boss string, id int, text, priority string, startAt, due int64) error {
+func pageScheduleWith(c *tmux.Client, stderr io.Writer, boss string, id int, text, priority string, startAt, due int64, from *int64) error {
 	if err := clearTold(c, boss); err != nil {
 		return err
 	}
@@ -250,7 +255,7 @@ func pageScheduleWith(c *tmux.Client, stderr io.Writer, boss string, id int, tex
 	if err != nil {
 		return err
 	}
-	if err := s.WithJournalActor("user", "page").SetSchedule(id, text, priority, startAt, due, time.Now()); err != nil {
+	if err := s.WithJournalActor("user", "page").SetScheduleFrom(id, text, priority, startAt, due, from, time.Now()); err != nil {
 		return refused(err)
 	}
 	return nil

@@ -55,6 +55,33 @@ func (h *botStartHarness) got(session string) string {
 	return bt.String()
 }
 
+// managerGot opens the manager, boss-dev closed, and takes what waits for it, its pending notes too.
+func (h *botStartHarness) managerGot() string {
+	h.t.Helper()
+	h.bosses(false, true)
+	b, err := inbox.Recipient(todoTmux(), inbox.Manager)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	// Any note sent brings the pending ones in
+	if _, err := b.Send(todoTmux(), control.RealClock, inbox.Note{Kind: inbox.Message, Worker: "x", Text: "hello", Key: "k"}); err != nil {
+		h.t.Fatal(err)
+	}
+	got := h.got(unstartManagerBox)
+	if err := inbox.HookPrinted(todoTmux(), "%11"); err != nil {
+		h.t.Fatal(err)
+	}
+	return got
+}
+
+// noManagerWake keeps a note pending for the closed manager from starting it.
+func noManagerWake(t *testing.T) {
+	t.Helper()
+	prev := inbox.OnManagerPendingWake
+	inbox.OnManagerPendingWake = nil
+	t.Cleanup(func() { inbox.OnManagerPendingWake = prev })
+}
+
 func (h *botStartHarness) item(id int) todo.Shown {
 	h.t.Helper()
 	l, err := h.store().Read(time.Now())
@@ -83,7 +110,11 @@ func (h *botStartHarness) handOver() int64 {
 }
 
 func (h *botStartHarness) takeBack(at int64) error {
-	return pageUnstartWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", at)
+	untold, err := pageUnstartWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", at)
+	if untold != "" {
+		h.t.Errorf("%s not told", untold)
+	}
+	return err
 }
 
 // A hand-over taken back is the user's again: the note not read yet goes, one read is followed by a second, and taking
@@ -175,8 +206,10 @@ func TestPageUnstartRefused(t *testing.T) {
 	t.Run("no such item", func(t *testing.T) {
 		h := unstartHarness(t)
 		at := h.handOver()
-		refused(t, pageUnstartWith(todoTmux(), io.Discard, "boss-dev", 1, "Other", at), `now, not "Other"`)
-		refused(t, pageUnstartWith(todoTmux(), io.Discard, "boss-dev", 9, "Other", at), "no open item 9")
+		_, err := pageUnstartWith(todoTmux(), io.Discard, "boss-dev", 1, "Other", at)
+		refused(t, err, `now, not "Other"`)
+		_, err = pageUnstartWith(todoTmux(), io.Discard, "boss-dev", 9, "Other", at)
+		refused(t, err, "no open item 9")
 	})
 }
 
@@ -198,29 +231,11 @@ func TestPageUnstartManager(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := unstartHarness(t)
 			t.Setenv("DEV_MANAGER_AUTO_START", "1")
-			prev := inbox.OnManagerPendingWake
-			inbox.OnManagerPendingWake = nil
-			t.Cleanup(func() { inbox.OnManagerPendingWake = prev })
-			open := func() string { // the manager reads what waits, its pending notes too
-				h.bosses(false, true)
-				b, err := inbox.Recipient(todoTmux(), inbox.Manager)
-				if err != nil {
-					t.Fatal(err)
-				}
-				// Any note sent brings the pending ones in
-				if _, err := b.Send(todoTmux(), control.RealClock, inbox.Note{Kind: inbox.Message, Worker: "x", Text: "hello", Key: "k"}); err != nil {
-					t.Fatal(err)
-				}
-				got := h.got(unstartManagerBox)
-				if err := inbox.HookPrinted(todoTmux(), "%11"); err != nil {
-					t.Fatal(err)
-				}
-				return got
-			}
+			noManagerWake(t)
 			h.bosses(false, tc.atStart)
 			at := h.handOver()
 			if tc.read {
-				if got := open(); !strings.Contains(got, asked) {
+				if got := h.managerGot(); !strings.Contains(got, asked) {
 					t.Fatalf("manager got %q, want the start", got)
 				}
 			}
@@ -231,7 +246,7 @@ func TestPageUnstartManager(t *testing.T) {
 			if h.item(1).Started != nil {
 				t.Error("still started")
 			}
-			got := open()
+			got := h.managerGot()
 			if strings.Contains(got, asked) {
 				t.Errorf("the start still reaches the manager: %q", got)
 			}
@@ -242,27 +257,105 @@ func TestPageUnstartManager(t *testing.T) {
 	}
 }
 
+// A start note on its way to the boss doesn't come again once the start is taken back, and the boss is told.
+func TestPageUnstartOnItsWay(t *testing.T) {
+	h := unstartHarness(t)
+	at := h.handOver()
+	box, err := inbox.Open(h.socket, unstartBossBox)
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := time.Now().Add(time.Hour)
+	if bt, _, err := box.TakeForSend(later, false); err != nil || !strings.Contains(bt.String(), "asked to start #1") {
+		t.Fatalf("in flight %q, %v; want the start", bt.String(), err)
+	}
+	if err := h.takeBack(at); err != nil {
+		t.Fatal(err)
+	}
+	if expired, err := box.Expire(later.Add(time.Hour), later); !expired || err != nil {
+		t.Fatalf("Expire = %v, %v", expired, err)
+	}
+	if got := h.got(unstartBossBox); strings.Contains(got, "asked to start") || strings.Count(got, "took back") != 1 {
+		t.Errorf("boss got %q, want only that it was taken back", got)
+	}
+}
+
+// An undo whose inbox step comes after another device handed the item over again leaves the newer start's note alone.
+func TestPageUnstartStartedAgain(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		h := unstartHarness(t)
+		at := h.handOver()
+		if read {
+			h.got(unstartBossBox)
+		}
+		was, err := h.store().TakeBackStart(1, "Water the beans", at, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Until(time.Unix(at+1, 0))) // starts are told apart by the second
+		h.handOver()
+		again := func() (bool, error) { return h.store().StartedNow(1, time.Now()) }
+		if told, err := inbox.TakeBackStart(todoTmux(), control.RealClock, h.socket, *was, "boss-dev", 1, "Water the beans", again); !told || err != nil {
+			t.Fatalf("take back = %v, %v", told, err)
+		}
+		if got := h.got(unstartBossBox); strings.Count(got, "asked to start #1") != 1 || strings.Contains(got, "took back") {
+			t.Errorf("read %v: boss got %q, want the newer start alone", read, got)
+		}
+	}
+}
+
+// A start the opened boss took over from the manager: the manager's own unread note of it goes too.
+func TestPageUnstartTakenOver(t *testing.T) {
+	for _, managerRuns := range []bool{true, false} {
+		h := unstartHarness(t)
+		t.Setenv("DEV_MANAGER_AUTO_START", "1")
+		noManagerWake(t)
+		h.bosses(false, managerRuns)
+		at := h.handOver()
+		h.bosses(true, managerRuns)
+		if err := askStarts(todoTmux(), "boss-dev", nil); err != nil {
+			t.Fatal(err)
+		}
+		if it := h.item(1); it.Started == nil || it.Started.To != "boss-dev" {
+			t.Fatalf("started = %+v, want with boss-dev", it.Started)
+		}
+		if err := h.takeBack(at); err != nil {
+			t.Fatal(err)
+		}
+		if got := h.got(unstartBossBox); got != "" {
+			t.Errorf("manager runs %v: boss got %q, want nothing", managerRuns, got)
+		}
+		if got := h.managerGot(); strings.Contains(got, "Water the beans") {
+			t.Errorf("manager runs %v: it got %q, want nothing of the item", managerRuns, got)
+		}
+	}
+}
+
 // A start taken back before its note went out sends none.
 func TestPageUnstartBeforeNote(t *testing.T) {
-	h := unstartHarness(t)
-	h.bosses(false, true)
-	taken := false
-	withFakeTodoTmux(t, func(args []string) (string, error) {
-		if !taken {
-			if l, err := h.store().Read(time.Now()); err == nil && len(l.Items) == 1 && l.Items[0].Started != nil {
-				taken = true
-				if _, err := h.store().TakeBackStart(1, "Water the beans", l.Items[0].Started.At, time.Now()); err != nil {
-					t.Error(err)
+	for _, managerRuns := range []bool{true, false} {
+		h := unstartHarness(t)
+		t.Setenv("DEV_MANAGER_AUTO_START", "1")
+		noManagerWake(t)
+		h.bosses(false, managerRuns)
+		taken := false
+		withFakeTodoTmux(t, func(args []string) (string, error) {
+			if !taken {
+				if l, err := h.store().Read(time.Now()); err == nil && len(l.Items) == 1 && l.Items[0].Started != nil {
+					taken = true
+					if _, err := h.store().TakeBackStart(1, "Water the beans", l.Items[0].Started.At, time.Now()); err != nil {
+						t.Error(err)
+					}
 				}
 			}
+			return h.runTmux(args)
+		})
+		if _, err := pageStartWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans"); !taken || err == nil {
+			t.Fatalf("manager runs %v: start = %v, taken back meanwhile %v, want a refusal", managerRuns, err, taken)
 		}
-		return h.runTmux(args)
-	})
-	if _, err := pageStartWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans"); !taken || err == nil {
-		t.Fatalf("start = %v, taken back meanwhile %v, want a refusal", err, taken)
-	}
-	if got := h.got(unstartManagerBox); got != "" {
-		t.Errorf("manager got %q, want nothing", got)
+		if got := h.managerGot(); strings.Contains(got, "Water the beans") {
+			t.Errorf("manager runs %v: it got %q, want nothing of the item", managerRuns, got)
+		}
 	}
 }
 
@@ -270,9 +363,7 @@ func TestPageUnstartBeforeNote(t *testing.T) {
 func TestPageReopenManagerClosed(t *testing.T) {
 	h := unstartHarness(t)
 	h.bosses(false, false)
-	prev := inbox.OnManagerPendingWake
-	inbox.OnManagerPendingWake = nil
-	t.Cleanup(func() { inbox.OnManagerPendingWake = prev })
+	noManagerWake(t)
 	h.addCard(todo.Item{Text: "Keep the list", NoDetails: true})
 	if err := pageDoneWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans"); err != nil {
 		t.Fatal(err)
@@ -280,15 +371,7 @@ func TestPageReopenManagerClosed(t *testing.T) {
 	if err := pageReopenWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", nil); err != nil {
 		t.Fatal(err)
 	}
-	h.bosses(false, true)
-	b, err := inbox.Recipient(todoTmux(), inbox.Manager)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := b.Send(todoTmux(), control.RealClock, inbox.Note{Kind: inbox.Message, Worker: "x", Text: "hello", Key: "k"}); err != nil {
-		t.Fatal(err)
-	}
-	got := h.got(unstartManagerBox)
+	got := h.managerGot()
 	if strings.Contains(got, "the user ticked") || !strings.Contains(got, "the user reopened boss-dev #1") || !strings.Contains(got, "not yet delivered, is dropped") {
 		t.Errorf("manager got %q, want the reopen alone", got)
 	}
@@ -310,7 +393,7 @@ func TestBoardPutOff(t *testing.T) {
 	if !waiting(now) {
 		t.Fatal("the user's item doesn't wait")
 	}
-	if err := pageScheduleWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", "", day.Unix(), 0); err != nil {
+	if err := pageScheduleWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", "", day.Unix(), 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if waiting(now) || waiting(day.Add(-time.Second)) {
@@ -322,10 +405,24 @@ func TestBoardPutOff(t *testing.T) {
 	if got := h.got(unstartBossBox); got != "" {
 		t.Errorf("boss got %q, want nothing", got)
 	}
-	if err := pageScheduleWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", "", todo.ClearDate, 0); err != nil {
+	if err := pageScheduleWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", "", todo.ClearDate, 0, nil); err != nil {
 		t.Fatal(err)
 	}
 	if !waiting(now) {
 		t.Error("the put-off undone, it doesn't wait")
+	}
+	later, from := day.AddDate(0, 0, 1).Unix(), day.Unix()
+	if err := pageScheduleWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", "", later, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	var ref serve.Refused
+	if err := pageScheduleWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", "", todo.ClearDate, 0, &from); !errors.As(err, &ref) || ref.Code != http.StatusConflict {
+		t.Errorf("undo of a date changed since = %v, want a 409", err)
+	}
+	if it := h.item(1); it.StartAt != later {
+		t.Errorf("start_at = %d, want the newer %d", it.StartAt, later)
+	}
+	if err := pageScheduleWith(todoTmux(), io.Discard, "boss-dev", 1, "Water the beans", "", later, 0, &from); err != nil {
+		t.Errorf("the date it has already = %v", err)
 	}
 }

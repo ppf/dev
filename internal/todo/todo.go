@@ -1985,6 +1985,14 @@ func (s Store) StartStands(id int, at int64, now time.Time) (bool, error) {
 	}), err
 }
 
+// StartedNow reports open item id started, by whichever start. Like StartStands it takes no lock.
+func (s Store) StartedNow(id int, now time.Time) (bool, error) {
+	l, err := s.Read(now)
+	return err == nil && slices.ContainsFunc(l.Items, func(it Shown) bool {
+		return it.ID == id && !it.Done && it.Started != nil
+	}), err
+}
+
 // Handed moves open item id's start made at at from session from to session to, keeping its time; moved reports it did.
 func (s Store) Handed(id int, at int64, from, to string, now time.Time) (moved bool, err error) {
 	err = s.update(now, func(f *file) error {

@@ -601,13 +601,13 @@ dev serve pair --scope all
 
 ### The "Czeka na Ciebie" panel of `/manager`
 
-The panel lists what waits on you, the same as `dev todo --all --waiting`: decisions (asks with options, terminal prompts) first, then tasks. Each task of yours has buttons, and each leaves "Cofnij" in the card's place for 5 minutes (a reload drops it):
+The panel lists what waits on you, the same as `dev todo --all --waiting`, and desktop app bosses' items, which have no buttons: decisions (asks with options, terminal prompts) first, then tasks. Each task of yours has buttons, and each leaves "Cofnij" in the card's place for 5 minutes (a reload drops it):
 
 - "Zrobione" ticks it; its boss (the manager, if it is closed) gets a note.
 - "Odłóż" sets its start date to tomorrow, when it waits on you again. Nobody is told. Not offered when the item's deadline passes before then.
 - "Oddaj bossowi" starts it, like Start on the board; not taken up in 10 minutes, it waits on you again. A closed boss's item, or one on the manager's list, goes to the manager. Not offered on an item you marked as being on, or whose pull request moved.
 
-Taking a hand-over back (`POST /v1/unstart`) is refused once the boss took it up. A note of it not delivered yet is dropped; a delivered one is followed by a second note.
+Taking a hand-over back (`POST /v1/unstart`) is refused once the boss took it up. A note of it not delivered yet is dropped; a delivered one is followed by a second note. The page says so when that second note couldn't be sent.
 
 ### Running bosses & readable permission prompts on `/manager`
 
