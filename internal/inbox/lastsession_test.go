@@ -398,8 +398,8 @@ func TestOpenThreads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	post("manager", "boss-x", "Old question\nmore", false, now.Add(-48*time.Hour)) // m1: open, from an earlier session
-	post("boss-x", "boss-y", "Closed one", false, now)                             // m2: closed by m3
+	post("manager", "boss-x", "Old question\nstill open?", false, now.Add(-48*time.Hour)) // m1: open, a question from an earlier session
+	post("boss-x", "boss-y", "Closed one", false, now)                                    // m2: closed by m3
 	if _, err := store.Reply("boss-y", "m2", "Done", true, now, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -529,11 +529,11 @@ func TestManagerLastLineHandoff(t *testing.T) {
 		}
 	}
 	send("boss-dev", Manager, "Old news", true, 13*time.Hour)
-	send("boss-dev", Manager, "Stale ask", false, 25*time.Hour)
+	send("boss-dev", Manager, "Stale ask?", false, 25*time.Hour)
 	send("boss-dev", Manager, "v0.116.0 live\nmore", true, 11*time.Hour)
 	send("boss-a", "boss-b", "Not yours", true, time.Hour)
 	send("boss-a", Manager, "Fresh ask", false, 23*time.Hour)
-	send(Manager, "boss-c", "Old start", false, 30*time.Hour)
+	send(Manager, "boss-c", "Old start", false, 20*time.Hour)
 	if _, err := store.Reply("boss-c", "m6", "Fresh reply", false, now.Add(-time.Hour), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestManagerLastLineHandoff(t *testing.T) {
 		"Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one):\n- m3 from boss-dev (" +
 		at(11*time.Hour) + "): v0.116.0 live more\n" +
 		"Your open threads: m8 with boss-again, your turn: Still here; m6 with boss-c (closed), your turn: Old start; " +
-		"m5 with boss-a (closed), your turn: Fresh ask. Idle over 24 h and on your turn: m2 with boss-dev (closed), your turn: Stale ask. " +
+		"m5 with boss-a (closed), your turn: Fresh ask. Idle over 24 h and on your turn: m2 with boss-dev (closed), your turn: Stale ask?. " +
 		answerOpenThreads + " Yours carry --kind; one with a closed boss waits for its next start."
 	if line != want {
 		t.Errorf("line =\n%s\nwant\n%s", line, want)
@@ -591,11 +591,11 @@ func TestManagerLastLineStaleOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Post("boss-a", Manager, "Old", false, time.Now().Add(-48*time.Hour)); err != nil {
+	if _, err := store.Post("boss-a", Manager, "Old?", false, time.Now().Add(-48*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	line, err := managerLastLine(c, time.Now())
-	if want := "Idle over 24 h and on your turn: m1 with boss-a (closed), your turn: Old. " + answerOpenThreads +
+	if want := "Idle over 24 h and on your turn: m1 with boss-a (closed), your turn: Old?. " + answerOpenThreads +
 		" Yours carry --kind; one with a closed boss waits for its next start."; err != nil || line != want {
 		t.Errorf("line = %q, %v; want %q", line, err, want)
 	}
@@ -712,10 +712,10 @@ func TestManagerLastLineLimits(t *testing.T) {
 		}
 	}
 	for i := range idleNamed + 1 {
-		send("boss-a", Manager, "idle "+strconv.Itoa(i), false, staleThread+time.Duration(10-i)*time.Hour)
+		send("boss-a", Manager, "idle "+strconv.Itoa(i)+"?", false, idleThreads+time.Duration(10-i)*time.Hour)
 	}
-	send(Manager, "boss-a", "idle on theirs", false, staleThread+time.Second)
-	send("boss-a", Manager, "just active", false, staleThread)
+	send(Manager, "boss-a", "idle on theirs?", false, idleThreads+time.Second)
+	send("boss-a", Manager, "just active", false, idleThreads)
 	send("boss-a", Manager, "fyi past", true, recentFYIs+time.Second)
 	send("boss-a", Manager, "fyi edge", true, recentFYIs)
 	line, err := managerLastLine(c, now)
@@ -724,7 +724,7 @@ func TestManagerLastLineLimits(t *testing.T) {
 	}
 	for _, want := range []string{
 		"not running now: boss-edge (", "): fyi edge\n", "Your open threads: m6 with boss-a (closed), your turn: just active. Idle",
-		"your turn: idle 3; ", "your turn: idle 1. ", "2 idle over 24 h left out",
+		"your turn: idle 3?; ", "your turn: idle 1?. ", "2 idle over 24 h left out",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line lacks %q:\n%s", want, line)

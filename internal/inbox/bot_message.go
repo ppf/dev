@@ -163,7 +163,7 @@ func (s Messages) SendBot(list todo.Store, fromBot bool, in BotMessageInput, now
 		file.prune(now)
 		msg := Msg{From: from, To: to, FYI: in.FYI}
 		if in.ReplyTo != "" {
-			msg, err = file.reply(from, in.ReplyTo, !in.More, true)
+			msg, err = file.reply(from, in.ReplyTo, !in.More, true, now)
 			if err != nil {
 				return BotMessageRefused{err}
 			}

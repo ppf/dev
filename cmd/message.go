@@ -244,9 +244,9 @@ func newAgentMessagesCmd() *cobra.Command {
 		Use:   "messages",
 		Short: "List message threads: a boss's own, every thread for the manager and outside a boss",
 		Long: `List the message threads (kept 7 days after their last message), the most recently active first, with their state (open,
-fyi, done, full) and messages. In a boss session: the threads it is in; in the manager, outside tmux or in any other
-session: every thread. --json prints [{id, state, messages: [{id, thread, reply_to?, from, to, text, at, fyi?, done?}]}],
-at in unix seconds.`,
+fyi, done, full, idle: no message for 24 h and the last one doesn't end with "?", closed by itself) and messages. In a
+boss session: the threads it is in; in the manager, outside tmux or in any other session: every thread. --json prints
+[{id, state, messages: [{id, thread, reply_to?, from, to, text, at, fyi?, done?}]}], at in unix seconds.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c := agentTmux()

@@ -33,6 +33,8 @@ const (
 	MaxMessage = 1500
 	// keepThreads is how long a thread stays after its last message.
 	keepThreads = 7 * 24 * time.Hour
+	// idleThreads is how long an open thread goes without a message before it closes by itself, unless it ends on a question.
+	idleThreads = 24 * time.Hour
 )
 
 // Thread states.
@@ -41,6 +43,7 @@ const (
 	ThreadFYI  = "fyi"  // its first message was sent --fyi: it takes no reply
 	ThreadDone = "done" // a reply closed it (a reply without --more)
 	ThreadFull = "full" // it holds ThreadCap messages
+	ThreadIdle = "idle" // no message for idleThreads and its last one asks nothing (Asks): it closed by itself
 )
 
 // answeredHint ends a batch holding an answer.
@@ -207,8 +210,8 @@ func (m *msgFile) prune(now time.Time) {
 	})
 }
 
-// threads groups the messages by thread, the most recently active first.
-func (m msgFile) threads() []Thread {
+// threads groups the messages by thread, the most recently active first, in their state at now.
+func (m msgFile) threads(now time.Time) []Thread {
 	var ts []Thread
 	at := map[string]int{}
 	lastAt := map[string]int64{}
@@ -224,25 +227,32 @@ func (m msgFile) threads() []Thread {
 	}
 	for i := range ts {
 		slices.Reverse(ts[i].Messages)
-		ts[i].State = threadState(ts[i].Messages)
+		ts[i].State = threadState(ts[i].Messages, now)
 	}
 	// Stored in the order sent: reversed, the stable sort keeps the latest first among ties
 	slices.SortStableFunc(ts, func(a, b Thread) int { return cmp.Compare(lastAt[b.ID], lastAt[a.ID]) })
 	return ts
 }
 
-// threadState is the state of the thread holding msgs.
-func threadState(msgs []Msg) string {
+// threadState is the state at now of the thread holding msgs, oldest first. An OpenBot thread never goes idle: a
+// user's request through it keeps its reply.
+func threadState(msgs []Msg, now time.Time) string {
+	first, last := msgs[0], msgs[len(msgs)-1]
 	switch {
-	case msgs[0].FYI:
+	case first.FYI:
 		return ThreadFYI
 	case slices.ContainsFunc(msgs, func(m Msg) bool { return m.Done }):
 		return ThreadDone
 	case len(msgs) >= ThreadCap:
 		return ThreadFull
+	case now.Sub(time.Unix(last.At, 0)) > idleThreads && !last.Asks() && first.From != OpenBotPeer && first.To != OpenBotPeer:
+		return ThreadIdle
 	}
 	return ThreadOpen
 }
+
+// Asks reports m a question: its text ends with "?". As a thread's last message it is unanswered, so the thread stays open.
+func (m Msg) Asks() bool { return strings.HasSuffix(strings.TrimSpace(m.Text), "?") }
 
 // Threads are the threads viewer is in, the most recently active first; every thread for the Manager or viewer "".
 func (s Messages) Threads(viewer string, now time.Time) ([]Thread, error) {
@@ -252,7 +262,7 @@ func (s Messages) Threads(viewer string, now time.Time) ([]Thread, error) {
 	}
 	m.prune(now)
 	ts := []Thread{}
-	for _, t := range m.threads() {
+	for _, t := range m.threads(now) {
 		if first := t.Messages[0]; viewer == "" || viewer == Manager || first.From == viewer || first.To == viewer {
 			ts = append(ts, t)
 		}
@@ -316,7 +326,7 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 			return Msg{}, err
 		}
 		m.prune(now)
-		reply, err := m.reply(from, id, done, false)
+		reply, err := m.reply(from, id, done, false, now)
 		if err != nil {
 			return Msg{}, err
 		}
@@ -329,7 +339,7 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 	}
 	var msg Msg
 	err := s.update(now, func(m *msgFile) error {
-		reply, err := m.reply(from, id, done, false)
+		reply, err := m.reply(from, id, done, false, now)
 		if err != nil {
 			return err
 		}
@@ -341,7 +351,7 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 }
 
 // reply is from's reply to message id, without its text, refused as Reply says.
-func (m *msgFile) reply(from, id string, done, bot bool) (Msg, error) {
+func (m *msgFile) reply(from, id string, done, bot bool, now time.Time) (Msg, error) {
 	i := slices.IndexFunc(m.Messages, func(x Msg) bool { return x.ID == id })
 	if i < 0 {
 		return Msg{}, fmt.Errorf("no message %s (threads go %s after their last message): dev agent messages lists them", id, Span(keepThreads))
@@ -364,13 +374,15 @@ func (m *msgFile) reply(from, id string, done, bot bool) (Msg, error) {
 	if !bot && (first.From == OpenBotPeer || first.To == OpenBotPeer) {
 		return Msg{}, ErrBotMessageFlags
 	}
-	switch st := threadState(thread); {
+	switch st := threadState(thread, now); {
 	case to.FYI:
 		return Msg{}, fmt.Errorf("%s was sent --fyi: it takes no reply", id)
 	case st == ThreadDone:
 		return Msg{}, fmt.Errorf("thread %s was closed by a reply: start a new thread only if it is needed, else ask the user", to.Thread)
 	case st == ThreadFull:
 		return Msg{}, fmt.Errorf("thread %s holds %d messages, the cap: ask the user instead", to.Thread, ThreadCap)
+	case st == ThreadIdle:
+		return Msg{}, fmt.Errorf("thread %s closed by itself after %s without a message: start a new thread only if it is needed", to.Thread, Span(idleThreads))
 	case from == Manager && first.From != Manager && slices.ContainsFunc(thread, func(x Msg) bool { return x.From == Manager }):
 		return Msg{}, fmt.Errorf("the manager already wrote in thread %s, which it didn't start: ask the user instead", to.Thread)
 	case from == Manager && first.From != Manager && !done:
