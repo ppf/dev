@@ -34,6 +34,8 @@ type Entry struct {
 	QuotaNote  string          `json:"quota_note,omitempty"`
 	ResetAt    *time.Time      `json:"reset_at,omitempty"`
 	Item       int             `json:"item,omitempty"`
+	// Account is a Claude rate_limit's account (ClaudeAccount), "" for the default one
+	Account string `json:"account,omitempty"`
 	// Reused is a start that found the session running and started nothing
 	Reused bool `json:"reused,omitempty"`
 	// Delivered is a close's: its HEAD found in the default branch or an open or merged PR; false for --local and a

@@ -38,6 +38,21 @@ type codexConfig struct {
 	} `toml:"projects"`
 }
 
+// codexApprovalKey is what Codex writes in its config.toml when the user trusts dev's approval hook.
+const codexApprovalKey = "/<session-flags>/config.toml:permission_request:0:0"
+
+// codexApprovalTrusted says a Codex started with -c hooks.PermissionRequest=… runs without "Hooks need review".
+func codexApprovalTrusted(cfg codexConfig) bool {
+	state := cfg.Hooks.State[codexApprovalKey]
+	if state.TrustedHash == "" {
+		return false
+	}
+	if state.Enabled != nil && !*state.Enabled {
+		return false
+	}
+	return true
+}
+
 // codexUnhooked says why a Codex started in dir would not run dev state --codex on each of events, "" when it would:
 // else no turn would count, and prompt --wait would stall. A hook counts when a hooks.json (CODEX_HOME's, or a trusted
 // project's) lists it and config.toml holds Codex's trust for it, not turned off; whether that trust is for the

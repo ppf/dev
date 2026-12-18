@@ -1,6 +1,7 @@
 [
   {"action": "edit", "resource": "*", "effect": "allow"},
   {"action": "shell", "resource": "*", "effect": "allow"},
+  {"action": "question", "resource": "*", "effect": "deny"},
   {"action": "read", "resource": "*.env", "effect": "deny"},
   {"action": "read", "resource": "*.env.*", "effect": "deny"},
   {"action": "edit", "resource": "*.env", "effect": "deny"},

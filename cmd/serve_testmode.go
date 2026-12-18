@@ -161,6 +161,10 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 
 	var actions atomic.Int64
 	cfg := serveTestConfig(tm, stderr)
+	// The notifications row shows once the test data has the switch on; a test device can't subscribe
+	if dir, err := authDir(); err == nil {
+		cfg.PushGuard, cfg.PushDir = serve.TestGuard, dir
+	}
 	if cfg.ManagerTranscribe != nil {
 		defer cfg.ManagerTranscribe.Close()
 	}

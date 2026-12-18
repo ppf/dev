@@ -945,6 +945,17 @@ func Hooks(exe string) map[string]any {
 	}
 }
 
+// CodexApprovalHook returns the -c flag value for a Codex approval hook. The text is trusted by its hash, so a change needs
+// the user's trust again.
+func CodexApprovalHook(exe string) []string {
+	command := tmux.ShellJoin(exe, "question", "--codex")
+	// TOML basic string: first every \ becomes \\, then every " becomes \"
+	tomlCommand := strings.ReplaceAll(command, `\`, `\\`)
+	tomlCommand = strings.ReplaceAll(tomlCommand, `"`, `\"`)
+	value := `hooks.PermissionRequest=[{hooks=[{type="command",command="` + tomlCommand + `",timeout=` + strconv.Itoa(pageHookTimeout) + `}]}]`
+	return []string{"-c", value}
+}
+
 // Efforts are the levels claude's --effort takes.
 var Efforts = []string{"low", "medium", "high", "xhigh", "max"}
 

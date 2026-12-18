@@ -1381,3 +1381,24 @@ func TestCodexWorkerMemory(t *testing.T) {
 		}
 	}
 }
+
+func TestCodexApprovalHook(t *testing.T) {
+	// The exact value from the task background for /opt/dev
+	const wantValue = `hooks.PermissionRequest=[{hooks=[{type="command",command="'/opt/dev' 'question' '--codex'",timeout=86460}]}]`
+	tests := []struct {
+		name, exe string
+		want      []string
+	}{
+		{"/opt/dev", "/opt/dev", []string{"-c", wantValue}},
+		{"/a b/dev", "/a b/dev", []string{"-c", `hooks.PermissionRequest=[{hooks=[{type="command",command="'/a b/dev' 'question' '--codex'",timeout=86460}]}]`}},
+		{`/a"b/dev`, `/a"b/dev`, []string{"-c", `hooks.PermissionRequest=[{hooks=[{type="command",command="'/a\"b/dev' 'question' '--codex'",timeout=86460}]}]`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := CodexApprovalHook(tt.exe)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("CodexApprovalHook(%q) = %v, want %v", tt.exe, got, tt.want)
+			}
+		})
+	}
+}

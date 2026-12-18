@@ -41,7 +41,7 @@ func TestCreateSession(t *testing.T) {
 		}
 		fmt.Fprint(w, `{"data":{"id":"ses_new","title":"dev-x"}}`)
 	})
-	id, err := c.CreateSession(NewSession{Title: "dev-x", Directory: "/wt", Model: WorkerModel, Rules: Rules()})
+	id, _, err := c.CreateSession(NewSession{Title: "dev-x", Directory: "/wt", Model: WorkerModel, Rules: Rules()})
 	if err != nil || id != "ses_new" {
 		t.Fatalf("CreateSession = %q, %v", id, err)
 	}
