@@ -265,6 +265,8 @@ func (t *tick) end(run *Run, why string) error {
 	if err := t.save(); err != nil {
 		return err
 	}
+	// A limit it waited for is no reason of a later missed run
+	t.hush("hold " + strings.ToLower(run.Routine))
 	t.Host.Warn(run.Routine, "run of "+run.Due+" failed: "+run.Reason)
 	return nil
 }
@@ -311,7 +313,7 @@ func (t *tick) still(run *Run) func() (bool, error) {
 	}
 }
 
-// held reports a limit that lets run's target not start now, told once: the run waits, which spends no try.
+// held reports a limit that lets nothing start or be delivered for run now, told once: the run waits, which spends no try.
 func (t *tick) held(ctx context.Context, run *Run, d Definition) (bool, error) {
 	key := "hold " + strings.ToLower(run.Routine)
 	why := t.Host.Hold(ctx, d)
@@ -357,7 +359,7 @@ func (t *tick) push(ctx context.Context, run *Run) error {
 	case err != nil:
 		return err
 	case why != "":
-		return t.end(run, why+" before delivery")
+		return t.end(run, "not delivered: "+why)
 	case t.tooLate(run):
 		return t.end(run, "not delivered in time: "+run.Reason)
 	case run.RetryAt != nil && now.Before(*run.RetryAt):
@@ -489,7 +491,7 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 			return err
 		}
 		if why != "" {
-			return t.unsend(run, why+" before "+run.Target+" read the task")
+			return t.unsend(run, "taken back from "+run.Target+" unread: "+why)
 		}
 	}
 	if !s.Open || run.Session != "" && s.Key != run.Session {
@@ -544,10 +546,17 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 // unsend takes run's unread task back and ends the run for why. A task its target got meanwhile stays, and the run
 // with it.
 func (t *tick) unsend(run *Run, why string) error {
-	if gone, err := t.Host.Unsend(*run); err != nil || !gone {
+	gone, err := t.Host.Unsend(*run)
+	switch {
+	case err != nil:
 		return err
+	case gone:
+		return t.end(run, why)
 	}
-	return t.end(run, why)
+	// Got just now, by whatever session has it: that one is the run's, followed from here for its 24 hours
+	now := t.Now()
+	run.Session, run.Deliver = "", &now
+	return t.save()
 }
 
 // reopen starts the closed target again, on d, for the task still waiting in its inbox.

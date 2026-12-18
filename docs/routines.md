@@ -83,8 +83,8 @@ The mail check and the routines can't stop or delay each other. dev never runs l
   routines starts a closed manager for a task. A run that ends takes its unread task back. While dev can't read
   whether the task was taken or read, the run stays open and is looked at again each minute, past the 24 hours too.
 - **Limits:** a run doesn't begin while the limit of the agent doing the work is out or its weekly one is under
-  10%, and a boss or the manager gets at most 6 routines a day. The limit is asked before every start, a new try's
-  and one for an unread task too; waiting for it uses up none of the 5. Past the cost cap the session is told once to stop and
+  10%, and a boss or the manager gets at most 6 routines a day. The agent's limit is asked before every
+  start, a new try's and one for an unread task too; waiting for it uses up none of the 5 tries. Past the cost cap the session is told once to stop and
   you get a notification. dev doesn't kill it. The cap is the approved one: editing the file doesn't move it.
 - **Cost:** what Claude reports for the session and its workers since the task, so an open boss's
   other work counts too. With Codex or agy in it the cost is `unknown`, and the cap covers only a known cost.
@@ -97,5 +97,5 @@ starts a new history. `tick.log` there holds warnings and errors.
 
 `dev routines off` stops all routines at once, also for an agent. `dev routines on` needs your own
 terminal. `withdraw` works while a run is due or starting. Both take back a task its closed boss or manager
-hasn't read, within a minute, also from the inbox of a session opened by hand in that minute; one already on its
-way to the agent stays, and its run is followed on. Neither takes back one an open session has, read or not: stop it there.
+hasn't read, within a minute, also from the inbox of a session opened by hand just as dev takes it back; one
+already on its way to the agent is not sent again, and its run is followed from then on. Neither takes back one an open session has, read or not: stop it there.

@@ -1654,6 +1654,15 @@ func TestDropPendingDeliveryReachesTheInbox(t *testing.T) {
 	}
 	r := newSureRig(t, agent.Claude)
 	pend(r)
+	// An inbox that can't be changed keeps the note pending: the next try takes both
+	box, err := os.ReadFile(r.boss.Box.path)
+	r.must(err)
+	r.must(os.WriteFile(r.boss.Box.path, []byte("{"), 0o600))
+	gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id)
+	if waits, _ := HasPendingDelivery(r.boss.socket, r.boss.Name, id); gone || err == nil || !waits {
+		t.Fatalf("a damaged inbox: gone %v, %v, pending %v", gone, err, waits)
+	}
+	r.must(os.WriteFile(r.boss.Box.path, box, 0o600))
 	if gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id); !gone || err != nil {
 		t.Fatal(gone, err)
 	}

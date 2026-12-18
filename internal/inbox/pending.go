@@ -925,33 +925,31 @@ func dropPending(socket, boss string, is func(Note) bool) (dropped bool, err err
 	if err != nil || !havePending(p) {
 		return false, err
 	}
-	var gone []Note
+	some, unread := false, true
+	var boxErr error
 	err = changePending(p, func(all []Note) []Note {
 		return slices.DeleteFunc(all, func(n Note) bool {
-			if is(n) {
-				gone = append(gone, n)
-				return true
+			if !is(n) {
+				return false
 			}
-			return false
+			if n.Box != "" && boxMatchesSocket(n.Box, socket, "") {
+				// Its inbox first: one that can't be changed keeps the note pending too, for the next try
+				err := Box{path: filepath.Join(filepath.Dir(p), filepath.Base(n.Box))}.update(func(s *state) error {
+					unread = unread && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Key == n.Key })
+					s.drop(n.Key)
+					return nil
+				})
+				if err != nil {
+					boxErr = errors.Join(boxErr, err)
+					return false
+				}
+			}
+			some = true
+			return true
 		})
-	}, func() error {
-		dropped = len(gone) > 0
-		for _, n := range gone {
-			if n.Box == "" || !boxMatchesSocket(n.Box, socket, "") {
-				continue
-			}
-			err := Box{path: filepath.Join(filepath.Dir(p), filepath.Base(n.Box))}.update(func(s *state) error {
-				dropped = dropped && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Key == n.Key })
-				s.drop(n.Key)
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return dropped && err == nil, err
+	}, nil)
+	err = errors.Join(err, boxErr)
+	return some && unread && err == nil, err
 }
 
 // WithdrawPending drops the newest answer to item id, text, boss's coordinator hasn't got, if any: from its pending notes

@@ -1056,7 +1056,7 @@ func HasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 }
 
 // DropPendingDelivery takes the note with deliveryID back from boss's pending notes and, under the same lock, from the
-// inbox of a session that pulled it. gone is false when the coordinator got it, or a hook or paste has it on its way.
+// inbox of a session that pulled it. gone is false when the coordinator got it, or it is held or in flight to it: that copy doesn't go again.
 func DropPendingDelivery(socket, boss, deliveryID string) (gone bool, err error) {
 	return dropPending(socket, boss, func(n Note) bool { return n.DeliveryID == deliveryID })
 }

@@ -504,8 +504,8 @@ func TestClosedSession(t *testing.T) {
 	delete(w.sessions, "boss-demo")
 	w.now = w.now.Add(time.Minute)
 	w.mustTick()
-	if len(w.starts) != 2 || len(w.inbox[id]) != 1 {
-		t.Fatalf("unread: %d starts, %q", len(w.starts), w.inbox[id])
+	if len(w.starts) != 2 || w.starts[1] != w.starts[0] || len(w.inbox[id]) != 1 {
+		t.Fatalf("unread: starts %+v, %q", w.starts, w.inbox[id])
 	}
 	w.unread[id] = false
 	delete(w.sessions, "boss-demo")
@@ -603,6 +603,13 @@ func TestTaskNotTakenBack(t *testing.T) {
 	if r := w.runsNow()[0]; !r.open() || len(w.unsent) != 0 || len(w.warned) != 0 {
 		t.Fatalf("read just before: %+v, unsent %q", r, w.unsent)
 	}
+	// By a session opened by hand: it is the run's now, followed with its cap
+	spent := int64(501)
+	w.sessions["boss-demo"] = &Session{Open: true, Key: "$7", Agent: "claude", CostCents: &spent}
+	w.mustTick()
+	if r := w.runsNow()[0]; !r.open() || r.Session != "$7" || !r.OverCap {
+		t.Fatalf("the session that read it: %+v", r)
+	}
 
 	w = newWorld(t)
 	w.now = warsaw(t, "2026-12-18 09:00")
@@ -650,6 +657,15 @@ func TestAllowedAgainAfterDueEndsTheRun(t *testing.T) {
 			w.mustTick()
 			if r := w.runsNow(); len(r) != 1 || r[0].Failed == nil || !strings.Contains(r[0].Reason, "after it was due") || len(w.starts) != 0 || len(w.inbox) != 0 {
 				t.Fatalf("%+v, %d starts, %d delivered", r, len(w.starts), len(w.inbox))
+			}
+		})
+		t.Run(name+", as the task is queued", func(t *testing.T) {
+			w := newWorld(t)
+			w.now = warsaw(t, "2026-12-18 09:00")
+			w.between = func() { again(w) }
+			w.mustTick()
+			if r := w.runsNow(); len(r) != 1 || r[0].Failed == nil || len(w.inbox) != 0 {
+				t.Fatalf("%+v, %d delivered", r, len(w.inbox))
 			}
 		})
 		t.Run(name+", task unread", func(t *testing.T) {
@@ -712,7 +728,7 @@ func TestUnknownReceiptKeepsTheRun(t *testing.T) {
 }
 
 // A run that ends at its 24 hours leaves no unread task behind, in an open target's inbox either; one read just then
-// keeps its run, which is followed on with its cap.
+// keeps its run, which is followed from then on, with its cap.
 func TestExpiredRunTakesItsTaskBack(t *testing.T) {
 	id := "routine morning 2026-12-18"
 	for _, drained := range []bool{false, true} {
@@ -735,7 +751,7 @@ func TestExpiredRunTakesItsTaskBack(t *testing.T) {
 			t.Fatalf("read just then: %+v, unsent %q", r, w.unsent)
 		}
 		w.sessions["boss-demo"].CostCents = &spent
-		w.now = w.now.Add(-time.Hour)
+		w.now = w.now.Add(time.Hour)
 		w.mustTick()
 		if r := w.runsNow()[0]; !r.OverCap || !slices.Contains(w.stops, id) {
 			t.Fatalf("not followed: %+v, stops %q", r, w.stops)
