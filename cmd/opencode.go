@@ -236,10 +236,13 @@ func startOpenCodeBridge(id string) error {
 }
 
 // bridgeRetry is how long dev opencode-bridge waits before it follows the server's events again once they broke,
-// and bridgeTick how often it checks its TUI is still there and ends a turn its subagents held.
+// and bridgeTick how often it checks its TUI is still there and ends a turn its subagents held. A read of the server's
+// state that failed is made again after bridgeRetry, then each time twice as long, up to resyncRetryMax.
 const (
 	bridgeRetry = 3 * time.Second
 	bridgeTick  = time.Second
+
+	resyncRetryMax = time.Minute
 )
 
 // tuiWait is how long dev opencode-bridge waits for the TUI to run in its pane, polled every tuiPoll.
@@ -308,6 +311,13 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			defer tick.Stop()
 			// Read once the worker is ready: an event before would be recorded while its TUI doesn't run yet
 			var stream <-chan opencode.Event
+			var again <-chan time.Time
+			var back resyncBackoff
+			sync := func() {
+				behind, err := resync(api, b)
+				logf(err)
+				again = back.next(behind)
+			}
 			for {
 				select {
 				case first := <-connected:
@@ -324,8 +334,11 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 					for len(events) > 0 {
 						logf(b.Handle(<-events, time.Now()))
 					}
-					logf(resync(api, b))
+					sync()
 					stream = events
+				case <-again:
+					// Also with the stream broken: it fails once more, and the next connection reads anyway
+					sync()
 				case <-ctx.Done():
 					return nil
 				case <-gone:
@@ -356,27 +369,45 @@ type openCodeEffects struct {
 	session string
 }
 
-// resync gives b the server's word on what runs and waits in the worker's sessions.
-func resync(api *opencode.Client, b *opencode.Bridge) error {
+// resyncBackoff spaces the reads of the server's state made again after one failed.
+type resyncBackoff struct{ wait time.Duration }
+
+// next is when to read again after a read that left the bridge behind the server; nil, and the wait starts over, after
+// one that didn't.
+func (r *resyncBackoff) next(behind bool) <-chan time.Time {
+	if !behind {
+		r.wait = 0
+		return nil
+	}
+	r.wait = min(max(2*r.wait, bridgeRetry), resyncRetryMax)
+	return time.After(r.wait)
+}
+
+// resync gives b the server's word on what runs and waits in the worker's sessions. behind: a read failed, so b may
+// not have all of it.
+func resync(api *opencode.Client, b *opencode.Bridge) (behind bool, err error) {
 	kids, err := api.Children(b.Root)
 	if err != nil {
-		return err
+		return true, err
 	}
 	running, err := api.Active()
 	if err != nil {
-		return err
+		return true, err
 	}
 	sessions := append(kids, b.Root)
 	pending, err := api.PendingOf(sessions)
 	if err != nil {
-		return err
+		return true, err
 	}
-	// Without the server's forms the bridge keeps its own: the turns and requests are still set right
-	forms, err := api.FormsOf(sessions)
-	if err != nil {
-		forms = b.Forms()
+	// A session whose forms can't be read keeps those the bridge has: the turns, the requests and the other sessions'
+	// forms are still set right
+	forms, failed, err := api.FormsOf(sessions)
+	for _, f := range b.Forms() {
+		if failed[f.SessionID] {
+			forms = append(forms, f)
+		}
 	}
-	return errors.Join(err, b.Resync(kids, running, pending, forms))
+	return err != nil, errors.Join(err, b.Resync(kids, running, pending, forms))
 }
 
 // ready gives the worker its start text (standing rules, shared memory) as an instruction entry, as OpenCode runs no
@@ -411,7 +442,7 @@ func (fx *openCodeEffects) ready(api *opencode.Client, tui int, logf func(error)
 // the user's notifications.
 func (fx *openCodeEffects) record(state string, fields map[string]string, tell bool) error {
 	if live, err := fx.live(); !live {
-		return err
+		return paneError(err)
 	}
 	fields["session_id"] = fx.session
 	input, err := json.Marshal(fields)
@@ -419,7 +450,7 @@ func (fx *openCodeEffects) record(state string, fields map[string]string, tell b
 		return err
 	}
 	if err := agent.Record(fx.c, fx.pane, state, agent.Session{ID: fx.session}, agent.ParseHook(input)); err != nil {
-		return err
+		return paneError(err)
 	}
 	if !tell {
 		return nil
@@ -430,20 +461,28 @@ func (fx *openCodeEffects) record(state string, fields map[string]string, tell b
 	)
 }
 
+// paneError is err as one of a pane that wasn't written: the bridge writes it again (opencode.PaneError).
+func paneError(err error) error {
+	if err == nil {
+		return nil
+	}
+	return opencode.PaneError{Err: err}
+}
+
 func (fx *openCodeEffects) Started() error {
 	return fx.record(agent.Working, map[string]string{"hook_event_name": "UserPromptSubmit"}, true)
 }
 
 func (fx *openCodeEffects) Asked(p opencode.Permission) error {
 	if live, err := fx.live(); !live {
-		return err
+		return paneError(err)
 	}
 	q := agent.OpenCodeQuestion(p.Action, p.Resources)
 	if err := agent.RecordQuestion(fx.c, fx.pane, q); err != nil {
-		return err
+		return paneError(err)
 	}
 	if _, err := fx.c.Run("set-option", "-p", "-t", fx.pane, opencode.OptAsk, p.SessionID+" "+p.ID, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptForm); err != nil {
-		return err
+		return paneError(err)
 	}
 	fields := map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
 		"title": "Needs approval", "message": q.Ask()}
@@ -486,7 +525,7 @@ func answersDevice() (bool, error) {
 // told as of any question the user answers in the terminal.
 func (fx *openCodeEffects) AskedForm(f opencode.Form) error {
 	if live, err := fx.live(); !live {
-		return err
+		return paneError(err)
 	}
 	q := formQuestion(f)
 	big := agent.RecordQuestion(fx.c, fx.pane, q)
@@ -494,11 +533,11 @@ func (fx *openCodeEffects) AskedForm(f opencode.Form) error {
 		// More than tmux takes in a command: the pane has its first question alone, the page reads the form from the server
 		q.Questions = []agent.Ask{{Question: q.Questions[0].Question, Header: q.Questions[0].Header}}
 		if err := agent.RecordQuestion(fx.c, fx.pane, q); err != nil {
-			return errors.Join(big, err)
+			return errors.Join(big, paneError(err))
 		}
 	}
 	if _, err := fx.c.Run("set-option", "-p", "-t", fx.pane, opencode.OptForm, f.SessionID+" "+f.ID, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptAsk); err != nil {
-		return errors.Join(big, err)
+		return errors.Join(big, paneError(err))
 	}
 	return errors.Join(big, fx.record(agent.Waiting, map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
 		"title": "Asks a question", "message": q.Ask()}, true))
@@ -519,7 +558,7 @@ func formQuestion(f opencode.Form) agent.Question {
 func (fx *openCodeEffects) Answered() error {
 	if _, err := fx.c.Run("set-option", "-pu", "-t", fx.pane, agent.OptQuestion, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptAsk,
 		";", "set-option", "-pu", "-t", fx.pane, opencode.OptForm); err != nil {
-		return err
+		return paneError(err)
 	}
 	return fx.record(agent.Working, map[string]string{"hook_event_name": "PostToolUse"}, false)
 }

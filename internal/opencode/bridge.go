@@ -19,7 +19,8 @@ type Effects interface {
 	Asked(p Permission) error
 	// AskedForm: it waits on the answers to form f, the questions of its question tool, and on no permission request.
 	AskedForm(f Form) error
-	// Answered: no permission request and no form is pending any more, and the turn goes on.
+	// Answered: no permission request and no form is pending any more, and the turn goes on. As of Asked and AskedForm,
+	// a PaneError is of a pane that doesn't show it: the Bridge calls again, and nobody was told yet.
 	Answered() error
 	// Finished: the turn ended, last being its final text.
 	Finished(last string) error
@@ -39,12 +40,22 @@ type Bridge struct {
 	running map[string]bool
 	pending []Permission
 	forms   []Form
+	// onPane is the ID of the request or form the pane was last told it waits on, "" for neither; stale after a write
+	// that failed, which may have gone through in part
+	onPane string
+	stale  bool
 	// last is the root session's latest text; ended is set when the root's turn ended while a subagent still ran,
 	// endDue once none runs either: a turn the server doesn't start again by then has ended.
 	last   string
 	ended  bool
 	endDue time.Time
 }
+
+// PaneError is an Effects error of a pane that wasn't written, or not all of it.
+type PaneError struct{ Err error }
+
+func (e PaneError) Error() string { return e.Err.Error() }
+func (e PaneError) Unwrap() error { return e.Err }
 
 // subagentGrace is how long after its last subagent ended a worker whose own turn ended is still taken as
 // working: the server starts its next turn then.
@@ -119,18 +130,16 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 			return nil
 		}
 		// Shown once those before it are answered, but before a form
-		shown := b.shown()
 		b.pending = append(b.pending, p)
-		return b.show(shown)
+		return b.show()
 	case "permission.replied":
 		return b.drop(func(id, _ string) bool { return id == d.RequestID })
 	case "form.created":
 		if slices.ContainsFunc(b.forms, func(f Form) bool { return f.ID == d.Form.ID }) {
 			return nil
 		}
-		shown := b.shown()
 		b.forms = append(b.forms, *d.Form)
-		return b.show(shown)
+		return b.show()
 	case "form.replied", "form.cancelled":
 		return b.drop(func(id, _ string) bool { return id == d.ID })
 	case "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted":
@@ -168,10 +177,11 @@ var handled = []string{"session.created", "session.execution.started", "session.
 	"form.created", "form.replied", "form.cancelled",
 	"session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"}
 
-// Tick ends, at now, a turn the server didn't start again within subagentGrace after its last subagent ended.
+// Tick ends, at now, a turn the server didn't start again within subagentGrace after its last subagent ended; before
+// that it tells the pane again of what it waits on, when that failed.
 func (b *Bridge) Tick(now time.Time) error {
 	if b.endDue.IsZero() || now.Before(b.endDue) {
-		return nil
+		return b.show()
 	}
 	return b.fx.Finished(b.end())
 }
@@ -183,19 +193,20 @@ func (b *Bridge) busy() bool { return len(b.running) > 0 || b.ended }
 func (b *Bridge) end() string {
 	last := b.last
 	b.ended, b.endDue, b.running, b.pending, b.forms, b.last = false, time.Time{}, map[string]bool{}, nil, nil, ""
+	// The turn's end clears the pane
+	b.onPane, b.stale = "", false
 	return last
 }
 
 // drop removes the pending requests and forms gone matches, by ID and session: the last one's removal tells
 // Effects.Answered, and the removal of the one shown while others wait asks the next.
 func (b *Bridge) drop(gone func(id, session string) bool) error {
-	shown := b.shown()
 	b.pending = slices.DeleteFunc(b.pending, func(p Permission) bool { return gone(p.ID, p.SessionID) })
 	b.forms = slices.DeleteFunc(b.forms, func(f Form) bool { return gone(f.ID, f.SessionID) })
-	return b.show(shown)
+	return b.show()
 }
 
-// shown is the ID of what the worker's pane shows it waits on: its oldest permission request, without one its oldest
+// shown is the ID of what the worker's pane is to show it waits on: its oldest permission request, without one its oldest
 // form; "" for neither.
 func (b *Bridge) shown() string {
 	switch {
@@ -207,17 +218,25 @@ func (b *Bridge) shown() string {
 	return ""
 }
 
-// show tells Effects of what is shown now, was being shown before.
-func (b *Bridge) show(was string) error {
-	switch now := b.shown(); {
-	case now == was:
+// show tells Effects of what is shown now, unless the pane has it. After a PaneError the next show tells it again.
+func (b *Bridge) show() error {
+	now := b.shown()
+	if now == b.onPane && !b.stale {
 		return nil
-	case now == "":
-		return b.fx.Answered()
-	case len(b.pending) > 0:
-		return b.fx.Asked(b.pending[0])
 	}
-	return b.fx.AskedForm(b.forms[0])
+	var err error
+	switch {
+	case now == "":
+		err = b.fx.Answered()
+	case len(b.pending) > 0:
+		err = b.fx.Asked(b.pending[0])
+	default:
+		err = b.fx.AskedForm(b.forms[0])
+	}
+	if b.stale = errors.As(err, new(PaneError)); !b.stale {
+		b.onPane = now
+	}
+	return err
 }
 
 // Sessions are the worker's session and its subagents'.
@@ -247,7 +266,7 @@ func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Pe
 	b.running = now
 	// Its turn ended, the worker's subagents may run on: the last one's end starts the grace
 	b.endDue, b.ended = time.Time{}, len(now) > 0 && !now[b.Root]
-	shown, known := b.shown(), map[string]int{}
+	known := map[string]int{}
 	for i, p := range b.pending {
 		known[p.ID] = i + 1
 	}
@@ -260,7 +279,7 @@ func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Pe
 	age := func(id string) int { return cmp.Or(known[id], len(known)+1) }
 	slices.SortStableFunc(b.pending, func(x, y Permission) int { return cmp.Compare(age(x.ID), age(y.ID)) })
 	slices.SortStableFunc(b.forms, func(x, y Form) int { return cmp.Compare(age(x.ID), age(y.ID)) })
-	return errors.Join(err, b.show(shown))
+	return errors.Join(err, b.show())
 }
 
 // failure is a failed turn's error in one line: its status (a limit's 429 tells it from another error), type and

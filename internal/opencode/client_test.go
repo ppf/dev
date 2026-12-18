@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -231,8 +232,12 @@ func TestForms(t *testing.T) {
 	if _, ok, err := c.PendingForm("ses_1", "frm_2"); ok || err != nil {
 		t.Errorf("an answered form = %v, %v", ok, err)
 	}
-	if all, err := c.FormsOf([]string{"ses_2", "ses_1"}); err != nil || len(all) != 1 || all[0].ID != "frm_1" {
-		t.Errorf("forms of both = %+v, %v", all, err)
+	if all, failed, err := c.FormsOf([]string{"ses_2", "ses_1"}); err != nil || len(failed) != 0 || len(all) != 1 || all[0].ID != "frm_1" {
+		t.Errorf("forms of both = %+v, %v, %v", all, failed, err)
+	}
+	// One session's failed read keeps the others' forms
+	if all, failed, err := c.FormsOf([]string{"ses_3", "ses_1"}); err == nil || !maps.Equal(failed, map[string]bool{"ses_3": true}) || len(all) != 1 || all[0].ID != "frm_1" {
+		t.Errorf("forms with a failed read = %+v, %v, %v", all, failed, err)
 	}
 	if _, _, err := c.PendingForm("ses_3", "frm_1"); err == nil {
 		t.Error("a server's error is no error")
