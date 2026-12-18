@@ -11,6 +11,7 @@
 <meta name="referrer" content="no-referrer">
 <title>Manager — dev</title>
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="manager.css">
 </head>
 <body>
@@ -250,6 +251,10 @@
         <span id="ask-switch-text" role="status"></span>
         <button id="ask-switch-btn" class="btn small" type="button">Wyłącz</button>
       </div>
+      <div id="push-row" class="ask-switch" hidden>
+        <span id="push-text" role="status"></span>
+        <button id="push-btn" class="btn small" type="button">Włącz powiadomienia</button>
+      </div>
     </div>
   </aside>
 </div>
@@ -292,6 +297,7 @@
 <script src="device.js"></script>
 <script src="markdown.js"></script>
 <script src="model.js"></script>
+<script src="push.js"></script>
 <script src="manager.js"></script>
 </body>
 </html>

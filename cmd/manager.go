@@ -245,7 +245,7 @@ func selectAgyModelForPool(models []string, pool string) (string, error) {
 	if len(matching) == 0 {
 		return "", fmt.Errorf("no agy model found for pool %s", pool)
 	}
-	preferred := []string{"gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-hydrogen-high"}
+	preferred := []string{"gemini-4-neon-medium", "gemini-4-neon-high", "gemini-helium-high", "gemini-4-hydrogen-high"}
 	for _, want := range preferred {
 		if slices.Contains(matching, want) {
 			return want, nil

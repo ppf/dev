@@ -880,7 +880,20 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		summary = clean(summary)
 	}
 	// After the boss's note, which a pane that can't take its own doesn't hold up; a new prompt has none
-	return errors.Join(askErr, outageErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
+	// The review line before the note that says finished: a close between the two reads no earlier turn's line
+	reviewErr := setReview(c, pane, n)
+	return errors.Join(askErr, outageErr, resumeErr, spillErr, handErr, err, reviewErr, setNote(c, pane, summary))
+}
+
+// setReview records on pane (OptReview) the review line the whole message of finished note n ends with, read before
+// its whitespace is collapsed; any other note, and a new prompt, unsets it.
+func setReview(c *tmux.Client, pane string, n Note) error {
+	if rounds, notFixed, ok := selector.ReviewFields(n.full); ok && n.Kind == Finished {
+		_, err := c.Run("set-option", "-p", "-t", pane, OptReview, fmt.Sprintf("review: rounds=%d not_fixed=%d", rounds, notFixed))
+		return err
+	}
+	_, err := c.Run("set-option", "-pu", "-t", pane, OptReview)
+	return err
 }
 
 // queueClosedManagerHook queues a boss's urgent hook note (Asks, Decision, Failed) to the closed
@@ -954,13 +967,14 @@ func recordAsked(c *tmux.Client, pane string, w workerView, n Note, event string
 // logRateLimit writes a StopFailure at a rate limit, error raw, of session's agent pane r to the selector log; limited
 // reports one.
 func logRateLimit(session string, r paneRow, raw json.RawMessage) (limited bool, err error) {
-	// Claude's model too: a Fable worker's hit ends claude_on_fable for a while
-	entry := selector.Entry{Event: "rate_limit", Session: session, Project: r.Project, Agent: agent.Claude, Model: r.Model}
+	// Claude's model and account too: a Fable worker's hit ends claude_on_fable for its account for a while. The hook
+	// runs in the session's own environment, so the account is the session's
+	entry := selector.Entry{Event: "rate_limit", Session: session, Project: r.Project, Agent: agent.Claude, Model: r.Model, Account: selector.ClaudeAccount()}
 	switch {
 	case agent.AgyCommand(r.Command) && isRateLimitError(raw):
-		entry.Agent, entry.Model = agent.Agy, r.Model
+		entry.Agent, entry.Model, entry.Account = agent.Agy, r.Model, ""
 	case agent.OpenCodeCommand(r.Command) && openCodeLimit(raw):
-		entry.Agent, entry.Model = agent.OpenCode, r.Model
+		entry.Agent, entry.Model, entry.Account = agent.OpenCode, r.Model, ""
 	case string(raw) != `"rate_limit"`:
 		return false, nil
 	}

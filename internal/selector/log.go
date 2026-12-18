@@ -34,6 +34,8 @@ type Entry struct {
 	QuotaNote  string          `json:"quota_note,omitempty"`
 	ResetAt    *time.Time      `json:"reset_at,omitempty"`
 	Item       int             `json:"item,omitempty"`
+	// Account is a Claude rate_limit's account (ClaudeAccount), "" for the default one
+	Account string `json:"account,omitempty"`
 	// Reused is a start that found the session running and started nothing
 	Reused bool `json:"reused,omitempty"`
 	// Delivered is a close's: its HEAD found in the default branch or an open or merged PR; false for --local and a
@@ -43,7 +45,20 @@ type Entry struct {
 	Cost *float64 `json:"cost_usd,omitempty"`
 	// Lost is how many commits on no remote a --local --force close lost
 	Lost int `json:"lost,omitempty"`
+	// PR is the PR/MR a plain close found the worker's HEAD in; left out when the HEAD is in the default branch, and
+	// for a close that doesn't look it up (--local, a takeover's, the sidebar's)
+	PR int `json:"pr,omitempty"`
+	// Why is a takeover's --why (Whys); left out when the coordinator gave none
+	Why string `json:"why,omitempty"`
+	// Rounds and NotFixed are a close's review rounds and findings left, from the worker's final note (ReviewFields);
+	// both left out, never zero, when the note has no such line or the close found no note
+	Rounds   *int `json:"rounds,omitempty"`
+	NotFixed *int `json:"not_fixed,omitempty"`
 }
+
+// Whys are the values of dev agent start --from's --why: the old worker hit its limit, got stuck, delivered wrong
+// work, or anything else.
+var Whys = []string{"limit", "stuck", "wrong", "other"}
 
 // Log appends e, stamped now when it has no time, to the selector log.
 func Log(e Entry) error {

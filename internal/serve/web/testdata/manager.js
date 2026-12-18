@@ -278,6 +278,7 @@ const ctx = {
     }
     if (p === '/v1/manager/messages?limit=200' && ctx.olderMessages) return res(200, { messages: ctx.olderMessages, has_more: false, next_cursor: 'c2', session_id: 's1' });
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
+    if (p === '/v1/manager/push' && ctx.pushState) return res(200, ctx.pushState);
     return res(404, { error: 'not found' });
   },
   EventSource: class {
@@ -1090,6 +1091,22 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ctx.dialogsUnread = false;
     await run('refreshAll(false)');
     check('all read: nothing waits', els['inbox-empty'].hidden === false && els['inbox-unread'].hidden === true && els['inbox-bar'].hidden === true);
+    // An installed page that could notify and doesn't keeps the panel in reach: the button is at its bottom
+    ctx.navigator.standalone = true;
+    Object.assign(ctx, { PushManager: class {}, Notification: { permission: 'default' } });
+    ctx.navigator.serviceWorker = { getRegistration: async () => undefined };
+    ctx.pushState = { on: true, key: 'k', subscribed: false };
+    await run('push.at = 0; loadPush()');
+    check('with notifications to turn on the bar says so', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Powiadomienia są wyłączone' && els['inbox-bar'].classList.contains('calm') && els['push-row'].hidden === false && els['push-btn'].textContent === 'Włącz powiadomienia');
+    // Once it notifies, the panel stays in reach: the button that turns it off is there too
+    ctx.navigator.serviceWorker = { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({}) } }) };
+    ctx.pushState = { on: true, key: 'k', subscribed: true };
+    await run('push.at = 0; loadPush()');
+    check('with notifications on the bar says so', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Powiadomienia są włączone' && els['inbox-bar'].classList.contains('calm') && els['push-btn'].textContent === 'Wyłącz');
+    ctx.pushState = { on: false };
+    await run('push.at = 0; loadPush()');
+    check('and goes with the switch on the Mac', els['inbox-bar'].hidden === true && els['push-row'].hidden === true);
+    delete ctx.navigator.standalone;
     [ctx.lists, dialogsStatus, dialogsBody] = was;
     ctx.replyPosts = [];
     await run('refreshAll(false)');
@@ -2202,6 +2219,12 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('a late 401 of the old session leaves the new one its list', run('ui.dialogs.length') === 1);
   run('ui.paired = true');
   check('gone: says so', (await answer([409, { result: 'gone' }], [])).includes('Tego pytania już nie ma'));
+  const counting = { ...prompt, denies_at: Math.floor(Date.now() / 1000) + 60 };
+  await showPrompt([counting]);
+  check('a prompt Claude answers itself in time: the card says about when',
+    textOf(dlgBox).includes(`Claude sam odmówi około ${new Date(counting.denies_at * 1000).toLocaleTimeString('pl-PL')}`) && optBtns().length === 3);
+  cardText = await answer([409, { result: 'gone', counted_out: true }], []);
+  check('gone with its countdown over: Claude denied it itself, unless the terminal answered', cardText.includes('minął czas, po którym Claude sam odmawia') && optBtns().length === 0);
   check('refused: not sent, with the reason', /^Nie wysłane.*no right/.test(await answer([403, { error: 'no right' }], [prompt])) && optBtns().length === 3);
   check('the Mac failed: it may have been sent', (await answer([500, { error: 'the log' }], [prompt])).startsWith('Nie wiadomo, czy wysłane'));
   check('no reply: it may have been sent', (await answer('down', [prompt])).startsWith('Nie wiadomo, czy wysłane'));

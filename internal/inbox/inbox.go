@@ -35,6 +35,10 @@ const OptOff = "@dev_boss_inbox"
 // OptNote is the pane option holding a worker's latest note (Note.Summary), which the boss previews show.
 const OptNote = "@dev_boss_note"
 
+// OptReview is the pane option holding the review line (selector.ReviewLine's form) a worker's last finished turn
+// ended with, unset when it ended with none: a close reads it without the boss's inbox.
+const OptReview = "@dev_review_line"
+
 // Note kinds.
 const (
 	Finished = "finished"

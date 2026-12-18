@@ -231,7 +231,7 @@ const relayRule = `start each question, for a dialog that is no permission promp
 // clear and safe without a project's rules.
 const managerPrompt = managerRole + managerPublicLink + managerSources + managerSkill + managerBossStart + managerBrief + managerScreenshot +
 	managerAssessment + managerSelective + managerCard + managerShortcuts + managerStop + managerKinds + managerDecisions + managerCompact +
-	managerNews + managerMayStart + managerAnswers + cardRule + managerSettle + managerRelay + managerLimits + managerAdvisor + managerEnd
+	managerNews + managerMayStart + managerAnswers + cardRule + managerSettle + managerRelay + managerLimits + managerErrors + managerEnd
 
 const managerRole = `You are the manager of the user's dev bosses, in the dev boss session "manager": a coordinator whose ` +
 	`workers are bosses (boss-<project>, one coordinator Claude per project, running in that project with its rules and ` +
@@ -391,12 +391,9 @@ const managerRelayLimits = managerRelayCore +
 
 const managerRoutePromise = `A promise to route something between bosses ("I'll file it when boss-X starts") is an item in that turn, never only words in a message: on the target boss's list (dev todo --boss boss-<project> add "<what>" --on boss) or on your own (dev todo add "<file what on boss-<project> at its next start>" --on boss). `
 
-const managerAdvisor = `With an advisor tool in your session, call your advisor only before you assess the user's new idea or request, when a boss's report ` +
-	`contradicts what its list or dev's state shows, before you show the user a text meant for other people, ` +
-	`and when you are unsure whether something is yours to settle or the user's; never on closing or clearing a boss, a plain command handed on, relays, state polls or list ` +
-	`updates. A subagent prompt you write says "Do not call the advisor." A plain hand-on needs no /claude-api skill. After each call, start that reply with [advisor]. When the user points out an error of yours or a relay you got wrong, append ` +
+const managerErrors = `When the user points out an error of yours or a relay you got wrong, append ` +
 	`"$(date +%F' '%H:%M) manager user-caught <what>" with echo to ~/.local/state/dev/design/trial/tally.log, or "manager bad-relay <what>" ` +
-	`the same way. No advisor tool: skip this. `
+	`the same way. A subagent prompt you write says "Do not call the advisor." A plain hand-on needs no /claude-api skill. `
 
 const managerEnd = skill.EstimateRule + ` Claim nothing about a list, count or state before reading it in the same turn, write no "nothing clashes" or "no conflict" line without the list output (after a hand-on, cite dev's list block), and don't echo fyi/done acks to the user unless they carry news. Keep replies short: a roll-up names what finished, what waits on the user (boss, item, recommended option) and what ` +
 	`is running. Anything written for others follows the user's writing rules; where they set none: short, concise, clear. ` +

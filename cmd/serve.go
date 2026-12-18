@@ -188,7 +188,7 @@ refused as well.`, serve.DefaultPort),
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
 	cmd.MarkFlagsMutuallyExclusive("test", "install")
 	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
-	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeQuestionsCmd(), newServeRatesCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
+	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeQuestionsCmd(), newServePushCmd(), newServeRatesCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
 	return cmd
 }
 
@@ -418,6 +418,9 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	questionsGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeQuestions, false)(next))
 	}
+	pushGuard := func(next http.Handler) http.Handler {
+		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
+	}
 	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
 	questions := newPageQuestions(tmux.New(), dir, dialogs.log, auth.AnyMayAnswerQuestions)
 	dialogs.held = questions.list
@@ -478,6 +481,8 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		QuestionsOff:          func() (bool, error) { return pageask.Off(dir) },
 		QuestionsSwitch:       questions.flip,
 		QuestionsRun:          questionsRun,
+		PushGuard:             pushGuard,
+		PushDir:               dir,
 		ManagerSendGuard:      mgrGuard,
 		ManagerRateGuard:      rateGuard,
 		Pair:                  http.HandlerFunc(auth.Pair),

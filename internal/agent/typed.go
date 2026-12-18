@@ -2,9 +2,11 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/ppf/dev/internal/tmux"
@@ -21,6 +23,7 @@ const typedStale = 24 * time.Hour
 // a 0600 file in starts under the state directory (state is asked for it only then). The shell runs its text as if
 // typed, so an alias applies, the agent stays the pane's command and ends with the pane (bash leaves a job started
 // from a file it reads with "." running). The file removes itself first, and remove deletes one that was never typed.
+// A state directory so deep that the short line is over TypedMax too is an error.
 func Typed(state func() (string, error), line string) (typed string, remove func() error, err error) {
 	if len(line) <= TypedMax {
 		return line, func() error { return nil }, nil
@@ -52,13 +55,23 @@ func Typed(state func() (string, error), line string) (typed string, remove func
 	if err = errors.Join(err, f.Close()); err != nil {
 		return "", nil, errors.Join(err, remove())
 	}
-	return `eval "$(command cat ` + tmux.ShellJoin(path) + `)"`, remove, nil
+	typed = `eval "$(command cat ` + tmux.ShellJoin(path) + `)"`
+	if len(typed) > TypedMax {
+		return "", nil, errors.Join(fmt.Errorf("the start file's path is too long to type (%d bytes, at most %d): %s", len(typed), TypedMax, path), remove())
+	}
+	return typed, remove, nil
 }
+
+// startFile is a name os.CreateTemp gives a start file.
+var startFile = regexp.MustCompile(`^start-\d+\.sh$`)
 
 // removeStale removes the start files in dir older than typedStale: their pane went away before its shell read them.
 func removeStale(dir string) {
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
+		if !startFile.MatchString(e.Name()) {
+			continue
+		}
 		if info, err := e.Info(); err == nil && info.Mode().IsRegular() && time.Since(info.ModTime()) > typedStale {
 			_ = os.Remove(filepath.Join(dir, e.Name()))
 		}

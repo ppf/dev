@@ -601,7 +601,7 @@ func TestOpenCodePool(t *testing.T) {
 	if q := read(now); q.Known || q.Error != openCodeBlind {
 		t.Fatalf("no hit: %+v, want unknown and blind", q)
 	}
-	if err := Log(Entry{Event: "rate_limit", Session: "dev-o", Agent: "opencode", Model: "gemini-4-hydrogen", Time: now}); err != nil {
+	if err := Log(Entry{Event: "rate_limit", Session: "dev-o", Agent: "opencode", Model: "gemini-helium", Time: now}); err != nil {
 		t.Fatal(err)
 	}
 	snap, _ := ReadQuota(context.Background(), QuotaReader{StateDir: devStateDir, Allowed: []string{"opencode"}, Now: now.Add(59 * time.Minute)})
@@ -611,7 +611,7 @@ func TestOpenCodePool(t *testing.T) {
 	if q := read(now.Add(time.Hour)); q.Known {
 		t.Errorf("an hour after the hit: %+v, want unknown", q)
 	}
-	if Pool("opencode", "gemini-4-neon") != "opencode" || ModelFamily(Option{Agent: "opencode", Model: "gemini-4-hydrogen"}) != "google" {
+	if Pool("opencode", "gemini-4-neon") != "opencode" || ModelFamily(Option{Agent: "opencode", Model: "gemini-helium"}) != "google" {
 		t.Error("opencode is its own pool, of Google's family")
 	}
 	if f, err := AuthorFamily("opencode"); err != nil || f != "google" {

@@ -63,6 +63,91 @@ func TestParsePermission(t *testing.T) {
 	}
 }
 
+// The claude-permission-countdown goldens are Claude Code 2.1.352's screens, auto mode: counting, a second before it
+// denies, after a key stopped the count, and after Claude denied the call itself: that one is with the screen package's
+// captures, whose test takes each one here for an open dialog. No hook says that Claude denied, see
+// claude-permission-countdown-hooks.txt.
+func TestParsePermissionCountdown(t *testing.T) {
+	const note = "Dangerous rm operation on working directory or its ancestor: /tmp/ap13/work"
+	for file, want := range map[string]Permission{
+		"claude-permission-countdown":         {Counting: true, DeniesIn: 107},
+		"claude-permission-countdown-last":    {Counting: true, DeniesIn: 1},
+		"claude-permission-countdown-stopped": {},
+	} {
+		p, ok := ParsePermission(golden(t, file))
+		if !ok || p.Counting != want.Counting || p.DeniesIn != want.DeniesIn || p.Note != note || p.Body != "rm -rf /tmp/ap13/work" || len(p.Options) != 2 {
+			t.Errorf("%s: %v %+v", file, ok, p)
+		}
+	}
+	// The same prompt a second later: a reply still finds it, and a key that didn't take isn't taken for one that did
+	first, _ := parseDialog(golden(t, "claude-permission-countdown"))
+	last, _ := parseDialog(golden(t, "claude-permission-countdown-last"))
+	stopped, _ := parseDialog(golden(t, "claude-permission-countdown-stopped"))
+	if first.sig() != last.sig() || changed(first, last, true) || first.sig() == stopped.sig() || !strings.Contains(first.sig(), "automaticallyblock") {
+		t.Errorf("sig: %q, %q, %q", first.sig(), last.sig(), stopped.sig())
+	}
+	if p, ok := ParsePermission(golden(t, "../../screen/testdata/claude-permission-countdown-denied")); ok {
+		t.Errorf("denied: parsed %+v", p)
+	}
+	const line = "⚠ Claude Code will automatically block this request in 0:42, to avoid holding up an unattended session"
+	rule, frame := strings.Repeat("─", 120), strings.Repeat("╌", 120)
+	const opts = "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+	for name, tt := range map[string]struct {
+		capture string
+		want    bool
+		note    string
+	}{
+		"wrapped by a narrow screen": {rule + "\n Bash command\n" + frame + "\n ls\n" + frame + "\n Careful\n ⚠ Claude Code will automatically block this request in\n 0:42, to avoid holding up an\n unattended session" + opts, true, "Careful"},
+		"above the frame":            {rule + "\n Bash command\n " + line + "\n" + frame + "\n ls\n" + frame + opts, true, ""},
+		"the command's own words":    {rule + "\n Bash command\n" + frame + "\n echo x\n " + line + "\n" + frame + opts, false, ""},
+		"in the middle of a line":    {rule + "\n Bash command\n" + frame + "\n ls\n" + frame + "\n Note: " + line + opts, false, "Note: " + line},
+	} {
+		p, ok := ParsePermission(tt.capture)
+		if !ok || p.Counting != tt.want || p.Counting && p.DeniesIn != 42 || p.Note != tt.note {
+			t.Errorf("%s: %v %+v", name, ok, p)
+		}
+		// A second later it is the same prompt, wrapped too
+		now, _ := ParseDialogView(tt.capture)
+		then, _ := ParseDialogView(strings.Replace(tt.capture, "0:42", "0:41", 1))
+		if (now.Key == then.Key) != tt.want {
+			t.Errorf("%s: the same key a second later: %v", name, !tt.want)
+		}
+	}
+}
+
+// Only the time on Claude's own countdown line, outside the frame, is no part of a prompt's key and sig: in a command's or
+// file's own text it is another prompt, and so it is where no frame says which text is whose.
+func TestCountdownKey(t *testing.T) {
+	const line = "⚠ Claude Code will automatically block this request in 0:42, to avoid holding up an unattended session"
+	rule, frame := strings.Repeat("─", 120), strings.Repeat("╌", 120)
+	const opts = "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+	const create = "\n Do you want to create notes.txt?\n ❯ 1. Yes\n   2. No\n"
+	for name, tt := range map[string]struct {
+		capture string
+		same    bool
+	}{
+		"Claude's line under a command": {rule + "\n Bash command\n" + frame + "\n ls\n" + frame + "\n " + line + opts, true},
+		"Claude's line under an edit":   {rule + "\n Create file\n notes.txt\n" + frame + "\n  1 hi\n" + frame + "\n " + line + "\n" + create, true},
+		"a command's own words":         {rule + "\n Bash command\n" + frame + "\n echo x\n " + line + "\n" + frame + opts, false},
+		"an edit's own words":           {rule + "\n Create file\n notes.txt\n" + frame + "\n  1 " + line + "\n" + frame + create, false},
+		"both, the edit's time changed": {rule + "\n Create file\n notes.txt\n" + frame + "\n  1 " + line + "\n" + frame + "\n " + strings.Replace(line, "0:42", "1:30", 1) + "\n" + create, false},
+		"a frameless prompt":            {rule + "\n Bash command\n " + line + opts, false},
+		"a prompt with no top rule":     {" Bash command\n" + frame + "\n ls\n" + frame + "\n " + line + opts, false},
+		"a cut prompt":                  {rule + "\n Bash command\n" + frame + "\n ls\n" + frame + "\n " + line + opts + " ↓ 12 more lines\n", false},
+	} {
+		later := strings.Replace(tt.capture, "0:42", "0:41", 1)
+		now, ok := parseDialog(tt.capture)
+		then, _ := parseDialog(later)
+		if !ok || (now.sig() == then.sig()) != tt.same || changed(now, then, true) == tt.same {
+			t.Errorf("%s: %v, the same sig a second later: %v", name, ok, !tt.same)
+		}
+		view, _ := ParseDialogView(tt.capture)
+		if next, _ := ParseDialogView(later); (view.Key == next.Key) != tt.same {
+			t.Errorf("%s: the same key a second later: %v", name, !tt.same)
+		}
+	}
+}
+
 func TestParsePermissionNotWhole(t *testing.T) {
 	const opts = "\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
 	rule := strings.Repeat("─", 60)

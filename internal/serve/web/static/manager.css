@@ -1010,6 +1010,7 @@ body.lb-open, body.drawer-open {
 .inbox-none p { margin: 0; }
 .inbox-none p + p { margin-top: 4px; color: var(--meta); font-size: 13.5px; }
 .inbox-bar { display: none; width: 100%; min-height: 44px; align-items: center; justify-content: space-between; gap: 12px; margin: 0 0 8px; padding: 8px 14px; border: 0; border-radius: 12px; background: var(--hot-wash); color: var(--hot); font-size: 14.5px; font-weight: 600; text-align: left; }
+.inbox-bar.calm { background: var(--well); color: var(--ink2); }
 
 .stack { display: flex; flex-direction: column; gap: 12px; }
 
