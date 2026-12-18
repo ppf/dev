@@ -78,13 +78,14 @@ type Project struct {
 	Bot              *bool `toml:"bot,omitempty"`
 	// What any bot may do in the project (BotSwitchErr), each off by default and never switched on by bot_all:
 	// add cards; close them, read what is open on its lists and triage it; read its bot cards' full history; start
-	// cards (project "dev" only, with bot_todo_start_enabled).
-	BotTodo        bool `toml:"bot_todo,omitempty"`
-	BotTodoDone    bool `toml:"bot_todo_done,omitempty"`
-	BotTodoHistory bool `toml:"bot_todo_history,omitempty"`
-	BotTodoStart   bool `toml:"bot_todo_start,omitempty"`
-	oldBotKeys     []string
-	botAll         bool
+	// cards (project "dev" only, with bot_todo_start_enabled); rate decisions in batches (project "dev" only).
+	BotTodo            bool `toml:"bot_todo,omitempty"`
+	BotTodoDone        bool `toml:"bot_todo_done,omitempty"`
+	BotTodoHistory     bool `toml:"bot_todo_history,omitempty"`
+	BotTodoStart       bool `toml:"bot_todo_start,omitempty"`
+	BotDecisionRatings bool `toml:"bot_decision_ratings,omitempty"`
+	oldBotKeys         []string
+	botAll             bool
 	// BossEffort sets effort for a new Claude boss or a new Codex boss with a resolved model.
 	BossEffort string `toml:"boss_effort,omitempty"`
 	// Models optionally overrides [selector.models] per agent for this project.
@@ -147,6 +148,8 @@ const (
 	BotTodoDone    = "bot_todo_done"
 	BotTodoHistory = "bot_todo_history"
 	BotTodoStart   = "bot_todo_start"
+	// BotDecisionRatings is not in BotSwitchOn: it opens no list or card read.
+	BotDecisionRatings = "bot_decision_ratings"
 )
 
 // oldBotKey is a key that once gave or narrowed bots' rights by name. While projects.toml has it, the switches it
@@ -179,7 +182,7 @@ func (p Project) BotSwitchErr(key string) error {
 	if err := p.OldBotKeyErr(key); err != nil {
 		return err
 	}
-	on := map[string]bool{BotTodo: p.BotTodo, BotTodoDone: p.BotTodoDone, BotTodoHistory: p.BotTodoHistory, BotTodoStart: p.BotTodoStart}
+	on := map[string]bool{BotTodo: p.BotTodo, BotTodoDone: p.BotTodoDone, BotTodoHistory: p.BotTodoHistory, BotTodoStart: p.BotTodoStart, BotDecisionRatings: p.BotDecisionRatings}
 	if !on[key] {
 		return fmt.Errorf("%s is off for project %q", key, p.Name)
 	}
@@ -606,6 +609,9 @@ func decodeProjects(path string, data []byte, reserved []string) (bool, []Projec
 		if p.BotTodoStart && p.Name != "dev" {
 			return false, nil, fmt.Errorf("config: %s: project %q: bot_todo_start is only allowed on project \"dev\"", path, p.Name)
 		}
+		if p.BotDecisionRatings && p.Name != "dev" {
+			return false, nil, fmt.Errorf("config: %s: project %q: bot_decision_ratings is only allowed on project \"dev\"", path, p.Name)
+		}
 		p.oldBotKeys = oldAll
 		if i < len(oldByProject) {
 			p.oldBotKeys = slices.Concat(oldAll, oldByProject[i])
@@ -623,7 +629,7 @@ func decodeProjects(path string, data []byte, reserved []string) (bool, []Projec
 }
 
 func (p Project) botOpen() bool {
-	return p.BotEnabled() || p.BotTodo || p.BotTodoDone || p.BotTodoHistory || p.BotTodoStart
+	return p.BotEnabled() || p.BotTodo || p.BotTodoDone || p.BotTodoHistory || p.BotTodoStart || p.BotDecisionRatings
 }
 
 // checkBotNames rejects names that collide by case or journal directory when bot access is on for either.

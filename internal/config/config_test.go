@@ -114,7 +114,7 @@ func TestBotNamesUnicodeEquivalent(t *testing.T) {
 
 // What bots may do is the project's switches: all off by default, none read from another, bot_all switching on none.
 func TestBotSwitches(t *testing.T) {
-	keys := []string{BotTodo, BotTodoDone, BotTodoHistory, BotTodoStart}
+	keys := []string{BotTodo, BotTodoDone, BotTodoHistory, BotTodoStart, BotDecisionRatings}
 	for _, on := range keys {
 		projects, err := Load(write(t, "projects.toml", "bot_all = true\n[[project]]\nname = 'dev'\npath = '/tmp/dev'\n"+on+" = true\n[[project]]\nname = 'vitay'\npath = '/tmp/vitay'\n"), nil)
 		if err != nil {
@@ -131,11 +131,32 @@ func TestBotSwitches(t *testing.T) {
 	}
 }
 
+// bot_decision_ratings is off by default, is refused at load on any project but exactly "dev", and opens no list read.
+func TestBotDecisionRatingsSwitch(t *testing.T) {
+	projects, err := Load(write(t, "projects.toml", "bot_all = true\n[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot = true\nbot_todo = true\n"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := projects[0].BotSwitchErr(BotDecisionRatings); err == nil {
+		t.Error("bot_decision_ratings on by default")
+	}
+	projects, err = Load(write(t, "projects.toml", "[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_decision_ratings = true\n"), nil)
+	if err != nil || projects[0].BotSwitchErr(BotDecisionRatings) != nil || projects[0].BotSwitchOn() {
+		t.Fatalf("dev with only bot_decision_ratings: %v, BotSwitchOn %v", err, err == nil && projects[0].BotSwitchOn())
+	}
+	for _, name := range []string{"vitay", "client-x", "DEV", "Dev", "manager", "group/dev", "dev2"} {
+		_, err := Load(write(t, "projects.toml", "[[project]]\nname = '"+name+"'\npath = '/tmp/x'\nbot_decision_ratings = true\n"), nil)
+		if err == nil || !strings.Contains(err.Error(), `bot_decision_ratings is only allowed on project "dev"`) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 // A file with an old key, whatever it holds and wherever it is, loads for every reader; the switches the key stood
 // for stay off until it is gone, and the refusal names both.
 func TestOldBotKeys(t *testing.T) {
 	const top, project, channel, selector, models = "top", "project", "channel", "selector", "models"
-	all := []string{BotTodo, BotTodoDone, BotTodoHistory, BotTodoStart}
+	all := []string{BotTodo, BotTodoDone, BotTodoHistory, BotTodoStart, BotDecisionRatings}
 	for _, old := range []struct {
 		key     string
 		off     []string
@@ -157,7 +178,7 @@ func TestOldBotKeys(t *testing.T) {
 				}
 				body := at(top) + "manager_auto_start = false\nbot_todo_start_enabled = true\n[selector]\nmax_codex_high = 3\n" + at(selector) +
 					"[selector.models]\nclaude = ['opus']\n" + at(models) +
-					"[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_todo = true\nbot_todo_done = true\nbot_todo_history = true\nbot_todo_start = true\n" + at(project) +
+					"[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_todo = true\nbot_todo_done = true\nbot_todo_history = true\nbot_todo_start = true\nbot_decision_ratings = true\n" + at(project) +
 					"[[project.channel]]\nname = 'test'\ntype = 'fake'\n" + at(channel) +
 					"[[project]]\nname = 'other'\npath = '/tmp/other'\ngroup = 'g'\nbot_todo = true\nbot_todo_done = true\nbot_todo_history = true\n"
 				t.Run(old.key+"/"+value+"/"+place, func(t *testing.T) {
@@ -188,7 +209,7 @@ func TestOldBotKeys(t *testing.T) {
 					for i, p := range projects {
 						for _, key := range all {
 							err := p.BotSwitchErr(key)
-							if key == BotTodoStart && i == 1 {
+							if (key == BotTodoStart || key == BotDecisionRatings) && i == 1 {
 								continue // dev's alone
 							}
 							if want := slices.Contains(old.off, key) && (i == 0 || !ownOnly); !want && err != nil {

@@ -160,11 +160,18 @@ type BossLine struct {
 
 // ManagerHandoffRating mirrors R2 (#705) decision rating fields for the /manager Decisions inbox.
 type ManagerHandoffRating struct {
-	Verdict string `json:"verdict"`
-	WhyNot  string `json:"why_not,omitempty"`
-	Actor   string `json:"actor"`
-	Via     string `json:"via"`
-	At      int64  `json:"at"`
+	Verdict      string `json:"verdict"`
+	WhyNot       string `json:"why_not,omitempty"`
+	Actor        string `json:"actor"`
+	Via          string `json:"via"`
+	At           int64  `json:"at"`
+	Unverified   bool   `json:"unverified,omitempty"`
+	SourceLabel  string `json:"source_label,omitempty"`
+	BatchID      string `json:"batch_id,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	Bot          string `json:"bot,omitempty"`
+	UserQuote    string `json:"user_quote,omitempty"`
+	ConfirmQuote string `json:"confirm_quote,omitempty"`
 }
 
 // ManagerHandoff is a no-card handoff shown in the /manager Decisions inbox.
@@ -586,11 +593,13 @@ func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *M
 		_, _ = fmt.Fprintf(h, "p:%v:%s:%d:%d:%d|", policy.RequireCards, policy.Reason, policy.WindowTotal, policy.WindowFalseStarts, policy.ConsecutiveFalse)
 	}
 	for _, x := range handoffs {
-		rv, ra, rw := "", int64(0), ""
+		rv, ra, rw, rvia, ract, rbid := "", int64(0), "", "", "", ""
+		runv := false
 		if x.Rating != nil {
 			rv, ra, rw = x.Rating.Verdict, x.Rating.At, x.Rating.WhyNot
+			rvia, ract, rbid, runv = x.Rating.Via, x.Rating.Actor, x.Rating.BatchID, x.Rating.Unverified
 		}
-		_, _ = fmt.Fprintf(h, "h:%s:%v:%v:%s:%d:%s:%d:%s|", x.ID, x.Stoppable, x.FalseStart, x.CancelState, x.StoppedAt, rv, ra, rw)
+		_, _ = fmt.Fprintf(h, "h:%s:%v:%v:%s:%d:%s:%d:%s:%s:%s:%s:%v|", x.ID, x.Stoppable, x.FalseStart, x.CancelState, x.StoppedAt, rv, ra, rw, rvia, ract, rbid, runv)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }

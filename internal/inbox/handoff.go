@@ -96,20 +96,45 @@ type Handoff struct {
 
 // Decision rating verdicts and limits matching R2 (#705) semantics.
 const (
-	RatingAgree     = "agree"
-	RatingDisagree  = "disagree"
-	MaxRatingWhyNot = 500
+	RatingAgree           = "agree"
+	RatingDisagree        = "disagree"
+	RatingCleared         = "cleared"
+	RatingViaOpenBotChat  = "openbot_chat"
+	ChatUnverifiedLabelPL = "z czatu, niepotwierdzone przez dev"
+	MaxRatingWhyNot       = 500
 )
 
-// HandoffRating records the user's explicit rating of a manager no-card handoff decision.
+// HandoffRating records an explicit rating (or undo) of a manager no-card handoff decision.
 // Its fields mirror R2 (#705) rating rows so Etap 2 can present handoffs and R2 decisions in one inbox.
 type HandoffRating struct {
-	Verdict string `json:"verdict"`           // "agree" | "disagree"
-	WhyNot  string `json:"why_not,omitempty"` // optional reason for "disagree" (<= 500 runes)
-	Actor   string `json:"actor"`             // "user" (user-only)
-	Via     string `json:"via"`               // "page" | "cli"
-	At      int64  `json:"at"`                // unix seconds
-	Device  string `json:"device,omitempty"`  // paired device label when rated via page
+	Verdict       string `json:"verdict"`                   // "agree" | "disagree" | "cleared"
+	WhyNot        string `json:"why_not,omitempty"`         // optional reason for "disagree" (<= 500 runes)
+	Actor         string `json:"actor"`                     // "user" or "bot:<name>"
+	Via           string `json:"via"`                       // "page" | "cli" | "openbot_chat"
+	At            int64  `json:"at"`                        // unix seconds
+	Device        string `json:"device,omitempty"`          // paired device label when rated via page
+	Unverified    bool   `json:"unverified,omitempty"`      // true for OpenBot chat batch ratings
+	SourceLabel   string `json:"source_label,omitempty"`    // ChatUnverifiedLabelPL for chat batch ratings
+	BatchID       string `json:"batch_id,omitempty"`        // rating batch ID (e.g. "rb1")
+	BatchHash     string `json:"batch_hash,omitempty"`      // canonical SHA-256 of the frozen batch
+	Mode          string `json:"mode,omitempty"`            // "batch" | "individual"
+	Bot           string `json:"bot,omitempty"`             // the bot's --by signature
+	Proposed      string `json:"proposed,omitempty"`        // bot's proposed verdict
+	UserQuote     string `json:"user_quote,omitempty"`      // verbatim user chat reply supplied by bot
+	ConfirmQuote  string `json:"confirm_quote,omitempty"`   // verbatim user confirmation reply supplied by bot
+	UndoesBatchID string `json:"undoes_batch_id,omitempty"` // set on "cleared" undo rows
+	UndoReason    string `json:"undo_reason,omitempty"`     // optional user reason on undo
+}
+
+// IsPersonal reports whether r is a confirmed personal user rating (not an unverified chat-batch rating or undo).
+func (r *HandoffRating) IsPersonal() bool {
+	if r == nil {
+		return false
+	}
+	if r.Unverified || r.Via == RatingViaOpenBotChat || r.BatchID != "" || r.Verdict == RatingCleared {
+		return false
+	}
+	return r.Actor == "" || r.Actor == "user"
 }
 
 // IsNoCardWork reports whether h is a work handoff that skipped the approval card (--go or --command).

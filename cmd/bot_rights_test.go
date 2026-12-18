@@ -705,3 +705,53 @@ func TestBotFoldersTable(t *testing.T) {
 		})
 	}
 }
+
+// unixTimes are the second-resolution times two environments made a moment apart may differ in.
+var unixTimes = regexp.MustCompile(`\b1\d{9}\b`)
+
+// orderFree is JSON out with every array sorted: cards made in the same second may come in either order.
+func orderFree(t *testing.T, out string) string {
+	var v any
+	if err := json.Unmarshal([]byte(out), &v); err != nil {
+		return out
+	}
+	var sortAll func(any) any
+	sortAll = func(v any) any {
+		switch v := v.(type) {
+		case map[string]any:
+			for k, sub := range v {
+				v[k] = sortAll(sub)
+			}
+		case []any:
+			keys := make([]string, len(v))
+			for i, sub := range v {
+				b, _ := json.Marshal(sortAll(sub))
+				keys[i] = string(b)
+			}
+			slices.Sort(keys)
+			return keys
+		}
+		return v
+	}
+	b, err := json.Marshal(sortAll(v))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+// bot_decision_ratings opens no list, card or triage read: a bot sees the same with it as with no switch on.
+func TestBotDecisionRatingsOpensNoReads(t *testing.T) {
+	reads := func(config string) []string {
+		rightsEnv(t, config)
+		var outs []string
+		for _, args := range [][]string{{"todo", "lists"}, {"todo", "cards"}, {"triage", "list"}, {"todo", "done", "1", "--list", "boss-dev", "--text", "x", "--reason", "stale now"}} {
+			out, _, _ := execute(t, "", append(append([]string{"bot"}, args...), "--by", "Planner")...)
+			outs = append(outs, orderFree(t, unixTimes.ReplaceAllString(out, "0")))
+		}
+		return outs
+	}
+	if off, on := reads(rightsConfig("", allSwitches)), reads(rightsConfig("bot_decision_ratings = true", allSwitches)); !reflect.DeepEqual(off, on) {
+		t.Errorf("with bot_decision_ratings on dev:\n%q\nwith no switch:\n%q", on, off)
+	}
+}

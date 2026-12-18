@@ -3202,6 +3202,141 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ctx.bosses = [];
   }
 
+  // Unverified OpenBot chat batch ratings (#1185): badge, provenance details, and active personal rating buttons
+  {
+    run(`var chatWas = [ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter];
+      ui.paired = true; ui.decisionsFilter = 'all';
+      ui.decisions = [
+        {
+          project: 'dev', seq: 818, item: 1170, kind: 'decision', who: 'boss:boss-dev',
+          question: 'Nazwa flagi formatu?', pick: '--format',
+          options: [{ label: '--format', recommended: true }, { label: '--fmt' }],
+          rating: {
+            seq: 825, at: '2026-12-16T10:19:00Z', verdict: 'agree',
+            via: 'openbot_chat', unverified: true,
+            source_label: 'z czatu, niepotwierdzone przez dev',
+            batch_id: 'rb1', bot: 'Rater One',
+            user_quote: 'zielone poza H101'
+          }
+        },
+        {
+          project: 'dev', seq: 804, item: 1162, kind: 'decision', who: 'boss:boss-dev',
+          question: 'Timeout HTTP?', pick: '15s',
+          options: [{ label: '15s', recommended: true }, { label: '30s' }],
+          rating: {
+            seq: 826, at: '2026-12-16T10:19:00Z', verdict: 'disagree',
+            why_not: 'Zostawić 30s', via: 'openbot_chat', unverified: true,
+            source_label: 'z czatu, niepotwierdzone przez dev',
+            batch_id: 'rb1', bot: 'Rater One',
+            user_quote: 'czerwone dev:804'
+          }
+        }
+      ];
+      ui.managerState = {
+        ...ui.managerState,
+        recent_handoffs: [
+          {
+            id: 'H104', kind: 'typed go', boss: 'boss-dev', line: 'Poprawka testu', at: 1765880000,
+            rating: {
+              verdict: 'agree', actor: 'bot:Rater One', via: 'openbot_chat', at: 1765880100,
+              unverified: true, source_label: 'z czatu, niepotwierdzone przez dev',
+              batch_id: 'rb1', bot: 'Rater One', user_quote: 'zielone poza H101'
+            }
+          },
+          {
+            id: 'H105', kind: 'command', boss: 'boss-dev', line: 'Refaktor modułu', at: 1765880001,
+            rating: {
+              verdict: 'disagree', why_not: 'Za szeroki zakres', actor: 'bot:Rater One',
+              via: 'openbot_chat', at: 1765880101, unverified: true,
+              source_label: 'z czatu, niepotwierdzone przez dev',
+              batch_id: 'rb1', bot: 'Rater One', user_quote: 'czerwone H105'
+            }
+          }
+        ]
+      };
+      renderDecisionsInbox();`);
+    const row = k => els['decisions-inbox-list'].children.find(r => r.dataset.decisionKey === k);
+    const dAgree = row('decision:dev:818');
+    const dDisagree = row('decision:dev:804');
+    const hAgree = row('handoff:H104');
+    const hDisagree = row('handoff:H105');
+
+    const hasClass = (el, c) => String(el?.className || '').split(/\s+/).includes(c);
+
+    check('unverified chat agree decision shows badge, not muted, and keeps both personal buttons',
+      textOf(dAgree).includes('Z czatu · niepotwierdzone') &&
+      !hasClass(dAgree, 'is-muted') &&
+      !!findBtnIn(dAgree, 'rate-agree') &&
+      !!findBtnIn(dAgree, 'rate-disagree'));
+    check('unverified chat disagree decision keeps both personal buttons with Nie zgadzam się label',
+      textOf(dDisagree).includes('Z czatu · niepotwierdzone') &&
+      !hasClass(dDisagree, 'is-muted') &&
+      !!findBtnIn(dDisagree, 'rate-agree') &&
+      textOf(findBtnIn(dDisagree, 'rate-disagree')) === 'Nie zgadzam się');
+    check('unverified chat agree handoff shows badge, not muted, and keeps both personal buttons',
+      textOf(hAgree).includes('Z czatu · niepotwierdzone') &&
+      !hasClass(hAgree, 'is-muted') &&
+      !!findBtnIn(hAgree, 'rate-agree') &&
+      !!findBtnIn(hAgree, 'rate-disagree'));
+    check('unverified chat disagree handoff keeps both personal buttons and opens disagree form with prefilled why_not',
+      textOf(hDisagree).includes('Z czatu · niepotwierdzone') &&
+      !!findBtnIn(hDisagree, 'rate-agree') &&
+      !!findBtnIn(hDisagree, 'rate-disagree'));
+
+    // Click Nie zgadzam się on unverified chat disagree handoff -> form MUST open with prefilled why_not.
+    findBtnIn(hDisagree, 'rate-disagree').on.click();
+    const hDisagreeAfter = row('handoff:H105');
+    const whyInput = findBtnIn(hDisagreeAfter, 'why-not-input');
+    check('clicking Nie zgadzam się on unverified chat disagree handoff opens form with prefilled why_not',
+      !!whyInput && whyInput.value === 'Za szeroki zakres');
+
+    // Click Nie zgadzam się on unverified chat disagree R2 decision -> form opens with prefilled why_not.
+    findBtnIn(dDisagree, 'rate-disagree').on.click();
+    const dDisagreeAfter = row('decision:dev:804');
+    const dWhyInput = findBtnIn(dDisagreeAfter, 'why-not-input');
+    check('clicking Nie zgadzam się on unverified chat disagree decision opens form with prefilled why_not',
+      !!dWhyInput && dWhyInput.value === 'Zostawić 30s');
+
+    // Verify unverified chat-rated items leave Do oceny (isDefaultDecisionItem === false) and stay in Historia.
+    check('chat-rated items leave Do oceny queue', run('collectDecisionInboxItems().filter(isDefaultDecisionItem).length') === 0);
+
+    // Expand details on both decision and handoff -> provenance block shows full label, batch_id and user_quote.
+    findBtnIn(dAgree, 'details').on.click();
+    findBtnIn(hAgree, 'details').on.click();
+    check('expanded unverified decision shows chat provenance and quote',
+      textOf(row('decision:dev:818')).includes('z czatu, niepotwierdzone przez dev') &&
+      textOf(row('decision:dev:818')).includes('paczka rb1') &&
+      textOf(row('decision:dev:818')).includes('zielone poza H101'));
+    check('expanded unverified handoff shows chat provenance and quote',
+      textOf(row('handoff:H104')).includes('z czatu, niepotwierdzone przez dev') &&
+      textOf(row('handoff:H104')).includes('paczka rb1') &&
+      textOf(row('handoff:H104')).includes('zielone poza H101'));
+
+    // Forged HTML/script in user_quote/bot/batch_id stays literal textContent (zero innerHTML injection).
+    run(`ui.decisions[0].rating.user_quote = '<img src=x onerror=alert(1)>';
+      ui.decisions[0].rating.bot = '<b>Evil</b>';
+      renderDecisionsInbox();`);
+    const forgedNode = row('decision:dev:818');
+    const hasInnerHTML = n => !!(n && ((n.innerHTML && n.innerHTML.includes('<img')) || (n.children || []).some(hasInnerHTML)));
+    check('forged HTML in chat rating metadata renders safely via textContent without innerHTML injection',
+      textOf(forgedNode).includes('<img src=x onerror=alert(1)>') && !hasInnerHTML(forgedNode));
+
+    // Upgrading to a personal rating removes the unverified badge, mutes the row, and hides the matching agree button.
+    run(`ui.decisions[0] = { ...ui.decisions[0], rating: { seq: 830, verdict: 'agree', via: 'web', unverified: false } };
+      ui.managerState.recent_handoffs[0] = { ...ui.managerState.recent_handoffs[0], rating: { verdict: 'agree', actor: 'user', via: 'page', at: 1765880200 } };
+      renderDecisionsInbox();`);
+    check('upgraded personal decision drops unverified badge and hides rate-agree',
+      !textOf(row('decision:dev:818')).includes('Z czatu · niepotwierdzone') &&
+      hasClass(row('decision:dev:818'), 'is-muted') &&
+      !findBtnIn(row('decision:dev:818'), 'rate-agree'));
+    check('upgraded personal handoff drops unverified badge and hides rate-agree',
+      !textOf(row('handoff:H104')).includes('Z czatu · niepotwierdzone') &&
+      hasClass(row('handoff:H104'), 'is-muted') &&
+      !findBtnIn(row('handoff:H104'), 'rate-agree'));
+
+    run('ui.expandedDecisions.clear(); ui.disagreeOpen.clear(); [ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter] = chatWas; renderDecisionsInbox();');
+  }
+
   // PR #553 review fixes: may_rate UI gating, permission-change re-render, and 403 vs 401 handling
   {
     const findAction = (root, name) => {

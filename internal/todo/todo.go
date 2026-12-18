@@ -2077,10 +2077,14 @@ func answerOf(options []string, o string) string {
 
 // Where the user answered an ask (Item.Via), when not in a shell, the sidebar or a board.
 const (
-	ViaPage    = "page"
-	ViaManager = "manager"
-	ViaBot     = "bot" // through OpenBot (RelayBot)
+	ViaPage        = "page"
+	ViaManager     = "manager"
+	ViaBot         = "bot" // through OpenBot (RelayBot)
+	ViaOpenBotChat = "openbot_chat"
 )
+
+// ChatUnverifiedLabelPL is the provenance mark attached to every batch rating recorded via OpenBot chat.
+const ChatUnverifiedLabelPL = "z czatu, niepotwierdzone przez dev"
 
 // Answered is the refusal of an answer to an ask the user answered already, Same when the refused answer is that one.
 type Answered struct {
