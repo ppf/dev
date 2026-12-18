@@ -95,7 +95,7 @@ type ended struct {
 	at  time.Time
 }
 
-// Broker holds the questions of the Claudes whose hooks reach its socket, in dev serve.
+// Broker holds the questions and the Codex approvals whose hooks reach its socket, in dev serve.
 type Broker struct {
 	Dir string // private (0700): whoever reaches the socket reads the questions
 	// Allowed is whether any device may answer a question now.
@@ -249,7 +249,7 @@ func (b *Broker) refusal(approval bool) string {
 	if off || err != nil {
 		return LetOff
 	}
-	if allowed == nil {
+	if approval && allowed == nil {
 		return LetNobody
 	}
 	ok, err := allowed()
@@ -451,7 +451,7 @@ func (b *Broker) answer(id string, m message) (string, error) {
 	}
 }
 
-// took ends h as its hook says: the answer reached Claude, or the dialog opens in the terminal instead.
+// took ends h as its hook says: the answer reached the agent, or the dialog opens in the terminal instead.
 func (b *Broker) took(h *holding, took bool) string {
 	how := Sent
 	if !took {

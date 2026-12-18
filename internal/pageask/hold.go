@@ -28,7 +28,7 @@ type Waiting struct {
 	Cwd      string
 	// OnHeld runs once, when the page first has the question.
 	OnHeld func()
-	// Take hands the hook's output to Claude; only then the page hears that the answer counts.
+	// Take hands the hook's output to the agent; only then the page hears that the answer counts.
 	Take func(output []byte) error
 }
 

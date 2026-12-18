@@ -834,7 +834,7 @@ const (
 	denyOutput  = `{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"Denied by the user on the manager page"},"hookEventName":"PermissionRequest"}}`
 )
 
-// approvals is broker with a device that has the answers right too; each right has its own switch.
+// approvals is broker with a device that has the answers right too; questions and answers stand for the two rights.
 func approvals(t *testing.T) (b *Broker, questions, answers *atomic.Bool) {
 	t.Helper()
 	answers = new(atomic.Bool)
@@ -843,14 +843,15 @@ func approvals(t *testing.T) (b *Broker, questions, answers *atomic.Bool) {
 	return b, questions, answers
 }
 
-// askApproval holds input as the approval id; nil when it isn't held, with why in the outcome.
-func askApproval(t *testing.T, b *Broker, id, input string) (*Held, <-chan outcome) {
+// askApproval holds input as the approval id; nil when it isn't held, with why in the outcome. takeErr is what handing
+// the answer to the agent ends in.
+func askApproval(t *testing.T, b *Broker, id, input string, takeErr error) (*Held, <-chan outcome) {
 	t.Helper()
 	done, held := make(chan outcome, 1), make(chan struct{})
 	go func() {
 		var o outcome
 		o.answered, o.let, _ = Hold(context.Background(), Waiting{Dir: b.Dir, Pane: "%1", ID: id, Input: json.RawMessage(input), Approval: true, Cwd: approvalCwd,
-			OnHeld: func() { close(held) }, Take: func(out []byte) error { o.out = string(out); return nil }})
+			OnHeld: func() { close(held) }, Take: func(out []byte) error { o.out = string(out); return takeErr }})
 		done <- o
 	}()
 	select {
@@ -871,7 +872,7 @@ func askApproval(t *testing.T, b *Broker, id, input string) (*Held, <-chan outco
 // mustApproval is askApproval for one that has to be held.
 func mustApproval(t *testing.T, b *Broker, id string) (Held, <-chan outcome) {
 	t.Helper()
-	h, done := askApproval(t, b, id, lsApproval)
+	h, done := askApproval(t, b, id, lsApproval, nil)
 	if h == nil {
 		t.Fatalf("%s: not held: %+v", id, <-done)
 	}
@@ -926,7 +927,7 @@ func TestApprovalRights(t *testing.T) {
 	<-done
 	questions.Store(true)
 	answers.Store(false)
-	if h, done := askApproval(t, b, "turn-2", lsApproval); h != nil {
+	if h, done := askApproval(t, b, "turn-2", lsApproval, nil); h != nil {
 		t.Errorf("held for the questions right: %+v", h)
 	} else if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
 		t.Errorf("questions without answers: %+v", o)
@@ -936,8 +937,13 @@ func TestApprovalRights(t *testing.T) {
 	h, done = mustApproval(t, b, "turn-3")
 	questions.Store(false)
 	b.Recheck()
-	if o := <-asked; o.let != LetNobody {
-		t.Errorf("the question: %+v", o)
+	select {
+	case o := <-asked:
+		if o.let != LetNobody {
+			t.Errorf("the question: %+v", o)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the question is still held")
 	}
 	if l := b.List(); len(l) != 1 || l[0].ID != h.ID {
 		t.Errorf("the questions right went, the approval too: %+v", l)
@@ -953,7 +959,7 @@ func TestApprovalRights(t *testing.T) {
 // A broker nobody told who may approve holds no approval, whatever the questions right says.
 func TestApprovalNotHeldWithoutItsCheck(t *testing.T) {
 	b, _, _ := broker(t)
-	if h, done := askApproval(t, b, "turn-1", lsApproval); h != nil {
+	if h, done := askApproval(t, b, "turn-1", lsApproval, nil); h != nil {
 		t.Errorf("held: %+v", h)
 	} else if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
 		t.Errorf("hook: %+v", o)
@@ -963,7 +969,7 @@ func TestApprovalNotHeldWithoutItsCheck(t *testing.T) {
 	}
 }
 
-// The answers right taken away: the broker lets the approval go at its next look, and an answer checks first.
+// The answers right taken away: the broker lets the approval go at its next look, and a later answer sends nothing.
 func TestApprovalRightTakenAway(t *testing.T) {
 	every := recheck
 	recheck = 20 * time.Millisecond
@@ -990,7 +996,7 @@ func TestApprovalRightTakenAway(t *testing.T) {
 	<-asked
 }
 
-// The right holds from the moment it is gone, not from the broker's next look; so does the switch.
+// An answer after the right is gone sends nothing, even before the broker's next look; the same once the switch is off.
 func TestApprovalAnswerAfterRightGone(t *testing.T) {
 	b, _, answers := approvals(t)
 	h, done := mustApproval(t, b, "turn-1")
@@ -1036,6 +1042,50 @@ func TestApprovalAnswerOnce(t *testing.T) {
 	}
 	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Taken || err != nil {
 		t.Errorf("a second answer: %q %v", got, err)
+	}
+}
+
+// A decision the hook can't hand to Codex opens the dialog: the page doesn't take it for sent.
+func TestApprovalHandOverFails(t *testing.T) {
+	b, _, _ := approvals(t)
+	h, done := askApproval(t, b, "turn-1", lsApproval, errors.New("broken pipe"))
+	if h == nil {
+		t.Fatalf("not held: %+v", <-done)
+	}
+	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Terminal || err != nil {
+		t.Errorf("answer: %q %v", got, err)
+	}
+	if o := <-done; o.answered || o.let != LetRefused {
+		t.Errorf("hook: %+v", o)
+	}
+	if got, _ := b.AnswerApproval(h.ID, h.Digest, true); got != Terminal {
+		t.Errorf("answered again: %q", got)
+	}
+}
+
+// A check of the answers right that fails holds nothing and sends nothing, whatever it says beside its error.
+func TestApprovalRightCheckFails(t *testing.T) {
+	var failing atomic.Bool
+	b, _, _ := brokerWith(t, func(b *Broker) {
+		b.AllowedApprovals = func() (bool, error) {
+			if failing.Load() {
+				return true, errors.New("the devices can't be read")
+			}
+			return true, nil
+		}
+	})
+	h, done := mustApproval(t, b, "turn-1")
+	failing.Store(true)
+	if got, err := b.AnswerApproval(h.ID, h.Digest, true); got != Terminal || err != nil {
+		t.Errorf("answer: %q %v", got, err)
+	}
+	if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
+		t.Errorf("hook: %+v", o)
+	}
+	if h, done := askApproval(t, b, "turn-2", lsApproval, nil); h != nil {
+		t.Errorf("held: %+v", h)
+	} else if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
+		t.Errorf("hook, asked while it fails: %+v", o)
 	}
 }
 
@@ -1093,8 +1143,8 @@ func TestApprovalAskedAgain(t *testing.T) {
 	if !ok1 || !ok2 || id1 == id2 || string(call1) != string(call2) {
 		t.Fatalf("ids %q %q, calls %s %s", id1, id2, call1, call2)
 	}
-	first, done1 := askApproval(t, b, id1, string(call1))
-	second, done2 := askApproval(t, b, id2, string(call2))
+	first, done1 := askApproval(t, b, id1, string(call1), nil)
+	second, done2 := askApproval(t, b, id2, string(call2), nil)
 	if first == nil || second == nil || first.Digest == second.Digest {
 		t.Fatalf("held: %+v %+v", first, second)
 	}
@@ -1223,7 +1273,7 @@ func TestApprovalFolder(t *testing.T) {
 	if plain, _ := ParseApproval("turn-1", json.RawMessage(lsApproval)); plain.Digest == here.Digest {
 		t.Error("the digest doesn't name the folder")
 	}
-	for name, cwd := range map[string]string{"none": "", "blank": " ", "not text": "/w\xff", "a replaced character": "/w\ufffd"} {
+	for name, cwd := range map[string]string{"none": "", "blank": " ", "relative": "w/sub", "here": ".", "not text": "/w\xff", "a replaced character": "/w\ufffd"} {
 		if c, err := in(cwd); err == nil {
 			t.Errorf("%s: %+v", name, c)
 		}
@@ -1240,8 +1290,8 @@ func TestApprovalFolder(t *testing.T) {
 	}
 }
 
-// A hold the broker can't read as its kind says isn't held: a question as an approval, an approval as a question, a
-// kind from a later dev.
+// A hold the broker can't read as its kind says isn't held: a question as an approval, an approval as a question or
+// without its folder, a kind from a later dev.
 func TestBrokerRefusesAnotherKind(t *testing.T) {
 	b, _, _ := approvals(t)
 	for name, m := range map[string]message{

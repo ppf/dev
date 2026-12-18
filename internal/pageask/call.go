@@ -1,6 +1,6 @@
-// Package pageask lets the manager page answer a Claude's AskUserQuestion: the hook that runs before the question's
-// dialog (Hold) keeps the call open on a unix socket of dev serve (Broker) until a device answers it. Question texts stay
-// in the two processes' memory: no file, no log.
+// Package pageask lets the manager page answer a Claude's AskUserQuestion, or a Codex approval of a shell command: the
+// hook that runs before the call's dialog (Hold) keeps it open on a unix socket of dev serve (Broker) until a device
+// answers it. Question and command texts stay in the two processes' memory: no file, no log.
 package pageask
 
 import (
@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
@@ -20,7 +21,7 @@ import (
 // Call is one AskUserQuestion call, or one Codex approval of a shell command.
 type Call struct {
 	ID       string
-	Digest   string // of ID and the call's input: an answer names it, so it counts for this very call only
+	Digest   string // of ID and the call's input, and of a held approval's Cwd: an answer names it, so it counts for this very call only
 	Asks     []Ask
 	Approval *Approval
 	input    map[string]json.RawMessage
@@ -237,7 +238,7 @@ func HookCall(input []byte) (id string, toolInput json.RawMessage, ok bool) {
 }
 
 // ParseApproval parses a Codex approval of a shell command. A field it doesn't know is an error: the card couldn't show
-// the whole input.
+// the whole input. Its digest isn't the held one, which names the folder too (Hold, Held).
 func ParseApproval(id string, input json.RawMessage) (Call, error) {
 	c := Call{ID: id}
 	if strings.TrimSpace(id) == "" {
@@ -356,8 +357,8 @@ func parse(kind, id string, input json.RawMessage, cwd string) (Call, error) {
 	if err != nil {
 		return c, err
 	}
-	if strings.TrimSpace(cwd) == "" || !utf8.ValidString(cwd) || strings.ContainsRune(cwd, utf8.RuneError) {
-		return c, errors.New("the approval's folder is missing or isn't valid text")
+	if !filepath.IsAbs(cwd) || !utf8.ValidString(cwd) || strings.ContainsRune(cwd, utf8.RuneError) {
+		return c, errors.New("the approval's folder isn't an absolute path of valid text")
 	}
 	sum := sha256.Sum256([]byte(c.Digest + "\n" + cwd)) // the digest before is of a fixed length
 	c.Digest, c.Approval.Cwd = hex.EncodeToString(sum[:]), cwd
