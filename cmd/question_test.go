@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/ppf/dev/internal/pageask"
 )
 
 // A Claude hook: never anything on stdout (Claude reads it as the decision), a failure only on stderr.
@@ -60,5 +62,37 @@ func TestQuestionHookDesktop(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(state, "dev", "desktop", "s1.json"))
 	if err != nil || !strings.Contains(string(data), `"question":"allow Bash: ls"`) {
 		t.Errorf("hook file = %s, %v; want the question", data, err)
+	}
+}
+
+// An approval with a character its card can't show stays in the terminal, wherever it is: the command, the reason, the folder.
+func TestApprovalOnPage(t *testing.T) {
+	if !approvalOnPage(pageask.Approval{Command: "cat cafe\u0301 \U0001f680", Reason: "Why \u2705", Cwd: "/w/cafe\u0301"}) {
+		t.Error("a plain approval is refused")
+	}
+	for _, tt := range []struct{ name, text string }{
+		{"an emoji's selector first", "\ufe0fls"},
+		{"an emoji's selector after a letter with an accent", "cat caf\u00e9\ufe0f"},
+		{"an emoji's selector on its emoji", "echo \u2714\ufe0f"},
+		{"a keycap", "echo 1\ufe0f\u20e3"},
+		{"a text selector", "echo \u2714\ufe0e"},
+		{"another variation selector", "ls a\ufe01"},
+		{"a variation selector of the supplement", "ls a\U000e0100"},
+		{"a combining mark first", "\u0301ls"},
+		{"a combining mark after a space", "ls \u0301x"},
+		{"a combining mark after a line's end", "ls\n\u0301x"},
+	} {
+		for field, a := range map[string]pageask.Approval{
+			"command": {Command: tt.text, Reason: "Why", Cwd: "/w"},
+			"reason":  {Command: "ls", Reason: tt.text, Cwd: "/w"},
+			"folder":  {Command: "ls", Reason: "Why", Cwd: "/w/" + tt.text},
+		} {
+			if tt.name == "a combining mark first" && field == "folder" {
+				a.Cwd = tt.text
+			}
+			if approvalOnPage(a) {
+				t.Errorf("%s in the %s: the page may be asked", tt.name, field)
+			}
+		}
 	}
 }

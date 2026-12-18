@@ -1400,7 +1400,8 @@ func CodexHookPane(c *tmux.Client, cwd, envPane string) (bool, error) {
 		return false, fmt.Errorf("agent: hook cwd: %w", err)
 	}
 	path, err := c.Run("display-message", "-p", "-t", envPane, "#{pane_current_path}")
-	return err == nil && strings.TrimSpace(path) == cwd, err
+	// Only tmux's own line end comes off: a space or a line end can close a folder's name
+	return err == nil && strings.TrimSuffix(path, "\n") == cwd, err
 }
 
 // Pane is a pane as the sidebar lists it (list-panes -a).

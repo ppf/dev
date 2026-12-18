@@ -218,15 +218,11 @@ func (p Permission) Asks(q agent.QuestionDetail) bool {
 	for _, o := range p.Options {
 		texts = append(texts, o.Label, o.Desc)
 	}
-	text := strings.Join(texts, "\n")
-	if strings.ContainsFunc(text, unseen) || plainVariant.MatchString(text) || strings.Contains(q.Command+q.File+q.URL, "\u00a0") {
+	if _, found := MarkUnseen(strings.Join(texts, "\n")); found || strings.Contains(q.Command+q.File+q.URL, "\u00a0") {
 		return false
 	}
 	return (q.Command == "" || wraps(p.Body, q.Command)) && (q.URL == "" || p.fetches(q.URL)) && (q.File == "" || p.names(q.File, q.Cwd))
 }
-
-// plainVariant is an emoji's selector after a plain letter or digit, where it can't be seen; a keycap (1, selector, U+20E3) can.
-var plainVariant = regexp.MustCompile(`[\x00-"$-)+-/:-\x7f]\x{fe0f}|[0-9#*]\x{fe0f}(?:[^\x{20e3}]|$)`)
 
 // unseen is a character a reader can't see, or that moves others: controls, bidi marks, fillers, selectors of a variant.
 func unseen(r rune) bool {
@@ -238,17 +234,27 @@ func unseen(r rune) bool {
 }
 
 // MarkUnseen is text with each character a reader can't see, or that moves others, written out as [U+202E]; found is
-// whether there was one.
+// whether there was one. An emoji's selector is seen only on its emoji or in a keycap (1, selector, U+20E3), a combining
+// mark only on a character before it.
 func MarkUnseen(text string) (marked string, found bool) {
 	var b strings.Builder
 	rs := []rune(text)
+	based := false // a seen character stands before, for a mark to show on
 	for i, r := range rs {
-		// An emoji's selector can't be seen where plainVariant finds it
-		if unseen(r) || r == '\ufe0f' && i > 0 && plainVariant.MatchString(string(rs[i-1:min(i+2, len(rs))])) {
+		hidden := unseen(r)
+		switch {
+		case r == '\ufe0f':
+			keycap := i > 0 && strings.ContainsRune("0123456789#*", rs[i-1]) && i+1 < len(rs) && rs[i+1] == '\u20e3'
+			hidden = !based || !keycap && !unicode.Is(textcheck.EmojiBase, rs[i-1])
+		case unicode.IsMark(r):
+			hidden = hidden || !based
+		}
+		if hidden {
 			fmt.Fprintf(&b, "[U+%04X]", r)
-			found = true
+			found, based = true, false
 			continue
 		}
+		based = unicode.IsMark(r) || !unicode.IsSpace(r)
 		b.WriteRune(r)
 	}
 	return b.String(), found

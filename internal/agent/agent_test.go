@@ -1460,6 +1460,10 @@ func TestCodexHookPane(t *testing.T) {
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
+	spaced := real + " "
+	if err := os.Mkdir(spaced, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, tt := range []struct {
 		name, envPane, ps, pid, path, cwd string
 		want                              bool
@@ -1472,6 +1476,9 @@ func TestCodexHookPane(t *testing.T) {
 		{"the only codex pane there, not its own", "%9", self + " 103 dev\n103 1 /x/app-server-daemon/bin/codex\n100 1 codex\n", "100", real, real, false},
 		{"pane gone", "%9", self + " 100 dev\n100 1 codex\n", "", real, real, false},
 		{"no TMUX_PANE", "", self + " 100 dev\n100 1 codex\n", "100", real, real, false},
+		{"the pane in a folder with a space more at its end", "%9", self + " 100 dev\n100 1 codex\n", "100", spaced, real, false},
+		{"a folder with a space at its end", "%9", self + " 100 dev\n100 1 codex\n", "100", spaced, spaced, true},
+		{"a folder with a line's end at its end", "%9", self + " 100 dev\n100 1 codex\n", "100", real + "\n", real, false},
 		{"a folder that isn't there", "%9", self + " 100 dev\n100 1 codex\n", "100", real, filepath.Join(real, "gone"), false},
 	} {
 		processes = func() ([]byte, error) { return []byte(tt.ps), nil }

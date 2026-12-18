@@ -609,11 +609,6 @@ func TestCodexApprovalOnPage(t *testing.T) {
 		if got := h.folders(); got != "/w" {
 			t.Errorf("%s: the pane was checked for the folder %q", tt.name, got)
 		}
-		asked := h.all()
-		if !strings.Contains(asked, "set-option -p -t %1 "+agent.OptUserAnswers+" "+held.ID+" "+strconv.Itoa(os.Getpid())) ||
-			!strings.Contains(asked, "@agent_state waiting") || !strings.Contains(asked, "@agent_waiting_for permission_prompt") {
-			t.Errorf("%s: the pane while held:\n%s", tt.name, asked)
-		}
 		if got, err := p.broker.Answer(held.ID, held.Digest, []pageask.Pick{{Options: []int{0}}}); got != "" || err == nil {
 			t.Errorf("%s: picks on an approval: %q %v", tt.name, got, err)
 		}
@@ -628,8 +623,14 @@ func TestCodexApprovalOnPage(t *testing.T) {
 		if end := over(t, done); end.out != tt.want || end.errOut != "" || end.err != nil {
 			t.Errorf("%s: the hook ends with %+v", tt.name, end)
 		}
+		// Read once the hook is over: it records the pane after the mark heldApproval waits for
+		asked := h.all()
+		if !strings.Contains(asked, "set-option -p -t %1 "+agent.OptUserAnswers+" "+held.ID+" "+strconv.Itoa(os.Getpid())) ||
+			!strings.Contains(asked, "@agent_state waiting") || !strings.Contains(asked, "@agent_waiting_for permission_prompt") {
+			t.Errorf("%s: the pane while held:\n%s", tt.name, asked)
+		}
 		// Never working by this hook: another approval of the pane may still wait
-		if asked = h.all(); strings.Contains(asked, agent.InTerminal) || strings.Contains(asked, "@agent_state working") {
+		if strings.Contains(asked, agent.InTerminal) || strings.Contains(asked, "@agent_state working") {
 			t.Errorf("%s: the pane after the answer:\n%s", tt.name, asked)
 		}
 		// Answered: the user answers nothing there any more, and no second note says so
