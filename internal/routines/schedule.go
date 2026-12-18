@@ -29,7 +29,12 @@ func noon(t time.Time, days int) time.Time {
 // before reports that since, in now's zone, came before the schedule's time on date.
 func (d Definition) before(since time.Time, date string, now time.Time) bool {
 	_, at := d.clock()
-	return since.In(now.Location()).Format(dateLayout+" "+timeLayout) < date+" "+at
+	return wallBefore(since, date+" "+at, now)
+}
+
+// wallBefore reports that since, in now's zone, came before due, a local date and time.
+func wallBefore(since time.Time, due string, now time.Time) bool {
+	return since.In(now.Location()).Format(dateLayout+" "+timeLayout) < due
 }
 
 // DueOn reports whether the time of now's local date has come. It compares wall clocks, so an hour the clock change

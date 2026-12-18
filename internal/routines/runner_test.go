@@ -32,8 +32,10 @@ type world struct {
 	warned   []string
 	crashAt  string
 	startErr error
-	hold     string
-	checkErr error
+	// takenErr and waitErr: the inbox's files can't be read.
+	takenErr, waitErr error
+	hold              string
+	checkErr          error
 	// between runs between a delivery's start and its queueing.
 	between func()
 	// onStart runs while a start is under way.
@@ -93,8 +95,12 @@ func (w *world) Deliver(d Definition, r Run, still func() (bool, error)) error {
 	return nil
 }
 
-func (w *world) Taken(r Run) (bool, error)   { return len(w.inbox[r.DeliveryID()]) > 0, nil }
-func (w *world) Waiting(r Run) (bool, error) { return w.unread[r.DeliveryID()], nil }
+func (w *world) Taken(r Run) (bool, error) {
+	return len(w.inbox[r.DeliveryID()]) > 0 && w.takenErr == nil, w.takenErr
+}
+func (w *world) Waiting(r Run) (bool, error) {
+	return w.unread[r.DeliveryID()] && w.waitErr == nil, w.waitErr
+}
 func (w *world) OverCap(r Run) error {
 	if w.capErr != nil {
 		return w.capErr
@@ -614,6 +620,160 @@ func TestTaskNotTakenBack(t *testing.T) {
 	w.mustTick()
 	if r := w.runsNow()[0]; r.Finished == nil {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// Switched off and on, or withdrawn and approved again, after the run was due: what was allowed at its time is not
+// what is allowed now, so a later try starts nothing and an unread task is taken back.
+func TestAllowedAgainAfterDueEndsTheRun(t *testing.T) {
+	id := "routine morning 2026-12-18"
+	for name, again := range map[string]func(w *world){
+		"off and on": func(w *world) {
+			_ = w.store.TurnOff()
+			w.now = w.now.Add(time.Minute)
+			_ = w.store.TurnOn()
+		},
+		"withdrawn and approved": func(w *world) {
+			_ = w.store.Withdraw("morning")
+			w.now = w.now.Add(time.Minute)
+			w.approve("morning")
+		},
+	} {
+		t.Run(name+", before a retry", func(t *testing.T) {
+			w := newWorld(t)
+			w.now = warsaw(t, "2026-12-18 09:00")
+			w.startErr = errors.New("no start")
+			_, _ = w.tick()
+			w.now = warsaw(t, "2026-12-18 09:03")
+			again(w)
+			w.now, w.startErr = warsaw(t, "2026-12-18 09:10"), nil
+			w.mustTick()
+			if r := w.runsNow(); len(r) != 1 || r[0].Failed == nil || !strings.Contains(r[0].Reason, "after it was due") || len(w.starts) != 0 || len(w.inbox) != 0 {
+				t.Fatalf("%+v, %d starts, %d delivered", r, len(w.starts), len(w.inbox))
+			}
+		})
+		t.Run(name+", task unread", func(t *testing.T) {
+			w := newWorld(t)
+			w.now = warsaw(t, "2026-12-18 09:00")
+			w.mustTick()
+			w.unread[id] = true
+			delete(w.sessions, "boss-demo")
+			w.now = warsaw(t, "2026-12-18 09:03")
+			again(w)
+			w.now = warsaw(t, "2026-12-18 09:05")
+			w.mustTick()
+			if r := w.runsNow()[0]; r.Failed == nil || len(w.starts) != 1 || !slices.Equal(w.unsent, []string{id}) {
+				t.Fatalf("%+v, %d starts, unsent %q", r, len(w.starts), w.unsent)
+			}
+		})
+	}
+}
+
+// While it can't be read whether the task was taken or read, the run stays open past every limit: ended, a task still
+// there would run with nobody following it.
+func TestUnknownReceiptKeepsTheRun(t *testing.T) {
+	id := "routine morning 2026-12-18"
+	w := newWorld(t)
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.mustTick()
+	w.unread[id] = true
+	delete(w.sessions, "boss-demo")
+	w.startErr, w.waitErr = errors.New("no start"), errors.New("pending notes: unreadable")
+	w.now = w.now.Add(watchFor + time.Minute)
+	for range 2 {
+		if err, _ := w.tick(); err == nil {
+			t.Fatal("the unread file went unsaid")
+		}
+	}
+	if r := w.runsNow()[0]; !r.open() || len(w.unsent) != 0 || len(w.warned) != 1 || !strings.Contains(w.warned[0], "unreadable") {
+		t.Fatalf("unknown whether read: %+v, unsent %q, warned %q", r, w.unsent, w.warned)
+	}
+	w.waitErr = nil
+	_, _ = w.tick()
+	if r := w.runsNow()[0]; r.Failed == nil || !slices.Equal(w.unsent, []string{id}) {
+		t.Fatalf("readable again: %+v, unsent %q", r, w.unsent)
+	}
+
+	// A try whose delivery is unknown, days later
+	w = newWorld(t)
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.crashAt = "after delivery"
+	_, _ = w.tick()
+	w.takenErr = errors.New("deliveries: unreadable")
+	w.now = warsaw(t, "2026-12-20 08:00")
+	if err, _ := w.tick(); err == nil || !w.runsNow()[0].open() || !strings.Contains(w.warned[0], "can't be followed") {
+		t.Fatalf("unknown whether taken: %v, %+v, warned %q", err, w.runsNow()[0], w.warned)
+	}
+	w.takenErr = nil
+	w.mustTick()
+	if r := w.runsNow()[0]; r.Deliver == nil {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A run that ends at its 24 hours leaves no unread task behind, in an open target's inbox either; one read just then
+// keeps its run, which is followed on with its cap.
+func TestExpiredRunTakesItsTaskBack(t *testing.T) {
+	id := "routine morning 2026-12-18"
+	for _, drained := range []bool{false, true} {
+		w := newWorld(t)
+		base, spent := int64(0), int64(501)
+		w.sessions["boss-demo"] = &Session{Open: true, Key: "$9", Agent: "claude", CostCents: &base}
+		w.now = warsaw(t, "2026-12-18 09:00")
+		w.mustTick()
+		w.unread[id], w.drained = true, drained
+		w.now = w.now.Add(watchFor + time.Minute)
+		w.mustTick()
+		r := w.runsNow()[0]
+		if !drained {
+			if r.Failed == nil || !slices.Equal(w.unsent, []string{id}) {
+				t.Fatalf("unread: %+v, unsent %q", r, w.unsent)
+			}
+			continue
+		}
+		if !r.open() || len(w.unsent) != 0 {
+			t.Fatalf("read just then: %+v, unsent %q", r, w.unsent)
+		}
+		w.sessions["boss-demo"].CostCents = &spent
+		w.now = w.now.Add(-time.Hour)
+		w.mustTick()
+		if r := w.runsNow()[0]; !r.OverCap || !slices.Contains(w.stops, id) {
+			t.Fatalf("not followed: %+v, stops %q", r, w.stops)
+		}
+	}
+}
+
+// A limit that came after the claim holds a later start too, a retry's and one for an unread task, and costs no try.
+func TestLimitHoldsLaterStarts(t *testing.T) {
+	w := newWorld(t)
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.startErr = errors.New("no start")
+	_, _ = w.tick()
+	w.startErr, w.hold = nil, "waits: codex's weekly limit is below 10%"
+	for range 3 {
+		w.now = w.now.Add(retryAfter)
+		w.mustTick()
+	}
+	if r := w.runsNow()[0]; !r.open() || r.Tries != 1 || len(w.starts) != 0 || len(w.inbox) != 0 || len(w.warned) != 1 {
+		t.Fatalf("a retry: %+v, %d starts, warned %q", r, len(w.starts), w.warned)
+	}
+	w.hold = ""
+	w.mustTick()
+	if r := w.runsNow()[0]; r.Deliver == nil || r.Tries != 2 || len(w.starts) != 1 {
+		t.Fatalf("the limit back: %+v, %d starts", r, len(w.starts))
+	}
+	w.unread["routine morning 2026-12-18"] = true
+	delete(w.sessions, "boss-demo")
+	w.hold = "waits: codex's weekly limit is below 10%"
+	w.now = w.now.Add(time.Minute)
+	w.mustTick()
+	if r := w.runsNow()[0]; !r.open() || r.Tries != 2 || len(w.starts) != 1 || len(w.unsent) != 0 {
+		t.Fatalf("an unread task: %+v, %d starts, unsent %q", r, len(w.starts), w.unsent)
+	}
+	w.hold = ""
+	w.mustTick()
+	if r := w.runsNow()[0]; r.Tries != 3 || len(w.starts) != 2 {
+		t.Fatalf("%+v, %d starts", r, len(w.starts))
 	}
 }
 

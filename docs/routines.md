@@ -66,9 +66,11 @@ The mail check and the routines can't stop or delay each other. dev never runs l
 - **Missed runs:** a run missed because the Mac slept, was off or a limit held it starts late
   the same day, once. After that day only its latest missed run is recorded as missed, and none is made up for,
   however many days passed.
-- **Checks:** right before the start and again as the task is queued, dev looks the
-  definition up and compares its approved hash. `projects.toml` is checked again for the project,
-  agent and model. A routine that may not run is told once (notification and log), not every minute.
+- **Checks:** right before every start, every new try and again as the task is queued, dev looks the
+  definition up and compares its approved hash. An approval or `dev routines on` newer than the time the run was
+  due ends it too: switching off and on, or withdrawing and approving again, never lets a waiting run through.
+  `projects.toml` is checked again for the project, agent and model. A routine that may not run is told once
+  (notification and log), not every minute.
 - **Start:** a closed boss or manager starts on the approved agent, model and effort, and closes
   itself after a rest like one started for a channel. An open one gets the task as
   it is. The run records the agent and model it runs on.
@@ -78,9 +80,11 @@ The mail check and the routines can't stop or delay each other. dev never runs l
 - **End:** a run is finished once its session, with the workers it started for it, rests for a minute.
   dev doesn't judge the completion text. After 24 hours without that it failed. So it did when its session closed,
   unless the task is still unread: then the boss or manager is started again for it, 5 starts at most. Only dev
-  routines starts a closed manager for a task.
+  routines starts a closed manager for a task. A run that ends takes its unread task back. While dev can't read
+  whether the task was taken or read, the run stays open and is looked at again each minute, past the 24 hours too.
 - **Limits:** a run doesn't begin while the limit of the agent doing the work is out or its weekly one is under
-  10%, and a boss or the manager gets at most 6 routines a day. Past the cost cap the session is told once to stop and
+  10%, and a boss or the manager gets at most 6 routines a day. The limit is asked before every start, a new try's
+  and one for an unread task too; waiting for it uses up none of the 5. Past the cost cap the session is told once to stop and
   you get a notification. dev doesn't kill it. The cap is the approved one: editing the file doesn't move it.
 - **Cost:** what Claude reports for the session and its workers since the task, so an open boss's
   other work counts too. With Codex or agy in it the cost is `unknown`, and the cap covers only a known cost.
@@ -93,4 +97,5 @@ starts a new history. `tick.log` there holds warnings and errors.
 
 `dev routines off` stops all routines at once, also for an agent. `dev routines on` needs your own
 terminal. `withdraw` works while a run is due or starting. Both take back a task its closed boss or manager
-hasn't read, within a minute. Neither takes back one an open session has, read or not: stop it there.
+hasn't read, within a minute, also from the inbox of a session opened by hand in that minute; one already on its
+way to the agent stays, and its run is followed on. Neither takes back one an open session has, read or not: stop it there.

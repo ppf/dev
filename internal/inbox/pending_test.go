@@ -1637,3 +1637,39 @@ func TestPlaceIfWaitsWhenHeldOrInFlight(t *testing.T) {
 		})
 	}
 }
+
+// A routine's task taken back is gone from the inbox of a session that pulled it meanwhile too, under the same lock. One
+// a hook took already is on its way: not reported gone, so its run stays followed.
+func TestDropPendingDeliveryReachesTheInbox(t *testing.T) {
+	id := "routine morning 2026-12-18"
+	pend := func(r *sureRig) {
+		r.t.Helper()
+		r.must(AddPendingNote(r.boss.socket, r.boss.Name, Note{Kind: Routine, Key: id, DeliveryID: id, Text: "the approved task"}))
+		// A manual start between the tick's look at the closed target and its taking the task back
+		r.restart()
+		r.must(r.boss.pull(r.now))
+		if len(r.state().Notes) != 1 {
+			r.t.Fatalf("the new session's inbox: %+v", r.state().Notes)
+		}
+	}
+	r := newSureRig(t, agent.Claude)
+	pend(r)
+	if gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id); !gone || err != nil {
+		t.Fatal(gone, err)
+	}
+	if out := r.hook("Stop"); len(r.state().Notes) != 0 || strings.Contains(out, "the approved task") {
+		t.Fatalf("taken back, and still given: %s", out)
+	}
+
+	r = newSureRig(t, agent.Claude)
+	pend(r)
+	if out := r.hook("Stop"); !strings.Contains(out, "the approved task") {
+		t.Fatalf("not given: %s", out)
+	}
+	if gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id); gone || err != nil {
+		t.Fatal("on its way to the coordinator, and reported gone", err)
+	}
+	if waits, err := HasPendingDelivery(r.boss.socket, r.boss.Name, id); waits || err != nil {
+		t.Fatalf("still pending: %v, %v", waits, err)
+	}
+}
