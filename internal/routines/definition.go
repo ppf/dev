@@ -1,0 +1,95 @@
+// Package routines describes timed tasks and their user approvals.
+package routines
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"regexp"
+	"strings"
+	"unicode"
+
+	"github.com/BurntSushi/toml"
+	"github.com/ppf/dev/internal/agent"
+)
+
+type Definition struct {
+	ID              string `toml:"id"`
+	Schedule        string `toml:"schedule"`
+	Project         string `toml:"project"`
+	Target          string `toml:"target"`
+	Agent           string `toml:"agent"`
+	Model           string `toml:"model"`
+	Task            string `toml:"task"`
+	Done            string `toml:"done"`
+	CostCapUSDCents int64  `toml:"cost_cap_usd_cents"`
+}
+
+var (
+	namePattern     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
+	schedulePattern = regexp.MustCompile(`^(daily|Mon|Tue|Wed|Thu|Fri|Sat|Sun) ([01][0-9]|2[0-3]):[0-5][0-9]$`)
+)
+
+func (d Definition) validate() error {
+	switch {
+	case !namePattern.MatchString(d.ID):
+		return fmt.Errorf("invalid id")
+	case !schedulePattern.MatchString(d.Schedule):
+		return fmt.Errorf("expected schedule like Thu 09:00 or daily 08:15")
+	case d.Target == "manager" && d.Project != "":
+		return fmt.Errorf("manager takes no project")
+	case d.Target != "manager" && (!namePattern.MatchString(d.Project) || d.Target != "boss-"+d.Project):
+		return fmt.Errorf("expected manager or boss-<project> matching project")
+	case d.Agent != agent.Claude && d.Agent != agent.Codex && d.Agent != agent.Agy:
+		return fmt.Errorf("expected agent claude, codex or agy")
+	case !namePattern.MatchString(d.Model):
+		return fmt.Errorf("invalid model")
+	case d.CostCapUSDCents <= 0:
+		return fmt.Errorf("cost_cap_usd_cents must be positive")
+	}
+	for _, s := range []string{d.Task, d.Done} {
+		if strings.TrimSpace(s) == "" || strings.IndexFunc(s, func(r rune) bool {
+			return r != '\n' && !unicode.IsPrint(r)
+		}) >= 0 {
+			return fmt.Errorf("task and done must contain visible text, with only newlines as controls")
+		}
+	}
+	return nil
+}
+
+func (d Definition) SHA256() string {
+	data, _ := json.Marshal(d) // Only strings and an integer.
+	return fmt.Sprintf("%x", sha256.Sum256(data))
+}
+
+func readDefinitions(path string) ([]Definition, error) {
+	var file struct {
+		Routines []Definition `toml:"routine"`
+	}
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	meta, err := toml.Decode(string(data), &file)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if keys := meta.Undecoded(); len(keys) > 0 {
+		return nil, fmt.Errorf("%s: unknown key %q", path, keys[0].String())
+	}
+	seen := make(map[string]bool)
+	for _, d := range file.Routines {
+		if err := d.validate(); err != nil {
+			return nil, fmt.Errorf("routine %q: %w", d.ID, err)
+		}
+		if seen[d.ID] {
+			return nil, fmt.Errorf("duplicate routine %q", d.ID)
+		}
+		seen[d.ID] = true
+	}
+	return file.Routines, nil
+}

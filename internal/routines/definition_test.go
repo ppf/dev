@@ -1,0 +1,39 @@
+package routines
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDefinitions(t *testing.T) {
+	data, err := os.ReadFile("testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	example := string(data)
+	path := filepath.Join(t.TempDir(), "routines.toml")
+	parse := func(input string) ([]Definition, error) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(input), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return readDefinitions(path)
+	}
+	boss := strings.NewReplacer(`"thursday"`, `"morning"`, `"manager"`, "\"boss-demo\"\nproject = \"demo\"", "Thu 09:00", "daily 08:00", "Ask boss-dev", "  Ask\nboss-dev").Replace(example)
+	ds, err := parse(example + boss)
+	if err != nil || len(ds) != 2 || ds[0].CostCapUSDCents != 500 || ds[1].Project != "demo" || !strings.HasPrefix(ds[1].Task, "  Ask\nboss-dev") {
+		t.Fatalf("%+v %v", ds, err)
+	}
+	for _, bad := range []string{example + example, example + "oops = 3", strings.Replace(boss, "boss-demo", "boss-other", 1)} {
+		if _, err := parse(bad); err == nil {
+			t.Fatal("accepted invalid file", bad)
+		}
+	}
+	for from, to := range map[string]string{"Thu 09:00": "Thu 24:00", "500": "0", "claude": "other", "opus": "", "thursday": "../x", "manager": "boss-dev", "Report": "\\u001b", "Ask": "\\u202e"} {
+		if _, err := parse(strings.Replace(example, from, to, 1)); err == nil {
+			t.Errorf("accepted %q", to)
+		}
+	}
+}
