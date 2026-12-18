@@ -9,13 +9,13 @@ import (
 
 type withdrawRuleReq struct {
 	Scope          string `json:"scope"`
-	Number         int    `json:"number"`
+	Number         string `json:"number"`
 	ApprovedSHA256 string `json:"approved_sha256"`
 }
 
 func (req *withdrawRuleReq) check() string {
-	if req.Scope == "" || req.Number < 1 || req.ApprovedSHA256 == "" {
-		return `send {"scope":"dev","number":1,"approved_sha256":"..."} as the page showed the rule`
+	if req.Scope == "" || req.Number == "" || req.ApprovedSHA256 == "" {
+		return `send {"scope":"dev","number":"1","approved_sha256":"..."} as the page showed the rule`
 	}
 	return ""
 }
@@ -23,7 +23,8 @@ func (req *withdrawRuleReq) check() string {
 // ManagerRule is one decision rule as the page shows it: what dev rules show prints, less the paused decision and the
 // proposal's text.
 type ManagerRule struct {
-	Number      int        `json:"number"`
+	// Number is the rule's number in digits, none for a file without one: a JSON number loses digits past 2^53.
+	Number      string     `json:"number,omitempty"`
 	Scope       string     `json:"scope"`
 	Name        string     `json:"name,omitempty"`
 	Type        string     `json:"type,omitempty"`

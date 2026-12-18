@@ -62,7 +62,11 @@ func TestManagerRules(t *testing.T) {
 	}
 	by := map[int]serve.ManagerRule{}
 	for _, r := range res.Rules {
-		by[r.Number] = r
+		n, err := strconv.Atoi(r.Number)
+		if err != nil {
+			t.Fatalf("rule number %q: %v", r.Number, err)
+		}
+		by[n] = r
 	}
 	if len(res.Rules) != 8 || res.Damaged || strings.Join(res.Projects, ",") != "blog,shop" {
 		t.Fatalf("every rule: %d rules, damaged %v, projects %v", len(res.Rules), res.Damaged, res.Projects)
@@ -104,7 +108,7 @@ func TestManagerRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(res.Rules) != 4 || res.Rules[0].Number != 7 || res.Rules[1].Number != 12 || strings.Join(res.Projects, ",") != "blog,shop" {
+	if len(res.Rules) != 4 || res.Rules[0].Number != "7" || res.Rules[1].Number != "12" || strings.Join(res.Projects, ",") != "blog,shop" {
 		t.Errorf("one project: %+v, projects %v; want its rule, the rule of all projects, and every project to pick from", res.Rules, res.Projects)
 	}
 	for _, bad := range []string{"../shop", "_old"} {
@@ -124,8 +128,8 @@ func TestManagerRules(t *testing.T) {
 			t.Fatalf("damaged approvals, project %q: %+v, %v", project, res, err)
 		}
 		for _, r := range res.Rules {
-			if r.State != "invalid" || (r.Number != 21 && r.Number != 40 && r.Number != 41 && r.Reason != "its approvals can't be read") {
-				t.Errorf("damaged approvals: rule %d is %s, reason %q; want invalid, without the file's path", r.Number, r.State, r.Reason)
+			if r.State != "invalid" || (r.Number != "21" && r.Number != "40" && r.Number != "41" && r.Reason != "its approvals can't be read") {
+				t.Errorf("damaged approvals: rule %s is %s, reason %q; want invalid, without the file's path", r.Number, r.State, r.Reason)
 			}
 		}
 	}
@@ -172,6 +176,7 @@ func TestManagerWithdrawRule(t *testing.T) {
 	other := approvedRule(t, store, rulesDir, "blog", 16, "Zdjęcia")
 	changed := approvedRule(t, store, rulesDir, "shop", 14, "Zmieniona")
 	deleted := approvedRule(t, store, rulesDir, "shop", 15, "Usunięta")
+	big := approvedRule(t, store, rulesDir, "shop", 9007199254740993, "Wielka")
 	writeTestRule(t, rulesDir, "shop", "13.md", sampleRule("work_order", "Czeka", "Zdanie.", ""))
 	writeTestRule(t, rulesDir, "shop", "14.md", sampleRule("work_order", "Zmieniona", "Inne zdanie.", ""))
 	if err := os.Remove(filepath.Join(rulesDir, "shop", "15.md")); err != nil {
@@ -219,25 +224,29 @@ func TestManagerWithdrawRule(t *testing.T) {
 	for _, tc := range []struct {
 		why    string
 		scope  string
-		number int
+		number string
 		sha    string
 		device *openbot.Device
 		code   int
 	}{
-		{"no device", "shop", 12, sha, nil, http.StatusForbidden},
-		{"a device with no name", "shop", 12, sha, &openbot.Device{}, http.StatusForbidden},
-		{"no digest, which the store reads as any approval", "shop", 12, "", user, http.StatusBadRequest},
-		{"a scope that is no name", "../shop", 12, sha, user, http.StatusBadRequest},
-		{"no number", "shop", 0, sha, user, http.StatusBadRequest},
-		{"another text's digest", "shop", 12, changed, user, http.StatusConflict},
-		{"no digest at all", "shop", 12, "abc", user, http.StatusConflict},
-		{"the digest of another project's rule", "shop", 12, other, user, http.StatusConflict},
-		{"another project than the rule's", "blog", 12, sha, user, http.StatusConflict},
-		{"another project's rule under this project's name", "shop", 16, other, user, http.StatusConflict},
-		{"a rule nobody approved", "shop", 13, unapproved, user, http.StatusConflict},
-		{"a rule changed since its approval", "shop", 14, changed, user, http.StatusConflict},
-		{"a rule whose file is gone", "shop", 15, deleted, user, http.StatusConflict},
-		{"no such rule", "shop", 99, sha, user, http.StatusConflict},
+		{"no device", "shop", "12", sha, nil, http.StatusForbidden},
+		{"a device with no name", "shop", "12", sha, &openbot.Device{}, http.StatusForbidden},
+		{"no digest, which the store reads as any approval", "shop", "12", "", user, http.StatusBadRequest},
+		{"a scope that is no name", "../shop", "12", sha, user, http.StatusBadRequest},
+		{"no number", "shop", "", sha, user, http.StatusBadRequest},
+		{"a number that is none", "shop", "0", sha, user, http.StatusBadRequest},
+		{"a number written another way", "shop", "012", sha, user, http.StatusBadRequest},
+		{"a number with more than digits", "shop", "12 ", sha, user, http.StatusBadRequest},
+		{"the number a JS number would round 9007199254740993 to", "shop", "9007199254740992", big, user, http.StatusConflict},
+		{"another text's digest", "shop", "12", changed, user, http.StatusConflict},
+		{"no digest at all", "shop", "12", "abc", user, http.StatusConflict},
+		{"the digest of another project's rule", "shop", "12", other, user, http.StatusConflict},
+		{"another project than the rule's", "blog", "12", sha, user, http.StatusConflict},
+		{"another project's rule under this project's name", "shop", "16", other, user, http.StatusConflict},
+		{"a rule nobody approved", "shop", "13", unapproved, user, http.StatusConflict},
+		{"a rule changed since its approval", "shop", "14", changed, user, http.StatusConflict},
+		{"a rule whose file is gone", "shop", "15", deleted, user, http.StatusConflict},
+		{"no such rule", "shop", "99", sha, user, http.StatusConflict},
 	} {
 		var ref serve.Refused
 		if err := managerWithdrawRule(tc.scope, tc.number, tc.sha, tc.device); !errors.As(err, &ref) || ref.Code != tc.code {
@@ -251,7 +260,7 @@ func TestManagerWithdrawRule(t *testing.T) {
 		t.Fatalf("refused withdrawals changed the rules: %s, %s", a.State, b.State)
 	}
 
-	if err := managerWithdrawRule("shop", 12, sha, user); err != nil {
+	if err := managerWithdrawRule("shop", "12", sha, user); err != nil {
 		t.Fatal(err)
 	}
 	recs := journal()
@@ -271,13 +280,19 @@ func TestManagerWithdrawRule(t *testing.T) {
 	}
 	for _, r := range res.Rules {
 		if (r.ApprovedSHA256 != "") != (r.State == "active") || (r.Scope == "blog" && r.ApprovedSHA256 != other) {
-			t.Errorf("rule %d of %s, %s, shows the digest %q: only an active rule has one to withdraw by", r.Number, r.Scope, r.State, r.ApprovedSHA256)
+			t.Errorf("rule %s of %s, %s, shows the digest %q: only an active rule has one to withdraw by", r.Number, r.Scope, r.State, r.ApprovedSHA256)
 		}
 	}
 
+	// A number past 2^53 is withdrawn by its own digits
+	if err := managerWithdrawRule("shop", "9007199254740993", big, user); err != nil || state("shop", 9007199254740993).State != rules.StateWithdrawn {
+		t.Errorf("a rule with a number past 2^53: %v, state %s", err, state("shop", 9007199254740993).State)
+	}
+	before++
+
 	// A second tap, or the same request sent again, writes nothing
 	var ref serve.Refused
-	if err := managerWithdrawRule("shop", 12, sha, user); !errors.As(err, &ref) || ref.Code != http.StatusConflict || len(journal()) != before+1 {
+	if err := managerWithdrawRule("shop", "12", sha, user); !errors.As(err, &ref) || ref.Code != http.StatusConflict || len(journal()) != before+1 {
 		t.Errorf("a second withdrawal: %v and %d records, want a 409 and no record", err, len(journal())-before-1)
 	}
 
@@ -312,7 +327,7 @@ func TestServeWithdrawRule(t *testing.T) {
 	srv := httptest.NewServer(serve.Handler(cfg))
 	t.Cleanup(srv.Close)
 	mac := pairDevice(t, srv, dir, "Chrome on Mac", "all")
-	body := `{"scope":"shop","number":12,"approved_sha256":"` + sha + `"}`
+	body := `{"scope":"shop","number":"12","approved_sha256":"` + sha + `"}`
 	with := func(c *http.Cookie) func(*http.Request) { return func(r *http.Request) { r.AddCookie(c) } }
 	active := func() bool {
 		t.Helper()
@@ -339,7 +354,7 @@ func TestServeWithdrawRule(t *testing.T) {
 		}
 	}
 	for _, path := range []string{"/v1/manager/rules/approve", "/v1/manager/rules"} {
-		if code, _ := call(t, srv, http.MethodPost, path, `{"scope":"shop","number":12,"sha256":"`+sha+`"}`, with(mac)); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+		if code, _ := call(t, srv, http.MethodPost, path, `{"scope":"shop","number":"12","sha256":"`+sha+`"}`, with(mac)); code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
 			t.Errorf("POST %s: %d, want no such route", path, code)
 		}
 	}
@@ -348,5 +363,23 @@ func TestServeWithdrawRule(t *testing.T) {
 	}
 	if code, _ := call(t, srv, http.MethodPost, "/v1/manager/rules/withdraw", body, with(mac)); code != http.StatusConflict {
 		t.Errorf("a second withdrawal: %d, want a 409", code)
+	}
+}
+
+// A rule's number goes to the page as its digits: a JSON number past 2^53 would reach it as another rule's.
+func TestManagerRuleNumberIsText(t *testing.T) {
+	rulesDir, _ := setupRulesEnv(t)
+	writeTestRule(t, rulesDir, "shop", "9007199254740993.md", sampleRule("work_order", "Wielka", "Zdanie.", ""))
+	writeTestRule(t, rulesDir, "shop", "x.md", "no number\n")
+	res, err := managerRules("")
+	if err != nil || len(res.Rules) != 2 {
+		t.Fatalf("rules: %+v, %v", res.Rules, err)
+	}
+	raw, err := json.Marshal(res.Rules)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(raw); strings.Count(got, `"number"`) != 1 || !strings.Contains(got, `"number":"9007199254740993"`) {
+		t.Errorf("the rules' numbers: %s; want the big one as a string of its digits and none for the file without a number", got)
 	}
 }

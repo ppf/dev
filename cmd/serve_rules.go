@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/ppf/dev/internal/herd"
@@ -67,12 +68,14 @@ func managerRulesFrom(store *rules.Store, project string) (serve.ManagerRulesRes
 // written out as a code.
 func managerRule(r rules.Rule, scrub func(string) string) serve.ManagerRule {
 	out := serve.ManagerRule{
-		Number:       r.Number,
 		State:        string(r.State),
 		ApprovedAt:   r.ApprovedAt,
 		WithdrawnAt:  r.WithdrawnAt,
 		PausedAt:     r.PausedAt,
 		PausedByKind: r.PausedVia == rules.PausedByKind,
+	}
+	if r.Number > 0 {
+		out.Number = strconv.Itoa(r.Number)
 	}
 	mark := func(s string) string {
 		s, found := herd.MarkUnseen(strings.ReplaceAll(s, "\r\n", "\n"))
@@ -120,7 +123,7 @@ var errRuleMoved = serve.Refused{Code: http.StatusConflict, Err: errors.New("the
 var errRuleInvalid = serve.Refused{Code: http.StatusBadRequest, Err: errors.New("invalid rule")}
 
 // managerWithdrawRule is dev rules withdraw --scope for the page's device with the rates right.
-func managerWithdrawRule(scope string, number int, approvedSHA256 string, device *openbot.Device) error {
+func managerWithdrawRule(scope, number, approvedSHA256 string, device *openbot.Device) error {
 	store, err := rules.DefaultStore()
 	if err != nil {
 		return err
@@ -128,12 +131,13 @@ func managerWithdrawRule(scope string, number int, approvedSHA256 string, device
 	return managerWithdrawRuleFrom(store, scope, number, approvedSHA256, device)
 }
 
-func managerWithdrawRuleFrom(store *rules.Store, scope string, number int, approvedSHA256 string, device *openbot.Device) error {
+func managerWithdrawRuleFrom(store *rules.Store, scope, digits, approvedSHA256 string, device *openbot.Device) error {
 	if device == nil || (strings.TrimSpace(device.ID) == "" && strings.TrimSpace(device.Label) == "") {
 		return serve.Refused{Code: http.StatusForbidden, Err: errors.New("only the user withdraws a rule")}
 	}
+	number, err := rules.ParseNumberString(digits)
 	// An empty digest would withdraw whatever is approved now
-	if rules.ValidateScope(scope) != nil || number < 1 || approvedSHA256 == "" {
+	if err != nil || rules.ValidateScope(scope) != nil || approvedSHA256 == "" {
 		return errRuleInvalid
 	}
 	found, err := store.Find(number)

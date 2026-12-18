@@ -37,7 +37,7 @@ func ratesServer(t *testing.T, kind serve.Kind) (srv *httptest.Server, dir strin
 		*actions = append(*actions, "overrule:"+d.Label)
 		return nil
 	}
-	cfg.ManagerWithdrawRule = func(scope string, number int, sha string, d *openbot.Device) error {
+	cfg.ManagerWithdrawRule = func(scope, number, sha string, d *openbot.Device) error {
 		*actions = append(*actions, "withdraw:"+d.Label)
 		return nil
 	}
@@ -64,7 +64,7 @@ func TestServeRatesRight(t *testing.T) {
 		{"/v1/manager/decisions/rate", `{"project":"dev","seq":1,"verdict":"agree"}`},
 		{"/v1/manager/handoffs/rate", `{"id":"H1","verdict":"agree"}`},
 		{"/v1/overrule", `{"boss":"boss-dev","id":1,"text":"Ship?","option":"Hold"}`},
-		{"/v1/manager/rules/withdraw", `{"scope":"dev","number":1,"approved_sha256":"abc"}`},
+		{"/v1/manager/rules/withdraw", `{"scope":"dev","number":"1","approved_sha256":"abc"}`},
 	}
 
 	// Newly paired devices start with rates=no (even with --scope all).

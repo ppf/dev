@@ -74,6 +74,29 @@ func Parse(id string, input json.RawMessage) (Call, error) {
 	if err := dec.Decode(&c.Asks); err != nil || len(c.Asks) == 0 {
 		return c, errors.New("the call's questions have a form dev doesn't know")
 	}
+	// Of a repeated key the last one wins here, and encoding/json takes a key in another case for the same field: the
+	// page would show another text than Claude's own window
+	var asks []json.RawMessage
+	if err := json.Unmarshal(c.input["questions"], &asks); err != nil {
+		return c, err
+	}
+	objects := append([]json.RawMessage{input}, asks...)
+	for _, ask := range asks {
+		var a struct {
+			Options []json.RawMessage `json:"options"`
+		}
+		if err := json.Unmarshal(ask, &a); err != nil {
+			return c, err
+		}
+		objects = append(objects, a.Options...)
+	}
+	for _, o := range objects {
+		if dup, err := repeatedKeyIn(o, true); err != nil {
+			return c, err
+		} else if dup != "" {
+			return c, fmt.Errorf(`%q is repeated`, dup)
+		}
+	}
 	seen := map[string]bool{}
 	for _, a := range c.Asks {
 		// Claude takes the answers by the question's text
@@ -367,6 +390,11 @@ func parse(kind, id string, input json.RawMessage, cwd string) (Call, error) {
 
 // repeatedKey walks an object's own keys with json.Decoder and returns the first duplicate, if any.
 func repeatedKey(obj json.RawMessage) (string, error) {
+	return repeatedKeyIn(obj, false)
+}
+
+// repeatedKeyIn is repeatedKey; with fold a key that differs from an earlier one only in case is a duplicate too.
+func repeatedKeyIn(obj json.RawMessage, fold bool) (string, error) {
 	dec := json.NewDecoder(bytes.NewReader(obj))
 	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return "", errors.New("not a JSON object")
@@ -383,6 +411,13 @@ func repeatedKey(obj json.RawMessage) (string, error) {
 		}
 		if seen[key] {
 			return key, nil
+		}
+		if fold {
+			for prev := range seen {
+				if strings.EqualFold(prev, key) {
+					return key, nil
+				}
+			}
 		}
 		seen[key] = true
 	}

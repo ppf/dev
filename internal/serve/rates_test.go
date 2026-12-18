@@ -81,7 +81,7 @@ func TestSetRatesAndBrowserGuard(t *testing.T) {
 		Overrule: func(boss string, id int, text, option, reason string, device *openbot.Device) error {
 			return nil
 		},
-		ManagerWithdrawRule: func(scope string, number int, sha string, device *openbot.Device) error { return nil },
+		ManagerWithdrawRule: func(scope, number, sha string, device *openbot.Device) error { return nil },
 	})
 
 	post := func(path, body string, c *http.Cookie, bearer string) *httptest.ResponseRecorder {
@@ -114,7 +114,7 @@ func TestSetRatesAndBrowserGuard(t *testing.T) {
 		{"/v1/manager/decisions/rate", `{"project":"dev","seq":1,"verdict":"agree"}`},
 		{"/v1/manager/handoffs/rate", `{"id":"H1","verdict":"agree"}`},
 		{"/v1/overrule", `{"boss":"boss-dev","id":1,"text":"Ship?","option":"Hold"}`},
-		{"/v1/manager/rules/withdraw", `{"scope":"dev","number":1,"approved_sha256":"abc"}`},
+		{"/v1/manager/rules/withdraw", `{"scope":"dev","number":"1","approved_sha256":"abc"}`},
 	}
 
 	// Bot browser (board,manager,dialogs, rates=no) gets 403 on every endpoint.

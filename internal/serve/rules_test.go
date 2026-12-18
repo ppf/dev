@@ -46,14 +46,14 @@ func TestManagerRulesEndpoint(t *testing.T) {
 	}
 
 	answer = func(string) (ManagerRulesResponse, error) {
-		return ManagerRulesResponse{Rules: []ManagerRule{{Number: 7, Scope: "_all", State: "invalid"}}, Projects: []string{"shop"}, Damaged: true}, nil
+		return ManagerRulesResponse{Rules: []ManagerRule{{Number: "7", Scope: "_all", State: "invalid"}}, Projects: []string{"shop"}, Damaged: true}, nil
 	}
 	rec = get(h, "/v1/manager/rules?project=%20shop%20")
 	var got ManagerRulesResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if asked[len(asked)-1] != "shop" || !got.Damaged || len(got.Rules) != 1 || got.Rules[0].Number != 7 || rec.Header().Get("Cache-Control") != "no-cache" {
+	if asked[len(asked)-1] != "shop" || !got.Damaged || len(got.Rules) != 1 || got.Rules[0].Number != "7" || rec.Header().Get("Cache-Control") != "no-cache" {
 		t.Fatalf("asked %q, got %+v", asked, got)
 	}
 
@@ -85,7 +85,7 @@ func TestManagerRulesEndpoint(t *testing.T) {
 func TestManagerWithdrawRuleEndpoint(t *testing.T) {
 	type call struct {
 		scope  string
-		number int
+		number string
 		sha    string
 		device *openbot.Device
 	}
@@ -106,7 +106,7 @@ func TestManagerWithdrawRuleEndpoint(t *testing.T) {
 		ManagerRateGuard: count(&rated),
 		Pair:             http.NotFoundHandler(),
 		ManagerRules:     func(string) (ManagerRulesResponse, error) { return ManagerRulesResponse{}, nil },
-		ManagerWithdrawRule: func(scope string, number int, sha string, device *openbot.Device) error {
+		ManagerWithdrawRule: func(scope, number, sha string, device *openbot.Device) error {
 			calls = append(calls, call{scope, number, sha, device})
 			return answer
 		},
@@ -121,10 +121,10 @@ func TestManagerWithdrawRuleEndpoint(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		return rec
 	}
-	const path, body = "/v1/manager/rules/withdraw", `{"scope":"shop","number":12,"approved_sha256":"abc"}`
+	const path, body = "/v1/manager/rules/withdraw", `{"scope":"shop","number":"12","approved_sha256":"abc"}`
 
 	rec := send(h, http.MethodPost, path, body, "X-Dev-Page", "1")
-	if rec.Code != http.StatusOK || len(calls) != 1 || calls[0].scope != "shop" || calls[0].number != 12 || calls[0].sha != "abc" || calls[0].device == nil {
+	if rec.Code != http.StatusOK || len(calls) != 1 || calls[0].scope != "shop" || calls[0].number != "12" || calls[0].sha != "abc" || calls[0].device == nil {
 		t.Fatalf("a withdrawal: %d %s, calls %+v", rec.Code, rec.Body, calls)
 	}
 	if rated != 1 || read != 0 {
@@ -135,9 +135,10 @@ func TestManagerWithdrawRuleEndpoint(t *testing.T) {
 	for name, rec := range map[string]*httptest.ResponseRecorder{
 		"another site":   send(h, http.MethodPost, path, body, "X-Dev-Page", "1", "Origin", "http://evil.example"),
 		"no page header": send(h, http.MethodPost, path, body),
-		"no digest":      send(h, http.MethodPost, path, `{"scope":"shop","number":12}`, "X-Dev-Page", "1"),
+		"no digest":      send(h, http.MethodPost, path, `{"scope":"shop","number":"12"}`, "X-Dev-Page", "1"),
 		"no scope":       send(h, http.MethodPost, path, `{"number":12,"approved_sha256":"abc"}`, "X-Dev-Page", "1"),
 		"no number":      send(h, http.MethodPost, path, `{"scope":"shop","approved_sha256":"abc"}`, "X-Dev-Page", "1"),
+		"a JSON number":  send(h, http.MethodPost, path, `{"scope":"shop","number":12,"approved_sha256":"abc"}`, "X-Dev-Page", "1"),
 		"no JSON":        send(h, http.MethodPost, path, `scope=shop`, "X-Dev-Page", "1"),
 		"a GET":          send(h, http.MethodGet, path, "", "X-Dev-Page", "1"),
 	} {
@@ -179,10 +180,10 @@ func TestNoRouteApprovesARule(t *testing.T) {
 	h := Handler(Config{
 		Guard: TestGuard, ManagerGuard: TestGuard, ManagerRateGuard: TestGuard, Pair: http.NotFoundHandler(),
 		ManagerRules:        func(string) (ManagerRulesResponse, error) { wrote++; return ManagerRulesResponse{}, nil },
-		ManagerWithdrawRule: func(string, int, string, *openbot.Device) error { wrote++; return nil },
+		ManagerWithdrawRule: func(string, string, string, *openbot.Device) error { wrote++; return nil },
 	})
 	for _, path := range []string{"/v1/manager/rules", "/v1/manager/rules/approve", "/v1/manager/rules/12/approve", "/v1/manager/rules/propose", "/v1/rules/approve"} {
-		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8417"+path, strings.NewReader(`{"scope":"shop","number":12,"approved_sha256":"abc","sha256":"abc"}`))
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8417"+path, strings.NewReader(`{"scope":"shop","number":"12","approved_sha256":"abc","sha256":"abc"}`))
 		req.Header.Set("X-Dev-Page", "1")
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)

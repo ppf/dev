@@ -86,9 +86,9 @@ type Config struct {
 	// ManagerRules is the decision rules as dev rules lists and dev rules show prints them, of project and of all
 	// projects, or every rule when project is empty.
 	ManagerRules func(project string) (ManagerRulesResponse, error)
-	// ManagerWithdrawRule withdraws the approval of scope's rule number, as dev rules withdraw does, if it is still the
+	// ManagerWithdrawRule withdraws the approval of scope's rule number, in digits, as dev rules withdraw does, if it is still the
 	// active rule with the digest the page showed; nothing else of a rule is written from the page.
-	ManagerWithdrawRule func(scope string, number int, approvedSHA256 string, device *openbot.Device) error
+	ManagerWithdrawRule func(scope, number, approvedSHA256 string, device *openbot.Device) error
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
 	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.

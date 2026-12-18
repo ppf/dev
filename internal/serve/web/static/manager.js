@@ -5109,8 +5109,14 @@ document.fonts.addEventListener('loadingdone', onLaneSizes); // the text wraps a
 byId('scroll-bottom-btn').addEventListener('click', scrollToBottomNow);
 byId('pair-form').addEventListener('submit', submitPair);
 byId('pair-toggle').addEventListener('click', () => {
-  byId('pair-card').hidden = !byId('pair-card').hidden;
+  const card = byId('pair-card'), away = ui.view !== 'chat';
+  // The card is in the chat's lane: from the board or the rules the click goes there and opens it
+  if (away) setView('chat');
+  card.hidden = !away && !card.hidden;
   onLaneToggle();
+  if (!away) return;
+  card.scrollIntoView({ block: 'center' });
+  byId('pair-code').focus();
 });
 byId('load-older').addEventListener('click', async () => {
   const res = await api('GET', '/v1/manager/messages?limit=200');

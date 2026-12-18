@@ -58,6 +58,10 @@
     if (denied) {
       ui.paired = false;
       renderHeader();
+      // A device that may not read the rules keeps none of those it read before
+      Object.assign(view, { project: '', shown: '', data: null });
+      view.open.clear();
+      select.replaceChildren();
     }
     view.failed = !res ? 'Mac nie odpowiada, więc nie odczytałem reguł.'
       : denied ? 'To urządzenie nie ma prawa czytać reguł: sparuj je ponownie.'
@@ -72,7 +76,7 @@
     lead.textContent = mayRate() ? 'Tu czytasz reguły decyzji i wycofujesz zgodę. Zgodę dajesz tylko w terminalu: agenci i ta strona nie mogą jej dać.'
       : 'Tu czytasz reguły decyzji. Zgodę dajesz i wycofujesz tylko w terminalu: agenci i ta strona nie mogą tego zrobić.';
     // A list that can't be read is said so, and never drawn as an empty one
-    error.textContent = view.failed ? view.failed + (data ? ' Poniżej ostatnia odczytana lista.' : '')
+    error.textContent = view.failed ? view.failed + (data?.rules.length ? ' Poniżej ostatnia odczytana lista.' : '')
       : data.damaged ? 'Zapisu zgód nie da się odczytać. Reguły, których dotyczy, nie działają i są poniżej oznaczone jako błędne. Sprawdź w terminalu: dev rules' : '';
     error.hidden = !error.textContent;
     if (!data) return list.replaceChildren();
@@ -83,7 +87,7 @@
     select.value = view.project;
 
     if (!data.rules.length) {
-      if (data.damaged) return list.replaceChildren(); // the error stands alone: nobody knows that there are no rules
+      if (data.damaged || view.failed) return list.replaceChildren(); // the error stands alone: nobody knows that there are no rules
       return list.replaceChildren(el('div', { class: 'rl-empty' },
         el('p', null, 'Nie ma jeszcze żadnych reguł.'),
         el('p', null, 'Gdy manager albo boss zapisze regułę, pojawi się tutaj ze stanem „Czeka na zgodę”.')));
@@ -114,7 +118,7 @@
         detail.hidden = !now;
       },
     },
-    el('span', { class: 'rl-num' }, r.number ? String(r.number) : '–'),
+    el('span', { class: 'rl-num' }, r.number || '–'),
     el('span', { class: 'rl-title' },
       el('span', { class: 'rl-name' }, r.name || 'Reguła bez nazwy'),
       el('span', { class: 'rl-sum' }, r.state === 'invalid' && r.reason ? 'Błędna: ' + r.reason : r.summary || '')),
