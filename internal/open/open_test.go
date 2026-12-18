@@ -78,7 +78,7 @@ func TestAgentCommand(t *testing.T) {
 	}
 	codex := "export DEV_AGENT= && DEV_AGENT=codex codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
 	memory := " " + tmux.ShellJoin(mem...)
-	workerMemory := " " + tmux.ShellJoin(workerMem...) + " '-c' 'agents.default_subagent_reasoning_effort=low'"
+	workerMemory := " " + tmux.ShellJoin(workerMem...) + " '-c' 'agents.default_subagent_reasoning_effort=low' '-c' 'notice.hide_rate_limit_model_nudge=true'"
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, false, "", agent.Start{}); got != codex+memory {
 		t.Errorf("codex = %q, want it with the marker and memory server alone", got)
 	}

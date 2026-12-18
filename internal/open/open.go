@@ -342,6 +342,7 @@ func bareCommand(kind, project, session, dir string, worker bool, start agent.St
 		args = append(args, memory...)
 		if worker {
 			args = append(args, "-c", "agents.default_subagent_reasoning_effort=low")
+			args = append(args, "-c", "notice.hide_rate_limit_model_nudge=true")
 			dirs, err := worktree.GitDirs(dir)
 			if err != nil {
 				return "", err
