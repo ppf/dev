@@ -74,7 +74,8 @@ function pushKeyBytes(key) {
 async function pushTurnOn() {
   // The system asks only from the tap itself, so nothing waits before this call
   const asked = Notification.requestPermission();
-  [push.busy, push.failed] = ['on', false];
+  push.busy = 'on';
+  push.failed = false;
   renderPushRow();
   try {
     if (await asked === 'granted') {
@@ -82,8 +83,12 @@ async function pushTurnOn() {
       await navigator.serviceWorker.ready;
       const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: pushKeyBytes(push.server.key) });
       const res = await api('POST', '/v1/manager/push/subscribe', sub.toJSON(), REPLY_TIMEOUT_MS);
-      if (res.ok) [push.server.subscribed, push.local] = [true, true];
-      else push.failed = true;
+      if (res.ok) {
+        push.server.subscribed = true;
+        push.local = true;
+      } else {
+        push.failed = true;
+      }
     }
   } catch {
     push.failed = true;
@@ -99,7 +104,8 @@ async function pushTurnOff() {
   try {
     ok = (await api('POST', '/v1/manager/push/unsubscribe', null, REPLY_TIMEOUT_MS)).ok;
     if (ok) {
-      [push.server.subscribed, push.local] = [false, false];
+      push.server.subscribed = false;
+      push.local = false;
       await (await pushSubscription())?.unsubscribe();
     }
   } catch {} // the Mac no longer sends, whatever the browser kept

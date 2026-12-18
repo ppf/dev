@@ -433,7 +433,7 @@ func Unpair(dir, device string) ([]string, error) {
 	if err := writeFile(dir, sessionFile, kept); err != nil {
 		return dropped, err
 	}
-	// After the sessions: a subscription left behind gets nothing (PushTargets), a device left paired would
+	// After the sessions: a subscription left behind gets nothing (PushTargets), while a device left paired keeps its whole access
 	if err := dropPushSubsLocked(dir, func(s PushSub) bool { return slices.Contains(pairIDs, s.PairID) }); err != nil {
 		return dropped, fmt.Errorf("unpaired, but the notification subscriptions weren't dropped: %w", err)
 	}

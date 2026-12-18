@@ -157,9 +157,9 @@ func pushTest(ctx context.Context, out io.Writer, dir string, client *http.Clien
 				return err
 			}
 		default:
-			line = fmt.Sprintf("refused (%d %s)", status, why)
-			if why == "" {
-				line = fmt.Sprintf("refused (%d)", status)
+			line = fmt.Sprintf("refused (%d)", status)
+			if why != "" {
+				line = fmt.Sprintf("refused (%d %s)", status, why)
 			}
 		}
 		if line != "sent" {
