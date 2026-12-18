@@ -651,7 +651,7 @@ func newMemoryDoctorCmd() *cobra.Command {
 			fmt.Fprintf(w, "Global rules (%s): exists=%t\n", g.CanonicalPath, g.CanonicalExists)
 			fmt.Fprintf(w, "  Claude CLAUDE.md: exists=%t imports_global=%t instruction_files=%s settings_allow=%t secret_guard=%t (covers_dev_memory=%t)\n",
 				g.ClaudeRulesExists, g.ClaudeImportsGlobal, cmp.Or(g.ClaudeInstructionFiles, "unknown"), g.ClaudeAllowOK, g.SecretGuardExists, g.SecretGuardCoversDest)
-			fmt.Fprintf(w, "  Codex AGENTS.md: %s (%s)\n", cmp.Or(g.CodexStatus, "unknown"), g.CodexRulesPath)
+			fmt.Fprintf(w, "  Codex AGENTS.md: %s (%s), global rules: %s\n", cmp.Or(g.CodexStatus, "unknown"), g.CodexRulesPath, g.CodexDelivery)
 			fmt.Fprintf(w, "  Gemini config/AGENTS.md: exists=%t  GEMINI.md non-empty=%t\n", g.GeminiAgentsExists, g.GeminiRootNonEmpty)
 			for _, warn := range g.Warnings {
 				fmt.Fprintf(w, "  ⚠ %s\n", warn)

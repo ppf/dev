@@ -37,7 +37,7 @@ type Options struct {
 	// user's own and a reused one.
 	Mark             func(session string) error
 	WorkerGoTrimpath bool
-	// CodexRules writes the file holding a Codex worker's developer_instructions, as a TOML value, for its directory.
+	// CodexRules returns a new session's TOML instructions file, or "" to keep Codex's own settings.
 	CodexRules     func(dir string) (file string, err error)
 	CodexWriteDirs []string    // additional writable directories for this worker
 	Boss           string      // dev agent start --boss: the boss session whose window sizes a new session
@@ -108,9 +108,9 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 		return fmt.Errorf("session %s was opened by someone else during the start: run it again to use that one", session)
 	}
 	rules := ""
-	if opts.Agent == agent.Codex && opts.Mark != nil {
+	if opts.Agent == agent.Codex && !found {
 		if rules, err = opts.CodexRules(path); err != nil {
-			return fmt.Errorf("codex worker rules: %w", err)
+			return fmt.Errorf("codex rules: %w", err)
 		}
 	}
 	agentCmd, err := opts.agentCommand(session, path, rules)
@@ -290,9 +290,16 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 func (opts Options) agentCommand(session, dir, rules string) (string, error) {
 	kind := cmp.Or(opts.Agent, agent.Claude)
 	worker := opts.Mark != nil
-	cmd, err := bareCommand(kind, opts.Name, session, dir, worker, rules, opts.Start, opts.CodexWriteDirs)
+	cmd, err := bareCommand(kind, opts.Name, session, dir, worker, opts.Start, opts.CodexWriteDirs)
 	if err != nil {
 		return "", err
+	}
+	if kind == agent.Codex && rules != "" {
+		// Inline instructions can exceed the terminal's input limit.
+		cmd += ` -c "developer_instructions=$_dev_codex_rules"`
+		line := agent.Marked(kind, cmd, worker && opts.WorkerGoTrimpath)
+		return `_dev_codex_rules=$(command cat ` + tmux.ShellJoin(rules) + `) && ` + line +
+			` && unset _dev_codex_rules || { unset _dev_codex_rules; false; }`, nil
 	}
 	return agent.Marked(kind, cmd, worker && opts.WorkerGoTrimpath), nil
 }
@@ -303,9 +310,8 @@ func (opts Options) agentCommand(session, dir, rules string) (string, error) {
 // linked-worktree worker also with session-scoped --settings allowing read-only access to the repo's shared .git
 // directory and the worktree's .git pointer file; codex with them and the marker set in its shells, which its
 // shell_environment_policy may filter, and the server saving to shared memory as project's (agent.CodexMemory), a
-// worker's also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval,
-// and the developer_instructions in the file rules (Options.CodexRules): its hooks never carry them.
-func bareCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start, writeDirs []string) (string, error) {
+// worker's also with dir's git directories writable, so it commits in its workspace-write sandbox without an approval.
+func bareCommand(kind, project, session, dir string, worker bool, start agent.Start, writeDirs []string) (string, error) {
 	switch kind {
 	case agent.Agy:
 		args := append([]string{agent.Agy}, start.Args(false)...)
@@ -347,12 +353,7 @@ func bareCommand(kind, project, session, dir string, worker bool, rules string, 
 			}
 			args = append(args, writable...)
 		}
-		line := agent.Codex + " " + tmux.ShellJoin(args...)
-		if rules != "" {
-			// Read by the shell: inline they outgrow the line a terminal takes
-			line += ` -c "developer_instructions=$(command cat ` + tmux.ShellJoin(rules) + `)"`
-		}
-		return line, nil
+		return agent.Codex + " " + tmux.ShellJoin(args...), nil
 	case agent.OpenCode:
 		if !worker {
 			return "", errors.New("OpenCode runs workers only: start it from a boss (dev agent start)")

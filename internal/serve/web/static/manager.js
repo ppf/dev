@@ -40,6 +40,12 @@ const ui = {
   dialogsDenied: false,
   dialogsFailed: false,
   dialogsSeq: 0, // the last list of prompts asked for
+  boardSeq: 0,
+  boardEtag: '', // ui.board's
+  dialogsKey: null, // the state's prompts and decisions versions the lists shown were read at
+  decisionsKey: null,
+  refreshing: null, // the refresh running, and the one queued after it: one at a time
+  refreshNext: null,
   boardRead: 0, // board snapshots up to this one are out of date
   dialogsRead: 0, // lists up to this one are out of date
   confirming: null, // { id, num }: the option asked about once more
@@ -97,6 +103,7 @@ const ui = {
   hiddenJournals: [], // projects whose decision journal the server couldn't offer: [{ project, why }]
   decisionsLimit: 100,
   decisionsSeq: 0,
+  decisionsAt: 0, // when they were read, seconds
   handoffsLimit: 100,
   loadingMoreHandoffs: false,
   stateSeq: 0,
@@ -153,11 +160,11 @@ function makeMsgId() {
   return 'm-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
-async function api(method, path, body, timeoutMs = TIMEOUT_MS) {
+async function api(method, path, body, timeoutMs = TIMEOUT_MS, extraHeaders = null) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const headers = { 'X-Dev-Page': '1' };
+    const headers = { 'X-Dev-Page': '1', ...extraHeaders };
     if (body) headers['Content-Type'] = 'application/json';
     const res = await fetch(path, {
       method,
@@ -170,7 +177,7 @@ async function api(method, path, body, timeoutMs = TIMEOUT_MS) {
     const txt = await res.text();
     let data = null;
     try { data = JSON.parse(txt); } catch {}
-    return { status: res.status, ok: res.ok, data, unread: res.headers?.get('X-Dev-Unread') === '1' };
+    return { status: res.status, ok: res.ok, data, unread: res.headers?.get('X-Dev-Unread') === '1', etag: res.headers?.get('ETag') || '' };
   } finally {
     clearTimeout(timer);
   }
@@ -2980,43 +2987,82 @@ async function fetchState() {
   return res.ok;
 }
 
-async function fetchBoardAndDialogs() {
-  const seq = ++ui.dialogsSeq;
-  const [bRes, dRes] = await Promise.all([
-    api('GET', '/v1/board'),
-    api('GET', '/v1/manager/dialogs'),
-  ]);
-  if (bRes.status === 401 || dRes.status === 401) {
-    ui.paired = ui.boardFailed = ui.dialogsFailed = false;
+// fetchBoard asks with the ETag of the board shown: an unchanged one answers 304, with no body.
+async function fetchBoard() {
+  const seq = ++ui.boardSeq, dialogsAsked = ui.dialogsSeq, asked = ui.board ? ui.boardEtag : '';
+  const res = await api('GET', '/v1/board', null, TIMEOUT_MS, asked ? { 'If-None-Match': asked } : null);
+  if (res.status === 401) {
+    ui.paired = ui.boardFailed = false;
     ui.boardRead = Math.max(ui.boardRead, seq);
-    ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
+    ui.dialogsRead = Math.max(ui.dialogsRead, dialogsAsked); // asked for before it: the same session's
     return;
   }
-  if (seq > ui.boardRead) {
-    if (bRes.status === 403) {
-      ui.boardRead = seq;
-      ui.board = null;
-      ui.boardDenied = true;
-      ui.boardFailed = false;
-    } else if (bRes.ok && bRes.data) {
-      ui.boardRead = seq;
-      ui.board = bRes.data;
-      ui.boardDenied = ui.boardFailed = false;
-    } else ui.boardFailed = true;
+  if (seq <= ui.boardRead) return;
+  if (res.status === 403) {
+    ui.boardRead = seq;
+    ui.board = null;
+    ui.boardEtag = '';
+    ui.boardDenied = true;
+    ui.boardFailed = false;
+  } else if (res.status === 304 && asked && asked === ui.boardEtag) {
+    ui.boardRead = seq;
+    ui.boardFailed = false;
+  } else if (res.status === 304 && asked) {
+    boardOnTick(); // another board came meanwhile, and the one this 304 confirms isn't shown
+  } else if (res.ok && res.data) {
+    ui.boardRead = seq;
+    ui.board = res.data;
+    ui.boardEtag = res.etag;
+    ui.boardDenied = ui.boardFailed = false;
+  } else ui.boardFailed = true;
+}
+
+// boardOnTick reads the board one read at a time: a tick during one gets a single read after it.
+let boardReading = null, boardReadNext = null;
+
+function readBoard() {
+  const read = fetchBoard(), seq = ui.boardSeq;
+  boardReading = read.catch(() => { if (ui.boardRead < seq) ui.boardFailed = true; }).then(renderInbox).catch(() => {}).finally(() => { boardReading = null; });
+  return boardReading;
+}
+
+function boardOnTick() {
+  if (boardReadNext) return boardReadNext;
+  if (!boardReading) return readBoard();
+  boardReadNext = boardReading.then(() => {
+    boardReadNext = null;
+    return readBoard();
+  });
+  return boardReadNext;
+}
+
+// fetchDialogs is whether it read the whole list.
+async function fetchDialogs() {
+  const seq = ++ui.dialogsSeq, boardAsked = ui.boardSeq;
+  const res = await api('GET', '/v1/manager/dialogs');
+  if (res.status === 401) {
+    ui.paired = ui.dialogsFailed = false;
+    ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
+    ui.boardRead = Math.max(ui.boardRead, boardAsked);
+    return false;
   }
-  if (seq > ui.dialogsRead) {
-    if (dRes.status === 403) {
-      ui.dialogsRead = seq;
-      ui.dialogs = [];
-      ui.dialogsDenied = true;
-      ui.dialogsFailed = false;
-    } else if (dRes.ok && Array.isArray(dRes.data)) {
-      ui.dialogsRead = seq;
-      ui.dialogs = dRes.data;
-      ui.dialogsDenied = ui.pairOpen = false;
-      ui.dialogsFailed = !!dRes.unread;
-    } else ui.dialogsFailed = true;
+  if (seq <= ui.dialogsRead) return false;
+  if (res.status === 403) {
+    ui.dialogsRead = seq;
+    ui.dialogs = [];
+    ui.dialogsDenied = true;
+    ui.dialogsFailed = false;
+    return true;
   }
+  if (res.ok && Array.isArray(res.data)) {
+    ui.dialogsRead = seq;
+    ui.dialogs = res.data;
+    ui.dialogsDenied = ui.pairOpen = false;
+    ui.dialogsFailed = !!res.unread;
+    return !res.unread;
+  }
+  ui.dialogsFailed = true;
+  return false;
 }
 
 async function fetchMessages(reset = false) {
@@ -3041,6 +3087,13 @@ async function fetchMessages(reset = false) {
   }
 }
 
+// overruleEnded: a decision shown as overrulable has passed its 24 hours, which changes no journal.
+function overruleEnded() {
+  const now = Date.now() / 1000, ends = d => parseDecisionUnix(d.at) + 24 * 3600;
+  return ui.decisions.some(d => d.overrulable && ends(d) > ui.decisionsAt && ends(d) <= now); // once: a skewed clock would ask every tick
+}
+
+// fetchDecisions is whether it read them.
 async function fetchDecisions() {
   const seq = ++ui.decisionsSeq;
   const path = ui.decisionsLimit === 0
@@ -3060,17 +3113,62 @@ async function fetchDecisions() {
       ui.decisionsTotal = Number(res.data.total) || res.data.decisions.length;
       ui.decisionsHasMore = !!res.data.has_more;
       ui.hiddenJournals = Array.isArray(res.data.hidden_journals) ? res.data.hidden_journals : [];
+      ui.decisionsAt = Date.now() / 1000;
+      return true;
     }
   } catch {
     // Keep last loaded R2 decisions on transient error.
   }
+  return false;
 }
 
-async function refreshAll(resetFeed = false) {
+function refreshAll(resetFeed = false) {
+  return queueRefresh(true, resetFeed);
+}
+
+// refreshManager is for a manager tick: the state and messages, the prompts and decisions only when the state says they changed.
+function refreshManager() {
+  return queueRefresh(false, false);
+}
+
+// queueRefresh runs one refresh at a time: asked for during one, a single one more runs after it, all it was asked for.
+function queueRefresh(full, resetFeed) {
+  const queued = ui.refreshNext;
+  if (queued) {
+    queued.full ||= full;
+    queued.resetFeed ||= resetFeed;
+    return queued.done;
+  }
+  if (!ui.refreshing) return startRefresh(full, resetFeed);
+  const next = ui.refreshNext = { full, resetFeed };
+  next.done = ui.refreshing.catch(() => {}).then(() => {
+    ui.refreshNext = null;
+    return startRefresh(next.full, next.resetFeed);
+  });
+  return next.done;
+}
+
+function startRefresh(full, resetFeed) {
+  const p = runRefresh(full, resetFeed).finally(() => {
+    if (ui.refreshing === p) ui.refreshing = null;
+  });
+  ui.refreshing = p;
+  return p;
+}
+
+async function runRefresh(full, resetFeed) {
   try {
     await fetchState();
     if (ui.paired) {
-      await Promise.all([fetchBoardAndDialogs(), fetchMessages(resetFeed), fetchDecisions()]);
+      const st = ui.managerState || {};
+      const dialogsKey = `${st.dialogs_version}${st.answers_prompts}`;
+      const decisionsKey = `${st.decisions_version}${st.may_rate}`;
+      const reads = [fetchMessages(resetFeed)];
+      if (full || dialogsKey !== ui.dialogsKey) reads.push(fetchDialogs().then(ok => { ui.dialogsKey = ok ? dialogsKey : null; }));
+      if (full || decisionsKey !== ui.decisionsKey || overruleEnded()) reads.push(fetchDecisions().then(ok => { ui.decisionsKey = ok ? decisionsKey : null; }));
+      if (full) reads.push(fetchBoard()); // after the prompts: a 401 on it drops them too
+      else if (ui.boardFailed) reads.push(boardOnTick()); // a failed read has no tick of its own to retry it
+      await Promise.all(reads);
       ui.reachable = true;
     }
     if (ui.paired) setLine(ui.sseOpen ? 'Live' : 'Connected');
@@ -3125,15 +3223,16 @@ function connectSSE() {
     ui.sseOpen = true;
     resetQuiet();
   });
-  es.addEventListener('board', () => {
+  es.addEventListener('board', ev => {
     resetQuiet();
-    fetchBoardAndDialogs().then(renderInbox).catch(() => {});
+    if (ui.board && ev.data && ev.data === ui.boardEtag && ui.boardRead === ui.boardSeq) return; // none on the way to replace it
+    boardOnTick();
   });
   es.addEventListener('manager', ev => {
     resetQuiet();
     if (ev.data && ev.data === ui.lastManagerTick) return;
     ui.lastManagerTick = ev.data || '';
-    refreshAll(false);
+    refreshManager();
   });
   es.onerror = () => {
     disconnectSSE();

@@ -1195,8 +1195,8 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 		}
 		// A config.toml dev can't read fails the start; its warnings come then. No worktree: TakeOver refuses
 		if _, wt, ok := worktree.SessionWorktree(a.Path); ok {
-			if _, err := codexWorkerRules(c, io.Discard, wt, a.Project); err != nil {
-				return fmt.Errorf("codex worker rules: %w", err)
+			if _, err := codexSessionRules(c, io.Discard, wt, a.Project); err != nil {
+				return fmt.Errorf("codex rules: %w", err)
 			}
 		}
 	case agent.Agy:
