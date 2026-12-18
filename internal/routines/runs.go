@@ -34,7 +34,7 @@ type Run struct {
 	Due    string `json:"due"`
 	SHA256 string `json:"sha256"`
 	Target string `json:"target"`
-	// Socket is the tmux server the first try was for.
+	// Socket is the tmux server of the latest try.
 	Socket   string     `json:"socket,omitempty"`
 	Tries    int        `json:"tries,omitempty"`
 	TriedAt  *time.Time `json:"tried_at,omitempty"`
@@ -51,12 +51,14 @@ type Run struct {
 	Effort string `json:"effort,omitempty"`
 	// Session is the exact tmux session that got the task.
 	Session string `json:"session,omitempty"`
-	// BaseCents is the session's cost before the task, CostCents what the run added; nil: unknown, never 0.
+	// BaseCents is the session's cost before the task, CostCents what the run added; nil: unknown, which 0 never stands for.
 	BaseCents *int64 `json:"base_cents,omitempty"`
 	CostCents *int64 `json:"cost_cents,omitempty"`
 	// CostUnknown marks a run with work whose cost no agent tells.
 	CostUnknown bool `json:"cost_unknown,omitempty"`
 	OverCap     bool `json:"over_cap,omitempty"`
+	// CapCents is the cost cap approved with the run's definition: a later edit of the file doesn't move it.
+	CapCents int64 `json:"cap_cents,omitempty"`
 }
 
 // DeliveryID is the same for every try of the run, for the inbox to take its task once.
@@ -200,10 +202,10 @@ func (s Store) TurnOn() error {
 	return s.write(switchFile, Switch{At: s.now()})
 }
 
-// Idle reports that no routine is configured and none has run: a tick has nothing to do.
+// Idle reports that no routine was ever approved and none has run: a tick has nothing to do, and makes no state folder.
 func (s Store) Idle() bool {
-	for _, path := range []string{s.ConfigPath, filepath.Join(s.StateDir, runsFile)} {
-		if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+	for _, name := range []string{approvals, runsFile} {
+		if _, err := os.Lstat(filepath.Join(s.StateDir, name)); !errors.Is(err, fs.ErrNotExist) {
 			return false
 		}
 	}

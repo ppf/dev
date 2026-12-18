@@ -1055,6 +1055,19 @@ func HasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 	return hasPendingDelivery(socket, boss, deliveryID)
 }
 
+// DropPendingDelivery removes the note with deliveryID from boss's pending notes: its coordinator never gets it.
+func DropPendingDelivery(socket, boss, deliveryID string) error {
+	return changePendingNotes(socket, boss, func(all []Note) ([]Note, error) {
+		var left []Note
+		for _, n := range all {
+			if n.DeliveryID != deliveryID {
+				left = append(left, n)
+			}
+		}
+		return left, nil
+	})
+}
+
 // Taken reports the note with deliveryID taken for boss: recorded delivered by DeliverOnce, or among its pending notes.
 // A reservation an interrupted DeliverOnce left is settled as DeliverOnce settles it: found in its target's inbox,
 // recorded delivered; proven absent, removed; else an error.
@@ -1144,7 +1157,7 @@ func (r deliveryRecord) kept() bool {
 		strings.HasPrefix(r.ID, botStartDeliveryPrefix)
 }
 
-// trimDeliveries keeps channel, routine and triage delivery records (kept) and bounds the others to max.
+// trimDeliveries keeps channel, routine, triage and bot-start delivery records (kept) and bounds the others to max.
 func trimDeliveries(records []deliveryRecord, max int) []deliveryRecord {
 	nonChannel := 0
 	for _, r := range records {

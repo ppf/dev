@@ -200,7 +200,7 @@ func (r *routineRig) define(t *testing.T, target, kind, model, effort, schedule,
 	writeFile(t, r.store.ConfigPath, body+"task = '''"+task+"'''\ndone = 'Reported'\n")
 }
 
-// approve approves the routine as of yesterday.
+// approve approves the routine as of 23 hours ago.
 func (r *routineRig) approve(t *testing.T) {
 	t.Helper()
 	e, err := r.store.Find("daily")
@@ -375,6 +375,9 @@ func TestRoutineStartsClosedTarget(t *testing.T) {
 			run := r.last(t)
 			check(t, "recorded", run.Outcome()+" "+run.Agent+" "+run.Model+" "+run.Cost(), "finished "+tt.kind+" "+tt.model+" "+tt.cost)
 			check(t, "over its cap of USD 1.00", strconv.FormatBool(run.OverCap), strconv.FormatBool(tt.kind == "claude"))
+			r.wantOnce(t, routineTask)
+			told := strings.Count(strings.Join(r.given(t), "\n"), "passed its cost cap of USD 1.00")
+			check(t, "told to stop once", strconv.FormatBool(told == 1), strconv.FormatBool(tt.kind == "claude"))
 			out, _, _ := runDev(r.env, "", "routines", "history")
 			if !strings.Contains(out, "finished") || !strings.Contains(out, tt.cost) {
 				t.Errorf("❌ history: %s", out)
@@ -407,7 +410,11 @@ func TestRoutineNothingUnapproved(t *testing.T) {
 	}
 	now := "daily " + time.Now().Format("15:04")
 	r.define(t, "boss-p", "claude", "opus", "high", now, routineTask)
+	r.poll(t)
 	r.tick(t)
+	if _, err := os.Stat(r.store.StateDir); err == nil {
+		t.Fatal("❌ a state folder with no routine approved")
+	}
 	r.approve(t)
 	r.define(t, "boss-p", "claude", "opus", "high", now, routineTask+" changed")
 	r.tick(t)

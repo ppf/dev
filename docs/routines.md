@@ -55,7 +55,8 @@ the current definitions and approvals after restoring a backup.
 ## Runs
 
 `dev channels poll`, which launchd runs every minute after `dev channels install`,
-starts `dev routines tick` as a process of its own when a routine is configured.
+starts `dev routines tick` as a process of its own once a routine was approved: before the first
+approval nothing runs and no state folder is made.
 The mail check and the routines can't stop or delay each other. dev never runs launchctl.
 
 - **When:** a run is due once per routine and local date, when the Mac's clock reaches its
@@ -63,7 +64,8 @@ The mail check and the routines can't stop or delay each other. dev never runs l
   repeats counts once. An approval or `dev routines on` at or after today's time waits
   for the next one.
 - **Missed runs:** a run missed because the Mac slept, was off or a limit held it starts late
-  the same day, once. After that day it is recorded as missed and not made up for, however many days passed.
+  the same day, once. After that day only its latest missed run is recorded as missed, and none is made up for,
+  however many days passed.
 - **Checks:** right before the start and again as the task is queued, dev looks the
   definition up and compares its approved hash. `projects.toml` is checked again for the project,
   agent and model. A routine that may not run is told once (notification and log), not every minute.
@@ -74,10 +76,12 @@ The mail check and the routines can't stop or delay each other. dev never runs l
   After a crash the next tick goes on where the last stopped. A failed start is tried 5 times, 10
   minutes apart.
 - **End:** a run is finished once its session, with the workers it started for it, rests for a minute.
-  dev doesn't judge the completion text. After 24 hours without that, or when the session closes, it failed.
-- **Limits:** nothing starts while the weekly limit of the agent doing the work is under 10%, and a boss gets at most
-  6 routines a day. Past the cost cap the session is told once to stop and you get a notification. dev doesn't
-  kill it.
+  dev doesn't judge the completion text. After 24 hours without that it failed. So it did when its session closed,
+  unless the task is still unread: then the boss or manager is started again for it, 5 starts at most. Only dev
+  routines starts a closed manager for a task.
+- **Limits:** a run doesn't begin while the limit of the agent doing the work is out or its weekly one is under
+  10%, and a boss or the manager gets at most 6 routines a day. Past the cost cap the session is told once to stop and
+  you get a notification. dev doesn't kill it. The cap is the approved one: editing the file doesn't move it.
 - **Cost:** what Claude reports for the session and its workers since the task, so an open boss's
   other work counts too. With Codex or agy in it the cost is `unknown`, and the cap covers only a known cost.
 
@@ -88,5 +92,5 @@ approvals, 200 per routine. If that file is damaged no routine runs: moving it a
 starts a new history. `tick.log` there holds warnings and errors.
 
 `dev routines off` stops all routines at once, also for an agent. `dev routines on` needs your own
-terminal. `withdraw` works while a run is due or starting. Neither takes back a task already in an inbox:
-stop it in its session.
+terminal. `withdraw` works while a run is due or starting. Both take back a task its closed boss or manager
+hasn't read, within a minute. Neither takes back one already in an open session's inbox: stop it there.

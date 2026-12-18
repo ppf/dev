@@ -25,6 +25,7 @@ type world struct {
 	unread   map[string]bool
 	starts   []Definition
 	stops    []string
+	unsent   []string
 	warned   []string
 	crashAt  string
 	startErr error
@@ -86,8 +87,13 @@ func (w *world) Deliver(d Definition, r Run, still func() (bool, error)) error {
 
 func (w *world) Taken(r Run) (bool, error)   { return len(w.inbox[r.DeliveryID()]) > 0, nil }
 func (w *world) Waiting(r Run) (bool, error) { return w.unread[r.DeliveryID()], nil }
-func (w *world) OverCap(_ Definition, r Run) error {
+func (w *world) OverCap(r Run) error {
 	w.stops = append(w.stops, r.DeliveryID())
+	return nil
+}
+func (w *world) Unsend(r Run) error {
+	w.unsent = append(w.unsent, r.DeliveryID())
+	delete(w.unread, r.DeliveryID())
 	return nil
 }
 func (w *world) Warn(name, text string) { w.warned = append(w.warned, name+": "+text) }
@@ -443,6 +449,14 @@ func TestCostAndCap(t *testing.T) {
 	if r := w.runsNow()[0]; r.Cost() != "USD 4.50" || len(w.stops) != 0 {
 		t.Fatalf("%+v", r)
 	}
+	// The cap is the approved one, whatever the file says since, or no longer says
+	w.define(strings.Replace(routineBody("morning", "daily 09:00"), "= 500", "= 50000", 1))
+	s.CostCents = cents(1700)
+	w.mustTick()
+	if len(w.stops) != 0 {
+		t.Fatal("stopped under its cap")
+	}
+	w.define("")
 	s.CostCents = cents(1701)
 	for range 2 {
 		w.now = w.now.Add(time.Minute)
@@ -476,6 +490,78 @@ func TestClosedSession(t *testing.T) {
 	w.mustTick()
 	if r := w.runsNow()[0]; r.Failed == nil || len(w.starts) != 2 || r.Cost() != "unknown" {
 		t.Fatalf("%+v", r)
+	}
+}
+
+// An unread task is taken back once its routine is no longer approved or all are off: its closed target isn't started
+// for it, nor does it wait there for a later start.
+func TestUnreadTaskTakenBack(t *testing.T) {
+	id := "routine morning 2026-12-18"
+	for name, stop := range map[string]func(w *world){
+		"withdrawn": func(w *world) { _ = w.store.Withdraw("morning") },
+		"changed": func(w *world) {
+			w.define(strings.Replace(routineBody("morning", "daily 09:00"), "line two", "line 2", 1))
+		},
+		"removed": func(w *world) { w.define("") },
+		"off":     func(w *world) { _ = w.store.TurnOff() },
+		"refused": func(w *world) { w.checkErr = errors.New("project demo doesn't allow codex") },
+		"too many starts": func(w *world) {
+			w.startErr = errors.New("no start")
+			for range maxTries {
+				w.now = w.now.Add(retryAfter)
+				_, _ = w.tick()
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			w.now = warsaw(t, "2026-12-18 09:00")
+			w.mustTick()
+			w.unread[id] = true
+			delete(w.sessions, "boss-demo")
+			stop(w)
+			w.now = w.now.Add(time.Minute)
+			_, _ = w.tick()
+			w.mustTick()
+			if r := w.runsNow()[0]; r.Failed == nil || len(w.starts) != 1 || !slices.Equal(w.unsent, []string{id}) || len(w.warned) != 1 {
+				t.Fatalf("%+v, %d starts, unsent %q, warned %q", r, len(w.starts), w.unsent, w.warned)
+			}
+		})
+	}
+}
+
+// With no approval ever given a tick does nothing, and leaves no state folder.
+func TestNothingBeforeAnApproval(t *testing.T) {
+	noAgent(t)
+	w := &world{t: t, now: warsaw(t, "2026-12-18 09:00")}
+	w.store = Store{ConfigPath: filepath.Join(t.TempDir(), "routines.toml"), StateDir: filepath.Join(t.TempDir(), "routines"), Now: func() time.Time { return w.now }}
+	w.define(routineBody("morning", "daily 09:00"))
+	w.mustTick()
+	if _, err := os.Lstat(w.store.StateDir); !errors.Is(err, os.ErrNotExist) || len(w.warned) != 0 {
+		t.Fatalf("state folder: %v, warned %q", err, w.warned)
+	}
+}
+
+// An unreadable switch holds a run under way, and doesn't end it as switched off.
+func TestDamagedSwitchHoldsRun(t *testing.T) {
+	w := newWorld(t)
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.startErr = errors.New("no start")
+	_, _ = w.tick()
+	path := filepath.Join(w.store.StateDir, switchFile)
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	w.now, w.startErr = w.now.Add(retryAfter), nil
+	if err, _ := w.tick(); err == nil || w.runsNow()[0].Failed != nil || len(w.inbox) != 0 {
+		t.Fatalf("%v %+v", err, w.runsNow()[0])
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	w.mustTick()
+	if len(w.inbox) != 1 {
+		t.Fatalf("%+v", w.runsNow()[0])
 	}
 }
 

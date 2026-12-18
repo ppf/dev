@@ -61,8 +61,10 @@ type Host interface {
 	Taken(r Run) (bool, error)
 	// Waiting reports the task not read yet.
 	Waiting(r Run) (bool, error)
+	// Unsend takes the task back while it is not read: it won't be, later, with nobody following it.
+	Unsend(r Run) error
 	// OverCap tells the session to stop the run's work.
-	OverCap(d Definition, r Run) error
+	OverCap(r Run) error
 	// Warn tells the user; name is the routine's, or "" for all.
 	Warn(name, text string)
 }
@@ -86,6 +88,9 @@ type tick struct {
 
 // Tick records missed runs, starts the due ones, and follows those under way; ErrTickRunning when another one runs.
 func (r *Runner) Tick(ctx context.Context) error {
+	if r.Store.Idle() {
+		return nil
+	}
 	if err := r.Store.mkdir(); err != nil {
 		return err
 	}
@@ -110,10 +115,10 @@ func (r *Runner) Tick(ctx context.Context) error {
 		return err
 	}
 	t.hush("runs")
-	sw, err := r.Store.Switch()
-	if err != nil {
-		t.say("switch", "", err.Error())
-		t.errs = append(t.errs, err)
+	sw, serr := r.Store.Switch()
+	if serr != nil {
+		t.say("switch", "", serr.Error())
+		t.errs = append(t.errs, serr)
 	} else {
 		t.hush("switch")
 	}
@@ -128,8 +133,9 @@ func (r *Runner) Tick(ctx context.Context) error {
 		switch run := &t.runs[i]; {
 		case !run.open():
 		case run.Deliver != nil:
-			t.fail(run, t.watch(ctx, run, entries))
-		case lerr == nil:
+			t.fail(run, t.watch(ctx, run))
+		// An unreadable switch holds the run: read as off, it would end it for good
+		case lerr == nil && serr == nil:
 			t.fail(run, t.push(ctx, run, sw))
 		}
 	}
@@ -214,7 +220,8 @@ func (t *tick) claim(ctx context.Context, e Entry, sw Switch) {
 		return
 	}
 	t.hush(key)
-	t.runs = trimRuns(append(t.runs, Run{Routine: e.ID, Date: date, Due: date + " " + at, SHA256: e.SHA256(), Target: e.Target, Started: now}))
+	t.runs = trimRuns(append(t.runs, Run{Routine: e.ID, Date: date, Due: date + " " + at, SHA256: e.SHA256(), Target: e.Target, Started: now,
+		CapCents: e.CostCapUSDCents}))
 	run := &t.runs[len(t.runs)-1]
 	if err := t.save(); err != nil {
 		t.fail(run, err)
@@ -330,7 +337,8 @@ func (t *tick) push(ctx context.Context, run *Run, sw Switch) error {
 	}
 	socket, err := t.Host.Socket()
 	if err != nil {
-		return err
+		run.Reason = oneLine(err.Error())
+		return errors.Join(err, t.save())
 	}
 	run.Tries++
 	run.RetryAt, run.TriedAt, run.Socket = nil, &now, socket
@@ -385,30 +393,44 @@ func (t *tick) delivered(run *Run, at time.Time) error {
 
 // seen records what run's session is.
 func (t *tick) seen(run *Run, s Session) {
-	run.Session, run.Agent, run.Effort = s.Key, s.Agent, s.Effort
+	run.Session = s.Key
+	// Its agent may not be up yet, or have ended: what was seen before stays
+	if s.Agent != "" {
+		run.Agent, run.Effort = s.Agent, s.Effort
+	}
 	if s.Model != "" {
 		run.Model = s.Model
 	}
 }
 
 // watch follows a delivered run: its cost, its cap, and its end.
-func (t *tick) watch(ctx context.Context, run *Run, entries []Entry) error {
+func (t *tick) watch(ctx context.Context, run *Run) error {
 	now := t.Now()
-	waiting, err := t.Host.Waiting(*run)
-	if err != nil {
-		return err
-	}
-	s, err := t.Host.Look(run.Target, *run.Deliver)
-	if err != nil {
-		return err
-	}
 	expired := now.Sub(*run.Deliver) > watchFor
+	waiting, err := t.Host.Waiting(*run)
+	var s Session
+	if err == nil {
+		s, err = t.Host.Look(run.Target, *run.Deliver)
+	}
+	if err != nil {
+		if expired {
+			return t.end(run, "no finish seen within 24 hours: "+err.Error())
+		}
+		return err
+	}
+	if waiting {
+		if why, err := t.stopped(run); err != nil {
+			return err
+		} else if why != "" {
+			return t.unsend(run, why+" before "+run.Target+" read the task")
+		}
+	}
 	if !s.Open || run.Session != "" && s.Key != run.Session {
 		switch {
 		case !waiting:
 			return t.end(run, "its session closed before dev saw it finish")
 		case expired:
-			return t.end(run, "its task still waits for "+run.Target+", which closed before reading it")
+			return t.unsend(run, run.Target+" closed before reading the task, and stayed closed")
 		case !s.Open:
 			return t.reopen(ctx, run)
 		}
@@ -428,13 +450,15 @@ func (t *tick) watch(ctx context.Context, run *Run, entries []Entry) error {
 	} else if run.CostCents == nil || *run.CostCents != *spent {
 		run.CostCents = spent
 	}
-	i := slices.IndexFunc(entries, func(e Entry) bool { return strings.EqualFold(e.ID, run.Routine) })
-	if spent != nil && i >= 0 && *spent > entries[i].CostCapUSDCents && !run.OverCap {
-		if err := t.Host.OverCap(entries[i].Definition, *run); err != nil {
+	if spent != nil && *spent > run.CapCents && !run.OverCap {
+		over, key := fmt.Sprintf("over its cost cap of USD %d.%02d: %s ", run.CapCents/100, run.CapCents%100, run.Target), "cap "+run.DeliveryID()
+		if err := t.Host.OverCap(*run); err != nil {
+			t.say(key, run.Routine, over+"could not be told to stop")
 			return err
 		}
+		t.hush(key)
 		run.OverCap = true
-		t.Host.Warn(run.Routine, fmt.Sprintf("over its cost cap of USD %d.%02d: %s was told to stop", entries[i].CostCapUSDCents/100, entries[i].CostCapUSDCents%100, run.Target))
+		t.Host.Warn(run.Routine, over+"was told to stop")
 	}
 	switch {
 	case !waiting && s.Resting && s.Since.Unix() >= run.Deliver.Unix() && now.Sub(s.Since) >= restFor:
@@ -448,6 +472,28 @@ func (t *tick) watch(ctx context.Context, run *Run, entries []Entry) error {
 	return t.save()
 }
 
+// stopped is why run's unread task may no longer be read, "" when it may: the switch, or its definition not approved
+// as it was.
+func (t *tick) stopped(run *Run) (string, error) {
+	if sw, err := t.Store.Switch(); err != nil {
+		return "", err
+	} else if sw.Off {
+		return "all routines were switched off", nil
+	}
+	if _, ok, err := t.approved(run); err != nil || ok {
+		return "", err
+	}
+	return "its definition was changed, withdrawn or removed", nil
+}
+
+// unsend takes run's unread task back and ends the run for why.
+func (t *tick) unsend(run *Run, why string) error {
+	if err := t.Host.Unsend(*run); err != nil {
+		return err
+	}
+	return t.end(run, why)
+}
+
 // reopen starts the closed target again for the task still waiting in its inbox.
 func (t *tick) reopen(ctx context.Context, run *Run) error {
 	now := t.Now()
@@ -455,7 +501,7 @@ func (t *tick) reopen(ctx context.Context, run *Run) error {
 		return nil
 	}
 	if run.Tries >= maxTries {
-		return t.end(run, fmt.Sprintf("%s closed before reading the task, %d starts", run.Target, run.Tries))
+		return t.unsend(run, fmt.Sprintf("%s closed before reading the task, %d starts", run.Target, run.Tries))
 	}
 	if sw, err := t.Store.Switch(); sw.Off || err != nil {
 		return err
@@ -465,7 +511,7 @@ func (t *tick) reopen(ctx context.Context, run *Run) error {
 		return err
 	}
 	if err := t.Host.Check(d); err != nil {
-		return t.end(run, err.Error())
+		return t.unsend(run, err.Error())
 	}
 	run.Tries++
 	run.RetryAt, run.Session = nil, ""

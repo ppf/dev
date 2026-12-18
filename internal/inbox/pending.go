@@ -668,9 +668,10 @@ func AddPendingNoteIf(socket, boss string, n Note, check func() (bool, error)) e
 	return nil
 }
 
-// wakeClosed wakes boss, closed, for n added to its pending queue when boss is the manager and n is urgent.
+// wakeClosed wakes boss, closed, for n added to its pending queue when boss is the manager and n is urgent. Not for a
+// routine's task: dev routines alone starts its target, on what was approved and while it is.
 func wakeClosed(socket, boss string, n Note) {
-	if boss == Manager && WakeUrgent(n) && OnManagerPendingWake != nil {
+	if boss == Manager && n.Kind != Routine && WakeUrgent(n) && OnManagerPendingWake != nil {
 		OnManagerPendingWake(socket, n)
 	}
 }
@@ -727,7 +728,7 @@ func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error)
 	}
 	var sum ManagerPendingSummary
 	for _, n := range notes {
-		if n.quiet() || pendingObsolete(stateDir, socket, Manager, n, notes, now) {
+		if n.quiet() || n.Kind == Routine || pendingObsolete(stateDir, socket, Manager, n, notes, now) {
 			continue
 		}
 		sum.Total++

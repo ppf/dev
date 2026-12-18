@@ -38,8 +38,8 @@ const routineTickLimit = 30 * time.Minute
 var routineTickTrigger func() error
 
 // spawnRoutineTick runs dev routines tick as a process of its own, in its own session: however slow or broken, it can't
-// hold the mail check, nor the mail check it, and launchd's end of the poll leaves it alone. Nothing runs while no
-// routine is configured.
+// hold the mail check, nor the mail check it, and launchd's end of the poll leaves it alone. Nothing runs before a
+// routine was approved.
 func spawnRoutineTick() error {
 	if routineTickTrigger != nil {
 		return routineTickTrigger()
@@ -269,10 +269,14 @@ func routineNote(d routines.Definition, r routines.Run) inbox.Note {
 		Text: fmt.Sprintf("%s, due %s, cost cap USD %d.%02d. Task:\n%s\nDone when:\n%s", d.ID, r.Due, d.CostCapUSDCents/100, d.CostCapUSDCents%100, d.Task, d.Done)}
 }
 
-func (h *routineHost) OverCap(d routines.Definition, r routines.Run) error {
+func (h *routineHost) OverCap(r routines.Run) error {
 	id := r.DeliveryID() + " cap"
-	return h.place(d.Target, inbox.Note{Kind: inbox.Routine, Key: id, DeliveryID: id,
-		Text: fmt.Sprintf("%s, due %s, passed its cost cap of USD %d.%02d: stop its work now, its workers' too, and tell the user where it stands", d.ID, r.Due, d.CostCapUSDCents/100, d.CostCapUSDCents%100)}, nil)
+	return h.place(r.Target, inbox.Note{Kind: inbox.Routine, Key: id, DeliveryID: id,
+		Text: fmt.Sprintf("%s, due %s, passed its cost cap of USD %d.%02d: stop its work now, its workers' too, and tell the user where it stands", r.Routine, r.Due, r.CapCents/100, r.CapCents%100)}, nil)
+}
+
+func (h *routineHost) Unsend(r routines.Run) error {
+	return inbox.DropPendingDelivery(r.Socket, r.Target, r.DeliveryID())
 }
 
 func (h *routineHost) Taken(r routines.Run) (bool, error) {
