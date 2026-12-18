@@ -512,7 +512,10 @@ func openDetached(c *tmux.Client, session, project, dir, kind string, start agen
 func openDetachedWithCodexHome(c *tmux.Client, session, project, dir, kind string, codexHome *string, start agent.Start, fresh *agent.Start) (created bool, ident SessionIdentity, err error) {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err != nil {
 		_, ident, err = createWithCodexHome(c, session, project, dir, kind, codexHome, fresh)
-		return err == nil, ident, err
+		// Another start (a manager wake beside a manual one) made it between the check and here: it exists
+		if !tmux.IsDuplicateSession(err) {
+			return err == nil, ident, err
+		}
 	}
 	return false, SessionIdentity{}, checkExisting(c, session, kind, start)
 }
