@@ -26,7 +26,7 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// openCodeLog is the file in dev's state directory that dev opencode-bridge's errors go to.
+// openCodeLog is the file in dev's state directory that dev opencode-bridge's errors and a worker's start problems go to.
 const openCodeLog = "opencode-bridge.log"
 
 func newOpenCodeRunCmd() *cobra.Command {
@@ -127,18 +127,50 @@ func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model stri
 			return id, nil
 		}
 	}
-	m := opencode.WorkerModel
-	if id, local := strings.CutPrefix(model, "local/"); local {
-		m.ProviderID, m.ID = "local", id
-	} else if model != "" {
-		m.ID = model
-	}
-	id, err = api.CreateSession(opencode.NewSession{Title: name, Directory: dir, Model: m, Rules: opencode.RulesFor(model, dir)})
+	id, logErr, err := newOpenCodeSession(api, pane, name, dir, model)
 	if err != nil {
 		return "", err
 	}
-	_, err = c.Run("set-option", "-p", "-t", pane, opencode.OptSession, id)
-	return id, err
+	// The pane names the session first: a start that fails on the log finds it again
+	if _, err := c.Run("set-option", "-p", "-t", pane, opencode.OptSession, id); err != nil {
+		return "", err
+	}
+	return id, logErr
+}
+
+// newOpenCodeSession creates the session of the worker in pane and writes to openCodeLog why it can't read its
+// own command output unasked, if it can't; logErr is that reason with why it wasn't written.
+func newOpenCodeSession(api *opencode.Client, pane, name, dir, model string) (id string, logErr, err error) {
+	id, unread, err := api.NewWorkerSession(name, dir, model)
+	if err != nil || unread == nil {
+		return id, nil, err
+	}
+	if err := logOpenCode(pane, id, unread); err != nil {
+		return id, errors.Join(unread, err), nil
+	}
+	return id, nil, nil
+}
+
+// logOpenCode adds err to openCodeLog, as dev opencode-bridge writes its own.
+func logOpenCode(pane, id string, err error) error {
+	log, logErr := openCodeLogFile()
+	if logErr != nil {
+		return logErr
+	}
+	_, logErr = fmt.Fprintf(log, "%s %s %s: %v\n", time.Now().Format(time.DateTime), pane, id, err)
+	return errors.Join(logErr, log.Close())
+}
+
+// openCodeLogFile opens openCodeLog in dev's state directory to add to it.
+func openCodeLogFile() (*os.File, error) {
+	dir, err := config.StateDir()
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(filepath.Join(dir, openCodeLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 }
 
 // startOpenCodeBridge starts dev opencode-bridge for session id in its own process group, its errors going to
@@ -148,14 +180,7 @@ func startOpenCodeBridge(id string) error {
 	if err != nil {
 		return err
 	}
-	dir, err := config.StateDir()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	log, err := os.OpenFile(filepath.Join(dir, openCodeLog), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	log, err := openCodeLogFile()
 	if err != nil {
 		return err
 	}
