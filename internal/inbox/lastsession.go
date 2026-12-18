@@ -367,7 +367,7 @@ func (m msgFile) openThreads(session string, now time.Time) []Thread {
 	m.Messages = slices.Clone(m.Messages)
 	m.prune(now)
 	var out []Thread
-	for _, t := range m.threads() {
+	for _, t := range m.threads(now) {
 		if first := t.Messages[0]; t.State == ThreadOpen && (first.From == session || first.To == session) {
 			out = append(out, t)
 		}
@@ -428,7 +428,7 @@ func Briefs(open []Thread, session string) []string {
 	return out
 }
 
-// FreshThreads are open's threads active within staleThread of now; left is a sentence counting the others, "" for none.
+// FreshThreads are open's threads active within idleThreads of now; left is a sentence counting the others, "" for none.
 func FreshThreads(open []Thread, now time.Time) (fresh []Thread, left string) {
 	for _, t := range open {
 		if !t.idle(now) {
@@ -441,13 +441,13 @@ func FreshThreads(open []Thread, now time.Time) (fresh []Thread, left string) {
 	return fresh, left
 }
 
-// idleLeft counts the open threads left out as idle.
-const idleLeft = "%d idle over 24 h left out: dev agent messages lists them."
+// idleLeft counts the open threads left out as quiet: questions and OpenBot requests, the others close by themselves (ThreadIdle).
+const idleLeft = "%d open thread(s) quiet over 24 h left out: dev agent messages lists them."
 
-// idle reports t without a message for staleThread at now.
+// idle reports t without a message for idleThreads at now.
 func (t Thread) idle(now time.Time) bool {
 	newest := slices.MaxFunc(t.Messages, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })
-	return now.Sub(time.Unix(newest.At, 0)) > staleThread
+	return now.Sub(time.Unix(newest.At, 0)) > idleThreads
 }
 
 // answerOpenThreads heads a list of open threads.
@@ -608,8 +608,6 @@ func oneLine(s string) string {
 }
 
 const (
-	// staleThread is how long an open thread goes without a message before it counts as idle.
-	staleThread = 24 * time.Hour
 	// idleNamed is how many idle threads on the manager's turn its start still names.
 	idleNamed = 3
 	// recentClosed is how far back the manager's start names the bosses it closed.

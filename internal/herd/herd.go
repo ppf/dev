@@ -172,7 +172,7 @@ const coordinatorPrompt = `You are the coordinator (the boss) of a dev boss sess
 	`A question from another session gets an answer in that turn, or "unknown, checking by HH:MM" (the time from date) with the check started (as a dev agent reply: with --more, since a reply closes its thread); before you close or are cleared, list the questions you left unanswered in your state note. ` +
 	`An acknowledgement with no question, result or date in it (a bare "received", "przyjęte", "noted") while your real answer is still to come goes as ` +
 	`dev agent message <boss|manager> --fyi 'm12: przyjęte', not as a reply (dev agent reply has no --fyi and, but for an "unknown, checking by" --more reply, wakes the other side; a question still gets that one, not a fyi); the real answer closes the thread with dev agent reply. ` +
-	`An acknowledgement that is all you have to say is the closing reply: dev counts only a reply as an answer. A --fyi message needs no acknowledgement. ` +
+	`A bare acknowledgement (no question, result, date or condition in it) that would be the last word is not sent at all: the thread closes by itself after 24 h. A --fyi message needs no acknowledgement. ` +
 	`Commands auto mode may gate (commit, push, merge, reset, kill, release) run bare, in your own calls and in every brief whose worker runs them: ` +
 	`no pipe, chain or redirect. When dev writes must chain, use && (never ;) and read the item back before you announce it. ` +
 	`A saved draft is "requested", never "replaced" or "sent": re-read the thread in the same turn, save none while a pick on that item is open. ` +
@@ -406,7 +406,7 @@ const managerEnd = `Claim nothing about a list, count or state before reading it
 const OwnLines = "Manager's lines (not the user's words):"
 
 // ListStateHeading starts the list state dev appends to a brief of work (dev agent prompt/message/reply --kind work).
-const ListStateHeading = "--- dev:"
+const ListStateHeading = inbox.ListStateHeading
 
 // SessionName is project's boss session.
 func SessionName(project string) string {
