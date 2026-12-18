@@ -81,26 +81,28 @@ func read(path string) (history, error) {
 
 // List previews a check without advancing the schedule or notifying anyone.
 func List(c *tmux.Client, now time.Time) ([]Result, error) {
-	if _, err := enabled(); err != nil {
+	out := []Result{}
+	if err := Each(c, now, func(r Result) { out = append(out, r) }); err != nil {
 		return nil, err
+	}
+	return out, nil
+}
+
+// Each is List giving found each session as soon as it is checked: a slow one holds up only those after it.
+func Each(c *tmux.Client, now time.Time, found func(Result)) error {
+	if _, err := enabled(); err != nil {
+		return err
 	}
 	dir, err := config.StateDir()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	h, err := read(filepath.Join(dir, "close-list.json"))
 	if err != nil {
-		return nil, err
+		return err
 	}
-	rows, err := inspect(c, now, h)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]Result, len(rows))
-	for i, r := range rows {
-		out[i] = r.Result
-	}
-	return out, nil
+	_, err = inspect(c, now, h, found)
+	return err
 }
 
 // Tick is called by both copies of serve. Hold the lock from the due
@@ -126,7 +128,7 @@ func Tick(c *tmux.Client, now time.Time) error {
 	if age := now.Sub(h.At); age > -Interval && age < Interval {
 		return nil
 	}
-	rows, err := inspect(c, now, h)
+	rows, err := inspect(c, now, h, func(Result) {})
 	if err != nil {
 		return err
 	}

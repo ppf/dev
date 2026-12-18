@@ -29,12 +29,21 @@ const (
 	refused  = "refused"
 	failed   = "check failed"
 	report   = "report only"
+
+	// For dev status, which says them in its own words
+	WouldClose  = would
+	CheckFailed = failed
+	NoAgent     = "agent exited or not detected"
+	IdleShort   = "idle less than 30 minutes"
 )
 
 type Result struct {
 	Session   string    `json:"session"`
 	Verdict   string    `json:"verdict"`
 	Reason    string    `json:"reason"`
+	Detail    string    `json:"detail,omitempty"` // the open thread
+	With      string    `json:"with,omitempty"`   // its other side
+	Awaits    bool      `json:"awaits,omitempty"` // that side is to answer
 	IdleSince time.Time `json:"idle_since,omitzero"`
 }
 
@@ -85,7 +94,8 @@ type scan struct {
 	previous history
 }
 
-func inspect(c *tmux.Client, now time.Time, previous history) ([]observation, error) {
+// inspect gives found each row once it is read.
+func inspect(c *tmux.Client, now time.Time, previous history, found func(Result)) ([]observation, error) {
 	sessions, err := tmux.Query[session](c, "list-sessions")
 	if tmux.IsNoServer(err) || err == nil && len(sessions) == 0 {
 		return []observation{}, nil
@@ -113,6 +123,7 @@ func inspect(c *tmux.Client, now time.Time, previous history) ([]observation, er
 			r.inbox = to.ID + "-" + to.Created
 		}
 		rows = append(rows, r)
+		found(r.Result)
 	}
 	return rows, nil
 }
@@ -125,7 +136,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 	case v.Starter == "":
 		return report, "started by hand"
 	case !live:
-		return report, "agent exited or not detected"
+		return report, NoAgent
 	}
 	r.recipient = a.StartedBy
 	p, err := tmux.Display[pane](s.c, a.Pane)
@@ -260,6 +271,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 			return failed, "cannot check open threads"
 		}
 		if thread != nil {
+			r.Detail, r.With, r.Awaits = thread.ID, thread.Messages[0].To, thread.Last().From == a.Session
 			return refused, "open thread"
 		}
 	}
@@ -267,7 +279,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		return report, unlinked
 	}
 	if s.now.Sub(r.IdleSince) < Interval {
-		return later, "idle less than 30 minutes"
+		return later, IdleShort
 	}
 	stillOpen := fmt.Sprintf("item #%d still open", item)
 	// Before the GitHub calls, which most idle workers then never need

@@ -173,8 +173,8 @@ func TestManagerMCPClosedListAndGuards(t *testing.T) {
 	}
 	resList := replies[2]["result"].(map[string]any)
 	rawTools := resList["tools"].([]any)
-	if len(rawTools) != 36 {
-		t.Fatalf("tool count = %d, want 36", len(rawTools))
+	if len(rawTools) != 37 {
+		t.Fatalf("tool count = %d, want 37", len(rawTools))
 	}
 	var names []string
 	for _, rt := range rawTools {
