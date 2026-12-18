@@ -261,14 +261,28 @@ func TestAgentStartFromAgyTrust(t *testing.T) {
 	d.T("set-option", "-p", "-t", xPane, "@agent_cmd", "claude")
 	d.T("set-option", "-p", "-t", xPane, "@agent_state", "idle")
 	d.T("set-option", "-p", "-t", xPane, "@agent_session", "old-xover-id")
-	configEnv := writeProjectWithAgents(t, "crossRepo", crossRepo, "agy", "codex")
+	configEnv := writeProjectWithAgents(t, "crossRepo", crossRepo, "agy", "codex", "opencode")
 	crossEnv := d.scriptEnv(append(gitEnv, configEnv)...)
 	crossEnv = append(crossEnv, "TMUX_PANE="+coord)
+
+	// An OpenCode that lists neither plan model dev starts by default: refused before anything is closed or made
+	writeFile(t, filepath.Join(stubs, "opencode"), "#!/bin/sh\necho google-ai-plan/gemini-4-neon\n")
+	if err := os.Chmod(filepath.Join(stubs, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, refused, code := devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "opencode", "--timeout", "30s")
+	if _, err := d.Try("has-session", "-t", "=crossRepo-xover:"); err != nil || code != "1" || !strings.Contains(refused, "lists neither gemini-helium nor gemini-4-hydrogen") {
+		t.Fatalf("❌ --from opencode without a plan model: exit %s, worker gone %v: %s", code, err, refused)
+	}
+	_, refused, code = devAgent(crossEnv, "", "start", "crossRepo", "fresh", "--agent", "opencode", "--model", "gemini-4-carbon", "--timeout", "30s")
+	if _, err := d.Try("has-session", "-t", "=crossRepo-fresh:"); err == nil || code != "1" || !strings.Contains(refused, `unknown --model "gemini-4-carbon" for opencode`) {
+		t.Fatalf("❌ start opencode on a model it doesn't list: exit %s, session made %v: %s", code, err == nil, refused)
+	}
 
 	codexHome := tempDir(t)
 	writeFile(t, filepath.Join(codexHome, "config.toml"), "broken")
 	d.T("set-environment", "-g", "CODEX_HOME", codexHome)
-	_, refused, code := devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "codex", "--timeout", "30s")
+	_, refused, code = devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "codex", "--timeout", "30s")
 	if _, err := d.Try("has-session", "-t", "=crossRepo-xover:"); err != nil || code != "1" || !strings.Contains(refused, "codex rules: codex config "+filepath.Join(codexHome, "config.toml")) {
 		t.Fatalf("❌ --from codex with a broken config.toml: exit %s, worker gone %v: %s", code, err, refused)
 	}

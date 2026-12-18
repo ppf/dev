@@ -835,6 +835,10 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 						return err
 					}
 				}
+			} else if agentCmd == agent.OpenCode {
+				if err := checkOpenCodeModel(cmd, &start, timeout, planModelAllowed(cmd, args[0])); err != nil {
+					return err
+				}
 			}
 			// A new agy session: its --model checked, and whether this start makes its worktree, where alone dev
 			// confirms agy's trust dialog
@@ -1215,6 +1219,12 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	case agent.Agy:
 		if start.Model != "" {
 			if err := checkAgyModel(start.Model, timeout); err != nil {
+				return err
+			}
+		}
+	case agent.OpenCode:
+		if selector.Pool(agentCmd, start.Model) != "local" {
+			if err := checkOpenCodeModel(cmd, &start, timeout, planModelAllowed(cmd, a.Project)); err != nil {
 				return err
 			}
 		}

@@ -21,7 +21,7 @@ func freshWin(pct float64, resetAt, at time.Time, source string) *Window {
 func TestStage2DifficultyTiers(t *testing.T) {
 	allAgents := []string{"codex", "agy", "opencode"}
 
-	// Simple: scales down all models (Sonnet/Haiku, gemini-4-hydrogen-low, Astra low).
+	// Simple: scales down all models (Sonnet/Haiku, gemini-helium-low, Astra low).
 	res, err := Resolve(Request{Kind: Feature, Change: Simple, Agents: allAgents})
 	if err != nil {
 		t.Fatalf("feature simple: %v", err)
@@ -29,8 +29,8 @@ func TestStage2DifficultyTiers(t *testing.T) {
 	wantSimpleFeature := []Option{
 		{"claude", "sonnet", "medium"},
 		{"codex", "gpt-6.3-astra", "low"},
-		{"agy", "gemini-4-hydrogen-low", ""},
-		{"opencode", "gemini-4-hydrogen", ""},
+		{"agy", "gemini-helium-low", ""},
+		{"opencode", "gemini-helium", ""},
 	}
 	if got := append([]Option{res.Pick}, res.Alternatives...); !slices.Equal(got, wantSimpleFeature) {
 		t.Errorf("feature simple = %v, want %v", got, wantSimpleFeature)
@@ -41,10 +41,10 @@ func TestStage2DifficultyTiers(t *testing.T) {
 		t.Fatalf("scoped-code simple: %v", err)
 	}
 	wantSimpleScoped := []Option{
-		{"agy", "gemini-4-hydrogen-low", ""},
+		{"agy", "gemini-helium-low", ""},
 		{"codex", "gpt-6.3-astra", "low"},
 		{"claude", "sonnet", "low"},
-		{"opencode", "gemini-4-hydrogen", ""},
+		{"opencode", "gemini-helium", ""},
 	}
 	if got := append([]Option{res.Pick}, res.Alternatives...); !slices.Equal(got, wantSimpleScoped) {
 		t.Errorf("scoped-code simple = %v, want %v", got, wantSimpleScoped)
@@ -63,8 +63,7 @@ func TestStage2DifficultyTiers(t *testing.T) {
 		{"codex", "gpt-6.3-astra", "high"},
 		{"agy", "gemini-4-neon-high", ""},
 		{"agy", "gemini-4-carbon-medium", ""},
-		{"agy", "gemini-4-hydrogen-high", ""},
-		{"opencode", "gemini-4-hydrogen", ""},
+		{"opencode", "gemini-4-carbon", ""},
 	}
 	if got := append([]Option{res.Pick}, res.Alternatives...); !slices.Equal(got, wantHardFeature) {
 		t.Errorf("feature hard = %v, want %v", got, wantHardFeature)
@@ -541,7 +540,7 @@ func TestStage2ConfiguredLegacyRowsEnforceEligibility(t *testing.T) {
 	if err != nil {
 		t.Fatalf("legacy feature simple: %v", err)
 	}
-	wantSimple := []Option{{"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-low", ""}}
+	wantSimple := []Option{{"claude", "sonnet", "medium"}, {"agy", "gemini-helium-low", ""}}
 	if got := append([]Option{res.Pick}, res.Alternatives...); !slices.Equal(got, wantSimple) {
 		t.Errorf("legacy feature simple = %v, want %v", got, wantSimple)
 	}
@@ -744,7 +743,10 @@ func TestAgentLowerEffort(t *testing.T) {
 		{Option{"claude", "sonnet", "low"}, Option{"claude", "sonnet", "low"}},
 		{Option{"agy", "gemini-4-carbon-high", ""}, Option{"agy", "gemini-4-carbon-medium", ""}},
 		{Option{"agy", "gemini-4-carbon-medium", ""}, Option{"agy", "gemini-4-carbon-low", ""}},
-		{Option{"agy", "gemini-4-hydrogen-low", ""}, Option{"agy", "gemini-4-hydrogen-low", ""}},
+		{Option{"agy", "gemini-helium-low", ""}, Option{"agy", "gemini-helium-low", ""}},
+		{Option{"agy", "gemini-helium-high", ""}, Option{"agy", "gemini-helium-medium", ""}},
+		{Option{"agy", "gemini-helium-xhigh", ""}, Option{"agy", "gemini-helium-high", ""}},
+		{Option{"agy", "gemini-4-hydrogen-medium", ""}, Option{"agy", "gemini-4-hydrogen-low", ""}},
 		{Option{"agy", "gemini-custom-high", ""}, Option{"agy", "gemini-custom-high", ""}},
 	} {
 		if got := lowerEffort(tc.before, nil); got != tc.after {
@@ -754,5 +756,86 @@ func TestAgentLowerEffort(t *testing.T) {
 	pinned := Option{"agy", "gemini-4-neon-high", ""}
 	if got := lowerEffort(pinned, map[string][]string{"agy": {pinned.Model}}); got != pinned {
 		t.Errorf("pinned model became %v", got)
+	}
+}
+
+// TestGoogleMatrix is Google's options, in row order, for every kind and --change, and for a review of Claude's
+// code: Helium in Hydrogen's place, no Flash model anywhere.
+func TestGoogleMatrix(t *testing.T) {
+	google := func(res Result) string {
+		var out []string
+		for _, o := range append([]Option{res.Pick}, res.Alternatives...) {
+			if strings.Contains(strings.ToLower(o.Model), "flash") {
+				t.Errorf("%s %s offers a Flash model: %v", res.Kind, res.Change, o)
+			}
+			if o.Agent == "agy" || o.Agent == "opencode" {
+				out = append(out, o.String())
+			}
+		}
+		return strings.Join(out, "; ")
+	}
+	agents := []string{"codex", "agy", "opencode"}
+	for _, tt := range []struct{ kind, change, want string }{
+		{Easy, Simple, "agy gemini-helium-low; opencode gemini-helium"},
+		{Easy, "", "agy gemini-helium-low; opencode gemini-helium"},
+		{Easy, Normal, "agy gemini-helium-low; opencode gemini-helium"},
+		{Easy, Hard, "agy gemini-4-neon-high; agy gemini-4-carbon-medium; opencode gemini-4-neon"},
+		{Notes, Simple, "agy gemini-helium-low; opencode gemini-helium"},
+		{Notes, Normal, "agy gemini-4-neon-medium; agy gemini-helium-medium; opencode gemini-4-neon"},
+		{Notes, Hard, "agy gemini-4-neon-high; opencode gemini-4-neon"},
+		{ScopedCode, Simple, "agy gemini-helium-low; opencode gemini-helium"},
+		{ScopedCode, Normal, "agy gemini-4-neon-medium; agy gemini-helium-medium; opencode gemini-helium"},
+		{ScopedCode, Hard, "agy gemini-4-neon-high; agy gemini-4-carbon-medium; opencode gemini-4-neon"},
+		{Feature, Simple, "agy gemini-helium-low; opencode gemini-helium"},
+		{Feature, Normal, "agy gemini-4-neon-medium; agy gemini-helium-medium; opencode gemini-helium"},
+		{Feature, Hard, "agy gemini-4-neon-high; agy gemini-4-carbon-medium; opencode gemini-4-carbon"},
+		{Hardest, Simple, "agy gemini-4-carbon-medium"},
+		{Hardest, Normal, "agy gemini-4-carbon-medium; opencode gemini-4-carbon"},
+		{Hardest, Hard, "agy gemini-4-carbon-high; opencode gemini-4-carbon"},
+		{PeopleText, Normal, ""},
+		{SkillRun, Normal, ""},
+	} {
+		req := Request{Kind: tt.kind, Change: tt.change, Agents: agents}
+		if tt.change == Hard {
+			req.Reason = "a race"
+		}
+		res, err := Resolve(req)
+		if got := google(res); err != nil || got != tt.want {
+			t.Errorf("%s %q: Google's options = %q, %v; want %q", tt.kind, tt.change, got, err, tt.want)
+		}
+	}
+	for change, want := range map[string]string{
+		Simple: "agy gemini-helium-low; agy gemini-4-neon-low; opencode gemini-helium",
+		Normal: "agy gemini-4-neon-medium; agy gemini-helium-medium; opencode gemini-helium",
+		Hard:   "agy gemini-4-neon-high; agy gemini-4-carbon-medium; opencode gemini-helium",
+	} {
+		res, err := ResolveReviewer(ReviewRequest{Author: "claude", Change: change, Agents: agents})
+		if got := google(res); err != nil || got != want {
+			t.Errorf("review of claude, %s: Google's options = %q, %v; want %q", change, got, err, want)
+		}
+	}
+	for _, row := range Table {
+		for _, o := range row.Options {
+			if strings.Contains(o.Model, "flash") || strings.Contains(o.Model, "hydrogen") {
+				t.Errorf("the %s row holds %v", row.Kind, o)
+			}
+		}
+	}
+	// A local model and a plan model outside the four stay as a custom row names them
+	custom := []Row{{Kind: ScopedCode, Options: []Option{{"opencode", "gemini-3.5-flash-lite", ""}, {"opencode", "gemini-4-neon", ""}, {"agy", "gemini-4-hydrogen-medium", ""}}}}
+	for change, want := range map[string][]Option{
+		Simple: {{"opencode", "gemini-3.5-flash-lite", ""}, {"opencode", "gemini-helium", ""}, {"agy", "gemini-helium-low", ""}},
+		Hard:   {{"opencode", "gemini-3.5-flash-lite", ""}, {"opencode", "gemini-4-neon", ""}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-carbon-medium", ""}},
+	} {
+		if got := applyChange(ScopedCode, change, custom[0].Options); !slices.Equal(got, want) {
+			t.Errorf("custom row, %s = %v, want %v", change, got, want)
+		}
+	}
+	if got, want := applyChange(ScopedCode, Simple, []Option{{"opencode", "local/gemini-4-neon", ""}}), []Option{{"opencode", "local/gemini-4-neon", ""}}; !slices.Equal(got, want) {
+		t.Errorf("local option, simple = %v, want %v", got, want)
+	}
+	// The live allowed list may still name Hydrogen: no "unknown model" warning for it
+	if warns, err := ValidateModels(map[string][]string{"agy": {"gemini-4-hydrogen", "gemini-helium"}, "opencode": {"gemini-4-hydrogen", "gemini-helium", "gemini-4-carbon"}}, nil); err != nil || len(warns) != 0 {
+		t.Errorf("ValidateModels(helium and hydrogen) = %v, %v; want no warnings or error", warns, err)
 	}
 }

@@ -110,6 +110,42 @@ the OpenCode TUI on that session in its place. The bridge stops the server once 
 	return cmd
 }
 
+// checkOpenCodeModel keeps start's plan model when opencode models lists it within timeout, or moves a start on
+// opencode.WorkerModel, named or by default, to opencode.FallbackModel, noted on stderr, while OpenCode lacks it
+// and allowed (the project's allowed models) takes the fallback; anything else is an error.
+func checkOpenCodeModel(cmd *cobra.Command, start *agent.Start, timeout time.Duration, allowed func(model string) error) error {
+	path, err := exec.LookPath(opencode.Command)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(cmd.Context(), timeout)
+	defer cancel()
+	listed, err := opencode.PlanModels(ctx, path)
+	if err != nil {
+		return fmt.Errorf("checking --model: %w", err)
+	}
+	model, err := opencode.PlanModel(start.Model, listed)
+	if err != nil {
+		return err
+	}
+	if model != start.Model {
+		if err := allowed(model); err != nil {
+			return fmt.Errorf("opencode models lists no %s yet, and its stand-in can't start: %w", opencode.WorkerModel.ID, err)
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "note: opencode models lists no %s yet: the worker starts on %s\n", opencode.WorkerModel.ID, model)
+		start.Model = model
+	}
+	return nil
+}
+
+// planModelAllowed is checkOpenCodeModel's check of a fallback model against project's allowed models.
+func planModelAllowed(cmd *cobra.Command, project string) func(string) error {
+	return func(model string) error {
+		_, err := checkProjectAllowed(cmd, project, agent.OpenCode, &agent.Start{Model: model}, false)
+		return err
+	}
+}
+
 // openCodeSession is the id of the session pane's TUI shows: the one it showed before, while the server still
 // has it, else a new one in dir.
 func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model string) (string, error) {
