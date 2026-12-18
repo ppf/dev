@@ -480,8 +480,8 @@ func TestRulesShell(t *testing.T) {
 
 // A local model's worker: Rules, then the local ones, their denials after their allows; the Google plan's as they were.
 func TestRulesForLocal(t *testing.T) {
-	base, local := Rules(), RulesFor("local/test", "/wt/dev")
-	if !slices.Equal(RulesFor("", "/wt/dev"), base) || !slices.Equal(RulesFor("gemini-4-neon", "/wt/dev"), base) {
+	base, local := Rules(), RulesFor("local/test", "/wt/dev", "")
+	if !slices.Equal(RulesFor("", "/wt/dev", ""), base) || !slices.Equal(RulesFor("gemini-4-neon", "/wt/dev", ""), base) {
 		t.Error("the Google plan's rules changed")
 	}
 	if len(local) <= len(base) || !slices.Equal(local[:len(base)], base) {
@@ -547,7 +547,7 @@ func TestRulesForLocal(t *testing.T) {
 
 // Resources as OpenCode 2.6.3 gives them: a path relative to the worktree, absolute outside it.
 func TestLocalRulesFiles(t *testing.T) {
-	rules := RulesFor("local/test", "/wt/dev")
+	rules := RulesFor("local/test", "/wt/dev", "")
 	for path, want := range map[string]string{
 		"main.go": "allow", "internal/opencode/new.go": "allow", "scripts/lint.sh": "allow", "docs/environment.md": "allow", "/home/test/x.txt": "allow",
 		"docs/subagents.md": "allow", "docs/MYCLAUDE.md": "allow", "agents.md": "deny", "sub/Claude.md": "deny", ".ENV": "deny", "ID_RSA": "deny",
@@ -569,7 +569,7 @@ func TestLocalRulesFiles(t *testing.T) {
 // One resource per command of a chain or pipe (OpenCode splits at &&, ;, | and a newline, and leaves out a cd
 // into the worktree), so each is decided alone.
 func TestLocalRulesShell(t *testing.T) {
-	rules := RulesFor("local/test", "/wt/dev")
+	rules := RulesFor("local/test", "/wt/dev", "")
 	deny := []string{
 		"git push origin main", "git push origin master", "git push -u origin main", "git push origin HEAD:main", "git push origin feature:main",
 		"git push origin refs/heads/x:refs/heads/main", "git push origin main:main", "git push origin main feature", "git push origin \"main\"", "git push origin 'main'",
@@ -641,7 +641,7 @@ func TestLocalRulesShell(t *testing.T) {
 // A worktree path the patterns can't hold safely gets no allow of its own: its absolute paths ask.
 func TestLocalRulesOddWorktree(t *testing.T) {
 	for _, dir := range []string{"/wt/my dir", "/wt/a*", "wt/rel", "", "/", "//"} {
-		rules := RulesFor("local/test", dir)
+		rules := RulesFor("local/test", dir, "")
 		for command, want := range map[string]string{"rm /wt/my dir/a": "ask", "rm /wt/a*/b": "ask", "rm /wt/ab/c": "ask", "rm /etc/x": "ask", "echo x > /tmp/y": "ask", "rm a": "allow"} {
 			if got := decide(rules, "shell", command); got != want {
 				t.Errorf("%q in %q: %s, want %s", command, dir, got, want)

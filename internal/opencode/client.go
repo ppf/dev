@@ -133,8 +133,8 @@ type NewSession struct {
 	Rules     []Rule
 }
 
-// CreateSession creates s on the server and returns its id.
-func (c *Client) CreateSession(s NewSession) (string, error) {
+// CreateSession creates s on the server and returns its id and its project's.
+func (c *Client) CreateSession(s NewSession) (id, project string, err error) {
 	body := map[string]any{
 		"title":       s.Title,
 		"location":    map[string]string{"directory": s.Directory},
@@ -144,15 +144,46 @@ func (c *Client) CreateSession(s NewSession) (string, error) {
 		body["model"] = s.Model
 	}
 	var out struct {
-		ID string `json:"id"`
+		ID        string `json:"id"`
+		ProjectID string `json:"projectID"`
 	}
 	if err := c.call(http.MethodPost, "/api/session", body, &out); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !strings.HasPrefix(out.ID, "ses") {
-		return "", fmt.Errorf("opencode: new session has no id: %q", out.ID)
+		return "", "", fmt.Errorf("opencode: new session has no id: %q", out.ID)
 	}
-	return out.ID, nil
+	return out.ID, out.ProjectID, nil
+}
+
+// SetRules replaces session id's permission rules.
+func (c *Client) SetRules(id string, rules []Rule) error {
+	return c.call(http.MethodPatch, "/api/session/"+id, map[string]any{"permissions": rules}, nil)
+}
+
+// NewWorkerSession creates a worker's session on model ("": WorkerModel) in the worktree dir, with RulesFor. A
+// local model's gets the rules for its project's shell output folder only after the server named the project as
+// dev does, so a wrong id never allows a folder: unread says why they are missing, and the asks stay.
+func (c *Client) NewWorkerSession(title, dir, model string) (id string, unread, err error) {
+	m := WorkerModel
+	local, isLocal := strings.CutPrefix(model, "local/")
+	if isLocal {
+		m.ProviderID, m.ID = "local", local
+	} else if model != "" {
+		m.ID = model
+	}
+	id, project, err := c.CreateSession(NewSession{Title: title, Directory: dir, Model: m, Rules: RulesFor(model, dir, "")})
+	if err != nil || !isLocal {
+		return id, nil, err
+	}
+	output, err := outputFolder(dir, project)
+	if err == nil {
+		err = c.SetRules(id, RulesFor(model, dir, output))
+	}
+	if err != nil {
+		return id, fmt.Errorf("the worker asks before it reads its own command output: %w", err), nil
+	}
+	return id, nil, nil
 }
 
 // SessionExists reports whether the server still has session id.

@@ -70,7 +70,36 @@ func TestTyped(t *testing.T) {
 	if err := os.Chtimes(filepath.Join(starts, old[0]), stale, stale); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err = Typed(state, long); err != nil || len(files()) != 2 || slices.Contains(files(), old[0]) || !slices.Contains(files(), old[1]) {
-		t.Errorf("after a start a day later: %v, files %q; want %q gone and %q kept", err, files(), old[0], old[1])
+	// Another file kept there, however old, is not a start file
+	for _, name := range []string{"diagnostic.log", "start-notes.sh"} {
+		if err := os.WriteFile(filepath.Join(starts, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(filepath.Join(starts, name), stale, stale); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err = Typed(state, long); err != nil || len(files()) != 4 || slices.Contains(files(), old[0]) || !slices.Contains(files(), old[1]) ||
+		!slices.Contains(files(), "diagnostic.log") || !slices.Contains(files(), "start-notes.sh") {
+		t.Errorf("after a start a day later: %v, files %q; want %q gone, %q and the two other files kept", err, files(), old[0], old[1])
+	}
+}
+
+// A state directory so deep that the line naming the start file is itself too long to type: an error, and no file left.
+func TestTypedDeepState(t *testing.T) {
+	dir := t.TempDir()
+	// Under the 1024 bytes a path has on macOS, the start file's name included
+	for want := TypedMax - 30; len(dir) < want; {
+		dir = filepath.Join(dir, strings.Repeat("d", max(1, min(200, want-len(dir)-1))))
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Skip("no path this deep here:", err)
+	}
+	typed, _, err := Typed(func() (string, error) { return dir, nil }, strings.Repeat("x", TypedMax+1))
+	if err == nil {
+		t.Fatalf("typed a line of %d bytes, want an error at over %d", len(typed), TypedMax)
+	}
+	if entries, _ := os.ReadDir(filepath.Join(dir, "starts")); len(entries) != 0 {
+		t.Errorf("start files left after the error: %d, want none", len(entries))
 	}
 }

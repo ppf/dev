@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -137,6 +138,45 @@ func TestReadFableCache(t *testing.T) {
 	}
 }
 
+// Two picks at once over an old figure: one asks, the other waits and reads what the first kept. Without the lock the
+// second's failed ask put the old figure back over the first's 100%.
+func TestReadFableTwoPicks(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	old := now.Add(-10 * time.Minute).Format(time.RFC3339)
+	writeTestFile(t, dir, claudeFableFile, `{"":{"used_pct":24,"at":"`+old+`","asked":"`+old+`"}}`)
+	first, second, firstDone := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	var asked atomic.Int32
+	prev := fableUsage
+	t.Cleanup(func() { fableUsage = prev })
+	fableUsage = func(context.Context) (string, error) {
+		if asked.Add(1) == 1 {
+			close(first)
+			select {
+			case <-second: // unlocked: the second pick read the old figure and asks too
+			case <-time.After(300 * time.Millisecond):
+			}
+			return strings.Replace(fableUsageText, "(Fable): 24%", "(Fable): 100%", 1), nil
+		}
+		close(second)
+		<-firstDone
+		return "", errors.New("no claude")
+	}
+	go func() {
+		defer close(firstDone)
+		ReadFable(context.Background(), dir, now, true)
+	}()
+	<-first
+	if f := ReadFable(context.Background(), dir, now, true); !f.Out || asked.Load() != 1 {
+		t.Errorf("the second pick = %+v, claude asked %d times; want the first's 100%% and one ask", f, asked.Load())
+	}
+	<-firstDone
+	if f := ReadFable(context.Background(), dir, now.Add(time.Minute), false); !f.Out || f.Meter == nil || f.Meter.UsedPct != 100 {
+		t.Errorf("the figure kept = %+v; want the 100%% of the pick that got one", f)
+	}
+}
+
 // A figure that can't be kept is still used, and the note says claude is asked every time.
 func TestReadFableUnsaved(t *testing.T) {
 	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
@@ -154,6 +194,22 @@ func TestReadFableUnsaved(t *testing.T) {
 	}
 	if *asked != 2 {
 		t.Errorf("asked %d times, want 2", *asked)
+	}
+}
+
+// A lock that can't be taken doesn't stop the pick, and the note says what it risks.
+func TestReadFableUnlocked(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, claudeFableFile+".lock"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	stubFableUsage(t, fableUsageText)
+	f := ReadFable(context.Background(), dir, now, true)
+	if f.Out || f.Meter == nil || !strings.HasPrefix(f.Note, "Claude on Fable, its week 24% used; claude-fable.json.lock can't be taken (") ||
+		!strings.HasSuffix(f.Note, "), so a pick at the same time may keep an older figure") {
+		t.Errorf("ReadFable = %+v; want the figure and a note on the lock", f)
 	}
 }
 
@@ -205,6 +261,10 @@ func TestResolveClaudeOnFable(t *testing.T) {
 			"claude opus medium", "fable is not on the allowed models list: normal table"},
 		{"allowed models with fable", Request{Kind: Feature, Fable: on, Models: map[string][]string{"claude": {"fable"}}},
 			"claude fable medium", on.Note},
+		{"--model fable: the pick's own model", Request{Kind: Feature, Fable: on, Model: "fable"}, "claude fable medium", on.Note},
+		{"--model fable by --override while Fable is out: no note", Request{Kind: Feature, Fable: out, Model: "fable", Override: "why"}, "claude fable medium", ""},
+		{"--model fable, only fable allowed", Request{Kind: Feature, Fable: on, Model: "fable", Models: map[string][]string{"claude": {"fable"}}},
+			"claude fable medium", on.Note},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tt.r.MinRemainingPct = -1
@@ -242,6 +302,8 @@ func TestResolveReviewerClaudeOnFable(t *testing.T) {
 		{"Fable at 100%", ReviewRequest{Author: "codex", Fable: out}, "claude opus medium", out.Note},
 		{"--model given wins", ReviewRequest{Author: "codex", Fable: on, Model: "opus"}, "claude opus medium", ""},
 		{"only fable allowed", ReviewRequest{Author: "codex", Fable: on, Models: map[string][]string{"claude": {"fable"}}}, "claude fable medium", on.Note},
+		{"--model fable, only fable allowed", ReviewRequest{Author: "codex", Fable: on, Model: "fable", Models: map[string][]string{"claude": {"fable"}}},
+			"claude fable medium", on.Note},
 		{"Claude's own code: no Claude reviewer, no note", ReviewRequest{Author: "claude", Agents: []string{"codex"}, Fable: on}, "codex gpt-6.3-astra medium", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
