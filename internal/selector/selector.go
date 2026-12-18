@@ -1305,9 +1305,6 @@ func poolAllowedByModels(models map[string][]string, agentName, pool string) boo
 	if len(list) == 0 {
 		return false
 	}
-	if agentName != "agy" {
-		return true
-	}
 	return slices.ContainsFunc(list, func(entry string) bool {
 		return Pool(agentName, entry) == pool
 	})
