@@ -2,6 +2,7 @@ package herd
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -167,6 +168,23 @@ func unseen(r rune) bool {
 		return false
 	}
 	return !unicode.IsPrint(r) || textcheck.Invisible(r)
+}
+
+// MarkUnseen is text with each character a reader can't see, or that moves others, written out as [U+202E]; found is
+// whether there was one.
+func MarkUnseen(text string) (marked string, found bool) {
+	var b strings.Builder
+	rs := []rune(text)
+	for i, r := range rs {
+		// An emoji's selector can't be seen where plainVariant finds it
+		if unseen(r) || r == '\ufe0f' && i > 0 && plainVariant.MatchString(string(rs[i-1:min(i+2, len(rs))])) {
+			fmt.Fprintf(&b, "[U+%04X]", r)
+			found = true
+			continue
+		}
+		b.WriteRune(r)
+	}
+	return b.String(), found
 }
 
 // wraps is whether body is text as a screen wraps it: the same words, a gap wherever text has one. Only a line's end may

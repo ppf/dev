@@ -753,10 +753,10 @@ func TestBottomMessage(t *testing.T) {
 	}
 }
 
-// Every coordinator runs dev state on a compaction's SessionStart, which the user's hooks don't match; the manager has
-// its claude.ai connectors off.
+// Every coordinator asks on the manager page and runs dev state on a compaction's SessionStart, which the user's hooks
+// don't match; the manager has its claude.ai connectors off.
 func TestCoordinatorSettings(t *testing.T) {
-	hook := `"hooks":{"SessionStart":[{"hooks":[{"command":"'/my dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]}`
+	hook := `"hooks":{"PreToolUse":[{"hooks":[{"command":"'/my dev' 'question' '--page'","statusMessage":"The question waits on the manager page (dev)","timeout":86460,"type":"command"}],"matcher":"AskUserQuestion"}],"SessionStart":[{"hooks":[{"command":"'/my dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]}`
 	if got, want := coordinatorSettings("/my dev", false), "{"+hook+"}"; got != want {
 		t.Errorf("boss: %s, want %s", got, want)
 	}

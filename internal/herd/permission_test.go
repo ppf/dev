@@ -231,3 +231,28 @@ func TestDialogViewAbove(t *testing.T) {
 		t.Errorf("%v %q", ok, v.Above)
 	}
 }
+
+func TestMarkUnseen(t *testing.T) {
+	for _, tt := range []struct {
+		name, text, want string
+		found            bool
+	}{
+		{"a bidi mark", "ls \u202e x", "ls [U+202E] x", true},
+		{"a zero-width space", "a\u200bb", "a[U+200B]b", true},
+		{"both, and each time", "\u202e\u200b\u200b", "[U+202E][U+200B][U+200B]", true},
+		{"an emoji's selector after a letter", "a\ufe0f", "a[U+FE0F]", true},
+		{"a bare control", "a\x07b", "a[U+0007]b", true},
+		{"Polish letters", "zażółć gęślą jaźń ŻÓŁĆ", "zażółć gęślą jaźń ŻÓŁĆ", false},
+		{"newlines and tabs", "a\nb\n\tc", "a\nb\n\tc", false},
+		{"a carriage return", "a\r\nb", "a[U+000D]\nb", true},
+		{"ordinary emoji", "ship it 🚀 ✅ ❤\ufe0f 👍🏽 1\ufe0f⃣", "ship it 🚀 ✅ ❤\ufe0f 👍🏽 1\ufe0f⃣", false},
+		{"nothing", "", "", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, found := MarkUnseen(tt.text)
+			if got != tt.want || found != tt.found {
+				t.Errorf("MarkUnseen(%q) = %q, %v; want %q, %v", tt.text, got, found, tt.want, tt.found)
+			}
+		})
+	}
+}

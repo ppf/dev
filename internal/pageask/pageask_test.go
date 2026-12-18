@@ -1,0 +1,394 @@
+package pageask
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+const threeParts = `{"questions":[
+ {"question":"Which color?","header":"Color","multiSelect":false,"options":[{"label":"Green","description":"g"},{"label":"Blue","description":"b"}]},
+ {"question":"Which extras?","header":"Extras","multiSelect":true,"options":[{"label":"Salt","description":"s"},{"label":"Pepper","description":"p"}]},
+ {"question":"When?","header":"When","multiSelect":false,"options":[{"label":"Now","description":""},{"label":"Later","description":""}]}]}`
+
+// broker runs one on a fresh directory, short as macOS caps a socket's path.
+func broker(t *testing.T) (*Broker, *atomic.Bool, context.CancelFunc) {
+	t.Helper()
+	dir, err := os.MkdirTemp("/tmp", "pageask")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	allowed := new(atomic.Bool)
+	allowed.Store(true)
+	ready := make(chan struct{})
+	b := &Broker{Dir: dir, Allowed: func() (bool, error) { return allowed.Load(), nil }, Known: func(_, pane string) bool { return pane == "%1" }, OnRun: func() { close(ready) }}
+	ctx, stop := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	t.Cleanup(func() { stop(); running.Wait() })
+	running.Go(func() {
+		if err := b.Run(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	<-ready
+	return b, allowed, stop
+}
+
+type outcome struct {
+	answered bool
+	let      string
+	out      string
+}
+
+// ask holds threeParts as call id and returns once the page has it.
+func ask(t *testing.T, b *Broker, id string) (Held, <-chan outcome) {
+	t.Helper()
+	return askInput(t, b, id, threeParts, nil)
+}
+
+// askInput is ask with input; takeErr is what handing the answer to Claude ends in.
+func askInput(t *testing.T, b *Broker, id, input string, takeErr error) (Held, <-chan outcome) {
+	t.Helper()
+	done, held := make(chan outcome, 1), make(chan struct{})
+	go func() {
+		var o outcome
+		o.answered, o.let, _ = Hold(context.Background(), Waiting{Dir: b.Dir, Pane: "%1", ID: id, Input: json.RawMessage(input),
+			OnHeld: func() { close(held) }, Take: func(out []byte) error { o.out = string(out); return takeErr }})
+		done <- o
+	}()
+	select {
+	case <-held:
+	case o := <-done:
+		t.Fatalf("not held: %+v", o)
+	}
+	return b.List()[0], done
+}
+
+var picks = []Pick{{Options: []int{1}}, {Options: []int{0, 1}, Text: "lemon"}, {Text: "on Monday"}}
+
+func TestAnswerOnce(t *testing.T) {
+	b, _, _ := broker(t)
+	h, done := ask(t, b, "toolu_1")
+	if got, err := b.Answer(h.ID, "other", picks); got != Changed || err != nil {
+		t.Errorf("another content: %q %v", got, err)
+	}
+	if got, err := b.Answer(h.ID, h.Digest, picks[:2]); got != "" || err == nil {
+		t.Errorf("a question left out: %q %v", got, err)
+	}
+	if got, err := b.Answer(h.ID, h.Digest, picks); got != Sent || err != nil {
+		t.Fatalf("answer: %q %v", got, err)
+	}
+	o := <-done
+	if !o.answered || !strings.Contains(o.out, `"answers":{"When?":"on Monday","Which color?":"Blue","Which extras?":"Salt, Pepper, lemon"}`) {
+		t.Errorf("hook: %+v", o)
+	}
+	if got, _ := b.Answer(h.ID, h.Digest, picks); got != Taken {
+		t.Errorf("second answer: %q", got)
+	}
+	if len(b.List()) != 0 {
+		t.Error("still listed")
+	}
+}
+
+func TestLetGo(t *testing.T) {
+	b, allowed, stop := broker(t)
+	h, done := ask(t, b, "toolu_1")
+	if got, err := b.ToTerminal(h.ID, h.Digest); got != Terminal || err != nil {
+		t.Errorf("to the terminal: %q", got)
+	}
+	if o := <-done; o.answered || o.let != LetTerminal || o.out != "" {
+		t.Errorf("hook: %+v", o)
+	}
+	if got, _ := b.Answer(h.ID, h.Digest, picks); got != Terminal {
+		t.Errorf("too late: %q", got)
+	}
+	_, done = ask(t, b, "toolu_2")
+	allowed.Store(false)
+	b.Recheck()
+	if o := <-done; o.let != LetNobody {
+		t.Errorf("no device: %+v", o)
+	}
+	allowed.Store(true)
+	_, done = ask(t, b, "toolu_3")
+	if err := Switch(b.Dir, false); err != nil {
+		t.Fatal(err)
+	}
+	b.Recheck()
+	if o := <-done; o.let != LetOff {
+		t.Errorf("switched off: %+v", o)
+	}
+	if err := Switch(b.Dir, true); err != nil {
+		t.Fatal(err)
+	}
+	reloadGrace = 100 * time.Millisecond
+	t.Cleanup(func() { reloadGrace = 8 * time.Second })
+	_, done = ask(t, b, "toolu_4")
+	stop()
+	if o := <-done; o.answered || o.out != "" {
+		t.Errorf("dev serve stopped: %+v", o)
+	}
+}
+
+// A call the page couldn't show whole, or answer without doubt, isn't held.
+func TestParseRefuses(t *testing.T) {
+	q := func(fields string) string { return `{"questions":[{"question":"Q?","header":"H",` + fields + `}]}` }
+	for name, tt := range map[string]struct{ id, input string }{
+		"no id":                          {"", threeParts},
+		"an unknown field in a question": {"t", q(`"danger":"x","options":[{"label":"A"}]`)},
+		"an unknown field in an option":  {"t", q(`"options":[{"label":"A","danger":"x"}]`)},
+		"a label twice":                  {"t", q(`"options":[{"label":"A"},{"label":"A"}]`)},
+		"a question twice":               {"t", `{"questions":[{"question":"Q?"},{"question":"Q?"}]}`},
+		"no questions":                   {"t", `{"questions":[]}`},
+		"not an object":                  {"t", `[]`},
+	} {
+		if c, err := Parse(tt.id, json.RawMessage(tt.input)); err == nil {
+			t.Errorf("%s: %+v", name, c)
+		}
+	}
+}
+
+// The digest is the call's id and its whole input, also what the page doesn't show.
+func TestDigest(t *testing.T) {
+	digest := func(id, input string) string {
+		c, err := Parse(id, json.RawMessage(input))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c.Digest
+	}
+	same := digest("t", threeParts)
+	if digest("t", strings.ReplaceAll(threeParts, "\n ", "")) != same {
+		t.Error("spaces between fields change it")
+	}
+	if digest("u", threeParts) == same || digest("t", strings.Replace(threeParts, "Later", "Later\u200b", 1)) == same || digest("t", strings.Replace(threeParts, `{"questions"`, `{"metadata":1,"questions"`, 1)) == same {
+		t.Error("another id or input has the same digest")
+	}
+}
+
+func TestAnswersAsTheDialogAllows(t *testing.T) {
+	c, err := Parse("t", json.RawMessage(threeParts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, p := range map[string]Pick{
+		"two of a single choice":    {Options: []int{0, 1}},
+		"a pick and words of it":    {Options: []int{0}, Text: "x"},
+		"no such option":            {Options: []int{2}},
+		"a negative one":            {Options: []int{-1}},
+		"nothing, or only a space ": {Text: " "},
+	} {
+		if got, err := c.Answers([]Pick{p, picks[1], picks[2]}); err == nil {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	if got, err := c.Answers([]Pick{picks[0], {Options: []int{1, 1}}, picks[2]}); err == nil {
+		t.Errorf("an option twice: %v", got)
+	}
+}
+
+// Encoding a message escapes these on the way to the broker: the call stays the same one.
+func TestHeldWithHTMLCharacters(t *testing.T) {
+	b, _, _ := broker(t)
+	input := `{"questions":[{"question":"a && b < c > d \u2028?","header":"H","multiSelect":false,"options":[{"label":"x&y","description":"<b>"},{"label":"n\u0026o","description":""}]}]}`
+	h, done := askInput(t, b, "toolu_1", input, nil)
+	if got, err := b.Answer(h.ID, h.Digest, []Pick{{Options: []int{0}}}); got != Sent || err != nil {
+		t.Fatalf("answer: %q %v", got, err)
+	}
+	var out struct {
+		Hook struct {
+			Input struct {
+				Answers map[string]string `json:"answers"`
+			} `json:"updatedInput"`
+		} `json:"hookSpecificOutput"`
+	}
+	if o := <-done; json.Unmarshal([]byte(o.out), &out) != nil || out.Hook.Input.Answers["a && b < c > d \u2028?"] != "x&y" {
+		t.Errorf("hook: %+v", o)
+	}
+}
+
+// An answer Claude's hook can't hand over opens the dialog: the call isn't asked again.
+func TestHandOverFails(t *testing.T) {
+	b, _, _ := broker(t)
+	h, done := askInput(t, b, "toolu_1", threeParts, errors.New("broken pipe"))
+	if got, err := b.Answer(h.ID, h.Digest, picks); got != Terminal || err != nil {
+		t.Errorf("answer: %q %v", got, err)
+	}
+	if o := <-done; o.answered || o.let != LetRefused {
+		t.Errorf("hook: %+v", o)
+	}
+	if got, _ := b.Answer(h.ID, h.Digest, picks); got != Terminal {
+		t.Errorf("answered again: %q", got)
+	}
+}
+
+// The switch holds from the moment it is off, not from the broker's next look.
+func TestAnswerAfterSwitchOff(t *testing.T) {
+	b, _, _ := broker(t)
+	h, done := ask(t, b, "toolu_1")
+	if err := Switch(b.Dir, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.Answer(h.ID, h.Digest, picks); got != Terminal || err != nil {
+		t.Errorf("answer: %q %v", got, err)
+	}
+	if o := <-done; o.answered || o.out != "" {
+		t.Errorf("hook: %+v", o)
+	}
+}
+
+// Right after a start a call may still be on its way back; later it is gone.
+func TestAnswerRightAfterStart(t *testing.T) {
+	b, _, _ := broker(t)
+	if got, err := b.Answer("toolu_1", "d", picks); got != "" || !errors.Is(err, ErrStarting) {
+		t.Errorf("just started: %q %v", got, err)
+	}
+	if got, err := b.ToTerminal("toolu_1", "d"); got != "" || !errors.Is(err, ErrStarting) {
+		t.Errorf("just started, to the terminal: %q %v", got, err)
+	}
+	b.mu.Lock()
+	b.since = time.Now().Add(-time.Minute)
+	b.mu.Unlock()
+	if got, err := b.Answer("toolu_1", "d", picks); got != Gone || err != nil {
+		t.Errorf("later: %q %v", got, err)
+	}
+	if got, err := b.ToTerminal("toolu_1", "d"); got != Gone || err != nil {
+		t.Errorf("later, to the terminal: %q %v", got, err)
+	}
+}
+
+// While an answer is on its way nothing else counts: no other answer, no hand-over to the terminal, no switch.
+func TestNothingPastAnAnswerOnItsWay(t *testing.T) {
+	b, allowed, _ := broker(t)
+	taking, take := make(chan struct{}), make(chan struct{})
+	held, done := make(chan struct{}), make(chan bool, 1)
+	go func() {
+		answered, _, _ := Hold(context.Background(), Waiting{Dir: b.Dir, Pane: "%1", ID: "toolu_1", Input: json.RawMessage(threeParts),
+			OnHeld: func() { close(held) }, Take: func([]byte) error { close(taking); <-take; return nil }})
+		done <- answered
+	}()
+	<-held
+	h := b.List()[0]
+	first := make(chan string, 1)
+	go func() {
+		got, _ := b.Answer(h.ID, h.Digest, picks)
+		first <- got
+	}()
+	<-taking
+	if got, err := b.Answer(h.ID, h.Digest, picks); got != Taken || err != nil {
+		t.Errorf("a second answer: %q %v", got, err)
+	}
+	if got, err := b.ToTerminal(h.ID, h.Digest); got != Taken || err != nil {
+		t.Errorf("to the terminal: %q", got)
+	}
+	allowed.Store(false)
+	b.Recheck()
+	if l := b.List(); len(l) != 1 || !l[0].Answering {
+		t.Errorf("held: %+v", l)
+	}
+	close(take)
+	if got, answered := <-first, <-done; got != Sent || !answered {
+		t.Errorf("the first answer: %q %v", got, answered)
+	}
+}
+
+// A reload of dev serve: the next one gets the question back, and its answer counts.
+func TestReload(t *testing.T) {
+	b, _, stop := broker(t)
+	done := make(chan outcome, 1)
+	held := make(chan struct{}, 2)
+	go func() {
+		var o outcome
+		o.answered, o.let, _ = Hold(context.Background(), Waiting{Dir: b.Dir, Pane: "%1", ID: "toolu_1", Input: json.RawMessage(threeParts),
+			OnHeld: func() { held <- struct{}{} }, Take: func(out []byte) error { o.out = string(out); return nil }})
+		done <- o
+	}()
+	<-held
+	stop()
+	next := &Broker{Dir: b.Dir, Allowed: b.Allowed, Known: b.Known}
+	ctx, end := context.WithCancel(context.Background())
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer end()
+	running.Go(func() { _ = next.Run(ctx) })
+	for wait := time.Now().Add(10 * time.Second); len(next.List()) == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(wait) {
+			t.Fatal("not back")
+		}
+	}
+	h := next.List()[0]
+	if got, err := next.Answer(h.ID, h.Digest, picks); got != Sent || err != nil {
+		t.Errorf("answer: %q %v", got, err)
+	}
+	if o := <-done; !o.answered || len(held) != 0 {
+		t.Errorf("hook: %+v, told held %d times more", o, len(held))
+	}
+}
+
+// The broker's beats keep a hook waiting past the silence it takes for a dead one.
+func TestBeats(t *testing.T) {
+	beat, dead := beatEvery, deadAfter
+	beatEvery, deadAfter = 50*time.Millisecond, 500*time.Millisecond
+	t.Cleanup(func() { beatEvery, deadAfter = beat, dead })
+	b, _, stop := broker(t)
+	_, done := ask(t, b, "toolu_1")
+	select {
+	case o := <-done:
+		t.Errorf("gave up on a live broker: %+v", o)
+	case <-time.After(4 * deadAfter):
+	}
+	_, _ = b.ToTerminal("toolu_1", b.List()[0].Digest)
+	<-done
+	stop()
+}
+
+// A hook at its time limit, or stopped, ends at once and leaves nothing on the page.
+func TestHookEnds(t *testing.T) {
+	b, _, _ := broker(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	held, done := make(chan struct{}), make(chan bool, 1)
+	go func() {
+		answered, _, _ := Hold(ctx, Waiting{Dir: b.Dir, Pane: "%1", ID: "toolu_1", Input: json.RawMessage(threeParts), OnHeld: func() { close(held) }})
+		done <- answered
+	}()
+	<-held
+	h := b.List()[0]
+	cancel()
+	select {
+	case answered := <-done:
+		if answered {
+			t.Error("answered")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the hook still waits")
+	}
+	for wait := time.Now().Add(5 * time.Second); len(b.List()) > 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(wait) {
+			t.Fatal("still on the page")
+		}
+	}
+	b.mu.Lock()
+	b.since = time.Now().Add(-time.Minute)
+	b.mu.Unlock()
+	if got, err := b.Answer(h.ID, h.Digest, picks); got != Gone || err != nil {
+		t.Errorf("answer: %q %v", got, err)
+	}
+}
+
+func TestNotHeld(t *testing.T) {
+	b, _, _ := broker(t)
+	if answered, let, err := Hold(context.Background(), Waiting{Dir: b.Dir, Pane: "%9", ID: "toolu_1", Input: json.RawMessage(threeParts)}); answered || let != LetRefused || err != nil {
+		t.Errorf("a pane of another tmux server: %v %q %v", answered, let, err)
+	}
+	for rest, want := range map[string]bool{``: true, `,"agent_id":"sub"`: false} {
+		if _, _, ok := HookCall([]byte(`{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion","tool_use_id":"t","tool_input":{}` + rest + `}`)); ok != want {
+			t.Errorf("%q: ok %v", rest, ok)
+		}
+	}
+}

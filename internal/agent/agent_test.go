@@ -266,7 +266,7 @@ func TestResumeCommand(t *testing.T) {
 	if err := os.WriteFile(transcript, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings := `{"hooks":{"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
+	settings := `{"hooks":{"PreToolUse":[{"hooks":[{"command":"'/bin/dev' 'question' '--page'","statusMessage":"The question waits on the manager page (dev)","timeout":86460,"type":"command"}],"matcher":"AskUserQuestion"}],"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
 	noRC := tmux.ShellJoin("--settings", settings)
 	both := Start{Model: "sonnet", Effort: "medium"}
 	dir := t.TempDir()

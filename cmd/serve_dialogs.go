@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,6 +21,7 @@ import (
 	"github.com/ppf/dev/internal/desktop"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -37,10 +39,19 @@ type dialogs struct {
 	c   *tmux.Client
 	clk control.Clock
 	log string
+	// held is the questions waiting on the page; nil: none
+	held func() ([]pageask.Held, error)
 }
 
 func newDialogs(c *tmux.Client, log string) *dialogs {
 	return &dialogs{c: c, clk: control.Clock{Now: time.Now, Sleep: time.Sleep}, log: log}
+}
+
+// newHeldDialogs lists, for a command, the prompts and the questions the running dev serve holds.
+func newHeldDialogs(c *tmux.Client) *dialogs {
+	d := newDialogs(c, "")
+	d.held = heldElsewhere
+	return d
 }
 
 type dialogPane struct {
@@ -99,6 +110,19 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 	}
 	if detailDir != "" && socket != "" {
 		_ = agent.PruneQuestionDetails(detailDir, socket, active)
+	}
+	if d.held != nil {
+		held, err := d.held()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the questions on the page: %w", err))
+		}
+		for _, h := range held {
+			if i := slices.IndexFunc(rows, func(r dialogPane) bool { return r.Pane == h.Pane && r.Socket == h.Socket }); i >= 0 {
+				dlg := heldDialog(h, rows[i])
+				dlg.Boss = startedBy(rows, rows[i].StartedBy)
+				out = append(out, dlg)
+			}
+		}
 	}
 	return out, errors.Join(errs...)
 }
@@ -257,7 +281,7 @@ type answerEntry struct {
 
 // nothingSent is the refusal for a failure before the key: what dev couldn't do, err only in the server's output.
 func nothingSent(what string, err error) error {
-	log.Printf("dev serve: answer to a permission prompt, nothing was sent: %s: %v", what, err)
+	log.Printf("dev serve: an answer, nothing was sent: %s: %v", what, err)
 	return serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: " + what)}
 }
 

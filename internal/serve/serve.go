@@ -96,6 +96,17 @@ type Config struct {
 	Guard func(http.Handler) http.Handler
 	// ManagerGuard wraps read-only /v1/manager/* routes; defaults to Guard when nil.
 	ManagerGuard func(http.Handler) http.Handler
+	// QuestionsGuard wraps POST /v1/manager/questions/…; nil refuses them all.
+	QuestionsGuard func(http.Handler) http.Handler
+	// MayAnswerQuestions is whether the request's device may answer Claude's own questions; nil: none may.
+	MayAnswerQuestions func(*http.Request) bool
+	// QuestionReply answers the questions held on the page, as ManagerDialogReply does a prompt.
+	QuestionReply func(QuestionReply, *openbot.Device, func() bool) (DialogReplyResult, error)
+	// QuestionsOff is whether the user turned the questions on the page off; QuestionsSwitch does it.
+	QuestionsOff    func() (bool, error)
+	QuestionsSwitch func(on bool) error
+	// QuestionsRun holds the questions until ctx ends.
+	QuestionsRun func(ctx context.Context)
 	// DialogsGuard wraps GET /v1/manager/dialogs; defaults to ManagerGuard when nil.
 	DialogsGuard func(http.Handler) http.Handler
 	// AnswersGuard wraps POST /v1/manager/dialogs/reply; nil refuses every reply.
@@ -139,6 +150,14 @@ func Handler(cfg Config) http.Handler {
 		rateGuard = sendGuard
 	}
 	cfg.ManagerSendGuard = sendGuard // before a route below copies cfg
+	questionsGuard := cfg.QuestionsGuard
+	if questionsGuard == nil { // no other guard stands in for it
+		questionsGuard = func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeError(w, http.StatusForbidden, "this server takes no answers to questions")
+			})
+		}
+	}
 	answersGuard := cfg.AnswersGuard
 	if answersGuard == nil { // no other guard stands in for it
 		answersGuard = func(http.Handler) http.Handler {
@@ -160,6 +179,8 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("GET /v1/manager/limits", mgrGuard(http.HandlerFunc(cfg.managerLimits)))
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/dialogs/reply", answersGuard(fromPage(http.HandlerFunc(cfg.managerDialogReply))))
+	mux.Handle("POST /v1/manager/questions/reply", questionsGuard(fromPage(http.HandlerFunc(cfg.questionReply))))
+	mux.Handle("POST /v1/manager/questions/switch", questionsGuard(fromPage(http.HandlerFunc(cfg.questionsSwitch))))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
 	mux.Handle("DELETE /v1/manager/queue/{id}", sendGuard(fromPage(http.HandlerFunc(cfg.managerQueueRemove))))
@@ -181,7 +202,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/overrule", rateGuard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/done", "/v1/start", "/v1/unstart", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/manager/questions/reply", "/v1/manager/questions/switch", "/v1/done", "/v1/start", "/v1/unstart", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -543,6 +564,13 @@ func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
 	st.TestMode = cfg.TestMode
 	st.AnswersPrompts = cfg.mayAnswer(r)
 	st.MayRate = cfg.mayRate(r)
+	st.AnswersQuestions = cfg.mayAnswerQuestions(r)
+	if cfg.QuestionsOff != nil {
+		if st.QuestionsOff, err = cfg.QuestionsOff(); err != nil {
+			log.Printf("dev serve: the questions' switch: %v", err)
+			st.QuestionsOff = true // as the broker takes it
+		}
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }
@@ -605,12 +633,18 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	if dialogs == nil {
 		dialogs = []LiveDialog{}
 	}
-	if !cfg.mayAnswer(r) {
-		for i := range dialogs {
-			dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true
-			if cfg.ScrubHome != nil {
-				dialogs[i].scrub(cfg.ScrubHome)
-			}
+	prompts, questions := cfg.mayAnswer(r), cfg.mayAnswerQuestions(r)
+	for i := range dialogs {
+		may := prompts
+		if len(dialogs[i].Questions) > 0 {
+			may = questions
+		}
+		if may {
+			continue
+		}
+		dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true
+		if cfg.ScrubHome != nil {
+			dialogs[i].scrub(cfg.ScrubHome)
 		}
 	}
 	w.Header().Set("Cache-Control", "no-cache")
@@ -619,6 +653,48 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 
 func (cfg Config) mayAnswer(r *http.Request) bool {
 	return cfg.MayAnswerDialogs != nil && cfg.MayAnswerDialogs(r)
+}
+
+func (cfg Config) mayAnswerQuestions(r *http.Request) bool {
+	return cfg.MayAnswerQuestions != nil && cfg.MayAnswerQuestions(r)
+}
+
+func (cfg Config) questionReply(w http.ResponseWriter, r *http.Request) {
+	device := pairedDevice(r)
+	if device == nil || device.Test || cfg.QuestionReply == nil {
+		writeError(w, http.StatusForbidden, "only a paired device given the right answers questions")
+		return
+	}
+	var req QuestionReply
+	if !decode(w, r, &req, req.check) {
+		return
+	}
+	res, err := cfg.QuestionReply(req, device, func() bool { return cfg.mayAnswerQuestions(r) })
+	if err != nil {
+		act(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (cfg Config) questionsSwitch(w http.ResponseWriter, r *http.Request) {
+	device := pairedDevice(r)
+	if device == nil || device.Test || cfg.QuestionsSwitch == nil {
+		writeError(w, http.StatusForbidden, "only a paired device given the right turns the questions on or off")
+		return
+	}
+	var req struct {
+		On *bool `json:"on"`
+	}
+	if !decode(w, r, &req, func() string {
+		if req.On == nil {
+			return "send on: true or false"
+		}
+		return ""
+	}) {
+		return
+	}
+	act(w, cfg.QuestionsSwitch(*req.On))
 }
 
 func (cfg Config) mayRate(r *http.Request) bool {

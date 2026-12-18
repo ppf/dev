@@ -32,6 +32,7 @@ import (
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
@@ -187,7 +188,7 @@ refused as well.`, serve.DefaultPort),
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
 	cmd.MarkFlagsMutuallyExclusive("test", "install")
 	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
-	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeRatesCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
+	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeQuestionsCmd(), newServeRatesCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
 	return cmd
 }
 
@@ -414,7 +415,16 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeAnswers, false)(next))
 	}
 	listsFn := boardLists(tmux.New(), &unrepeated{w: stderr, now: time.Now}, time.Now)
+	questionsGuard := func(next http.Handler) http.Handler {
+		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeQuestions, false)(next))
+	}
 	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
+	questions := newPageQuestions(tmux.New(), dir, dialogs.log, auth.AnyMayAnswerQuestions)
+	dialogs.held = questions.list
+	questionsRun := questions.run
+	if kind == serve.LAN { // no device may answer here: leave the questions to another dev serve
+		questionsRun = nil
+	}
 	dialogsFn := dialogs.list
 	drainer := newManagerDrainer(tmux.New())
 	stateWithLimitFn := managerStateWithLimitAndDrainerFn(tmux.New(), listsFn, dialogsFn, drainer)
@@ -462,6 +472,12 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerGuard:          mgrGuard,
 		DialogsGuard:          dialogsGuard,
 		AnswersGuard:          answersGuard,
+		QuestionsGuard:        questionsGuard,
+		MayAnswerQuestions:    auth.MayAnswerQuestions,
+		QuestionReply:         questions.reply,
+		QuestionsOff:          func() (bool, error) { return pageask.Off(dir) },
+		QuestionsSwitch:       questions.flip,
+		QuestionsRun:          questionsRun,
 		ManagerSendGuard:      mgrGuard,
 		ManagerRateGuard:      rateGuard,
 		Pair:                  http.HandlerFunc(auth.Pair),
@@ -1268,6 +1284,9 @@ func listenAndServe(ctx context.Context, stop func(), ln net.Listener, cfg serve
 			defer close(drainerDone)
 			cfg.ManagerDrainer(base, actions)
 		}()
+	}
+	if cfg.QuestionsRun != nil {
+		go cfg.QuestionsRun(base)
 	}
 	h := serve.Handler(cfg)
 	counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

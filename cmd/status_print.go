@@ -219,6 +219,7 @@ func needsHead(n *statusNeeds) string {
 		{n.Decisions, "decyzja", "decyzje", "decyzji"},
 		{n.Today, "na dziś", "na dziś", "na dziś"},
 		{n.Prompts, "pytanie z terminala", "pytania z terminala", "pytań z terminala"},
+		{n.Questions, "pytanie na stronie managera", "pytania na stronie managera", "pytań na stronie managera"},
 		{n.Workers, "czekający worker", "czekający workerzy", "czekających workerów"},
 		{n.StartLate, "nieodebrany start", "nieodebrane starty", "nieodebranych startów"},
 		{n.OpenBot, "w OpenBot", "w OpenBot", "w OpenBot"},
@@ -240,6 +241,8 @@ func (t *statusText) needs(n statusNeeds, now time.Time) {
 			return "po terminie od " + dayOrClock(*x.Deadline, now)
 		case needPrompt:
 			return "pytanie z terminala"
+		case needQuestion:
+			return "pytanie na stronie"
 		case needWorker:
 			return "czeka worker " + x.Session
 		case needDecision:
@@ -253,7 +256,7 @@ func (t *statusText) needs(n statusNeeds, now time.Time) {
 		return dueToday(*x.Deadline, now)
 	}
 	source := func(x statusNeed) string {
-		if x.Kind == needPrompt {
+		if x.Kind == needPrompt || x.Kind == needQuestion {
 			return x.Session
 		}
 		return fmt.Sprintf("%s #%d", x.Boss, x.ID)

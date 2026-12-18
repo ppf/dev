@@ -63,6 +63,7 @@ type workerView struct {
 	Question   string `tmux:"@agent_question"`
 	Outside    string `tmux:"@dev_started_outside"`
 	Herd       string `tmux:"@dev_herd"` // set when the worker is itself a boss
+	Answers    string `tmux:"@dev_user_answers"`
 }
 
 // BossOf is the boss that started pane's session (@dev_started_by), or the manager for an open non-manager boss whose

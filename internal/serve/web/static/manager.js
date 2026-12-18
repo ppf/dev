@@ -52,6 +52,8 @@ const ui = {
   confirming: null, // { id, num }: the option asked about once more
   pendingReply: new Set(),
   dialogResults: [],
+  askDrafts: new Map(), // by dialogID: the answers picked and typed, not sent yet; kept off the list too: a reload of dev serve brings a question back
+  askSwitching: false,
   dialogsLaid: '', // what the dialogs' list shows
   cardsLaidAt: 0, // since when the inbox's cards lie where they do
   pairOpen: false, // the pair card, opened on a paired device to pair it again
@@ -1407,7 +1409,7 @@ const REPLY_RESULTS = {
 };
 
 function dialogResult(r) {
-  const { tag, tone, text } = REPLY_RESULTS[r.result];
+  const { tag, tone, text } = (r.dialog.questions ? ASK_RESULTS : REPLY_RESULTS)[r.result];
   return el('article', { class: 'qcard', 'data-key': 'reply:' + r.id, role: 'status' },
     el('div', { class: 'qhead' },
       el('span', { class: 'tag' + tone }, tag),
@@ -1453,6 +1455,162 @@ async function replyDialog(d, o) {
   }
 }
 
+const ASK_RESULTS = {
+  sent: REPLY_RESULTS.sent,
+  terminal: { tag: 'Oddane do terminala', tone: '', text: 'Pytanie otworzyło się w terminalu na Macu. Tu już na nie nie odpowiesz.' },
+  late: { tag: 'Nie wysłane', tone: ' wait', text: 'Pytanie otworzyło się wcześniej w terminalu na Macu. Odpowiedz tam.' },
+  taken: { tag: 'Nie wysłane', tone: ' wait', text: 'Na to pytanie poszła już wcześniejsza odpowiedź. Liczy się tamta.' },
+  changed: { tag: 'Nie wysłane', tone: ' wait', text: 'Pytanie jest już inne niż to, na które odpowiadasz. Przeczytaj je jeszcze raz.' },
+  gone: { tag: 'Nie wysłane', tone: '', text: 'Tego pytania już nie ma: zamknięto je w terminalu albo tam się otworzyło.' },
+  refused: REPLY_RESULTS.refused,
+  unknown: REPLY_RESULTS.unknown,
+};
+
+// askDraft is what the user has picked and typed so far for d's questions, kept over redraws.
+function askDraft(d) {
+  const id = dialogID(d);
+  if (!ui.askDrafts.has(id)) ui.askDrafts.set(id, d.questions.map(() => ({ options: [], text: '' })));
+  return ui.askDrafts.get(id);
+}
+
+function askLeft(draft) {
+  return draft.filter(a => !a.options.length && !a.text.trim()).length;
+}
+
+function askHint(left, n) {
+  if (!left) return '';
+  return n > 1 ? `Bez odpowiedzi: ${left} z ${n}` : 'Wybierz odpowiedź albo wpisz własną.';
+}
+
+function askOptionText(o) {
+  return [
+    el('span', { class: 'opt-top' }, el('span', { class: 'ask-text' }, o.label), o.recommended && el('span', { class: 'tag ok' }, 'Polecane')),
+    o.desc && el('span', { class: 'opt-desc ask-text' }, o.desc),
+    o.preview && el('pre', { class: 'ask-preview' }, o.preview),
+  ];
+}
+
+// askSet is question i of d with its options and a field for the user's own answer; changed runs after each change.
+function askSet(d, i, pending, changed) {
+  const q = d.questions[i], a = askDraft(d)[i], id = dialogID(d);
+  const field = name => ({ 'data-dialog-btn': `${id}\n${i}.${name}`, 'data-dialog-answer': '', disabled: pending });
+  const own = el('input', { type: 'text', placeholder: 'Własna odpowiedź…', 'aria-label': 'Własna odpowiedź: ' + q.question, maxlength: 4000, ...field('own'),
+    oninput: () => {
+      a.text = own.value;
+      if (!q.multi && a.text.trim()) {
+        a.options = [];
+        for (const b of boxes) b.checked = false;
+      }
+      changed();
+    } });
+  own.value = a.text;
+  const boxes = (q.options || []).map((o, n) => {
+    const box = el('input', { type: q.multi ? 'checkbox' : 'radio', name: `${id}\n${i}`, ...field(n), onchange: () => {
+      a.options = boxes.flatMap((b, k) => b.checked ? [k] : []);
+      if (!q.multi) own.value = a.text = '';
+      changed();
+    } });
+    box.checked = a.options.includes(n);
+    return box;
+  });
+  return el('fieldset', { class: 'qset' },
+    el('legend', { class: 'qtitle ask-text' }, q.question),
+    q.multi && el('p', { class: 'opt-desc' }, 'Możesz wybrać kilka'),
+    boxes.map((box, n) => el('label', { class: 'pick' }, box, el('span', null, askOptionText(q.options[n])))),
+    el('div', { class: 'custom-reply' }, own));
+}
+
+function askForm(d, pending) {
+  const n = d.questions.length;
+  const hint = el('p', { class: 'opt-desc ask-hint', role: 'status' });
+  const send = dialogButton(d, 'send', { class: 'btn primary' }, () => { if (!askLeft(askDraft(d))) replyQuestions(d, false); }, n > 1 ? `Wyślij ${plural(n, 'odpowiedź', 'odpowiedzi', 'odpowiedzi')}` : 'Wyślij');
+  const check = () => {
+    const left = askLeft(askDraft(d));
+    send.disabled = pending || left > 0;
+    hint.hidden = !left;
+    hint.textContent = askHint(left, n);
+  };
+  const sets = d.questions.map((_, i) => askSet(d, i, pending, check));
+  check();
+  return [sets, hint, el('div', { class: 'card-acts' }, send,
+    dialogButton(d, 'terminal', { class: 'btn subtle' }, () => replyQuestions(d, true), 'Odpowiem w terminalu'))];
+}
+
+function askReadOnly(d) {
+  return [
+    d.questions.map(q => el('div', { class: 'qset' },
+      el('p', { class: 'qtitle ask-text' }, q.question),
+      q.options?.length && el('ul', { class: 'ask-ro' }, q.options.map(o => el('li', null, askOptionText(o)))))),
+    d.no_right
+      ? [el('p', { class: 'ro-line' }, 'Pytanie czeka na stronie, ale to urządzenie nie może na nie odpowiedzieć. Odpowiedz na tym, które ma to prawo, albo nadaj je w zwykłym terminalu:'),
+        el('div', { class: 'ro-cmd' }, el('code', { class: 'goto-code' }, 'dev serve questions'), copyButton('dev serve questions', 'Kopiuj komendę', 'btn small subtle'))]
+      : el('p', { class: 'ro-line' }, 'Wysłane, ale Claude jeszcze nie potwierdził. Sprawdź w terminalu.'),
+  ];
+}
+
+function askCard(d, pending) {
+  return [
+    d.unseen && el('p', { class: 'banner warn' }, 'W pytaniu są niewidoczne znaki. Pokazuję je jako kody, na przykład [U+202E].'),
+    d.read_only !== false ? askReadOnly(d) : askForm(d, pending),
+  ];
+}
+
+function askPicked(d, draft) {
+  return 'Wybrane: ' + draft.map((a, i) => [...a.options.map(n => d.questions[i].options[n].label), a.text.trim()].filter(Boolean).join(', ')).join(' · ');
+}
+
+// replyQuestions sends the answers to d as it was shown, or hands it to the terminal: the Mac sends nothing when the
+// question is another by now.
+async function replyQuestions(d, terminal) {
+  const id = dialogID(d), draft = askDraft(d);
+  if (ui.pendingReply.has(id)) return;
+  ui.pendingReply.add(id);
+  ui.dialogResults = [];
+  renderInbox();
+  let result = 'unknown', text = '';
+  try {
+    const res = await api('POST', '/v1/manager/questions/reply', {
+      session: d.session, nonce: d.nonce, key: d.key, ...(terminal ? { terminal } : { picks: draft.map(a => ({ options: a.options, text: a.text.trim() })) }),
+    }, REPLY_TIMEOUT_MS);
+    if (res.data?.result) [result, text] = [res.data.result, askPicked(d, draft)];
+    else if (res.status >= 400 && res.status < 500) [result, text] = ['refused', res.data?.error || `Mac odmówił (${res.status}).`];
+  } catch {} // no answer: unknown
+  if (result === 'terminal' && !terminal) result = 'late';
+  ui.pendingReply.delete(id);
+  ui.dialogsRead = ui.dialogsSeq; // a list asked for before this has the question still open
+  ui.dialogResults.push({ id, dialog: d, result, text });
+  if (result !== 'refused' && result !== 'unknown') {
+    ui.dialogs = (ui.dialogs || []).filter(x => dialogID(x) !== id);
+    ui.askDrafts.delete(id);
+  }
+  renderInbox();
+  await refreshAll(false);
+}
+
+function renderAskSwitch() {
+  const row = byId('ask-switch'), st = ui.managerState;
+  row.hidden = !ui.paired || !st?.answers_questions;
+  if (row.hidden) return;
+  byId('ask-switch-text').textContent = st.questions_off ? 'Pytania Claude otwierają się w terminalu.' : 'Na pytania Claude odpowiadasz na tej stronie.';
+  const btn = byId('ask-switch-btn');
+  btn.textContent = st.questions_off ? 'Włącz na stronie' : 'Wyłącz';
+  btn.disabled = ui.askSwitching;
+}
+
+async function switchAsks() {
+  if (ui.askSwitching) return;
+  ui.askSwitching = true;
+  renderAskSwitch();
+  let error = 'Mac nie potwierdził zmiany. Sprawdź, czy działa.';
+  try {
+    const res = await api('POST', '/v1/manager/questions/switch', { on: !!ui.managerState.questions_off }, REPLY_TIMEOUT_MS);
+    error = res.ok ? '' : res.data?.error || error;
+  } catch {}
+  ui.askSwitching = false;
+  if (error) setInboxBanner(error, 'warn');
+  await refreshAll(false);
+}
+
 // Compare the data that built a card, not the live controls the reader is editing.
 const cardState = new WeakMap();
 
@@ -1474,7 +1632,7 @@ function renderDialogs() {
   const focused = document.activeElement?.dataset?.dialogBtn || '';
   const onConfirm = document.activeElement?.id === 'dialog-confirm';
   const asked = ui.confirming && (ui.dialogs || []).find(d => dialogID(d) === ui.confirming.id);
-  if (!asked || asked.read_only || !asked.options.some(o => o.num === ui.confirming.num)) ui.confirming = null;
+  if (!asked || asked.read_only || !asked.options?.some(o => o.num === ui.confirming.num)) ui.confirming = null;
   // A tap may be meant for what was there before a card came, went or changed above
   const laid = JSON.stringify([ui.dialogResults.map(r => [r.id, r.result]), (ui.dialogs || []).map(d => [dialogID(d), d.read_only]), ui.confirming, [...ui.pendingReply]]);
   if (laid !== ui.dialogsLaid) [ui.dialogsLaid, ui.cardsLaidAt] = [laid, Date.now()];
@@ -1499,7 +1657,7 @@ function renderDialogs() {
     const key = dialogKey(d);
     const id = dialogID(d);
     activeKeys.add(key);
-    const picked = ui.confirming?.id === id && d.options.find(o => o.num === ui.confirming.num);
+    const picked = ui.confirming?.id === id && d.options?.find(o => o.num === ui.confirming.num);
     const pending = ui.pendingReply.has(id);
     // All of d: a kept card's buttons answer the d it was built from
     const held = waitingItems().filter(x => x.item.status === 'blocked' && promptHolds(d, x.item)).map(x => `${x.boss} #${x.item.id}: ${x.item.text}`);
@@ -1512,20 +1670,21 @@ function renderDialogs() {
       return;
     }
     const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent', 'data-key': 'dialog:' + key },
-      el('div', { class: 'qhead' },
+      !d.questions && el('div', { class: 'qhead' },
         el('span', { class: 'tag hot' }, d.tool || 'Pytanie z terminala'),
         d.agent && el('span', { class: 'tag' }, d.agent),
         d.project && el('span', { class: 'tag' }, d.project)
       ),
       dialogWho(d, true),
       held.map(t => el('p', { class: 'qctx' }, 'Zadanie: ', t)),
-      !picked && d.title && el('p', { class: 'qtitle' }, d.title),
+      d.questions && askCard(d, pending),
+      !d.questions && !picked && d.title && el('p', { class: 'qtitle' }, d.title),
       d.head && el('p', { class: 'qctx' }, d.head),
       d.file && el('p', { class: 'qctx' }, 'Plik: ', el('code', null, d.file)),
       d.url && el('p', { class: 'qctx' }, 'URL: ', el('code', null, d.url)),
       dialogText(d, key),
       d.note && el('p', { class: 'qctx' }, d.note),
-      picked ? dialogConfirm(d, picked) : d.read_only !== false ? dialogTerminal(d) : dialogOptions(d),
+      d.questions ? null : picked ? dialogConfirm(d, picked) : d.read_only !== false ? dialogTerminal(d) : dialogOptions(d),
       pending && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
     );
     cardState.set(card, state);
@@ -1564,6 +1723,10 @@ function whyWaits(item) {
 function answeringCard() {
   const on = document.activeElement?.dataset, key = on?.askKey || on?.taskBtn;
   if (key) return 'ask:' + key;
+  if (on?.dialogAnswer !== undefined) {
+    const open = (ui.dialogs || []).find(x => on.dialogBtn.startsWith(dialogID(x) + '\n'));
+    if (open) return 'dialog:' + dialogKey(open);
+  }
   const d = ui.confirming && (ui.dialogs || []).find(x => dialogID(x) === ui.confirming.id);
   return d ? 'dialog:' + dialogKey(d) : '';
 }
@@ -1587,6 +1750,7 @@ function renderCards() {
   renderQuestions();
   byId('inbox-decisions').hidden = !byId('dialogs-list').children.length && !byId('questions-list').children.length;
   byId('inbox-tasks').hidden = !byId('tasks-list').children.length;
+  renderAskSwitch();
   const receipt = byId('inbox-receipt');
   receipt.hidden = !ui.receipt;
   if (receipt.textContent !== ui.receipt) receipt.textContent = ui.receipt;
@@ -3370,7 +3534,7 @@ async function runRefresh(full, resetFeed) {
     await fetchState();
     if (ui.paired) {
       const st = ui.managerState || {};
-      const dialogsKey = `${st.dialogs_version}${st.answers_prompts}`;
+      const dialogsKey = `${st.dialogs_version}${st.answers_prompts}${st.answers_questions}`;
       const decisionsKey = `${st.decisions_version}${st.may_rate}`;
       const reads = [fetchMessages(resetFeed)];
       if (full || dialogsKey !== ui.dialogsKey) reads.push(fetchDialogs().then(ok => { ui.dialogsKey = ok ? dialogsKey : null; }));
@@ -4818,6 +4982,7 @@ byId('decisions-inbox-chip').addEventListener('click', () => {
 });
 byId('inbox-bar').addEventListener('click', () => openInbox(byId('inbox-bar')));
 byId('inbox-close').addEventListener('click', () => closeInbox());
+byId('ask-switch-btn').addEventListener('click', switchAsks);
 byId('board-toggle').addEventListener('click', () => {
   setView(ui.view === 'board' ? 'chat' : 'board');
 });

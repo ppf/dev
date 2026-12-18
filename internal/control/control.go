@@ -78,6 +78,8 @@ type Agent struct {
 	Effort string `json:"effort,omitempty"`
 	// Questions are every question (tab) of the AskUserQuestion dialog it waits on, open or not; omitted when none.
 	Questions []Question `json:"questions,omitempty"`
+	// UserAnswers is where the user answers Questions themselves, "page" or "terminal": not to be relayed. Else omitted.
+	UserAnswers string `json:"user_answers,omitempty"`
 	// Deciding marks a state waiting on the user's decision (a permission prompt or question), not Claude's idle reminder.
 	Deciding bool `json:"deciding,omitempty"`
 	// Wait is its planned wait (dev agent wait-until); omitted when none.
@@ -172,6 +174,7 @@ type row struct {
 	// A boss's own inbox note and rate-limit resume, which rank it as the sidebar does (sidebar.Session.Rank)
 	Note     string `tmux:"@dev_boss_note"`
 	ResumeAt string `tmux:"@dev_resume_at"`
+	Answers  string `tmux:"@dev_user_answers"` // the agent pane's, as Question
 }
 
 // unix is a pane option's unix seconds, 0 when unset or malformed.
@@ -327,15 +330,18 @@ func list(c *tmux.Client) (agents, without []Agent, err error) {
 			continue
 		}
 		p := byID[a.Pane.ID]
+		a.State, p.WaitingFor = agent.OnPageState(a.State, p.WaitingFor, p.Answers, p.Question)
 		s.Agent, s.State, s.CostUSD, s.HasCost, s.Conversation = a.Label, a.State, a.Cost, a.CostOK, p.Conversation
 		// As the sidebar reads them, so the roll-ups' counts agree
 		s.Deciding, s.Note, s.Resume, s.Wait = agent.Deciding(a.State, p.WaitingFor), p.Note, p.ResumeAt != "", wait.FromOptions(p.WaitUntil, p.WaitReason)
 		sessions = append(sessions, s)
 		ag.Pane, ag.Path, ag.Label, ag.State = a.Pane.ID, a.Pane.Path, a.Label, a.State
 		ag.ResumeAt, ag.Note = p.ResumeAt, p.Note
-		ag.Deciding = agent.Deciding(a.State, byID[a.Pane.ID].WaitingFor)
-		if p := byID[a.Pane.ID]; p.Question != "" {
-			ag.Questions = dialogQuestions(a.State, p.WaitingFor, p.Question)
+		ag.Deciding = agent.Deciding(a.State, p.WaitingFor)
+		if p.Question != "" {
+			if ag.Questions = dialogQuestions(a.State, p.WaitingFor, p.Question); ag.Questions != nil {
+				ag.UserAnswers = agent.UserAnswers(p.Answers, p.Question)
+			}
 		}
 		if a.CostOK {
 			ag.CostUSD = &a.Cost
@@ -517,6 +523,16 @@ type Status struct {
 	Since      string `tmux:"@agent_since"`
 	Session    string `tmux:"@agent_session"`
 	Active     string `tmux:"@agent_active"`
+	Question   string `tmux:"@agent_question"`
+	Answers    string `tmux:"@dev_user_answers"`
+}
+
+// UserAnswers is where the user answers the pane's question themselves (agent.UserAnswers), "" for no such question.
+func (s Status) UserAnswers() string {
+	if !agent.Deciding(s.Trusted(), s.WaitingFor) {
+		return ""
+	}
+	return agent.UserAnswers(s.Answers, s.Question)
 }
 
 // Trusted is the state when the hook that wrote it still runs in the pane, else "".
@@ -529,6 +545,9 @@ func (s Status) Trusted() string {
 func (s Status) checkPromptable() error {
 	if s.Trusted() != agent.Waiting || s.WaitingFor == agent.IdlePrompt {
 		return nil
+	}
+	if where := s.UserAnswers(); where != "" {
+		return fmt.Errorf("agent asks the user a question they answer themselves (%s): wait for it", where)
 	}
 	return fmt.Errorf("agent is waiting for a decision (%s): read it and answer with send-keys", cmp.Or(s.WaitingFor, "unknown"))
 }
@@ -553,6 +572,10 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 	st, err := ReadStatus(c, pane)
 	if err != nil {
 		return st, err
+	}
+	st.State, st.WaitingFor = agent.OnPageState(st.State, st.WaitingFor, st.Answers, st.Question)
+	if st.UserAnswers() == agent.OnPage {
+		return st, nil // no dialog on its screen
 	}
 	if agent.AgyCommand(st.Command) && st.Trusted() == agent.Working {
 		return checkInterrupted(c, pane, st, screen.AgyInterrupted)

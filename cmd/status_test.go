@@ -505,3 +505,15 @@ func TestStatusHiddenAskHoldsDialog(t *testing.T) {
 		t.Errorf("kept %+v", got)
 	}
 }
+
+// A question held on the manager page is told apart from a prompt in the terminal.
+func TestStatusQuestionOnPage(t *testing.T) {
+	d := overdueDay()
+	d.dialogs = append(d.dialogs, serve.LiveDialog{Session: "pyta", Title: "Który kolor?", Questions: []serve.LiveQuestion{{Question: "Który kolor?"}}})
+	got := printStatus(buildStatus(d, statusNow), 0, false)
+	for _, want := range []string{"czeka na Ciebie: 6 (", "2 pytania z terminala, 1 pytanie na stronie managera,", "  pytanie na stronie      pyta           Który kolor?\n"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("no %q in:\n%s", want, got)
+		}
+	}
+}
