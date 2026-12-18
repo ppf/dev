@@ -820,6 +820,12 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 						return err
 					}
 				}
+			} else if selector.Pool(agentCmd, start.Model) == "local" {
+				unlock, err := reserveLocal(cmd, c, "", start.Model)
+				if err != nil {
+					return err
+				}
+				defer unlock()
 			} else if agentCmd == agent.Codex {
 				if err := checkCodexFlags(start, timeout); err != nil {
 					return err
@@ -1183,6 +1189,13 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 		return err
 	}
 	// Validate target agent flags before TakeOver kills the worker session.
+	if selector.Pool(agentCmd, start.Model) == "local" {
+		unlock, err := reserveLocal(cmd, c, a.Session, start.Model)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	switch agentCmd {
 	case agent.Codex:
 		if err := checkCodexFlags(start, timeout); err != nil {

@@ -95,6 +95,9 @@ func Pool(agent, model string) string {
 	case "codex":
 		return "codex"
 	case "opencode":
+		if strings.HasPrefix(model, "local/") {
+			return "local"
+		}
 		return "opencode"
 	case "agy":
 		if strings.HasPrefix(model, "claude-") || strings.HasPrefix(model, "gpt-") {

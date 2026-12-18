@@ -475,3 +475,22 @@ func TestCodexCommandVitayNoSaveServer(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenCodeLayoutNetwork(t *testing.T) {
+	for model, want := range map[string]bool{"local/test": false, "gemini": true} {
+		launched := false
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "lazygit status") {
+				launched = true
+			}
+			return "", nil
+		})
+		opts := Options{Name: "proof", Agent: agent.OpenCode, Start: agent.Start{Model: model}}
+		if err := opts.createLayout(c, "proof-worker", t.TempDir(), "worker", 120, 40, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		if launched != want {
+			t.Errorf("%s: LazyGit started = %t", model, launched)
+		}
+	}
+}

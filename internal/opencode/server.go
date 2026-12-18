@@ -99,6 +99,11 @@ func (c *Client) SignedIn(dir string) error {
 	}
 }
 
+// LockLocalStart serializes the slot check through registration of the new worker.
+func LockLocalStart(ctx context.Context) (func(), error) {
+	return lockFile(ctx, "local-start.lock")
+}
+
 // lockFile waits, until ctx ends, for the lock called name in stateDir and returns what frees it.
 func lockFile(ctx context.Context, name string) (unlock func(), err error) {
 	dir, err := stateDir()
@@ -133,6 +138,10 @@ var listening = regexp.MustCompile(`(?m)^server listening on (http://\S+)\n`)
 // session, and returns it once it listens, or ends it with ctx: the user's shared background server runs with
 // whatever environment started it, and can't be asked which files it loads.
 func StartServer(ctx context.Context, path string) (Service, error) {
+	return StartWorkerServer(ctx, path, nil)
+}
+
+func StartWorkerServer(ctx context.Context, path string, local *Local) (Service, error) {
 	dir, err := stateDir()
 	if err != nil {
 		return Service{}, err
@@ -155,6 +164,14 @@ func StartServer(ctx context.Context, path string) (Service, error) {
 	password := rand.Text()
 	cmd := exec.Command(path, "serve", "--hostname", "127.0.0.1", "--port", "0")
 	cmd.Env = append(Env(os.Environ(), dir), PasswordEnv+"="+password)
+	if local != nil {
+		settings, err := local.environment()
+		if err != nil {
+			return Service{}, err
+		}
+		cmd.Env = append(cmd.Env, settings...)
+		cmd.Env = append(cmd.Env, dbEnv+"="+filepath.Join(dir, "local.db"))
+	}
 	cmd.Stdout, cmd.Stderr = out, out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {

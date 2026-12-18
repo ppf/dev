@@ -57,14 +57,26 @@ the OpenCode TUI on that session in its place. The bridge stops the server once 
 			// Its server is in no terminal's reach: closing the pane or Ctrl-C must end it from here until its bridge runs
 			ctx, reset := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 			defer reset()
-			server, err := opencode.StartServer(ctx, path)
+			local, err := opencode.LoadLocal(model)
+			if err != nil {
+				return err
+			}
+			server, err := opencode.StartWorkerServer(ctx, path, local)
 			if err != nil {
 				return err
 			}
 			defer func() { err = errors.Join(err, server.Stop()) }()
 			api := opencode.NewFor(server)
-			if err := api.SignedIn(dir); err != nil {
-				return err
+			if local == nil {
+				if err := api.SignedIn(dir); err != nil {
+					return err
+				}
+			} else {
+				for _, key := range []string{"OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_AUTOUPDATE"} {
+					if err := os.Setenv(key, "1"); err != nil {
+						return err
+					}
+				}
 			}
 			id, err := openCodeSession(tmux.New(), api, pane, dir, model)
 			if err != nil {
@@ -114,7 +126,9 @@ func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model stri
 		}
 	}
 	m := opencode.WorkerModel
-	if model != "" {
+	if id, local := strings.CutPrefix(model, "local/"); local {
+		m.ProviderID, m.ID = "local", id
+	} else if model != "" {
 		m.ID = model
 	}
 	id, err = api.CreateSession(opencode.NewSession{Title: name, Directory: dir, Model: m, Rules: opencode.Rules()})

@@ -11,6 +11,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -146,6 +147,29 @@ func readCodexCap(c *tmux.Client, cfg config.SelectorConfig, excludeSession stri
 		}
 	}
 	return cap, nil
+}
+
+func reserveLocal(cmd *cobra.Command, c *tmux.Client, exclude, model string) (func(), error) {
+	unlock, err := opencode.LockLocalStart(cmd.Context())
+	if err != nil {
+		return nil, err
+	}
+	agents, err := listRunningAgents(c)
+	if err != nil && !tmux.IsNoServer(err) && !tmux.IsNoSession(err) {
+		unlock()
+		return nil, fmt.Errorf("checking the local worker slot: %w", err)
+	}
+	for _, a := range agents {
+		if a.Session != exclude && a.Label == "OpenCode" && selector.Pool(agent.OpenCode, a.Model) == "local" {
+			unlock()
+			return nil, fmt.Errorf("local worker slot in use by %s: close it before starting another", a.Session)
+		}
+	}
+	if err := opencode.CheckLocal(cmd.Context(), model); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
 }
 
 // checkCodexCap refuses a new Codex worker without --kind (so with no row to fall back in) over the cap.
@@ -357,6 +381,9 @@ func checkProjectAllowed(cmd *cobra.Command, project, agentCmd string, start *ag
 			return cfg, nil
 		}
 		if list := models[agentCmd]; len(list) == 1 {
+			if selector.Pool(agentCmd, list[0]) == "local" {
+				return config.SelectorConfig{}, fmt.Errorf("local workers require --model %s", list[0])
+			}
 			start.Model = list[0]
 			if err := checkModelName(start.Model); err != nil {
 				return config.SelectorConfig{}, fmt.Errorf("%s: %w", project, err)

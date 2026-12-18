@@ -404,9 +404,9 @@ func TestBridgeResyncOnlySubagent(t *testing.T) {
 	}
 }
 
-// decide is the effect of rules on a shell command, last match winning, as OpenCode matches: backslashes taken as
+// decide is the effect of rules on a resource, last match winning, as OpenCode matches: backslashes taken as
 // slashes, "*" any text, "?" any character, a trailing " *" also the bare command.
-func decide(rules []Rule, command string) string {
+func decide(rules []Rule, action, command string) string {
 	effect := ""
 	for _, r := range rules {
 		pattern := regexp.QuoteMeta(strings.ReplaceAll(r.Resource, `\`, "/"))
@@ -414,7 +414,7 @@ func decide(rules []Rule, command string) string {
 		if strings.HasSuffix(pattern, " .*") {
 			pattern = strings.TrimSuffix(pattern, " .*") + "( .*)?"
 		}
-		if (r.Action == "*" || r.Action == "shell") && regexp.MustCompile("(?s)^"+pattern+"$").MatchString(strings.ReplaceAll(command, `\`, "/")) {
+		if (r.Action == "*" || r.Action == action) && regexp.MustCompile("(?s)^"+pattern+"$").MatchString(strings.ReplaceAll(command, `\`, "/")) {
 			effect = r.Effect
 		}
 	}
@@ -422,6 +422,30 @@ func decide(rules []Rule, command string) string {
 }
 
 // Shell allows name whole commands: any wildcard would let quoting, a backslash or a short flag past an ask.
+func TestPrivateReads(t *testing.T) {
+	rules := Rules()
+	for _, path := range []string{"~/.ssh/config", "/home/test/.aws/credentials", ".gnupg/private-keys-v1.d/x", "~/.config/gh/hosts.yml", "~/.netrc", "cert.pem", "private.key", "id_ed25519"} {
+		if got := decide(rules, "read", path); got != "deny" {
+			t.Errorf("read %s: %s", path, got)
+		}
+		if got := decide(rules, "shell", "cat "+path); got != "ask" {
+			t.Errorf("shell %s: %s", path, got)
+		}
+	}
+	if got := decide(rules, "read", "main.go"); got != "allow" {
+		t.Error(got)
+	}
+	// Outside the project read, grep and glob first ask for the absolute parent folder, as "<folder>/*".
+	for resource, want := range map[string]string{
+		"/home/test/.ssh/*": "deny", "/home/test/.ssh/keys/*": "deny", "/home/test/.aws/*": "deny", "/home/test/.gnupg/*": "deny",
+		"/home/test/.config/gh/*": "deny", "/home/test/*": "ask", "/home/test/.config/*": "ask", "/srv/other/*": "ask",
+	} {
+		if got := decide(rules, "external_directory", resource); got != want {
+			t.Errorf("external_directory %s: %s, want %s", resource, got, want)
+		}
+	}
+}
+
 func TestRulesShell(t *testing.T) {
 	rules := Rules()
 	for _, r := range rules {
@@ -435,8 +459,9 @@ func TestRulesShell(t *testing.T) {
 		"git difftool -y -x 'sh -c x' HEAD": "ask", "go test -exec /usr/bin/true ./...": "ask", "go build -o /tmp/x ./...": "ask",
 		"git show HEAD:.env": "ask", "git log -p -- .en?": "ask", "git diff --no-index /dev/null /x": "ask", "ls -la ~/.ssh": "ask",
 		"git log `rm -rf internal`": "ask", "rm -rf internal": "ask",
+		"git push origin main": "ask", "git push --force origin topic": "ask",
 	} {
-		if got := decide(rules, command); got != want {
+		if got := decide(rules, "shell", command); got != want {
 			t.Errorf("%q: %s, want %s", command, got, want)
 		}
 	}

@@ -175,6 +175,9 @@ var knownExtraModels = []Option{
 }
 
 func isKnownModel(table []Row, agentName, entry string) bool {
+	if Pool(agentName, entry) == "local" {
+		return true
+	}
 	for _, row := range table {
 		for _, o := range row.Options {
 			if o.Agent == agentName && modelMatches(entry, o.Model) {
@@ -428,7 +431,7 @@ type ReviewRequest struct {
 	Now                  time.Time           // zero uses time.Now()
 }
 
-// ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google")
+// ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google", "local")
 // so cross-model review never picks the same provider even when invoked via agy.
 func ModelFamily(o Option) string {
 	m := strings.ToLower(o.Model)
@@ -438,6 +441,9 @@ func ModelFamily(o Option) string {
 	case "codex":
 		return "openai"
 	case "opencode":
+		if Pool(o.Agent, o.Model) == "local" {
+			return "local"
+		}
 		return "google"
 	case "agy":
 		switch {
@@ -503,6 +509,9 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	}
 	var opts []Option
 	for _, o := range base {
+		if authorFam == "local" && o.Agent == "opencode" {
+			continue
+		}
 		if slices.Contains(allowed, o.Agent) && ModelFamily(o) != authorFam && ModelAllowed(r.Models, o.Agent, o.Model) {
 			opts = append(opts, o)
 		}
@@ -775,6 +784,11 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 	if _, err := ValidateModels(r.Models, table); err != nil {
 		return Result{}, err
 	}
+	// Local is opt-in even when a custom order names it first.
+	row.Options = slices.DeleteFunc(slices.Clone(row.Options), func(o Option) bool { return Pool(o.Agent, o.Model) == "local" })
+	if Pool(r.Agent, r.Model) == "local" && (r.Kind == Easy || r.Kind == ScopedCode) {
+		row.Options = []Option{{Agent: r.Agent, Model: r.Model}}
+	}
 	var opts []Option
 	for _, o := range row.Options {
 		if slices.Contains(allowed, o.Agent) && ModelAllowed(r.Models, o.Agent, o.Model) && optionEligible(r.Kind, r.Change, o) {
@@ -942,7 +956,7 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 	skippedByIndex := make(map[int]SkippedOption)
 	for idx, o := range opts {
 		pool := Pool(o.Agent, o.Model)
-		if useQuota {
+		if useQuota && pool != "local" {
 			if pct, known := quota.Remaining(pool, now); known && quotaLow(pool, pct, minPct) {
 				reason := fmt.Sprintf("%s %.0f%% < %.0f%%", pool, pct, minPct)
 				var resetAt *time.Time
