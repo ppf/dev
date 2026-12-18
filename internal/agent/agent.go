@@ -904,6 +904,10 @@ const (
 	OpenCode = "opencode"
 )
 
+// WorkerBashOutputLimit is the BASH_MAX_OUTPUT_LENGTH a worker's Bash tool runs with: command results longer
+// than this are saved to a file; the worker gets their start and the path.
+const WorkerBashOutputLimit = "12000"
+
 // ClaudeArgv is claude's argv with args, its Remote Control session named session. Not --name: that pins
 // the pane title to the name, leaving the sidebar and previews no task title. Joined with =, as the name
 // is optional: a name starting with - would be taken for a flag. A worker (a new session dev agent start
@@ -915,7 +919,7 @@ func ClaudeArgv(session, workerExe string, args ...string) []string {
 	proof := os.Getenv(ProofEnv) != ""
 	switch {
 	case workerExe != "":
-		data, err := json.Marshal(map[string]any{"hooks": Hooks(workerExe), "remoteControlAtStartup": false})
+		data, err := json.Marshal(map[string]any{"hooks": Hooks(workerExe), "remoteControlAtStartup": false, "env": map[string]string{"BASH_MAX_OUTPUT_LENGTH": WorkerBashOutputLimit}})
 		if err != nil {
 			panic(err) // maps of strings, bools and ints always marshal
 		}
