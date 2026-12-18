@@ -3701,6 +3701,12 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     await run('refreshAll(false)');
     answer = () => { throw new Error('timeout'); };
     await tap('boss-bike/1', 'Oddaj managerowi');
+    const bike = ctx.lists.find(l => l.boss === 'boss-bike'), items = bike.items;
+    Object.assign(bike, { items: [], error: 'boom' });
+    await run('refreshAll(false)');
+    check('its list not read, nothing is said of it', els['inbox-receipt'].hidden === true);
+    delete bike.error;
+    bike.items = items;
     set('boss-bike', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); // the Mac got to it after the board was read
     await run('refreshAll(false)');
     check('saved with no reply, it is said: ' + textOf(els['inbox-receipt']), !card('boss-bike/1') && els['inbox-receipt'].hidden === false && textOf(els['inbox-receipt']).includes('boss-bike #1 już na Ciebie nie czeka'));

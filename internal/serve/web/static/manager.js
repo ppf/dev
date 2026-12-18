@@ -767,8 +767,9 @@ function dropUndos() {
   for (const [k, seq] of ui.acted) if (ui.boardRead > seq) ui.acted.delete(k);
   const waits = new Set(waitingItems().map(x => `${x.boss}/${x.item.id}`));
   ui.undos = ui.undos.filter(u => u.busy || u.until > Date.now() && !waits.has(u.k));
+  const unread = unreadLists();
   for (const [k, error] of ui.taskErrors) {
-    if (waits.has(k)) continue;
+    if (!ui.board || waits.has(k) || unread.some(boss => k.startsWith(boss + '/'))) continue;
     ui.taskErrors.delete(k);
     if (error === NO_REPLY) ui.receipt = `${k.replace('/', ' #')} już na Ciebie nie czeka, choć Mac nie odpowiedział na czas. Sprawdź na tablicy.`;
   }

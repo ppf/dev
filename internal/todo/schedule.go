@@ -205,7 +205,7 @@ func (s Store) SetScheduleFrom(id int, text, priority string, startAt, due int64
 			return fmt.Errorf("no open item %d", id)
 		case f.Items[i].Text != text:
 			return fmt.Errorf("item %d is %q now, not %q: look at the list again", id, f.Items[i].Text, text)
-		case from != nil && f.Items[i].StartAt != *from && f.Items[i].StartAt != max(startAt, 0):
+		case from != nil && f.Items[i].StartAt != *from && (startAt == 0 || f.Items[i].StartAt != max(startAt, 0)):
 			return fmt.Errorf("item %d's start date changed since: look at the list again", id)
 		}
 		it := f.Items[i]
