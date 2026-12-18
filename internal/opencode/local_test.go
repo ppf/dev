@@ -58,6 +58,32 @@ func TestLocalWorker(t *testing.T) {
 	}
 }
 
+func TestLocalBaseURL(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path, err := configPathForTest(t)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for base, ok := range map[string]bool{
+		"http://127.0.0.1:8000/v1": true, "http://[::1]:8000/v1": true,
+		"http://192.168.1.20:8000/v1": false, "http://10.0.0.5:8000/v1": false, "http://0.0.0.0:8000/v1": false,
+		"http://localhost:8000/v1": false, "http://model.example:8000/v1": false,
+		"https://127.0.0.1:8000/v1": false, "http://user:pass@127.0.0.1:8000/v1": false, "http://user@127.0.0.1:8000/v1": false,
+		"http://127.0.0.1:8000/v1?key=x": false, "http://127.0.0.1:8000/v1#x": false, "127.0.0.1:8000/v1": false, "": false,
+	} {
+		if err := os.WriteFile(path, []byte(fmt.Sprintf("[opencode_local]\nbase_url=%q\nmodel='test'\ncontext=100\noutput=20\n", base)), 0600); err != nil {
+			t.Fatal(err)
+		}
+		l, err := LoadLocal("local/test")
+		if ok && (err != nil || l.BaseURL != base) {
+			t.Errorf("%q refused: %v", base, err)
+		}
+		if !ok && err == nil {
+			t.Errorf("%q accepted", base)
+		}
+	}
+}
+
 func configPathForTest(t *testing.T) (string, error) {
 	t.Helper()
 	dir := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dev")

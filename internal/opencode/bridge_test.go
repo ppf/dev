@@ -435,6 +435,15 @@ func TestPrivateReads(t *testing.T) {
 	if got := decide(rules, "read", "main.go"); got != "allow" {
 		t.Error(got)
 	}
+	// Outside the project read, grep and glob first ask for the absolute parent folder, as "<folder>/*".
+	for resource, want := range map[string]string{
+		"/home/test/.ssh/*": "deny", "/home/test/.ssh/keys/*": "deny", "/home/test/.aws/*": "deny", "/home/test/.gnupg/*": "deny",
+		"/home/test/.config/gh/*": "deny", "/home/test/*": "ask", "/home/test/.config/*": "ask", "/srv/other/*": "ask",
+	} {
+		if got := decide(rules, "external_directory", resource); got != want {
+			t.Errorf("external_directory %s: %s, want %s", resource, got, want)
+		}
+	}
 }
 
 func TestRulesShell(t *testing.T) {

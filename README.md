@@ -196,7 +196,7 @@ Run `dev agent start <project> <worktree> --agent opencode --model local/<model-
 
 Before starting, dev checks that the server lists the requested model at `/v1/models`. It never starts the model server or falls back to the plan. No sign-in is needed. The worker uses a separate `local.db`, disables model catalog fetches, updates and sharing, and uses the same local model for small tasks and titles. Responses have no timeout, so a busy server can queue the turn.
 
-The local worker leaves the LazyGit pane at a shell prompt to avoid its automatic network check. Both providers deny direct reads of SSH, AWS, GnuPG and GitHub CLI credentials, netrc and common private key files. Shell commands to read them, push to main or force-push still ask for permission.
+The local worker leaves the LazyGit pane at a shell prompt to avoid its automatic network check. Both providers deny the read tool on SSH, AWS, GnuPG and GitHub CLI credentials, netrc and common private key files. They also deny read, grep and glob on the `.ssh`, `.aws`, `.gnupg` and `.config/gh` folders outside the project. Not covered: grep inside the project still reads key and `.env` files there, and glob lists them. Once you approve an ask for a folder above them, such as the whole home folder, grep and glob reach everything below it, `~/.netrc` and these folders included. Shell commands to read them, push to main or force-push still ask for permission.
 
 ### Google AI Ultra plan and shared worker behavior
 
