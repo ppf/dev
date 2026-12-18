@@ -290,7 +290,7 @@ func (t *statusText) bosses(r statusReport) {
 	var rows []statusBoss
 	var closed []string
 	rest := " Nic na dziś."
-	// What wasn't read may be at work
+	// Said only when every source was read
 	calm := len(r.Errors) == 0 && r.NeedsYou != nil && r.NeedsYou.Total == 0 && len(r.WithoutBoss) == 0
 	for _, b := range r.Bosses {
 		if b.State == stateClosed && len(b.Dates) == 0 {

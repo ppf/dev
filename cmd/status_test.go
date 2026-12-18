@@ -69,7 +69,7 @@ func overdueDay() statusData {
 		todo.Shown{ID: 7, Text: "Zatwierdź program\x1b[2J kursu\u202e", Until: clockAt(18, 0, 0).Unix(), Overdue: true},
 		todo.Shown{ID: 9, Text: "Odpisz prowadzącej", Until: clockAt(18, 12, 0).Unix()},
 		todo.Shown{ID: 10, Text: "Kiedyś", Until: clockAt(20, 0, 0).Unix()},
-		todo.Shown{ID: 11, Text: "Od jutra", StartAt: clockAt(19, 0, 0).Unix(), Due: clockAt(18, 20, 0).Unix()},
+		todo.Shown{ID: 11, Text: "Od popołudnia", StartAt: clockAt(18, 14, 0).Unix(), Until: clockAt(18, 20, 0).Unix()},
 		todo.Shown{ID: 12, Text: "Przypomnienie", On: todo.Boss, Until: clockAt(18, 15, 30).Unix()})
 	mapa := statusList("boss-mapa", true, nil, todo.Shown{ID: 1, Text: "Legenda", On: todo.Boss})
 	rest := func(name, by string, boss bool, state string, since time.Time) control.Agent {
@@ -114,7 +114,7 @@ Bossowie
     blog-szukanie  bezczynny od 6:20        #17 Szybsze szukanie, opus medium
   boss-sklep  bezczynny od 5:58 · otwarty, bo wątek m204 do managera jest niezamknięty
               1 własna nieodłożona pozycja
-  boss-kurs   zamknięty od wczoraj 19:49 · 5 otwartych pozycji; #12 odhaczy się sama dziś o 15:30
+  boss-kurs   zamknięty od wczoraj 19:49 · 5 otwartych pozycji; #11 na dziś do 20:00, #12 odhaczy się sama dziś o 15:30
 
 Bez bossa
   obok  stan nieznany  opus medium
@@ -292,7 +292,7 @@ func TestStatusPartlyRead(t *testing.T) {
 	}
 }
 
-// A worker waiting with no prompt open isn't called a prompt, and an unlinked name is a person's.
+// A worker waiting with no prompt open isn't called a prompt, and an unlinked name added now is a person's.
 func TestStatusBlockedWithoutPrompt(t *testing.T) {
 	d := overdueDay()
 	d.dialogs = nil

@@ -161,9 +161,9 @@ func newStatusCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "status",
 		Short: "Show what waits on you, every boss and worker with why an idle one is open, and the limits",
-		Long: `Show, in Polish and without asking a model, what waits on you (overdue, terminal prompts, workers waiting, decisions, late starts, due today; the
-rest counted, dev todo --all --waiting lists it), each dev boss with its state, workers and their items, why an idle
-session isn't closed (dev agent close-list's reason), closed bosses with open items, and what is left of the limits.
+		Long: `Show, in Polish and without asking a model, what waits on you (overdue, terminal prompts, workers waiting,
+decisions, late starts, due today; the rest counted, dev todo --all --waiting lists it), each dev boss with its state,
+workers and their items, why an idle session isn't closed (dev agent close-list's reason), closed bosses with open items, and what is left of the limits.
 The count of a boss's own items not put off (no future start date, no title starting with "Odłożone" or "Parked") is
 a hint, not a reason it is open. Desktop app bosses aren't in it. It closes nothing and sends no notes. A source that
 fails or takes too long is named at the end, never shown as empty.`,
@@ -441,7 +441,7 @@ func buildStatus(d statusData, now time.Time) statusReport {
 			if todo.OnBoss(it.On, it.Session) && !it.Scheduled(now) && !putOff.MatchString(it.Text) {
 				b.OwnNotPutOff++
 			}
-			if it.Assignee.Kind != sidebar.AssigneeYou && !it.WaitsOnUser(now) {
+			if !it.WaitsOnUser(now) {
 				if date, ok := statusDateOf(it, now); ok {
 					b.Dates = append(b.Dates, date)
 				}
@@ -600,6 +600,8 @@ func statusDateOf(it todo.Shown, now time.Time) (statusDate, bool) {
 		return statusDate{it.ID, needOverdue, time.Unix(it.Deadline(), 0)}, true
 	case endsToday(it.Due, now) && it.Due == it.Deadline():
 		return statusDate{it.ID, needToday, time.Unix(it.Due, 0)}, true
+	case it.Assignee.Kind == sidebar.AssigneeYou: // starts later today
+		return statusDate{it.ID, needToday, time.Unix(it.Deadline(), 0)}, endsToday(it.Deadline(), now)
 	case endsToday(it.Until, now): // not the user's: it ticks by itself then
 		return statusDate{it.ID, dateTicks, time.Unix(it.Until, 0)}, true
 	}
