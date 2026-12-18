@@ -1300,3 +1300,31 @@ func TestLocalExplicitOnly(t *testing.T) {
 		}
 	}
 }
+
+// poolAllowedByModels must check opencode the same way it checks agy: a project whose only OpenCode model is local
+// must not be offered the opencode pool as fallback in rate-limit notes.
+func TestPoolAllowedByModelsOpenCode(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+
+	// Case 1: project with opencode = ["local/<id>"] is not offered pool "opencode"
+	modelsLocalOnly := map[string][]string{"opencode": {"local/any-id"}}
+	qOpencodeOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{
+		"codex":      {RemainingPct: 0, Known: true},
+		"agy-gemini": {RemainingPct: 0, Known: true},
+		"claude":     {RemainingPct: 0, Known: true},
+	}}
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, modelsLocalOnly, qOpencodeOut, 10, now); got != "none (all allowed pools low)" {
+		t.Errorf("NextFallback with opencode restricted to local = %q, want none (all allowed pools low)", got)
+	}
+
+	// Case 2: one with a Google model in the list still is offered pool "opencode"
+	modelsWithGoogle := map[string][]string{"opencode": {"gemini-4-hydrogen", "local/any-id"}}
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, modelsWithGoogle, qOpencodeOut, 10, now); got != "opencode" {
+		t.Errorf("NextFallback with opencode allowed gemini = %q, want opencode", got)
+	}
+
+	// Case 3: one without a models entry still is offered pool "opencode"
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, nil, qOpencodeOut, 10, now); got != "opencode" {
+		t.Errorf("NextFallback with no models restriction = %q, want opencode", got)
+	}
+}
