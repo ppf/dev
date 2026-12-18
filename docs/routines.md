@@ -11,7 +11,9 @@ Thursday at 09:00 and USD 5 per run are examples only. Nothing is installed or r
   with `target = "boss-demo"`.
 - Choose `agent` (`claude`, `codex` or `agy`) and a `model`. Names start with
   an ASCII letter or digit and may also contain dots, underscores and hyphens.
-  This checks syntax only. Project access and model availability are separate.
+  Approval checks the project's existence and allowed agents, plus any
+  model restrictions in `projects.toml`. Project lists override global lists
+  for that agent. Manager routines use the global model restrictions.
 - Optional `effort` for Claude and Codex accepts `low`, `medium`, `high`, `xhigh`
   or `max`. Codex also accepts `ultra`. Omit it for agy.
 - Write the literal task in `task` and completion criteria in `done`. Both

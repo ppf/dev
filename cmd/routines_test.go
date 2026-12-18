@@ -136,3 +136,50 @@ func TestRoutinePrompt(t *testing.T) {
 		t.Fatalf("%s %v", out, err)
 	}
 }
+
+func TestRoutineAccess(t *testing.T) {
+	const projects = `[selector.models]
+claude = ["opus"]
+[[project]]
+name = "demo"
+path = "/demo"
+[project.models]
+claude = ["sonnet"]
+`
+	cfg, _ := setupChannelsEnv(t, projects)
+	t.Setenv("HOME", t.TempDir())
+	withTerminal(t, true)
+	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ project, agent, model, want string }{
+		{"missing", "claude", "opus", "unknown project"},
+		{"demo", "codex", "gpt-6", "allow codex"},
+		{"demo", "claude", "opus", "allowed models"},
+		{"", "claude", "bogus", "allowed models"},
+		{"demo", "claude", "sonnet", ""},
+	} {
+		target := "manager"
+		if tc.project != "" {
+			target = "boss-" + tc.project + "\"\nproject = \"" + tc.project
+		}
+		body := strings.NewReplacer("manager", target, "claude", tc.agent, "opus", tc.model).Replace(string(data))
+		if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := execute(t, "", "routines", "list"); err != nil {
+			t.Fatal(err)
+		}
+		_, _, err := execute(t, "yes\n", "routines", "approve", "thursday")
+		if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+	}
+	if err := os.WriteFile(cfg, []byte("[broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := execute(t, "", "routines", "withdraw", "thursday"); err != nil {
+		t.Fatal(err)
+	}
+}

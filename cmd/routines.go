@@ -7,11 +7,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/routines"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/spf13/cobra"
 )
 
@@ -34,6 +37,41 @@ func newRoutinesCmd() *cobra.Command {
 		}},
 	)
 	return root
+}
+
+func checkRoutineAccess(cmd *cobra.Command, d routines.Definition) error {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return err
+	}
+	var project config.Project
+	if d.Project != "" {
+		projects, err := config.Load(path, reservedNames(cmd))
+		if err != nil {
+			return err
+		}
+		var ok bool
+		project, ok = config.Find(projects, d.Project)
+		if !ok {
+			return fmt.Errorf("unknown project %q in %s", d.Project, path)
+		}
+		allowed, err := selector.Allowed(project.Agents)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(allowed, d.Agent) {
+			return fmt.Errorf("project %s doesn't allow %s in %s", d.Project, d.Agent, path)
+		}
+	}
+	cfg, err := config.Selector(path)
+	if err != nil {
+		return err
+	}
+	_, models, err := tableAndModels(cmd, path, cfg, project)
+	if err != nil {
+		return err
+	}
+	return selector.CheckModelAllowed(models, d.Agent, d.Model, path)
 }
 
 func reviewRoutine(cmd *cobra.Command, args []string) error {
@@ -69,6 +107,9 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 	if !approve || e.State == "approved" {
 		return nil
 	}
+	if err := checkRoutineAccess(cmd, e.Definition); err != nil {
+		return err
+	}
 	if _, err := fmt.Fprintf(out, "Task lines: %d. Done lines: %d. Type \"yes\" to approve routine %s: ",
 		strings.Count(e.Task, "\n")+1, strings.Count(e.Done, "\n")+1, e.ID); err != nil {
 		return err
@@ -79,6 +120,10 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 	}
 	if strings.TrimSpace(line) != "yes" {
 		return fmt.Errorf("routine %s not approved", e.ID)
+	}
+	// Project permissions may have changed while the prompt was open.
+	if err := checkRoutineAccess(cmd, e.Definition); err != nil {
+		return err
 	}
 	if err := store.Approve(e); err != nil {
 		return err
