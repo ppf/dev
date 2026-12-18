@@ -28,7 +28,7 @@ It asks no model and spends no tokens. Each figure has its source and age;
 "low" is below min_remaining_pct. Codex's and agy's are those dev agent pick picks by. Claude's come from its status line
 (dev statusline), so they are as old as the last change a session of this account saw, and picks don't go by them, only
 by a Claude limit hit in the last 15 minutes. With claude_on_fable set under [selector], a line shows Fable's own week
-as claude's /usage gives it (asked when it was last asked over 5 minutes ago, or before a Fable session's limit hit;
+as claude's /usage gives it (asked when it was last asked over 5 minutes ago, or before a limit hit of a Fable session of this account;
 no model, no tokens).
 Codex and agy are asked when their last figures are over 5 minutes old or a session hit a limit since (Codex also when
 they are low); a limit hit counts itself when they don't answer. A window no source gave is unknown, one

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
@@ -25,6 +26,7 @@ const (
 	FableModel       = "fable"
 	claudeFableFile  = "claude-fable.json"
 	fableUsageWait   = 15 * time.Second
+	fableLockWait    = fableUsageWait + 2*time.Second // a little over one ask
 	fableNormalTable = ": normal table"
 )
 
@@ -46,7 +48,7 @@ func isFable(model string) bool {
 
 // Fable is the claude_on_fable setting at a pick; a nil one is the setting off.
 type Fable struct {
-	Out   bool        `json:"out"`             // Fable's week is used up or a Fable session hit a limit: picks go by the normal table
+	Out   bool        `json:"out"`             // Fable's week is used up or a Fable session of the account hit a limit: picks go by the normal table
 	Note  string      `json:"note"`            // what the pick's reason says of it
 	Meter *FableMeter `json:"meter,omitempty"` // nil when unknown: never read, or read over paceFreshTTL ago
 }
@@ -58,6 +60,12 @@ func (f *Fable) Subagent(model string) string {
 		return ""
 	}
 	return FableModel
+}
+
+// takes reports whether a pick with --model model goes through apply: none given, or Fable's own name while f is on
+// and not out, which is then the pick's model and no override.
+func (f *Fable) takes(model string) bool {
+	return model == "" || model == FableModel && f != nil && !f.Out
 }
 
 // apply is opts with their Claude options on Fable (one without an effort on low, a repeated one left out), and the
@@ -136,13 +144,29 @@ func readFableMeters(path string) map[string]FableMeter {
 }
 
 // ReadFable is the claude_on_fable state at now by the account's meter kept in stateDir. With refresh, claude is asked
-// again when it was last asked over quotaCacheTTL ago, or before a Fable session's limit hit. With no figure of the
-// last paceFreshTTL, Fable stays on with the meter unknown and the note saying why: no figure is ever made up.
+// again when it was last asked over quotaCacheTTL ago, or before a limit hit of a Fable session of the account. With no
+// figure of the last paceFreshTTL, Fable stays on with the meter unknown and the note saying why: no figure is ever
+// made up.
 func ReadFable(ctx context.Context, stateDir string, now time.Time, refresh bool) *Fable {
-	path, account := filepath.Join(stateDir, claudeFableFile), claudeAccount()
-	all := readFableMeters(path)
-	m, hit, unsaved := all[account], latestFableHit(stateDir), false
-	if age := now.Sub(m.Asked); refresh && (m.Asked.IsZero() || age > quotaCacheTTL || age < -time.Minute || hit.After(m.Asked)) {
+	path, account := filepath.Join(stateDir, claudeFableFile), ClaudeAccount()
+	hit := latestFableHit(stateDir, account)
+	due := func(m FableMeter) bool {
+		age := now.Sub(m.Asked)
+		return m.Asked.IsZero() || age > quotaCacheTTL || age < -time.Minute || hit.After(m.Asked)
+	}
+	m, warn := readFableMeters(path)[account], ""
+	if refresh && due(m) {
+		// One pick asks at a time, and the next reads what it kept: a failed ask never replaces a newer figure
+		unlock, err := lockFable(path)
+		if err != nil {
+			warn = "; " + claudeFableFile + ".lock can't be taken (" + err.Error() + "), so a pick at the same time may keep an older figure"
+		}
+		defer unlock()
+		all := readFableMeters(path)
+		m = all[account]
+		if !due(m) {
+			return fableAt(m, hit, now, warn)
+		}
 		m.Asked, m.Error = now, ""
 		text, err := fableUsage(ctx)
 		used, resets, ok := parseFableUsage(text)
@@ -158,8 +182,37 @@ func ReadFable(ctx context.Context, stateDir string, now time.Time, refresh bool
 			all = map[string]FableMeter{}
 		}
 		all[account] = m
-		unsaved = writeState(path, all) != nil
+		if writeState(path, all) != nil {
+			warn += "; " + claudeFableFile + " can't be written, so claude is asked at every pick"
+		}
 	}
+	return fableAt(m, hit, now, warn)
+}
+
+// lockFable takes the lock of the meters file at path until unlock is called, waiting for a pick that asks claude at
+// most fableLockWait. One that can't be taken is an error and locks nothing: the pick still goes on.
+func lockFable(path string) (unlock func(), err error) {
+	unlock = func() {}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return unlock, err
+	}
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return unlock, err
+	}
+	for began := time.Now(); ; time.Sleep(5 * time.Millisecond) {
+		if err = syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err == nil {
+			return func() { _ = lock.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) || time.Since(began) > fableLockWait {
+			return unlock, errors.Join(err, lock.Close())
+		}
+	}
+}
+
+// fableAt is the state at now by the account's meter m and its last limit hit; warn, what went wrong keeping m, ends
+// the note.
+func fableAt(m FableMeter, hit, now time.Time, warn string) *Fable {
 	f := &Fable{}
 	if age := now.Sub(m.At); !m.At.IsZero() && age <= paceFreshTTL && age >= -time.Minute {
 		f.Meter = &m
@@ -177,9 +230,7 @@ func ReadFable(ctx context.Context, stateDir string, now time.Time, refresh bool
 	if f.Meter == nil && m.Error != "" {
 		f.Note += " (" + m.Error + ")"
 	}
-	if unsaved {
-		f.Note += "; " + claudeFableFile + " can't be written, so claude is asked at every pick"
-	}
+	f.Note += warn
 	return f
 }
 
@@ -195,9 +246,10 @@ func ConfiguredFable(ctx context.Context, cfg config.SelectorConfig, now time.Ti
 	return ReadFable(ctx, dir, now, refresh), nil
 }
 
-// latestFableHit is when a Claude session dev started on Fable last hit a limit, by selector.jsonl's tail; zero for none.
-func latestFableHit(stateDir string) time.Time {
+// latestFableHit is when a Claude session of account that dev started on Fable last hit a limit, by selector.jsonl's
+// tail; zero for none.
+func latestFableHit(stateDir, account string) time.Time {
 	return latestRateLimitEntry(stateDir, func(e Entry) bool {
-		return cmp.Or(e.Agent, agent.Claude) == agent.Claude && isFable(e.Model)
+		return cmp.Or(e.Agent, agent.Claude) == agent.Claude && isFable(e.Model) && e.Account == account
 	}).Time
 }

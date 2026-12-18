@@ -954,13 +954,14 @@ func recordAsked(c *tmux.Client, pane string, w workerView, n Note, event string
 // logRateLimit writes a StopFailure at a rate limit, error raw, of session's agent pane r to the selector log; limited
 // reports one.
 func logRateLimit(session string, r paneRow, raw json.RawMessage) (limited bool, err error) {
-	// Claude's model too: a Fable worker's hit ends claude_on_fable for a while
-	entry := selector.Entry{Event: "rate_limit", Session: session, Project: r.Project, Agent: agent.Claude, Model: r.Model}
+	// Claude's model and account too: a Fable worker's hit ends claude_on_fable for its account for a while. The hook
+	// runs in the session's own environment, so the account is the session's
+	entry := selector.Entry{Event: "rate_limit", Session: session, Project: r.Project, Agent: agent.Claude, Model: r.Model, Account: selector.ClaudeAccount()}
 	switch {
 	case agent.AgyCommand(r.Command) && isRateLimitError(raw):
-		entry.Agent, entry.Model = agent.Agy, r.Model
+		entry.Agent, entry.Model, entry.Account = agent.Agy, r.Model, ""
 	case agent.OpenCodeCommand(r.Command) && openCodeLimit(raw):
-		entry.Agent, entry.Model = agent.OpenCode, r.Model
+		entry.Agent, entry.Model, entry.Account = agent.OpenCode, r.Model, ""
 	case string(raw) != `"rate_limit"`:
 		return false, nil
 	}
