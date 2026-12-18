@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"github.com/creack/pty"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/routines"
 )
 
 func TestRoutinesCLI(t *testing.T) {
@@ -458,6 +460,95 @@ done="界界界界界界界界界界界"
 		}
 		if !strings.Contains(term.String(), "  | First        second\n") || !strings.Contains(term.String(), "  | 界界界界界界界界界\n  | 界界") {
 			t.Fatal(term.String())
+		}
+	}
+}
+
+// The poll starts the routines before its mail check, whatever comes of either.
+func TestPollStartsRoutinesApart(t *testing.T) {
+	_, state := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	for _, tc := range []struct {
+		name       string
+		tick       error
+		mailBroken bool
+	}{{"both work", nil, false}, {"no tick", errors.New("no exec"), false}, {"broken mail check", nil, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mailBroken {
+				if err := os.MkdirAll(filepath.Join(state, "channels"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(state, "channels", "approvals.jsonl"), []byte("broken"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ticks := 0
+			routineTickTrigger = func() error { ticks++; return tc.tick }
+			t.Cleanup(func() { routineTickTrigger = nil })
+			_, errOut, err := execute(t, "", "channels", "poll")
+			if ticks != 1 || (err != nil) != tc.mailBroken {
+				t.Fatalf("%d ticks, %v", ticks, err)
+			}
+			if tc.tick != nil && !strings.Contains(errOut, "no exec") {
+				t.Fatalf("silent: %q", errOut)
+			}
+		})
+	}
+}
+
+func TestRoutineSwitchAndHistory(t *testing.T) {
+	cfg, state := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	withTerminal(t, true)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), thursday(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, _, err := execute(t, "yes\n", append([]string{"routines"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := run("list"); !strings.Contains(out, "doesn't run") || !strings.Contains(out, "never ran") || !strings.Contains(out, "same day, once") {
+		t.Fatal(out)
+	}
+	run("approve", "thursday")
+	if out := run("list"); !strings.Contains(out, " 09:00  never ran") {
+		t.Fatal(out)
+	}
+	if out := run("history"); !strings.Contains(out, "No runs yet") {
+		t.Fatal(out)
+	}
+	if err := os.WriteFile(filepath.Join(state, "routines", "runs.json"), []byte(`[{"routine":"thursday","date":"2026-12-17","due":"2026-12-17 09:00","started":"2026-12-17T08:00:00Z","failed":"2026-12-17T08:05:00Z","reason":"no hooks","agent":"codex","model":"gpt-x"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{run("list"), run("history"), run("history", "THURSDAY")} {
+		if !strings.Contains(out, "2026-12-17 09:00") || !strings.Contains(out, "failed: no hooks") || !strings.Contains(out, "unknown") {
+			t.Fatal(out)
+		}
+	}
+	t.Setenv(agent.MarkerEnv, "codex")
+	run("off")
+	if out := run("list"); !strings.Contains(out, "all routines off") {
+		t.Fatal(out)
+	}
+	if _, _, err := execute(t, "", "routines", "on"); err == nil {
+		t.Fatal("an agent switched routines on")
+	}
+	t.Setenv(agent.MarkerEnv, "")
+	run("on")
+	if out := run("list"); strings.Contains(out, "all routines off") {
+		t.Fatal(out)
+	}
+}
+
+func TestRoutineAccessNeedsEffort(t *testing.T) {
+	for _, d := range []routines.Definition{
+		{ID: "x", Target: "manager", Agent: "claude", Model: "opus"},
+		{ID: "x", Target: "manager", Agent: "codex", Model: "gpt-x", Effort: "medium"},
+	} {
+		if err := checkRoutineAccess(newRoutinesCmd(), d); err == nil {
+			t.Errorf("%+v allowed", d)
 		}
 	}
 }

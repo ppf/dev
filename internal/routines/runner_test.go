@@ -249,7 +249,7 @@ func TestFinishAfterCrashedDelivery(t *testing.T) {
 	w := newWorld(t)
 	w.now = warsaw(t, "2026-12-18 09:00")
 	w.crashAt = "after delivery"
-	w.tick()
+	_, _ = w.tick()
 	w.sessions["boss-demo"].Since = w.now.Add(20 * time.Second)
 	w.now = w.now.Add(2 * time.Minute)
 	w.mustTick()
@@ -355,7 +355,7 @@ func TestUnusableRunsNothing(t *testing.T) {
 			tc.make(w)
 			w.now = warsaw(t, "2026-12-18 09:00")
 			for range 3 {
-				w.tick()
+				_, _ = w.tick()
 				w.now = w.now.Add(time.Minute)
 			}
 			if len(w.inbox) != 0 || len(w.starts) != 0 || len(w.runsNow()) != 0 {
@@ -382,7 +382,7 @@ func TestStoppedBeforeDelivery(t *testing.T) {
 				w.now = warsaw(t, "2026-12-18 09:00")
 				if crashed {
 					w.crashAt = "after start"
-					w.tick()
+					_, _ = w.tick()
 					stop(w)
 				} else {
 					w.between = func() { stop(w) }
@@ -405,7 +405,7 @@ func TestFailedStartGivesUp(t *testing.T) {
 	w.startErr = errors.New("no such\nmodel")
 	w.now = warsaw(t, "2026-12-18 09:00")
 	for range 120 {
-		w.tick()
+		_, _ = w.tick()
 		w.now = w.now.Add(time.Minute)
 	}
 	r := w.runsNow()
@@ -418,7 +418,7 @@ func TestRunNotStartedDaysLater(t *testing.T) {
 	w := newWorld(t)
 	w.startErr = errors.New("asleep")
 	w.now = warsaw(t, "2026-12-18 09:00")
-	w.tick()
+	_, _ = w.tick()
 	w.startErr = nil
 	w.now = warsaw(t, "2026-12-20 08:00")
 	w.mustTick()
@@ -504,7 +504,7 @@ func TestDamagedFilesStopRoutines(t *testing.T) {
 			t.Fatal(err)
 		}
 		w.now = warsaw(t, "2026-12-18 09:00")
-		w.tick()
+		_, _ = w.tick()
 		if err, _ := w.tick(); err == nil || len(w.inbox) != 0 || len(w.warned) != 1 {
 			t.Fatalf("%s: %v %q", name, err, w.warned)
 		}
