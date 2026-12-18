@@ -524,8 +524,8 @@ func TestWorkerRules(t *testing.T) {
 			t.Errorf("Claude WorkerRules missing %q:\n%s", want, claude)
 		}
 	}
-	const reading = "goes to a subagent that returns conclusions with file:line"
-	const codexReading = "hand it to a `spawn_agent` subagent that returns conclusions with file:line"
+	const reading = "goes to a subagent that returns conclusions with file:line, except for a small fix in a known place"
+	const codexReading = "hand it to a `spawn_agent` subagent that returns conclusions with file:line, except for a small fix in a known place"
 	for _, tt := range []struct {
 		kind, text                             string
 		wantClaude, wantCodex, wantSaveContext int

@@ -52,8 +52,8 @@ const (
 		"`dev agent skill second-reader` for a new Claude."
 
 	saveContextRule = "Read yourself only the parts you change or must prove. Long command or test output goes to a file: read " +
-		"only the part you need. Once you know your way around, write your findings to an untracked file, so a handover " +
-		"loses nothing. "
+		"only the part you need. Once you know your way around, write your findings to a file outside the repo (your " +
+		"task's folder or a scratchpad) and name it in your last message, so a handover loses nothing. "
 
 	claudeSubagentRule = "Broad reading (several files, how something works) goes to a subagent that returns conclusions with " +
 		"file:line, except for a small fix in a known place. " + saveContextRule +
@@ -68,7 +68,7 @@ const (
 	// Codex's own tool text and the user's AGENTS.md hold subagents back unless asked for: the rule asks.
 	codexRule = "Broad reading (several files, how something works) is a substantial track of its own: you are asked to hand it " +
 		"to a `spawn_agent` subagent that returns conclusions with file:line, except for a small fix in a known place. " +
-		saveContextRule + "Every `spawn_agent` call passes `fork_turns: \"none\"` (no parent conversation history). " +
+		saveContextRule + "For every `spawn_agent` call, always pass `fork_turns: \"none\"` (never the parent conversation history). " +
 		"AG8 specialist review (overriding the per-role split in `AGENTS.md` and global workflow rules) runs at most 2–3 " +
 		"combined subagents total per round, grouping all applicable roles."
 
