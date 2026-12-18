@@ -11,11 +11,23 @@ import (
 	"testing"
 )
 
+func pushPaired(t *testing.T, dir string, pairIDs ...string) {
+	t.Helper()
+	var sessions []session
+	for _, id := range pairIDs {
+		sessions = append(sessions, session{Device: id, Hash: hash(id), Scopes: []string{ScopeBoard, ScopeManager}, PairID: id})
+	}
+	if err := writeFile(dir, sessionFile, sessions); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPushSubs(t *testing.T) {
 	dir := t.TempDir()
 	if subs, err := PushSubs(dir); err != nil || len(subs) != 0 {
 		t.Fatalf("an empty folder: %v, %v", subs, err)
 	}
+	pushPaired(t, dir, "a", "b")
 	byPair := func() map[string]PushSub {
 		t.Helper()
 		subs, err := PushSubs(dir)
@@ -61,8 +73,29 @@ func TestPushSubs(t *testing.T) {
 	}
 }
 
+// A request that passed the guard and is stored after its pairing ended, or lost /manager, leaves nothing: the entry
+// would hold the address against the device's next pairing.
+func TestPushSubUnpaired(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeFile(dir, sessionFile, []session{{Device: "a", PairID: "a", Scopes: []string{ScopeBoard, ScopeManager}}, {Device: "board", PairID: "board", Scopes: []string{ScopeBoard}}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, pairID := range []string{"gone", "board"} {
+		if err := SetPushSub(dir, PushSub{PairID: pairID, Endpoint: "one"}); !errors.Is(err, ErrPushUnpaired) {
+			t.Errorf("%s: %v, want ErrPushUnpaired", pairID, err)
+		}
+	}
+	if err := SetPushSub(dir, PushSub{PairID: "a", Endpoint: "one"}); err != nil {
+		t.Errorf("the paired device after them: %v", err)
+	}
+	if subs, err := PushSubs(dir); err != nil || len(subs) != 1 || subs[0].PairID != "a" {
+		t.Errorf("stored %v, %v, want a's alone", subs, err)
+	}
+}
+
 func TestPushSubTaken(t *testing.T) {
 	dir := t.TempDir()
+	pushPaired(t, dir, "a", "b")
 	if err := SetPushSub(dir, PushSub{PairID: "a", Endpoint: "one"}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,11 +140,22 @@ func TestUnpairDropsPush(t *testing.T) {
 			t.Fatalf("pair %s: %d %s", device, w.Code, w.Body)
 		}
 	}
-	sessions, err := readSessions(s.dir)
-	if err != nil {
-		t.Fatal(err)
+	// paired gives every pairing /manager, which a subscription needs, and lists them
+	paired := func() []session {
+		t.Helper()
+		sessions, err := readSessions(s.dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range sessions {
+			sessions[i].Scopes = []string{ScopeBoard, ScopeManager}
+		}
+		if err := writeFile(s.dir, sessionFile, sessions); err != nil {
+			t.Fatal(err)
+		}
+		return sessions
 	}
-	for _, sess := range sessions {
+	for _, sess := range paired() {
 		if err := SetPushSub(s.dir, PushSub{PairID: sess.PairID, Endpoint: sess.Device}); err != nil {
 			t.Fatal(err)
 		}
@@ -149,11 +193,7 @@ func TestUnpairDropsPush(t *testing.T) {
 		t.Errorf("after pad paired anew: %s", got)
 	}
 	// and the pad can subscribe with the address its browser kept
-	sessions, err = readSessions(s.dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, sess := range sessions {
+	for _, sess := range paired() {
 		if sess.Device == "pad" {
 			if err := SetPushSub(s.dir, PushSub{PairID: sess.PairID, Endpoint: "pad"}); err != nil {
 				t.Errorf("the pad subscribes anew: %v", err)

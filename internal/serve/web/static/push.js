@@ -27,9 +27,14 @@ function pushRowNow() {
   return pushRow({ ...push, paired: ui.paired, can, permission: can ? Notification.permission : '' });
 }
 
-// pushOffered is whether this device could turn notifications on and hasn't: the narrow page then shows the way to the row.
-function pushOffered() {
-  return pushRowNow().button === 'on';
+// pushBar is what the narrow page's bar says when nothing waits, '' for no bar: the row's button, to turn notifications on
+// or off, is in the panel that only the bar opens then.
+function pushBar() {
+  switch (pushRowNow().button) {
+    case 'on': return 'Powiadomienia są wyłączone';
+    case 'off': return 'Powiadomienia są włączone';
+    default: return '';
+  }
 }
 
 function renderPushRow() {
@@ -62,7 +67,8 @@ async function loadPush() {
   try {
     const res = await api('GET', '/v1/manager/push');
     push.server = res.ok ? res.data : null;
-    push.local = !!(push.server?.on && pushCan() && await pushSubscription());
+    const sub = push.server?.on && pushCan() ? await pushSubscription() : null;
+    push.local = !!sub && pushSameKey(sub, push.server.key);
   } catch {} // no answer: the row stays as it was
   push.loading = false;
   pushChanged();
@@ -70,6 +76,15 @@ async function loadPush() {
 
 function pushKeyBytes(key) {
   return Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+}
+
+// A subscription made for a key the Mac lost since delivers nothing: the row then offers to turn on anew. A browser that
+// doesn't tell the key can't be checked.
+function pushSameKey(sub, key) {
+  const made = sub.options?.applicationServerKey;
+  if (!made) return true;
+  const a = new Uint8Array(made), b = pushKeyBytes(key);
+  return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
 async function pushTurnOn() {

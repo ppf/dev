@@ -394,11 +394,12 @@ function renderHeader() {
   byId('inbox-foot').hidden = !later;
   byId('inbox-foot').textContent = later ? `Odłożone: ${later}. ${later === 1 ? 'Wróci' : 'Wrócą'} tu w swoim dniu.` : '';
   const unread = !!unreadNote();
-  // The panel must be in reach to turn notifications on, with nothing waiting too
+  // The panel must be in reach to turn notifications on or off, with nothing waiting too
   const quiet = !waits && !unread && !ui.undos.length;
-  byId('inbox-bar').hidden = quiet && !pushOffered();
+  const pushText = pushBar();
+  byId('inbox-bar').hidden = quiet && !pushText;
   byId('inbox-bar').classList.toggle('calm', quiet); // nothing waits: no alarm colour
-  byId('inbox-bar-text').textContent = quiet ? 'Powiadomienia są wyłączone' : waits || !unread ? text : 'Nie odczytano wszystkiego';
+  byId('inbox-bar-text').textContent = quiet ? pushText : waits || !unread ? text : 'Nie odczytano wszystkiego';
 
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();

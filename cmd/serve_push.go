@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -146,8 +147,26 @@ func pushTest(ctx context.Context, out io.Writer, dir string, client *http.Clien
 	}
 	missed := 0
 	for _, t := range targets {
+		// An earlier send may have waited long: meanwhile the user can turn notifications off or unpair a device, and a device can subscribe anew
+		if on, err := serve.PushOn(dir); err != nil {
+			return err
+		} else if !on {
+			return errors.New("phone notifications were turned off meanwhile: the devices left got nothing")
+		}
+		current, err := serve.PushTargets(dir)
+		if err != nil {
+			return err
+		}
+		var status int
+		var why string
+		subscribed := slices.ContainsFunc(current, func(c serve.PushTarget) bool { return c.PushSub == t.PushSub })
+		if subscribed {
+			status, why, err = sendPush(ctx, client, key, t.PushSub, now)
+		}
 		line := "sent"
-		switch status, why, err := sendPush(ctx, client, key, t.PushSub, now); {
+		switch {
+		case !subscribed:
+			line = "unpaired or subscribed anew meanwhile: not sent"
 		case err != nil:
 			line = "not sent: " + err.Error()
 		case status == http.StatusCreated:

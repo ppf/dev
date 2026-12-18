@@ -1098,6 +1098,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ctx.pushState = { on: true, key: 'k', subscribed: false };
     await run('push.at = 0; loadPush()');
     check('with notifications to turn on the bar says so', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Powiadomienia są wyłączone' && els['inbox-bar'].classList.contains('calm') && els['push-row'].hidden === false && els['push-btn'].textContent === 'Włącz powiadomienia');
+    // Once it notifies, the panel stays in reach: the button that turns it off is there too
+    ctx.navigator.serviceWorker = { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({}) } }) };
+    ctx.pushState = { on: true, key: 'k', subscribed: true };
+    await run('push.at = 0; loadPush()');
+    check('with notifications on the bar says so', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Powiadomienia są włączone' && els['inbox-bar'].classList.contains('calm') && els['push-btn'].textContent === 'Wyłącz');
     ctx.pushState = { on: false };
     await run('push.at = 0; loadPush()');
     check('and goes with the switch on the Mac', els['inbox-bar'].hidden === true && els['push-row'].hidden === true);

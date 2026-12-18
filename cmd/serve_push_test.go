@@ -11,10 +11,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -246,8 +248,17 @@ func TestPushRoutes(t *testing.T) {
 	if _, got := call(t, srv, http.MethodGet, state, "", from(pad)); !strings.Contains(got, `"subscribed": false`) || !strings.Contains(got, st.Key) {
 		t.Errorf("the pad's state: %s", got)
 	}
-	if code := post(subscribe, keys.body(applePush+"b"), phone); code != http.StatusOK || stored() != 1 {
+	// One address has one spelling: its host in another case, or with an empty port, is the same address
+	for _, alias := range []string{"https://WEB.push.apple.com/a", "https://web.push.apple.com:/a"} {
+		if code := post(subscribe, newPushDeviceKeys(t).body(alias), pad); code != http.StatusConflict || stored() != 1 {
+			t.Errorf("another device with %s: %d with %d stored, want 409 and 1", alias, code, stored())
+		}
+	}
+	if code := post(subscribe, keys.body("https://Web.Push.Apple.com/B?c=D"), phone); code != http.StatusOK || stored() != 1 {
 		t.Errorf("subscribe anew: %d with %d stored, want 200 and 1", code, stored())
+	}
+	if subs, err := serve.PushSubs(dir); err != nil || len(subs) != 1 || subs[0].Endpoint != applePush+"B?c=D" {
+		t.Errorf("stored %+v, %v, want the host in lower case and the rest as it came", subs, err)
 	}
 	if code := post(unsubscribe, "", pad); code != http.StatusOK || stored() != 1 {
 		t.Errorf("the pad unsubscribes: %d with %d stored: it dropped another device's", code, stored())
@@ -433,6 +444,67 @@ func TestPushTest(t *testing.T) {
 	stub.mu.Unlock()
 	if out, err := run(); err == nil || strings.Contains(out, "sent\n") || len(stub.got) != 0 {
 		t.Errorf("a refused address: %v, %d requests\n%s", err, len(stub.got), out)
+	}
+}
+
+// A send that waits doesn't outlive the user's change: a device unpaired meanwhile, or one that subscribed anew, gets
+// nothing, and nothing goes out once notifications are off
+func TestPushTestRechecks(t *testing.T) {
+	srv, dir := pushServer(t, serve.Tailnet)
+	if _, _, err := execute(t, "", "serve", "push", "on"); err != nil {
+		t.Fatal(err)
+	}
+	var during func()
+	stub := newPushStub(t, map[string]func(http.ResponseWriter){"/phone-token": func(w http.ResponseWriter) {
+		during()
+		w.WriteHeader(http.StatusCreated)
+	}})
+	subscribe := func(device string) serve.PushSub {
+		t.Helper()
+		keys := newPushDeviceKeys(t)
+		sub := serve.PushSub{PairID: pairID(t, dir, device), Endpoint: stub.URL + "/" + strings.ToLower(strings.TrimPrefix(device, "i")) + "-token", P256dh: keys.p256dh(), Auth: keys.secret(), Origin: "https://mac.example.ts.net"}
+		if err := serve.SetPushSub(dir, sub); err != nil {
+			t.Fatal(err)
+		}
+		return sub
+	}
+	for _, device := range []string{"iPhone", "iPad", "iPod"} { // the phone is sent to first
+		pairDevice(t, srv, dir, device, "manager")
+		subscribe(device)
+	}
+	got := func() string {
+		t.Helper()
+		stub.mu.Lock()
+		defer stub.mu.Unlock()
+		paths := slices.Sorted(maps.Keys(stub.got))
+		clear(stub.got)
+		return strings.Join(paths, " ")
+	}
+
+	during = func() {
+		if dropped, err := serve.Unpair(dir, "iPad"); err != nil || len(dropped) != 1 {
+			t.Errorf("unpair: %v, %v", dropped, err)
+		}
+		subscribe("iPod") // new keys: the message for the old ones is not sent
+	}
+	out, _, err := execute(t, "", "serve", "push", "test")
+	if err == nil || !strings.Contains(err.Error(), "2 of 3") || got() != "/phone-token" {
+		t.Errorf("a device unpaired and one subscribed anew while the first send waited: %v\n%s", err, out)
+	}
+	for _, want := range []string{"iPhone: sent\n", "iPad: unpaired or subscribed anew meanwhile: not sent\n", "iPod: unpaired or subscribed anew meanwhile: not sent\n"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+
+	during = func() {
+		if err := serve.PushSwitch(dir, false); err != nil {
+			t.Error(err)
+		}
+	}
+	out, _, err = execute(t, "", "serve", "push", "test")
+	if err == nil || !strings.Contains(err.Error(), "turned off meanwhile") || got() != "/phone-token" {
+		t.Errorf("turned off while the first send waited: %v\n%s", err, out)
 	}
 }
 

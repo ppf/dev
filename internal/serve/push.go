@@ -23,6 +23,9 @@ const (
 // ErrPushTaken refuses a push address that another device already holds.
 var ErrPushTaken = errors.New("another device already holds this push address")
 
+// ErrPushUnpaired refuses a subscription of a pairing that ended, or lost /manager, while its request was read.
+var ErrPushUnpaired = errors.New("this device is no longer paired for /manager")
+
 // PushSub is where one paired device takes its notifications: the push service's address and the device's two keys.
 type PushSub struct {
 	PairID   string `json:"pair_id"`
@@ -42,7 +45,8 @@ func PushSubs(dir string) ([]PushSub, error) {
 	return subs, nil
 }
 
-// SetPushSub stores sub in place of any other of the same device; ErrPushTaken when another device has its address.
+// SetPushSub stores sub in place of any other of the same device; ErrPushTaken when another device has its address,
+// ErrPushUnpaired when the device isn't paired for /manager now.
 func SetPushSub(dir string, sub PushSub) error {
 	if sub.PairID == "" {
 		return errors.New("a push subscription needs its device")
@@ -52,6 +56,14 @@ func SetPushSub(dir string, sub PushSub) error {
 		return err
 	}
 	defer unlock()
+	// Under the lock: a pairing dropped since the guard's check would leave an entry that holds the address for good
+	sessions, err := readSessions(dir)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(sessions, func(s session) bool { return s.PairID == sub.PairID && sessionHasScope(s, ScopeManager) }) {
+		return ErrPushUnpaired
+	}
 	subs, err := PushSubs(dir)
 	if err != nil {
 		return err
@@ -217,9 +229,11 @@ func (cfg Config) pushSubscribe(w http.ResponseWriter, r *http.Request) {
 	// SameOrigin checked the Origin a browser sent; a call without one has no address for a tap to open
 	origin := r.Header.Get("Origin")
 	if !decode(w, r, &req, func() string {
-		if _, err := webpush.Audience(req.Endpoint); err != nil {
+		endpoint, err := webpush.Endpoint(req.Endpoint)
+		if err != nil {
 			return "notifications go only to Apple's push service"
 		}
+		req.Endpoint = endpoint
 		p256dh, err := base64.RawURLEncoding.DecodeString(req.Keys.P256dh)
 		if err == nil {
 			_, err = ecdh.P256().NewPublicKey(p256dh)
@@ -235,8 +249,11 @@ func (cfg Config) pushSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err := SetPushSub(cfg.PushDir, PushSub{PairID: pairID, Endpoint: req.Endpoint, P256dh: req.Keys.P256dh, Auth: req.Keys.Auth, Origin: origin})
-	if errors.Is(err, ErrPushTaken) {
+	switch {
+	case errors.Is(err, ErrPushTaken):
 		err = Refused{Code: http.StatusConflict, Err: err}
+	case errors.Is(err, ErrPushUnpaired):
+		err = Refused{Code: http.StatusForbidden, Err: err}
 	}
 	act(w, err)
 }

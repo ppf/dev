@@ -80,7 +80,7 @@ const on = 'To urządzenie daje znać, gdy coś czeka. [Wyłącz, btn small]';
   run('push.at = 0; renderPushRow()');
   await settle();
   want('on, not subscribed', off);
-  if (!ctx.pushOffered() || !headers) fail('not offered on the narrow page: ' + ctx.pushOffered() + ', ' + headers + ' header renders');
+  if (ctx.pushBar() !== 'Powiadomienia są wyłączone' || !headers) fail('not offered on the narrow page: ' + ctx.pushBar() + ', ' + headers + ' header renders');
   calls.length = 0;
   els['push-btn'].on.click();
   if (calls.join() !== 'ask') fail('the tap first did: ' + calls);
@@ -89,13 +89,28 @@ const on = 'To urządzenie daje znać, gdy coś czeka. [Wyłącz, btn small]';
   await settle();
   if (calls.join('; ') !== 'ask; register sw.js /; subscribe true 65 4,251,255,248,0; POST /v1/manager/push/subscribe {"endpoint":"e","keys":{"p256dh":"p","auth":"a"}}') fail('turning on did: ' + calls.join('; '));
   want('subscribed', on);
-  if (ctx.pushOffered()) fail('still offered once subscribed');
+  if (ctx.pushBar() !== 'Powiadomienia są włączone') fail('once subscribed the narrow page has no way to the button that turns it off: ' + ctx.pushBar());
 
   // A reload reads both sides
-  run('push.at = 0; push.local = false; push.server = null; renderPushRow()');
+  const reload = async () => { run('push.at = 0; push.local = false; push.server = null; renderPushRow()'); await settle(); };
   answers['/v1/manager/push'] = [200, { on: true, key, subscribed: true }];
-  await settle();
+  await reload();
   want('subscribed after a reload', on);
+
+  // The Mac lost its key and made another: the browser's subscription is for the old one, and the tap makes a new one
+  sub.options = { applicationServerKey: Uint8Array.from(atob(key.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0)).buffer };
+  await reload();
+  want('subscribed for the key the Mac has', on);
+  answers['/v1/manager/push'] = [200, { on: true, key: 'BA' + key.slice(2), subscribed: true }];
+  await reload();
+  want('subscribed for a key the Mac lost', off);
+  calls.length = 0;
+  els['push-btn'].on.click();
+  await settle();
+  if (!calls.join('; ').startsWith('ask; register sw.js /; browser unsubscribe; subscribe true 65 4,11,')) fail('subscribing for the new key did: ' + calls.join('; '));
+  delete sub.options;
+  answers['/v1/manager/push'] = [200, { on: true, key, subscribed: true }];
+  await reload();
 
   // A subscription the browser kept from before is dropped for a new one
   run('push.server.subscribed = false');
@@ -110,7 +125,7 @@ const on = 'To urządzenie daje znać, gdy coś czeka. [Wyłącz, btn small]';
   run('push.at = 0; renderPushRow()');
   await settle();
   want('a refused read', 'hidden');
-  if (ctx.pushOffered()) fail('offered after a refused read');
+  if (ctx.pushBar()) fail('a bar after a refused read: ' + ctx.pushBar());
   answers['/v1/manager/push'] = [200, { on: true, key, subscribed: true }];
   run('push.at = 0; renderPushRow()');
   await settle();
@@ -171,7 +186,7 @@ const on = 'To urządzenie daje znać, gdy coś czeka. [Wyłącz, btn small]';
   ctx.navigator.standalone = undefined;
   run('renderPushRow()');
   want('in a browser tab', 'Powiadomienia działają na iPhonie i iPadzie, po otwarciu z ikony na ekranie początkowym. []');
-  if (ctx.pushOffered()) fail('offered where it cannot work');
+  if (ctx.pushBar()) fail('a bar where it cannot work: ' + ctx.pushBar());
 
   // Unpaired: gone
   ctx.ui.paired = false;
