@@ -173,6 +173,33 @@ In the `workspace-write` sandbox a Codex worker commits without an approval: dev
 
 ## OpenCode workers
 
+### Local model
+
+For an already running OpenAI-compatible server, put `[opencode_local]` at the top level of `projects.toml`. Replace the placeholders and example token limits with the server's settings. In the project's existing entry, add `opencode` to `agents` and restrict its models as shown to keep Google plan models out of automatic picks and fallbacks.
+
+```toml
+[opencode_local]
+base_url = "http://<loopback-IP>:<port>/v1"
+model = "<model-id>"
+context = 32768
+output = 4096
+
+[[project]]
+name = "<project>"
+path = "<checkout>"
+agents = ["opencode"]
+[project.models]
+opencode = ["local/<model-id>"]
+```
+
+Run `dev agent start <project> <worktree> --agent opencode --model local/<model-id>`. The local model requires an explicit choice, including with `--kind easy` or `--kind scoped-code`. Only one local worker can run across projects. Close it before starting another. Use `--review-of opencode:local/<model-id>` to select a reviewer from Claude, Codex or Gemini through agy.
+
+Before starting, dev checks that the server lists the requested model at `/v1/models`. It never starts the model server or falls back to the plan. No sign-in is needed. The worker uses a separate `local.db`, disables model catalog fetches, updates and sharing, and uses the same local model for small tasks and titles. Responses have no timeout, so a busy server can queue the turn.
+
+The local worker leaves the LazyGit pane at a shell prompt to avoid its automatic network check. Both providers deny direct reads of SSH, AWS, GnuPG and GitHub CLI credentials, netrc and common private key files. Shell commands to read them, push to main or force-push still ask for permission.
+
+### Google AI Ultra plan and shared worker behavior
+
 `dev agent start <project> <worktree> --agent opencode [--model <plan model>]` starts an OpenCode worker (workers only: never a boss or the manager; only where the project's `agents` entry allows `opencode`) on the Google AI Ultra plan (`google-ai-plan`; `--model` one of its models, default `gemini-4-hydrogen`; no `--effort`). Workers have an OpenCode database of their own (`$XDG_STATE_HOME/dev/opencode/opencode.db`: their sessions and sign-in), as your own background server, when it starts, resumes every unfinished turn in its database, with your global files. Sign them in to the plan once yourself, in a plain terminal: `mkdir -p ~/.local/state/dev/opencode && OPENCODE_DB=~/.local/state/dev/opencode/opencode.db opencode --standalone auth login google-ai-plan`; dev never runs a sign-in, and a start without one says so. The pane runs `dev opencode-run`, which starts an OpenCode server of the worker's own (its URL, password and process in `$XDG_STATE_HOME/dev/opencode/<session>.json`, mode 0600; your own background server stays as it is) and makes the worker's session on it with dev's permission rules (`internal/opencode/rules.json`: OpenCode's own default allows every tool call, so a worker's session asks for all but reading and searching the project and a few whole commands: `ls`, `pwd`, `git status [--short]`, `git diff [--stat|--cached]`, `git log --oneline` and `go build|vet|test ./...`, which run the project's code; no shell allow has a wildcard, as OpenCode matches the raw text, where quoting or a backslash would get past an ask), records its id as the pane's `@opencode_session`, starts `dev opencode-bridge` and runs the OpenCode TUI on that session (`opencode --server <url> -s <id>`) in its place, so you watch and type in the same session. That server sends the model none of your global files: not `~/.claude/CLAUDE.md` nor `~/.claude/skills` (`OPENCODE_DISABLE_CLAUDE_CODE=1`, `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT=1`), nor `~/.config/opencode` (`OPENCODE_CONFIG_DIR` is an empty directory of dev's, so your own OpenCode settings don't apply to workers either); the project's own `AGENTS.md`, `CLAUDE.md` and `opencode.json` still load. A worker gets no skills, the project's included: a rule denies them, as OpenCode has no switch for `~/.agents/skills`. The bridge follows the server's events (`/api/event`): a turn's start records `working` (and counts the prompt for `prompt --wait`), a permission request (its own or a subagent's) `waiting` with its question (`allow edit: hello.txt`), a needs-a-decision note to its boss, NEEDS YOU on the boards, its end `idle` with a finished (or failed) note carrying OpenCode's last text; Esc (an interrupted turn) records `idle` with no note. A turn whose background subagent still runs stays `working` until the server's next turn after it ends. Its standing rules and shared memory go in as the session's instruction entry. `prompt` sends through the server, never typed into the TUI; the boards' 1-2 on a waiting OpenCode worker answer its permission prompt through the server as once and reject; dev gives no "always", which OpenCode saves for the whole project (every worktree of the repo) past dev's rules: one given in its TUI is listed and removed with OpenCode's `/api/permission/saved`. Its errors go to `opencode-bridge.log` in dev's state directory; the bridge stops the server and ends once its TUI exits; a server that ends before gives a failed note. Not covered: what OpenCode finds in the folders above the project up to `/` still reaches a worker (an `AGENTS.md` there, agents in `~/.opencode`: no switch leaves them out and keeps the project's own), a session you open yourself in the TUI runs on OpenCode's allow-all default, and a tmux restore doesn't restart an OpenCode worker.
 
 ## agy state

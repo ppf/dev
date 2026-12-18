@@ -126,11 +126,11 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 		if found {
 			return nil
 		}
-		return createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height, notify)
+		return opts.createLayout(c, session, path, agentCmd, width, height, notify)
 	}
 	if found {
 		ensureSidebar(c, session)
-	} else if err := createLayout(c, session, opts.Name, path, agentCmd, opts.Mark, opts.Start, width, height, notify); err != nil {
+	} else if err := opts.createLayout(c, session, path, agentCmd, width, height, notify); err != nil {
 		return err
 	}
 	return attach(c, session, inTmux)
@@ -390,7 +390,7 @@ func bareCommand(kind, project, session, dir string, worker bool, start agent.St
 
 // createLayout builds the default session: Agent (agentCmd | lazygit over a terminal, sidebar on the
 // left) and Files (nvim | two terminals), finishing on the agent pane; start is recorded on the session.
-func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark func(string) error, start agent.Start, width, height int, notify func(string)) error {
+func (opts Options) createLayout(c *tmux.Client, session, path, agentCmd string, width, height int, notify func(string)) error {
 	target := tmux.SessionTarget(session)
 	// A relative project path is the caller's, not the server's (started from home) or a pane's
 	path, err := filepath.Abs(path)
@@ -415,14 +415,14 @@ func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark 
 		"-s", session, "-c", path, "-n", "Agent"); err != nil {
 		return err
 	}
-	if mark != nil {
-		if err := mark(session); err != nil {
+	if opts.Mark != nil {
+		if err := opts.Mark(session); err != nil {
 			// Run again, the start would take it for another's session and never mark it
 			_, killErr := c.Run("kill-session", "-t", target)
 			return errors.Join(fmt.Errorf("marking %s as a worker: %w", session, err), killErr)
 		}
 	}
-	run("set-option", "-t", target, "@project", project)
+	run("set-option", "-t", target, "@project", opts.Name)
 	if dir, err := c.ServerDir(); err != nil {
 		notify("⚠  Cannot check the tmux server directory: " + err.Error())
 	} else if _, err := os.Stat(dir); errors.Is(err, os.ErrNotExist) {
@@ -430,7 +430,7 @@ func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark 
 	} else if err != nil {
 		notify("⚠  Cannot check the tmux server directory: " + err.Error())
 	}
-	if set := start.SetOptions(target); set != nil {
+	if set := opts.Start.SetOptions(target); set != nil {
 		run(set...)
 	}
 	// cd first: in a removed server directory tmux 3.8 starts panes there, ignoring -c
@@ -438,7 +438,10 @@ func createLayout(c *tmux.Client, session, project, path, agentCmd string, mark 
 	run("send-keys", "-t", target+"1", cd+agentCmd, "Enter")
 	claude := run("display-message", "-t", target+"1.1", "-p", "#{pane_id}")
 	lazygit := run("split-window", "-t", claude, "-h", "-l", "50%", "-c", path, "-PF", "#{pane_id}")
-	run("send-keys", "-t", lazygit, cd+"lazygit status --screen-mode=half", "Enter")
+	// LazyGit checks for updates over the network on startup.
+	if opts.Agent != agent.OpenCode || !strings.HasPrefix(opts.Start.Model, "local/") {
+		run("send-keys", "-t", lazygit, cd+"lazygit status --screen-mode=half", "Enter")
+	}
 	shells := []string{run("split-window", "-t", lazygit, "-v", "-c", path, "-PF", "#{pane_id}")}
 
 	run("new-window", "-t", target+"2", "-c", path, "-n", "Files")
