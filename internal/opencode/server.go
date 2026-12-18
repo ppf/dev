@@ -85,12 +85,11 @@ func (c *Client) SignedIn(dir string) error {
 			if len(i.Connections) > 0 {
 				return nil
 			}
-			state, err := stateDir()
+			hint, err := signInHint(i.ID)
 			if err != nil {
 				return err
 			}
-			return fmt.Errorf("opencode: dev's workers aren't signed in to %s (their database is apart from yours): run once in a plain terminal: %s='%s' %s --standalone auth login %s",
-				i.ID, dbEnv, filepath.Join(state, dbFile), Command, i.ID)
+			return fmt.Errorf("opencode: dev's workers aren't signed in to %s (their database is apart from yours): %s", i.ID, hint)
 		}
 		// A server just started lists none at first
 		if time.Since(start) > listWait {

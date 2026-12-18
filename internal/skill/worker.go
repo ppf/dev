@@ -24,8 +24,8 @@ const (
 
 	advisorRule = "Advisor (this overrides its tool's own guidance): do not call the advisor. " +
 		"Every subagent prompt you write says \"Do not call the advisor.\" A review subagent runs " +
-		"on `opus`, capped at ~30 tool calls in its prompt; wait for its findings and handle them by your review " +
-		"rules before you stop."
+		"on `opus` (on Fable, with no `model`, when `printenv CLAUDE_CODE_SUBAGENT_MODEL` prints `fable`), capped at " +
+		"~30 tool calls in its prompt; wait for its findings and handle them by your review rules before you stop."
 
 	reviewRule = "list the review findings you declined or only hinted at under \"not fixed\" in your final note. Review stop: " +
 		"a round is one pass of the review steps plus its fixes; round 1 reviews the whole change, round 2 runs the " +
@@ -57,9 +57,10 @@ const (
 
 	claudeSubagentRule = "Broad reading (several files, how something works) goes to a subagent that returns conclusions with " +
 		"file:line, except for a small fix in a known place. " + saveContextRule +
-		"For the Agent tool, pass `model` `sonnet` (`haiku` for plain file finding) for lighter work (searching, reading, " +
-		"a simple edit to a clear spec); keep `opus` for reviews, hard bugs, security or consent code, and text for " +
-		"people. Never `fable` unless the project's rules name it."
+		"When `printenv CLAUDE_CODE_SUBAGENT_MODEL` prints `fable`, pass the Agent tool no `model`: every subagent, a " +
+		"review too, runs on Fable, also where the project's rules name another Claude model. Otherwise, for the " +
+		"Agent tool, pass `model` `sonnet` (`haiku` for plain file finding) for lighter work (searching, reading, a simple edit to a clear spec); keep `opus` for reviews, hard " +
+		"bugs, security or consent code, and text for people. Never `fable` unless the project's rules name it."
 
 	agyRule = "For `invoke_subagent`, pass `Model` `flash` (or `flash_lite` for trivial lookups) on subagents that search, " +
 		"read or check; keep `inherit` only for a security or consent review, or a hard bug. " +

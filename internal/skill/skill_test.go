@@ -413,7 +413,8 @@ func TestAdvisorRules(t *testing.T) {
 			"start that reply with `[advisor]`",
 			"When the user points out your error, run `echo \"$(date +%F' '%H:%M) <your session> user-caught <what>\" >> ~/.local/state/dev/design/trial/tally.log`.",
 			"A session with no advisor tool skips this rule.",
-			"The brief passes the project's rule on, but a review subagent runs on `opus`, even where the project names `fable` for it.",
+			"The brief passes the project's rule on, with two exceptions the worker's own rules make: a review subagent runs on `opus`, even where the project names `fable` for it; and a worker whose `printenv CLAUDE_CODE_SUBAGENT_MODEL` prints `fable` passes no `model`, so every subagent runs on Fable, also where the project names another Claude model.",
+			"Never ask for `fable` in a brief when the project's rules don't; the standing rules' own check of `CLAUDE_CODE_SUBAGENT_MODEL` names it and stays.",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s/SKILL.md: missing %q", name, want)
@@ -504,7 +505,7 @@ func TestWorkerRules(t *testing.T) {
 		for _, want := range []string{
 			"A small feature with a clear spec is `scoped-code`, so it goes to `sonnet` on Claude; `opus` is for the unclear or large ones.",
 			"Work `sonnet` fell short on before goes as `feature`:",
-			"agy `gemini-4-neon-medium`; agy `gemini-4-hydrogen-medium`",
+			"agy `gemini-4-neon-medium`; agy `gemini-helium-medium`",
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s/SKILL.md: missing %q", name, want)
@@ -519,7 +520,7 @@ func TestWorkerRules(t *testing.T) {
 	if strings.Contains(claude, "invoke_subagent") || strings.Contains(claude, "200k tokens") || strings.Contains(claude, "spawn_agent") || strings.Contains(claude, "fork_turns") {
 		t.Errorf("Claude worker rules should not include agy or codex subagent rules:\n%s", claude)
 	}
-	for _, want := range []string{"do not call the advisor.", `Every subagent prompt you write says "Do not call the advisor."`, "Agent tool", "`model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "Never `fable` unless the project's rules name it.", "A review subagent runs on `opus`"} {
+	for _, want := range []string{"do not call the advisor.", `Every subagent prompt you write says "Do not call the advisor."`, "Otherwise, for the Agent tool, pass `model` `sonnet`", "`haiku`", "`opus` for reviews", "security or consent code", "text for people", "pass the Agent tool no `model`: every subagent, a review too, runs on Fable, also where the project's rules name another Claude model.", "Never `fable` unless the project's rules name it.", "(on Fable, with no `model`, when `printenv CLAUDE_CODE_SUBAGENT_MODEL` prints `fable`)", "A review subagent runs on `opus`"} {
 		if !strings.Contains(claude, want) {
 			t.Errorf("Claude WorkerRules missing %q:\n%s", want, claude)
 		}

@@ -95,9 +95,12 @@ resets. --change says how hard the task or reviewed change is (simple, normal, h
 	return cmd
 }
 
-const kindEffortHelp = `With --kind, --change scales all models by difficulty: simple (Sonnet/Haiku, gemini-4-hydrogen-low, Astra low),
-normal (default table), or hard (Opus high, Astra high, gemini-4-neon-high with gemini-4-carbon-medium fallback).
-The easy row defaults to simple. The hardest row stays at its tier. For --change hard give --reason "<why>" (logged on start).`
+const kindEffortHelp = `With --kind, --change scales all models by difficulty: simple (Sonnet/Haiku, gemini-helium-low, Astra low),
+normal (default table), or hard (Opus high, Astra high, gemini-4-neon-high, with a gemini-4-carbon-medium fallback
+on feature, scoped-code and easy).
+OpenCode, with no effort of its own, moves between plan models instead: gemini-helium for simple, gemini-4-neon
+(gemini-4-carbon on feature) for hard. The easy row defaults to simple. The hardest row stays at its tier, but for
+gemini-4-carbon-high on hard and no OpenCode option on simple. For --change hard give --reason "<why>" (logged on start).`
 
 func addChangeFlags(cmd *cobra.Command, change, reason, area *string) {
 	cmd.Flags().StringVar(reason, "reason", "", "short reason for --kind with --change hard (logged on start)")

@@ -116,9 +116,12 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 			return fmt.Errorf("codex rules: %w", err)
 		}
 	}
-	agentCmd, err := opts.agentCommand(session, path, rules)
-	if err != nil {
-		return err
+	// A session found keeps the agent it runs: no command to build, nor one to refuse
+	agentCmd := ""
+	if !found {
+		if agentCmd, err = opts.agentCommand(session, path, rules); err != nil {
+			return err
+		}
 	}
 	if found {
 		if err := opts.Start.CheckExisting(c, session); err != nil {
