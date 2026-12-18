@@ -51,7 +51,8 @@ var (
 	notifyOnce sync.Once
 )
 
-// ListenWake waits for the next wake signal; the model listens again after each WakeMsg.
+// ListenWake waits for the next wake signal; the model listens again after each WakeMsg. It registers before
+// returning, so a signal before the command runs is kept.
 func ListenWake() tea.Cmd {
 	notifyOnce.Do(func() { signal.Notify(wakes, wakeSignal) })
 	return func() tea.Msg {

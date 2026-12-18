@@ -194,6 +194,8 @@ type tickMsg struct{ seq int }
 // wakeArmedMsg is sidebar.ArmWake's outcome.
 type wakeArmedMsg struct{ err error }
 
+var wakeAlert = "⚠ wake hook not set, refreshes every " + sidebar.SleepInterval.String() + " while hidden: "
+
 // watchDueMsg runs the inbox watch (stuck workers, deferred delivery) and the clear offer, every watchInterval.
 type watchDueMsg struct{}
 
@@ -328,11 +330,18 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.listen()
 	case wakeArmedMsg:
-		// Alerted once, not at each retry: an alert keeps the pane from collapsing
-		if msg.err != nil && m.wakeErr == nil {
-			m.msg = alert("⚠ wake hook not set, refreshes every " + sidebar.SleepInterval.String() + " while hidden: " + msg.err.Error())
+		// Alerted once, not at each retry, and taken back once armed: an alert keeps the pane from collapsing
+		switch {
+		case msg.err != nil && m.wakeErr == nil:
+			m.msg = alert(wakeAlert + msg.err.Error())
+		case msg.err == nil && strings.HasPrefix(m.msg.text, wakeAlert):
+			m.msg = message{}
 		}
 		m.wakeErr = msg.err
+		// A client switching here before the pane was marked got no signal: look once more
+		if msg.err == nil && m.chain.Wake() {
+			return m, m.refresh()
+		}
 		return m, nil
 	case refreshMsg:
 		if m.size == unlisted {

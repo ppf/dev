@@ -145,6 +145,21 @@ func TestSidebarWakeHookFails(t *testing.T) {
 	if !m.chain.Due(m.chain.seq) {
 		t.Fatal("the fallback tick didn't refresh")
 	}
+	// Awake, the warning about hidden refreshes goes
+	next, _ = m.Update(refreshMsg{snap: snapshot{current: "app", viewed: true, width: 80, height: 10}, gen: m.gen})
+	if row := next.(Model).bottomRow(); strings.Contains(row, "wake hook not set") {
+		t.Errorf("awake bottom row %q still warns", row)
+	}
+}
+
+// An arm that takes looks once more: a client may have switched here before the pane was marked.
+func TestSidebarArmedRefreshes(t *testing.T) {
+	m, _, _ := sleeper()
+	m.chain = Chain{}
+	next, cmd := m.Update(wakeArmedMsg{})
+	if !next.(Model).chain.running || cmd == nil {
+		t.Error("a successful arm didn't refresh")
+	}
 }
 
 // A failed arm is tried again at each sleeping refresh; the one that takes clears the bottom row.

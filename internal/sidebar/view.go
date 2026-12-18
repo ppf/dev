@@ -388,7 +388,7 @@ func (m Model) bottomRow() string {
 		return m.needsHint()
 	case m.needsErr != nil:
 		return AlertRow(m.needsErr.Error(), m.snap.width)
-	case m.wakeErr != nil:
+	case m.wakeErr != nil && m.asleep():
 		return AlertRow("wake hook not set, refreshes every "+SleepInterval.String()+" while hidden: "+m.wakeErr.Error(), m.snap.width)
 	case m.reload.Flash != "":
 		return " " + green + truncate("↻ dev "+m.reload.Flash, m.snap.width-1) + reset

@@ -66,8 +66,8 @@ func TestPreviewsSleepWhileHidden(t *testing.T) {
 	}
 }
 
-// Asleep previews tick every sidebar.SleepInterval; a failed arm alerts once and is tried again at each sleeping
-// refresh until it takes.
+// Asleep previews tick every sidebar.SleepInterval; a failed arm alerts once, is tried again at each sleeping
+// refresh until it takes, and the alert goes then.
 func TestPreviewsWakeArmRetried(t *testing.T) {
 	m := board4()
 	m.chain = sidebar.NewChain()
@@ -90,9 +90,9 @@ func TestPreviewsWakeArmRetried(t *testing.T) {
 		next, cmd := m.Update(refreshMsg{snap: hidden, inputs: m.inputs})
 		m = next.(Model)
 		for _, msg := range runNow(cmd) {
-			m.msg = message{}
+			was := m.msg.alert
 			next, _ = m.Update(msg)
-			if m = next.(Model); m.msg.alert {
+			if m = next.(Model); m.msg.alert && !was {
 				alerts++
 			}
 		}
@@ -100,7 +100,7 @@ func TestPreviewsWakeArmRetried(t *testing.T) {
 	if m.interval() != sidebar.SleepInterval {
 		t.Errorf("asleep interval %s, want %s", m.interval(), sidebar.SleepInterval)
 	}
-	if arms != 3 || alerts != 1 || m.wakeErr != nil {
-		t.Errorf("arms %d, alerts %d, wakeErr %v; want 3 arms (2 failed), 1 alert, none left", arms, alerts, m.wakeErr)
+	if arms != 3 || alerts != 1 || m.wakeErr != nil || m.msg.alert {
+		t.Errorf("arms %d, alerts %d, wakeErr %v, alert left %v; want 3 arms (2 failed), 1 alert, taken back", arms, alerts, m.wakeErr, m.msg.alert)
 	}
 }

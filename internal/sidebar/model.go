@@ -238,6 +238,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.listen()
 	case wakeArmedMsg:
 		m.wakeErr = msg.err
+		// A client switching here before the pane was marked got no signal: look once more
+		if msg.err == nil && m.chain.Wake() {
+			return m, m.refresh()
+		}
 		return m, nil
 	case refreshMsg:
 		wasAsleep := m.asleep()
