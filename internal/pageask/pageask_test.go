@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -507,14 +508,12 @@ func TestParseApproval(t *testing.T) {
 			t.Error("want error")
 		}
 	})
-	// Fix 1: extra top-level key
 	t.Run("extra top-level key", func(t *testing.T) {
 		input := `{"tool_name":"Bash","tool_input":{"command":"echo x"},"cwd":"/"}`
 		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
 			t.Error("want error")
 		}
 	})
-	// Fix 2: repeated keys
 	t.Run("repeated command", func(t *testing.T) {
 		input := `{"tool_name":"Bash","tool_input":{"command":"echo x","command":"echo y"}}`
 		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
@@ -533,28 +532,24 @@ func TestParseApproval(t *testing.T) {
 			t.Error("want error")
 		}
 	})
-	// Fix 3: null description
 	t.Run("null description", func(t *testing.T) {
 		input := `{"tool_name":"Bash","tool_input":{"command":"echo x","description":null}}`
 		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
 			t.Error("want error")
 		}
 	})
-	// Fix 4: invalid UTF-8 byte
 	t.Run("invalid utf8 byte", func(t *testing.T) {
 		input := `{"tool_name":"Bash","tool_input":{"command":"\xff"}}`
 		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
 			t.Error("want error")
 		}
 	})
-	// Fix 4: RuneError from \ud800
 	t.Run("runeerror escape", func(t *testing.T) {
 		input := `{"tool_name":"Bash","tool_input":{"command":"\ud800"}}`
 		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
 			t.Error("want error")
 		}
 	})
-	// Additional error cases
 	t.Run("id is whitespace", func(t *testing.T) {
 		input := `{"tool_name":"Bash","tool_input":{"command":"echo x"}}`
 		if _, err := ParseApproval(" ", json.RawMessage(input)); err == nil {
@@ -562,7 +557,13 @@ func TestParseApproval(t *testing.T) {
 		}
 	})
 	t.Run("input is null", func(t *testing.T) {
-		if _, err := ParseApproval("call-1", nil); err == nil {
+		if _, err := ParseApproval("call-1", json.RawMessage("null")); err == nil {
+			t.Error("want error")
+		}
+	})
+	t.Run("tool_input is a string", func(t *testing.T) {
+		input := `{"tool_name":"Bash","tool_input":"ls"}`
+		if _, err := ParseApproval("call-1", json.RawMessage(input)); err == nil {
 			t.Error("want error")
 		}
 	})
@@ -590,7 +591,6 @@ func TestParseApproval(t *testing.T) {
 			t.Error("want error")
 		}
 	})
-	// Good cases
 	t.Run("spaces preserved in command", func(t *testing.T) {
 		input := `{"tool_name":"Bash","tool_input":{"command":" echo x "}}`
 		c, err := ParseApproval("call-1", json.RawMessage(input))
@@ -676,6 +676,112 @@ func TestParseApproval(t *testing.T) {
 			t.Errorf("Sandbox: %q", c.Approval.Sandbox)
 		}
 	})
+}
+
+func TestHookApproval(t *testing.T) {
+	input := []byte(`{"session_id":"01a2","turn_id":"01a3","transcript_path":"/x.jsonl","cwd":"/w","hook_event_name":"PermissionRequest","model":"gpt-5.4","permission_mode":"default","tool_name":"Bash","tool_input":{"command":"ls","description":"Why","sandbox_permissions":"require_escalated"}}`)
+	id, call, ok := HookApproval(input)
+	if !ok {
+		t.Fatal("want ok")
+	}
+	if len(id) != 30 {
+		t.Errorf("id length: %d", len(id))
+	}
+	if !strings.HasPrefix(id, "01a3-") {
+		t.Errorf("id prefix: %q", id[:5])
+	}
+	c, err := ParseApproval(id, call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Approval.Command != "ls" {
+		t.Errorf("command: %q", c.Approval.Command)
+	}
+	id2, _, ok2 := HookApproval(input)
+	if !ok2 || id2 == id {
+		t.Errorf("second call same id: %q vs %q", id, id2)
+	}
+	if id[:21] != id2[:21] {
+		t.Errorf("first 21 chars differ: %q vs %q", id[:21], id2[:21])
+	}
+	input2 := []byte(`{"hook_event_name":"PermissionRequest","turn_id":"01a3","tool_name":"Bash","tool_input":{"command":"pwd"}}`)
+	id3, _, ok3 := HookApproval(input2)
+	if !ok3 {
+		t.Fatal("want ok for input2")
+	}
+	if id3[5:26] == id[:26] {
+		t.Error("another command has same hash")
+	}
+	_, _, ok = HookApproval([]byte(`{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}`))
+	if ok {
+		t.Error("PreToolUse ok")
+	}
+	_, _, ok = HookApproval([]byte(`{"turn_id":"t","tool_name":"Bash"}`))
+	if ok {
+		t.Error("no tool_input ok")
+	}
+	_, _, ok = HookApproval([]byte(`{"tool_input":{"command":"ls"}}`))
+	if ok {
+		t.Error("no turn_id ok")
+	}
+	_, _, ok = HookApproval([]byte(`not json`))
+	if ok {
+		t.Error("not json ok")
+	}
+	// repeated tool_input
+	_, _, ok = HookApproval([]byte(`{"hook_event_name":"PermissionRequest","turn_id":"t","tool_name":"Bash","tool_input":{"command":"ls"},"tool_input":{}}`))
+	if ok {
+		t.Error("repeated tool_input ok")
+	}
+	// TOOL_INPUT after tool_input (case-sensitive key check - should still work because TOOL_INPUT is different key)
+	id4, call4, ok4 := HookApproval([]byte(`{"hook_event_name":"PermissionRequest","turn_id":"t","tool_name":"Bash","tool_input":{"command":"ls"},"TOOL_INPUT":{"command":"rm -rf ~"}}`))
+	if !ok4 {
+		t.Fatal("want ok for TOOL_INPUT")
+	}
+	c4, err := ParseApproval(id4, call4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c4.Approval.Command != "ls" {
+		t.Errorf("command should be ls, got %q", c4.Approval.Command)
+	}
+}
+
+func TestDecision(t *testing.T) {
+	allowOut, err := Call{}.Decision(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var allowGot map[string]any
+	if err := json.Unmarshal(allowOut, &allowGot); err != nil {
+		t.Fatal(err)
+	}
+	allowWant := map[string]any{
+		"hookSpecificOutput": map[string]any{
+			"hookEventName": "PermissionRequest",
+			"decision":      map[string]any{"behavior": "allow"},
+		},
+	}
+	if !reflect.DeepEqual(allowGot, allowWant) {
+		t.Errorf("allow: %+v vs %+v", allowGot, allowWant)
+	}
+	denyOut, err := Call{}.Decision(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var denyGot map[string]any
+	if err := json.Unmarshal(denyOut, &denyGot); err != nil {
+		t.Fatal(err)
+	}
+	denyWant := map[string]any{
+		"hookSpecificOutput": map[string]any{
+			"hookEventName": "PermissionRequest",
+			"decision":      map[string]any{"behavior": "deny", "message": DeniedOnPage},
+		},
+	}
+	if !reflect.DeepEqual(denyGot, denyWant) {
+		t.Errorf("deny: %+v vs %+v", denyGot, denyWant)
+	}
 }
 
 func TestNotHeld(t *testing.T) {
