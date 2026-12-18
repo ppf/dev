@@ -133,7 +133,7 @@ func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model stri
 	} else if model != "" {
 		m.ID = model
 	}
-	id, err = api.CreateSession(opencode.NewSession{Title: name, Directory: dir, Model: m, Rules: opencode.Rules()})
+	id, err = api.CreateSession(opencode.NewSession{Title: name, Directory: dir, Model: m, Rules: opencode.RulesFor(model, dir)})
 	if err != nil {
 		return "", err
 	}
