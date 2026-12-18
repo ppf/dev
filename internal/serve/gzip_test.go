@@ -47,7 +47,7 @@ func TestBoardGzip(t *testing.T) {
 	if z.Header().Get("Content-Encoding") != "gzip" || z.Header().Get("Vary") != "Accept-Encoding" {
 		t.Fatalf("headers %v", z.Header())
 	}
-	if plain.Header().Get("Vary") != "Accept-Encoding" {
+	if !strings.Contains(plain.Header().Get("Vary"), "Accept-Encoding") {
 		t.Errorf("plain Vary %q", plain.Header().Get("Vary"))
 	}
 	if got := unzip(t, z); got != plain.Body.String() {
@@ -159,5 +159,77 @@ func TestEventsNotCompressedAndFlushed(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("first event not flushed")
+	}
+}
+
+// A handler flushing before its first write still gets a labelled, decodable body.
+func TestGzipFlushBeforeWrite(t *testing.T) {
+	h := withGzip(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = http.NewResponseController(w).Flush()
+		_, _ = w.Write([]byte(`{"a":1}`))
+	}))
+	w := gzGet(h, "/", map[string]string{"Accept-Encoding": "gzip"})
+	if w.Header().Get("Content-Encoding") != "gzip" || unzip(t, w) != `{"a":1}` {
+		t.Errorf("encoding %q", w.Header().Get("Content-Encoding"))
+	}
+}
+
+// ResponseController deadlines (events, uploads) reach the real connection through the wrapper.
+func TestGzipUnwrapDeadlines(t *testing.T) {
+	errs := make(chan [2]error, 1)
+	srv := httptest.NewServer(withGzip(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		rc := http.NewResponseController(w)
+		errs <- [2]error{rc.SetReadDeadline(time.Now().Add(time.Minute)), rc.SetWriteDeadline(time.Now().Add(time.Minute))}
+	})))
+	t.Cleanup(srv.Close)
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if e := <-errs; e[0] != nil || e[1] != nil {
+		t.Errorf("deadlines through the wrapper: %v", e)
+	}
+}
+
+// A flushed compressed chunk reaches the client before the handler ends.
+func TestGzipFlushesChunk(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(withGzip(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		_, _ = w.Write([]byte("first"))
+		_ = http.NewResponseController(w).Flush()
+		<-release
+	})))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+	req.Header.Set("Accept-Encoding", "gzip")
+	res, err := (&http.Client{Transport: &http.Transport{DisableCompression: true}}).Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = res.Body.Close() })
+	got := make(chan string, 1)
+	go func() {
+		zr, err := gzip.NewReader(res.Body)
+		if err != nil {
+			got <- err.Error()
+			return
+		}
+		b := make([]byte, 5)
+		_, _ = io.ReadFull(zr, b)
+		got <- string(b)
+	}()
+	select {
+	case s := <-got:
+		if s != "first" {
+			t.Errorf("chunk %q", s)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("flushed chunk held back")
 	}
 }

@@ -97,6 +97,9 @@ func (g *gzipWriter) Write(p []byte) (int, error) {
 
 // FlushError also flushes the compressor, so a compressed chunk isn't held back; a failed flush is reported, as events.go's send needs.
 func (g *gzipWriter) FlushError() error {
+	if !g.started {
+		g.WriteHeader(http.StatusOK) // net/http would send 200 unencoded otherwise
+	}
 	if g.zw != nil {
 		if err := g.zw.Flush(); err != nil {
 			return err
@@ -110,6 +113,7 @@ func (g *gzipWriter) Flush() { _ = g.FlushError() }
 func (g *gzipWriter) close() {
 	if g.zw != nil {
 		_ = g.zw.Close()
+		g.zw.Reset(nil)
 		gzipPool.Put(g.zw)
 	}
 }
