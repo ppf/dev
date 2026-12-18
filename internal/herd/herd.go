@@ -768,7 +768,7 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 			if i := slices.Index(args, "-m"); i >= 0 && args[i+1] != CodexManagerModel {
 				return nil, fmt.Errorf("the Codex manager runs only on %s, not %s", CodexManagerModel, args[i+1])
 			}
-			argv, err = codexCommand("manager-codex", prompt, exe, args...)
+			argv, err = codexCommand(c, "manager-codex", prompt, exe, codexHome, args...)
 			if err == nil {
 				var mgrArgs []string
 				mgrArgs, err = CodexManagerArgs(exe, managerhome.ModelsPath(*codexHome))
@@ -779,7 +779,7 @@ func coordinatorCmd(c *tmux.Client, session, dir, kind string, codexHome *string
 			if memErr != nil {
 				return nil, memErr
 			}
-			argv, err = codexArgv(c, dir, prompt, slices.Concat(args, memory)...)
+			argv, err = codexArgv(c, dir, prompt, codexHome, slices.Concat(args, memory)...)
 		}
 		if err != nil {
 			return nil, err

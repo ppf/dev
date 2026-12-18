@@ -470,13 +470,51 @@ func TestCodexUnhookedHomeAndProject(t *testing.T) {
 	}
 }
 
-// A Codex worker's rules follow the developer_instructions its -c would replace: the nearest trusted config.toml's.
+func TestPlainCodexRules(t *testing.T) {
+	cfg, home, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if file, err := codexSessionRules(nil, io.Discard, dir, ""); err != nil || file != "" {
+		t.Fatalf("without global rules: %q, %v", file, err)
+	}
+	path := filepath.Join(cfg, "dev/memory/_global/AGENTS.md")
+	start := func(project string) (string, error) {
+		return codexSessionRules(shellFake("/bin/sh", home), io.Discard, dir, project)
+	}
+	writeTestFile(t, filepath.Join(home, "config.toml"), "broken")
+	writeTestFile(t, path, "global marker")
+	if _, err := start(""); err == nil || !strings.Contains(err.Error(), "config.toml") {
+		t.Fatalf("broken config: %v", err)
+	}
+	writeTestFile(t, filepath.Join(home, "config.toml"), "developer_instructions = 'own'")
+	native := filepath.Join(home, "AGENTS.md")
+	writeTestFile(t, native, "global marker")
+	if file, err := start(""); err != nil || file != "" {
+		t.Fatalf("native copy: %q, %v", file, err)
+	}
+	file, err := start("app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(file); err != nil || strings.Contains(string(data), "global marker") || !strings.Contains(string(data), "own") {
+		t.Fatalf("worker with native copy: %v", err)
+	}
+	writeTestFile(t, path, strings.Repeat("x", 32769))
+	if _, err := start(""); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("oversize rules: %v", err)
+	}
+}
+
+// Both plain sessions and workers preserve the nearest trusted config.toml's developer instructions.
 func TestCodexWorkerRules(t *testing.T) {
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	const global = "The violet heron counts 734 lanterns.\n"
+	writeTestFile(t, filepath.Join(tmp, "config/dev/memory/_global/AGENTS.md"), global)
 	home, repo, wt := filepath.Join(tmp, "home"), filepath.Join(tmp, "repo"), filepath.Join(tmp, "wt")
 	for _, args := range [][]string{{"init", "-q", repo}, {"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"}, {"-C", repo, "worktree", "add", "-q", wt}} {
 		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
@@ -496,7 +534,7 @@ func TestCodexWorkerRules(t *testing.T) {
 		writeTestFile(t, filepath.Join(home, "config.toml"), tt.home)
 		writeTestFile(t, filepath.Join(repo, ".codex", "config.toml"), tt.repo)
 		writeTestFile(t, filepath.Join(wt, ".codex", "config.toml"), tt.wt)
-		file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt, "app")
+		file, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, wt, "app")
 		if err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
 		}
@@ -505,7 +543,7 @@ func TestCodexWorkerRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got struct{ V string }
-		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(agent.Codex)+"\n\n"+inbox.CodexWorkerMemoryRule("app") {
+		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+global+"\n\n"+skill.WorkerRules(agent.Codex)+"\n\n"+inbox.CodexWorkerMemoryRule("app") {
 			t.Errorf("%s: %q, %v; want %q before the rules", tt.name, got.V, err, tt.want)
 		}
 		if !strings.Contains(got.V, `fork_turns: "none"`) || !strings.Contains(got.V, "spawn_agent") {
@@ -516,29 +554,44 @@ func TestCodexWorkerRules(t *testing.T) {
 	writeTestFile(t, filepath.Join(wt, ".codex", "config.toml"), set("theirs"))
 	sub := filepath.Join(wt, "sub")
 	writeTestFile(t, filepath.Join(sub, ".codex", "config.toml"), set("nearest"))
-	if file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, sub, "app"); err != nil {
+	plain, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, sub, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.ReadFile(plain)
+	var session struct{ V string }
+	if _, decodeErr := toml.Decode("v = "+string(cfg), &session); err != nil || decodeErr != nil || session.V != "nearest\n\n"+global {
+		t.Fatalf("plain session: got %.80q, %v, %v", session.V, err, decodeErr)
+	}
+	if file, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, sub, "app"); err != nil {
 		t.Error(err)
 	} else if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "nearest") || strings.Contains(string(raw), "theirs") {
 		t.Errorf("two project configs: %s, %v; want the nearest one's", raw, err)
 	}
 	t.Chdir(tmp)
-	file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, "wt", "app")
+	file, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, "wt", "app")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "theirs") {
 		t.Errorf("a relative project path: %s, %v; want the project's own instructions", raw, err)
 	}
-	file, err = codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt, "vitay")
+	file, err = codexSessionRules(shellFake("/bin/sh", home), io.Discard, wt, "vitay")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "theirs") ||
-		strings.Contains(string(raw), "dev_memory") || !strings.Contains(string(raw), "Do not save to any shared memory") {
-		t.Errorf("vitay worker: want project instructions and no saves, got %q, %v", raw, err)
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restricted struct{ V string }
+	want := "theirs\n\n" + global + "\n\n" + skill.WorkerRules(agent.Codex) + "\n\n" + inbox.CodexWorkerMemoryRule("vitay")
+	if _, err := toml.Decode("v = "+string(raw), &restricted); err != nil || restricted.V != want ||
+		strings.Contains(restricted.V, "dev_memory") || !strings.Contains(restricted.V, "Do not save to any shared memory") {
+		t.Errorf("restricted worker: want global rules followed by worker rules and no saves, %v", err)
 	}
 	writeTestFile(t, filepath.Join(home, "config.toml"), "broken")
-	if _, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt, "app"); err == nil {
+	if _, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, wt, "app"); err == nil {
 		t.Error("an unreadable config.toml: no error")
 	}
 }

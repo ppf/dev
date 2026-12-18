@@ -6,8 +6,7 @@ import (
 	"testing"
 )
 
-// TestMain points the state directory at a temp one: a coordinator's start writes its prompt there, never into
-// the live dev's.
+// Coordinator starts read global rules and write prompts, both under disposable directories.
 func TestMain(m *testing.M) {
 	if err := os.Unsetenv("DEV_PROOF"); err != nil {
 		panic(err)
@@ -15,6 +14,9 @@ func TestMain(m *testing.M) {
 	dir, err := os.MkdirTemp("", "herd-state-")
 	if err == nil {
 		err = os.Setenv("XDG_STATE_HOME", dir)
+	}
+	if err == nil {
+		err = os.Setenv("XDG_CONFIG_HOME", dir+"/config")
 	}
 	if err != nil {
 		panic(err)
@@ -24,4 +26,10 @@ func TestMain(m *testing.M) {
 		fmt.Fprintln(os.Stderr, err)
 	}
 	os.Exit(code)
+}
+
+func TestCoordinatorConfigIsolated(t *testing.T) {
+	if dir := os.Getenv("XDG_CONFIG_HOME"); dir == "" || dir != os.Getenv("XDG_STATE_HOME")+"/config" {
+		t.Fatal("coordinator tests need a private config directory")
+	}
 }

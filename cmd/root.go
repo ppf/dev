@@ -223,7 +223,13 @@ func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(str
 		defer func() { os.Stdout = stdout }()
 	}
 	c := tmux.New()
-	rules := func(dir string) (string, error) { return codexWorkerRules(c, cmd.ErrOrStderr(), dir, p.Name) }
+	rules := func(dir string) (string, error) {
+		var workerProject string
+		if mark != nil {
+			workerProject = p.Name
+		}
+		return codexSessionRules(c, cmd.ErrOrStderr(), dir, workerProject)
+	}
 	return open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark,
 		WorkerGoTrimpath: p.WorkerGoTrimpath, CodexRules: rules, Boss: boss, Start: start}, out)
 }

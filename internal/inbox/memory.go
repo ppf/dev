@@ -217,7 +217,7 @@ func workerRules(c *tmux.Client, pane, agentKind string) (string, error) {
 }
 
 // workerStart is the start text of a non-boss pane running agentKind: its standing rules (a Codex worker has them as
-// developer_instructions, see cmd's codexWorkerRules), then shared memory; "" for none. With err it holds the rest.
+// developer_instructions, see cmd's codexSessionRules), then shared memory; "" for none. With err it holds the rest.
 func workerStart(c *tmux.Client, pane, agentKind string) (string, error) {
 	var rules string
 	var err error

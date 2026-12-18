@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,8 +12,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -22,6 +19,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -45,7 +43,7 @@ type codexConfig struct {
 // project's) lists it and config.toml holds Codex's trust for it, not turned off; whether that trust is for the
 // hook as it is now is Codex's to say. Missing files list and trust nothing; one dev can't read or parse is err.
 func codexUnhooked(c *tmux.Client, warn io.Writer, dir string, events ...string) (string, error) {
-	home, err := codexHome(c, warn)
+	home, err := herd.CodexHome(c, warn)
 	if err != nil {
 		return "", err
 	}
@@ -117,57 +115,22 @@ func snakeCase(event string) string {
 	return strings.ToLower(b.String())
 }
 
-// codexHome is the Codex home of the agent to start: $CODEX_HOME as tmux's default-shell has it, run as the
-// interactive login shell that starts the agent, with tmux's value as its panes get it; resolved as Codex does, unset
-// ~/.codex. A shell that gives no answer is warned about and tmux's value taken.
-func codexHome(c *tmux.Client, warn io.Writer) (string, error) {
-	// One command: a server with no sessions exits after it
-	out, err := c.RunFromHome("start-server", ";", "show-option", "-gv", "default-shell", ";", "show-environment", "-g")
-	if err != nil {
-		return "", fmt.Errorf("reading tmux default-shell and environment: %w", err)
+// codexSessionRules joins config, global, worker and memory instructions in that order.
+// A plain session needs no -c override when the global block is absent or native.
+func codexSessionRules(c *tmux.Client, warn io.Writer, dir, workerProject string) (string, error) {
+	global, err := memory.GlobalRules()
+	if err != nil || global == "" && workerProject == "" {
+		return "", err
 	}
-	shell, env, _ := strings.Cut(out, "\n")
-	shell = strings.TrimSpace(shell)
-	dir := ""
-	for line := range strings.Lines(env) {
-		if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "CODEX_HOME="); ok {
-			dir = value
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	const mark = "<dev-codex-home>"
-	ask := exec.CommandContext(ctx, shell, "-l", "-i", "-c", `printf '`+mark+`%s`+mark+`' "$CODEX_HOME"`)
-	// No terminal of its own to take over; a background job of its rc files may keep stdout open
-	ask.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	ask.WaitDelay = time.Second
-	ask.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
-	if dir != "" {
-		ask.Env = append(ask.Env, "CODEX_HOME="+dir)
-	}
-	answer, err := ask.Output()
-	if parts := strings.Split(string(answer), mark); len(parts) == 3 {
-		dir = parts[1]
-	} else {
-		fmt.Fprintf(warn, "⚠ CODEX_HOME not read from %s (%v): taking %s\n", shell, cmp.Or(err, errors.New("no answer")), cmp.Or(dir, "~/.codex"))
-	}
-	if dir != "" {
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			return real, nil
-		}
-		return dir, nil
-	}
-	home, err := os.UserHomeDir()
-	return filepath.Join(home, ".codex"), err
-}
-
-// codexWorkerRules writes the developer_instructions of a Codex worker in dir to a file and returns it: the user's own
-// (which a -c replaces), from the config.toml whose value Codex takes, then the worker rules and
-// the project's shared memory rules.
-func codexWorkerRules(c *tmux.Client, warn io.Writer, dir, projectName string) (string, error) {
-	home, err := codexHome(c, warn)
+	home, err := herd.CodexHome(c, warn)
 	if err != nil {
 		return "", err
+	}
+	if memory.CodexLoadsGlobal(home, global) {
+		if workerProject == "" {
+			return "", nil
+		}
+		global = ""
 	}
 	cfg, err := readCodexConfig(filepath.Join(home, "config.toml"))
 	if err != nil {
@@ -188,11 +151,14 @@ func codexWorkerRules(c *tmux.Client, warn io.Writer, dir, projectName string) (
 			break
 		}
 	}
-	text := skill.WorkerRules(agent.Codex) + "\n\n" + inbox.CodexWorkerMemoryRule(projectName)
-	if own := cfg.Instructions; own != nil && strings.TrimSpace(*own) != "" {
-		text = *own + "\n\n" + text
+	var own string
+	if cfg.Instructions != nil {
+		own = *cfg.Instructions
 	}
-	return herd.CodexInstructions("worker-codex", text)
+	if workerProject == "" {
+		return herd.CodexInstructions("session-codex", own, global)
+	}
+	return herd.CodexInstructions("worker-codex", own, global, skill.WorkerRules(agent.Codex), inbox.CodexWorkerMemoryRule(workerProject))
 }
 
 // readCodexConfig reads a Codex config.toml; a missing file sets nothing.

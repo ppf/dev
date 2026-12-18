@@ -170,7 +170,7 @@ func runCall(cmd *cobra.Command, project, kind, topic, details string, timeout t
 			return err
 		},
 		WorkerGoTrimpath: ctx.project.WorkerGoTrimpath,
-		CodexRules:       func(path string) (string, error) { return codexWorkerRules(c, cmd.ErrOrStderr(), path, project) },
+		CodexRules:       func(path string) (string, error) { return codexSessionRules(c, cmd.ErrOrStderr(), path, project) },
 		CodexWriteDirs:   []string{notes},
 	}
 	if err := openCall(c, root, opts, cmd.ErrOrStderr(), timeout); err != nil {
