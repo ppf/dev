@@ -3889,6 +3889,20 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       await show(d);
       check(name + ': the questions are read, nothing to answer with', walk(box, n => n.tag === 'input' || n.attrs?.['data-dialog-btn'] && n.tag === 'button').length === 0 && ['Which repos?', 'core only', 'Which name?'].every(t => textOf(box).includes(t)) && textOf(box).includes(text));
     }
+    // An OpenCode worker's form: answered as Claude's questions, with no hand-over and own words only where taken
+    const form = { ...ask, agent: 'OpenCode', tool: 'question', goto_cmd: 'dev goto w-oc', questions: ask.questions.map((q, i) => ({ ...q, no_text: i === 0 })) };
+    await show(form);
+    check('an OpenCode form has no hand-over to the terminal', !button('terminal') && !!button('send'));
+    check('a question of options only has no field for own words', !ctl(0, 'own') && !!ctl(1, 'own'));
+    pick(0, 1); pick(1, 0); type(2, 'my own'); later();
+    ctx.askPosts = [];
+    ctx.onAsk = () => { dialogsBody = []; return [200, { result: 'sent' }]; };
+    button('send').on.click();
+    await settle();
+    check('an OpenCode form: the picks go once, by its nonce and key', JSON.stringify(ctx.askPosts) === JSON.stringify([{ session: 'w-claude', nonce: 'c1', key: 'k1',
+      picks: [{ options: [1], text: '' }, { options: [0], text: '' }, { options: [], text: 'my own' }] }]));
+    await show({ ...form, read_only: true, answered: true });
+    check('an OpenCode form sent and still open points at the terminal, not at Claude', textOf(box).includes('Wysłane, ale prompt nadal wisi. Sprawdź w terminalu:dev goto w-oc') && !textOf(box).includes('Claude jeszcze'));
     await show({ ...ask, read_only: true, no_right: true, unseen: true });
     check('unseen characters are warned of', textOf(box).includes('niewidoczne znaki'));
 

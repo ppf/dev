@@ -152,6 +152,8 @@ type dialogView struct {
 	shown   bool // the pane's question is the one on screen
 	// ask is set for an OpenCode worker's request: answered through its server, not with a key
 	ask *openCodeAsk
+	// form is set for an OpenCode worker's form: answered through its server too
+	form *openCodeForm
 }
 
 // look is pane and its screen, read in one tmux command: nothing can change between the two.

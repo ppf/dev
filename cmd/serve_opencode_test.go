@@ -79,6 +79,19 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 			data, found = p.pending[parts[1]]
 		case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "form":
 			data, found = cmp.Or(p.forms, "[]"), true
+		case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "form" && parts[2] == "reply":
+			p.replies = append(p.replies, r.URL.Path+" "+string(body))
+			switch {
+			case p.status != 0:
+				w.WriteHeader(p.status)
+			case !strings.Contains(p.forms, `"id":"`+parts[1]+`"`):
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"_tag":"FormAlreadySettledError","id":"` + parts[1] + `"}`))
+			default:
+				p.forms = ""
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
 		case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "message":
 			data, found = p.messages[parts[1]]
 		case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "permission" && parts[2] == "reply":

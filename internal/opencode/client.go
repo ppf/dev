@@ -312,6 +312,17 @@ func (c *Client) PendingForm(id, form string) (f Form, ok bool, err error) {
 	return Form{}, false, err
 }
 
+// ReplyForm answers session id's form: answer has, by a field's key, the value picked or, for a field of many, the
+// values. The server checks none of it against the form, and takes one answer a form.
+func (c *Client) ReplyForm(id, form string, answer map[string]any) error {
+	return c.call(http.MethodPost, "/api/session/"+id+"/form/"+form+"/reply", map[string]any{"answer": answer}, nil)
+}
+
+// FormSettled reports err the server's word that the form was answered or cancelled before.
+func FormSettled(err error) bool {
+	return Status(err) == http.StatusConflict && strings.Contains(err.Error(), "FormAlreadySettledError")
+}
+
 // ToolCall is a tool call of the model: the tool and, of its input, what a permission request for it is about.
 type ToolCall struct {
 	Name  string

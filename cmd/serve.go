@@ -477,7 +477,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		AnswersGuard:          answersGuard,
 		QuestionsGuard:        questionsGuard,
 		MayAnswerQuestions:    auth.MayAnswerQuestions,
-		QuestionReply:         questions.reply,
+		QuestionReply:         routeQuestionReply(dialogs, questions),
 		QuestionsOff:          func() (bool, error) { return pageask.Off(dir) },
 		QuestionsSwitch:       questions.flip,
 		QuestionsRun:          questionsRun,

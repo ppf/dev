@@ -1521,7 +1521,7 @@ function askSet(d, i, pending, changed) {
     el('legend', { class: 'qtitle ask-text' }, q.question),
     q.multi && el('p', { class: 'opt-desc' }, 'Możesz wybrać kilka'),
     boxes.map((box, n) => el('label', { class: 'pick' }, box, el('span', null, askOptionText(q.options[n])))),
-    el('div', { class: 'custom-reply' }, own));
+    !q.no_text && el('div', { class: 'custom-reply' }, own));
 }
 
 function askForm(d, pending) {
@@ -1536,8 +1536,9 @@ function askForm(d, pending) {
   };
   const sets = d.questions.map((_, i) => askSet(d, i, pending, check));
   check();
+  // An OpenCode worker's question is open in its terminal all along: nothing to hand over
   return [sets, hint, el('div', { class: 'card-acts' }, send,
-    dialogButton(d, 'terminal', { class: 'btn subtle' }, () => replyQuestions(d, true), 'Odpowiem w terminalu'))];
+    d.agent !== 'OpenCode' && dialogButton(d, 'terminal', { class: 'btn subtle' }, () => replyQuestions(d, true), 'Odpowiem w terminalu'))];
 }
 
 function askReadOnly(d) {
@@ -1554,7 +1555,7 @@ function askReadOnlyNote(d) {
     return [el('p', { class: 'ro-line' }, 'Pytanie czeka na stronie, ale to urządzenie nie może na nie odpowiedzieć. Odpowiedz na tym, które ma to prawo, albo nadaj je w zwykłym terminalu:'),
       el('div', { class: 'ro-cmd' }, el('code', { class: 'goto-code' }, 'dev serve questions'), copyButton('dev serve questions', 'Kopiuj komendę', 'btn small subtle'))];
   }
-  if (d.answered) return el('p', { class: 'ro-line' }, 'Wysłane, ale Claude jeszcze nie potwierdził. Sprawdź w terminalu.');
+  if (d.answered && d.agent !== 'OpenCode') return el('p', { class: 'ro-line' }, 'Wysłane, ale Claude jeszcze nie potwierdził. Sprawdź w terminalu.');
   return dialogTerminal(d);
 }
 
