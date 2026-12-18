@@ -198,8 +198,8 @@ func TestAgyManagerPageProvenanceGoCommandAndPriorHumans(t *testing.T) {
 	}
 
 	// Replay of the same message is strictly refused.
-	if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "", "boss-dev", "Ponów pracę.", false); err == nil {
-		t.Fatal("replay of spent agy /manager --go succeeded, want refusal")
+	if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "", "boss-dev", "Dokończ to: ponów pracę.", false); err == nil || !strings.Contains(err.Error(), "used for a send already") {
+		t.Fatalf("replay of spent agy /manager --go = %v, want refused as used", err)
 	}
 
 	// 3. Batch --command from /manager: allowed once per boss, refused on second send to same boss.
