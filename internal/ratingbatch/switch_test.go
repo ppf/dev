@@ -190,13 +190,16 @@ func TestApplyRevokedMidwayHidesQueue(t *testing.T) {
 	}
 }
 
-// lastCheckRevoked counts the switch checks of one call with the switch on, then returns a check that
-// revokes the switch at that call's last check.
-func lastCheckRevoked(t *testing.T, run func(check func(string) error) error) func(string) error {
+// lastCheckRevoked counts the switch checks of one call with the switch on (pinned to want, so a dropped
+// check fails), then returns a check that revokes the switch at that call's last check.
+func lastCheckRevoked(t *testing.T, want int, run func(check func(string) error) error) func(string) error {
 	t.Helper()
 	n := 0
 	if err := run(func(string) error { n++; return nil }); err != nil {
 		t.Fatalf("counting run: %v", err)
+	}
+	if n != want {
+		t.Fatalf("counting run made %d switch checks, want %d", n, want)
 	}
 	check, _ := switchAfter(n - 1)
 	return check
@@ -222,7 +225,8 @@ func TestSwitchRevokedAtLastCheckHidesQueueAndReceipts(t *testing.T) {
 		}, e.now.Add(time.Minute))
 	}
 	twin := setup()
-	check := lastCheckRevoked(t, func(c func(string) error) error { _, err := apply(twin, c); return err })
+	// 5 checks: before the log, before apply_begin, at the item write, after the writes, after the queue read.
+	check := lastCheckRevoked(t, 5, func(c func(string) error) error { _, err := apply(twin, c); return err })
 
 	e := setup()
 	var ua UncertainApply
@@ -240,7 +244,7 @@ func TestSwitchRevokedAtLastCheckHidesQueueAndReceipts(t *testing.T) {
 	if out, err := apply(e, nil); err != nil || out.Committed == nil || !*out.Committed {
 		t.Fatalf("resumed apply: out=%+v err=%v", out, err)
 	}
-	check = lastCheckRevoked(t, func(c func(string) error) error { _, err := apply(e, c); return err })
+	check = lastCheckRevoked(t, 2, func(c func(string) error) error { _, err := apply(e, c); return err })
 	if out, err := apply(e, check); !errors.Is(err, errSwitchOff) || out.BatchID != "" {
 		t.Fatalf("apply replay revoked: out=%+v err=%v", out, err)
 	}
@@ -250,7 +254,7 @@ func TestSwitchRevokedAtLastCheckHidesQueueAndReceipts(t *testing.T) {
 			Items: []ProposeItemInput{{Ref: e.ref, Group: GroupGreen, ProposedVerdict: "agree", Rationale: "Routine."}}}, e.now.Add(2*time.Second))
 		return err
 	}
-	if err := propose(lastCheckRevoked(t, propose)); !errors.Is(err, errSwitchOff) {
+	if err := propose(lastCheckRevoked(t, 2, propose)); !errors.Is(err, errSwitchOff) {
 		t.Fatalf("propose replay revoked: got %v", err)
 	}
 }
