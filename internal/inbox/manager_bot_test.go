@@ -373,8 +373,11 @@ func TestRoutinePendingLeavesManagerClosed(t *testing.T) {
 	if err := AddPendingNote(sock, Manager, Note{Kind: Triage, Key: "triage:t1", DeliveryID: "triage:t1", Text: "batch", At: now.Unix()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := DropPendingDelivery(sock, Manager, id); err != nil {
-		t.Fatal(err)
+	if gone, err := DropPendingDelivery(sock, Manager, id); err != nil || !gone {
+		t.Fatal(gone, err)
+	}
+	if gone, err := DropPendingDelivery(sock, Manager, id); err != nil || gone {
+		t.Fatal("dropped twice", err)
 	}
 	waiting, err := HasPendingDelivery(sock, Manager, id)
 	sum, serr := ManagerPending(sock, now)

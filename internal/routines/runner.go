@@ -62,8 +62,9 @@ type Host interface {
 	Taken(r Run) (bool, error)
 	// Waiting reports the task not read yet.
 	Waiting(r Run) (bool, error)
-	// Unsend takes the task back while it is not read: it won't be, later, with nobody following it.
-	Unsend(r Run) error
+	// Unsend takes the task back while it is not read: it won't be, later, with nobody following it. gone is false
+	// when the target got it meanwhile.
+	Unsend(r Run) (gone bool, err error)
 	// OverCap tells the session to stop the run's work.
 	OverCap(r Run) error
 	// Warn tells the user; name is the routine's, or "" for all.
@@ -383,6 +384,15 @@ func (t *tick) open(ctx context.Context, run *Run, d Definition) error {
 			return err
 		}
 		run.BaseCents = new(int64)
+		if s.Open {
+			// It was there before, only its agent late: what that cost so far isn't the run's
+			if s, err = t.Host.Look(run.Target, t.Now()); err != nil {
+				return err
+			}
+			if s.CostCents != nil {
+				run.BaseCents = s.CostCents
+			}
+		}
 	}
 	return t.save()
 }
@@ -422,9 +432,16 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 	if err == nil {
 		s, err = t.Host.Look(run.Target, *run.Deliver)
 	}
+	// past ends the run at its 24 hour limit; a task still unread is taken back
+	past := func(why string) error {
+		if waiting {
+			return t.unsend(run, why)
+		}
+		return t.end(run, why)
+	}
 	if err != nil {
 		if expired {
-			return t.end(run, "no finish seen within 24 hours: "+err.Error())
+			return past("no finish seen within 24 hours: " + err.Error())
 		}
 		return err
 	}
@@ -460,26 +477,28 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 	} else if run.CostCents == nil || *run.CostCents != *spent {
 		run.CostCents = spent
 	}
+	var capErr error
 	if spent != nil && *spent > run.CapCents && !run.OverCap {
 		over, key := fmt.Sprintf("over its cost cap of USD %d.%02d: %s ", run.CapCents/100, run.CapCents%100, run.Target), "cap "+run.DeliveryID()
-		if err := t.Host.OverCap(*run); err != nil {
+		// Tried again each tick, and no reason to miss the run's end
+		if capErr = t.Host.OverCap(*run); capErr != nil {
 			t.say(key, run.Routine, over+"could not be told to stop")
-			return err
+		} else {
+			t.hush(key)
+			run.OverCap = true
+			t.Host.Warn(run.Routine, over+"was told to stop")
 		}
-		t.hush(key)
-		run.OverCap = true
-		t.Host.Warn(run.Routine, over+"was told to stop")
 	}
 	switch {
 	case !waiting && s.Resting && s.Since.Unix() >= run.Deliver.Unix() && now.Sub(s.Since) >= restFor:
 		run.Finished = &now
 	case expired:
-		return t.end(run, "no finish seen within 24 hours")
+		return past("no finish seen within 24 hours")
 	}
 	if *run == before {
-		return nil
+		return capErr
 	}
-	return t.save()
+	return errors.Join(capErr, t.save())
 }
 
 // stopped is why run's unread task may no longer be read, "" when it may: the switch, or its definition not approved
@@ -496,9 +515,10 @@ func (t *tick) stopped(run *Run) (string, error) {
 	return "its definition was changed, withdrawn or removed", nil
 }
 
-// unsend takes run's unread task back and ends the run for why.
+// unsend takes run's unread task back and ends the run for why. A task its target got meanwhile stays, and the run
+// with it.
 func (t *tick) unsend(run *Run, why string) error {
-	if err := t.Host.Unsend(*run); err != nil {
+	if gone, err := t.Host.Unsend(*run); err != nil || !gone {
 		return err
 	}
 	return t.end(run, why)

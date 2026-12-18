@@ -277,7 +277,7 @@ func (h *routineHost) OverCap(r routines.Run) error {
 		Text: fmt.Sprintf("%s, due %s, passed its cost cap of USD %d.%02d: stop its work now, its workers' too, and tell the user where it stands", r.Routine, r.Due, r.CapCents/100, r.CapCents%100)}, nil)
 }
 
-func (h *routineHost) Unsend(r routines.Run) error {
+func (h *routineHost) Unsend(r routines.Run) (bool, error) {
 	return inbox.DropPendingDelivery(r.Socket, r.Target, r.DeliveryID())
 }
 

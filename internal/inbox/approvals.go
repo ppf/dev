@@ -1056,16 +1056,19 @@ func HasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 }
 
 // DropPendingDelivery removes the note with deliveryID from boss's pending notes: its coordinator never gets it.
-func DropPendingDelivery(socket, boss, deliveryID string) error {
-	return changePendingNotes(socket, boss, func(all []Note) ([]Note, error) {
+// gone is false when the note isn't there, so when the coordinator got it.
+func DropPendingDelivery(socket, boss, deliveryID string) (gone bool, err error) {
+	err = changePendingNotes(socket, boss, func(all []Note) ([]Note, error) {
 		var left []Note
 		for _, n := range all {
 			if n.DeliveryID != deliveryID {
 				left = append(left, n)
 			}
 		}
+		gone = len(left) < len(all)
 		return left, nil
 	})
+	return gone && err == nil, err
 }
 
 // Taken reports the note with deliveryID taken for boss: recorded delivered by DeliverOnce, or among its pending notes.

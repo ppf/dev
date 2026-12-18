@@ -25,7 +25,10 @@ type world struct {
 	unread   map[string]bool
 	starts   []Definition
 	stops    []string
+	capErr   error
 	unsent   []string
+	// drained: the target reads its task right before it is taken back.
+	drained  bool
 	warned   []string
 	crashAt  string
 	startErr error
@@ -93,13 +96,22 @@ func (w *world) Deliver(d Definition, r Run, still func() (bool, error)) error {
 func (w *world) Taken(r Run) (bool, error)   { return len(w.inbox[r.DeliveryID()]) > 0, nil }
 func (w *world) Waiting(r Run) (bool, error) { return w.unread[r.DeliveryID()], nil }
 func (w *world) OverCap(r Run) error {
+	if w.capErr != nil {
+		return w.capErr
+	}
 	w.stops = append(w.stops, r.DeliveryID())
 	return nil
 }
-func (w *world) Unsend(r Run) error {
+func (w *world) Unsend(r Run) (bool, error) {
+	if w.drained {
+		delete(w.unread, r.DeliveryID())
+	}
+	if !w.unread[r.DeliveryID()] {
+		return false, nil
+	}
 	w.unsent = append(w.unsent, r.DeliveryID())
 	delete(w.unread, r.DeliveryID())
-	return nil
+	return true, nil
 }
 func (w *world) Warn(name, text string) { w.warned = append(w.warned, name+": "+text) }
 
@@ -456,13 +468,12 @@ func TestCostAndCap(t *testing.T) {
 	}
 	// The cap is the approved one, whatever the file says since, or no longer says
 	w.define(strings.Replace(routineBody("morning", "daily 09:00"), "= 500", "= 50000", 1))
-	s.CostCents = cents(1700)
+	s.CostCents = cents(1701)
 	w.mustTick()
-	if len(w.stops) != 0 {
-		t.Fatal("stopped under its cap")
+	if len(w.stops) != 1 {
+		t.Fatal("the file's new cap counted")
 	}
 	w.define("")
-	s.CostCents = cents(1701)
 	for range 2 {
 		w.now = w.now.Add(time.Minute)
 		w.mustTick()
@@ -510,6 +521,10 @@ func TestUnreadTaskTakenBack(t *testing.T) {
 		"removed": func(w *world) { w.define("") },
 		"off":     func(w *world) { _ = w.store.TurnOff() },
 		"refused": func(w *world) { w.checkErr = errors.New("project demo doesn't allow codex") },
+		"a day later": func(w *world) {
+			w.startErr = errors.New("no start")
+			w.now = w.now.Add(watchFor)
+		},
 		"too many starts": func(w *world) {
 			w.startErr = errors.New("no start")
 			for range maxTries {
@@ -526,8 +541,9 @@ func TestUnreadTaskTakenBack(t *testing.T) {
 			delete(w.sessions, "boss-demo")
 			stop(w)
 			w.now = w.now.Add(time.Minute)
-			_, _ = w.tick()
-			w.mustTick()
+			for range 2 {
+				_, _ = w.tick()
+			}
 			if r := w.runsNow()[0]; r.Failed == nil || len(w.starts) != 1 || !slices.Equal(w.unsent, []string{id}) || len(w.warned) != 1 {
 				t.Fatalf("%+v, %d starts, unsent %q, warned %q", r, len(w.starts), w.unsent, w.warned)
 			}
@@ -566,6 +582,52 @@ func TestHalfStartedSession(t *testing.T) {
 	}
 }
 
+// A task its target read just before it was taken back goes on, and its run is followed to its end.
+func TestTaskReadBeforeTakenBack(t *testing.T) {
+	w := newWorld(t)
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.mustTick()
+	w.unread["routine morning 2026-12-18"], w.drained = true, true
+	_ = w.store.Withdraw("morning")
+	w.now = w.now.Add(time.Minute)
+	w.mustTick()
+	if r := w.runsNow()[0]; !r.open() || len(w.unsent) != 0 {
+		t.Fatalf("%+v, unsent %q", r, w.unsent)
+	}
+	w.sessions["boss-demo"].Since = w.now
+	w.now = w.now.Add(restFor)
+	w.mustTick()
+	if r := w.runsNow()[0]; r.Finished == nil {
+		t.Fatalf("%+v", r)
+	}
+}
+
+// A stop note that can't be placed is told once, tried again, and doesn't keep the run from its end.
+func TestCapNoteFails(t *testing.T) {
+	w := newWorld(t)
+	base, spent := int64(0), int64(501)
+	w.sessions["boss-demo"] = &Session{Open: true, Key: "$9", Agent: "claude", CostCents: &base}
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.mustTick()
+	s := w.sessions["boss-demo"]
+	s.CostCents, w.capErr = &spent, errors.New("no inbox")
+	for range 2 {
+		w.now = w.now.Add(time.Minute)
+		if err, _ := w.tick(); err == nil {
+			t.Fatal("the failed note went unsaid")
+		}
+	}
+	if r := w.runsNow()[0]; r.OverCap || len(w.warned) != 1 || !strings.Contains(w.warned[0], "could not be told") {
+		t.Fatalf("%+v %q", r, w.warned)
+	}
+	s.Resting, s.Since = true, w.now
+	w.now = w.now.Add(restFor)
+	_, _ = w.tick()
+	if r := w.runsNow()[0]; r.Finished == nil {
+		t.Fatalf("%+v", r)
+	}
+}
+
 // With no approval ever given a tick does nothing, and leaves no state folder.
 func TestNothingBeforeAnApproval(t *testing.T) {
 	noAgent(t)
@@ -598,6 +660,15 @@ func TestDamagedSwitchHoldsRun(t *testing.T) {
 	w.mustTick()
 	if len(w.inbox) != 1 {
 		t.Fatalf("%+v", w.runsNow()[0])
+	}
+	// Nor is an unread task taken back for it
+	w.unread["routine morning 2026-12-18"] = true
+	delete(w.sessions, "boss-demo")
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err, _ := w.tick(); err == nil || w.runsNow()[0].Failed != nil || len(w.unsent) != 0 {
+		t.Fatalf("%v %+v, unsent %q", err, w.runsNow()[0], w.unsent)
 	}
 }
 
