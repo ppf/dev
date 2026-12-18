@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -22,8 +21,20 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// approvalsAllowed is what the broker's check of the approvals right says (Broker.AllowedApprovals).
-var approvalsAllowed atomic.Bool
+// answersPhone pairs an iPhone with srv; the func it returns gives that phone the right to answer permission prompts,
+// which lets the broker hold approvals, or takes it away.
+func answersPhone(t *testing.T, srv *httptest.Server, dir string) func(on bool) {
+	t.Helper()
+	pairDevice(t, srv, dir, "iPhone", "all")
+	set := func(on bool) {
+		t.Helper()
+		if err := serve.SetAnswers(dir, "iPhone ("+strings.TrimPrefix(srv.URL, "http://")+")", on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(true)
+	return set
+}
 
 const heldInput = `{"questions":[{"question":"Which secret color?","header":"Color","multiSelect":false,"options":[{"label":"Teal","description":"t"},{"label":"Plum","description":"p"}]}]}`
 
@@ -40,13 +51,14 @@ func questionsServer(t *testing.T, kind serve.Kind) (*httptest.Server, *pageQues
 	dir := filepath.Join(state, "dev", "serve")
 	cfg := serveConfig(io.Discard, dir, kind)
 	auth := serve.Auth{Dir: dir, BindKind: kind}
-	p := newPageQuestions(nil, dir, filepath.Join(dir, "answers.log"), auth.AnyMayAnswerQuestions)
+	p := newPageQuestions(nil, dir, filepath.Join(dir, "answers.log"), auth.AnyMayAnswerQuestions, auth.AnyMayAnswer)
 	p.broker.Known = func(_, pane string) bool { return pane == "%1" }
-	approvalsAllowed.Store(false)
-	p.broker.AllowedApprovals = func() (bool, error) { return approvalsAllowed.Load(), nil }
 	running := make(chan struct{})
 	p.broker.OnRun = func() { p.ours.Store(true); close(running) }
 	cfg.QuestionReply, cfg.QuestionsSwitch = p.reply, p.flip
+	prompts := newDialogs(tmux.NewFake(func([]string) (string, error) { return "", nil }), p.log) // no pane has one
+	prompts.approvals = p.replyApproval
+	cfg.ManagerDialogReply = prompts.reply
 	cfg.ManagerDialogs = func() ([]serve.LiveDialog, error) {
 		held, err := p.list()
 		dialogs := []serve.LiveDialog{{Session: "w", Nonce: "n", Body: "ls", Options: []serve.LiveDialogOption{{Num: 1, Label: "Yes"}}}}
@@ -527,8 +539,8 @@ const (
 
 // The Codex hook prints exactly the user's decision, and only an approval's answer gives one: picks never allow a command.
 func TestCodexApprovalOnPage(t *testing.T) {
-	_, p, _ := questionsServer(t, serve.Loopback)
-	approvalsAllowed.Store(true)
+	srv, p, dir := questionsServer(t, serve.Loopback)
+	answersPhone(t, srv, dir)
 	own := true
 	for _, tt := range []struct {
 		name  string
@@ -572,8 +584,8 @@ func TestCodexApprovalOnPage(t *testing.T) {
 
 // What the page can't answer stays silent, so Codex's own dialog opens: stdout empty, exit 0.
 func TestCodexApprovalLetGo(t *testing.T) {
-	_, p, dir := questionsServer(t, serve.Loopback)
-	approvalsAllowed.Store(true)
+	srv, p, dir := questionsServer(t, serve.Loopback)
+	allowed := answersPhone(t, srv, dir)
 	own := true
 	h := codexHookTmux(t, &own)
 	ask := codexHookInput(t, "/w", "ls", "Why")
@@ -598,9 +610,9 @@ func TestCodexApprovalLetGo(t *testing.T) {
 	}
 
 	h = codexHookTmux(t, &own)
-	approvalsAllowed.Store(false)
+	allowed(false)
 	silent("no answers device", over(t, codexHook(t, "%1", ask)))
-	approvalsAllowed.Store(true)
+	allowed(true)
 	if err := pageask.Switch(dir, false); err != nil {
 		t.Fatal(err)
 	}
@@ -675,8 +687,8 @@ func TestCodexApprovalLetGo(t *testing.T) {
 
 // An approval is asked only for the pane whose own codex runs the hook: never for the one Codex pane in its directory.
 func TestCodexApprovalOwnPane(t *testing.T) {
-	_, p, _ := questionsServer(t, serve.Loopback)
-	approvalsAllowed.Store(true)
+	srv, p, dir := questionsServer(t, serve.Loopback)
+	answersPhone(t, srv, dir)
 	cwd, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

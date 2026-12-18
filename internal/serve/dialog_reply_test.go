@@ -37,12 +37,15 @@ func TestDialogReplyRoute(t *testing.T) {
 		{"no nonce", paired, `{"session":"w","key":"k","option":1}`, ReplySent, http.StatusBadRequest, 0},
 		{"no key", paired, `{"session":"w","nonce":"n","option":1}`, ReplySent, http.StatusBadRequest, 0},
 		{"no option", paired, `{"session":"w","nonce":"n","key":"k"}`, ReplySent, http.StatusBadRequest, 0},
+		{"an option and the terminal", paired, `{"session":"w","nonce":"n","key":"k","option":1,"terminal":true}`, ReplySent, http.StatusBadRequest, 0},
+		{"an option below none", paired, `{"session":"w","nonce":"n","key":"k","option":-1,"terminal":true}`, ReplySent, http.StatusBadRequest, 0},
+		{"to the terminal", paired, `{"session":"w","nonce":"n","key":"k","terminal":true}`, "terminal", http.StatusOK, 1},
 	} {
 		calls := 0
 		h := Handler(Config{Guard: paired, Pair: http.NotFoundHandler(), AnswersGuard: tt.guard,
 			ManagerDialogReply: func(r DialogReply, d *openbot.Device, _ func() bool) (DialogReplyResult, error) {
 				calls++
-				if r.Option != 2 || !r.Confirmed || d.Label != "iPhone" {
+				if (r.Option != 2 || !r.Confirmed) && (r.Option != 0 || !r.Terminal) || d.Label != "iPhone" {
 					t.Errorf("%s: got %+v from %+v", tt.name, r, d)
 				}
 				return DialogReplyResult{Result: tt.result}, nil

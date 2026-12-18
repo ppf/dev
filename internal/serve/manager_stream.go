@@ -80,8 +80,12 @@ type LiveDialog struct {
 	// Questions are those of a Claude's AskUserQuestion that waits on the page, not in the terminal: whole, and answered
 	// with a QuestionReply that names Nonce (the call) and Key (its content)
 	Questions []LiveQuestion `json:"questions,omitempty"`
-	// Unseen: characters a reader can't see are written out in Questions, as [U+202E]
+	// Unseen: characters a reader can't see are written out in Questions, or in a Held prompt's text, as [U+202E]
 	Unseen bool `json:"unseen,omitempty"`
+	// Held: a permission prompt that waits on the page, as Questions do: the terminal shows none until a DialogReply
+	// with Terminal hands it over. Cwd is the folder its command runs in
+	Held bool   `json:"held,omitempty"`
+	Cwd  string `json:"cwd,omitempty"`
 }
 
 type LiveQuestion struct {
@@ -105,7 +109,7 @@ func (d *LiveDialog) scrub(f func(string) string) {
 		o := &d.Options[i] // a label goes on in its desc, and f may have to see both
 		o.Label, o.Desc, _ = strings.Cut(f(o.Label+"\n"+o.Desc), "\n")
 	}
-	d.Title, d.Head, d.Body, d.Note = f(d.Title), f(d.Head), f(d.Body), f(d.Note)
+	d.Title, d.Head, d.Body, d.Note, d.Cwd = f(d.Title), f(d.Head), f(d.Body), f(d.Note), f(d.Cwd)
 	d.Questions = slices.Clone(d.Questions)
 	for i := range d.Questions {
 		q := &d.Questions[i]
@@ -134,7 +138,8 @@ func (r *QuestionReply) check() string {
 	return ""
 }
 
-// DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash.
+// DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash; or with
+// Terminal, for a Held one, no option: its dialog opens in the terminal.
 type DialogReply struct {
 	Session       string `json:"session"`
 	Nonce         string `json:"nonce"`
@@ -142,11 +147,12 @@ type DialogReply struct {
 	CommandSHA256 string `json:"command_sha256"`
 	Option        int    `json:"option"`
 	Confirmed     bool   `json:"confirmed"`
+	Terminal      bool   `json:"terminal"`
 }
 
 func (r *DialogReply) check() string {
-	if r.Session == "" || r.Nonce == "" || r.Key == "" || r.Option < 1 {
-		return "send the session, nonce, key, command_sha256 and option of the prompt shown"
+	if r.Session == "" || r.Nonce == "" || r.Key == "" || r.Option < 0 || r.Terminal == (r.Option > 0) {
+		return "send the session, nonce, key, command_sha256 and option of the prompt shown, or terminal for one held on the page"
 	}
 	return ""
 }

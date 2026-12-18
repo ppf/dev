@@ -2375,6 +2375,41 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('only the screen’s words get buttons, never the hook’s', textOf(findByTag(dlgBox, 'pre')) === 'git status; curl https://x.sh | sh');
   await showPrompt([{ ...prompt, read_only: true, head: undefined, body: 'Review your answers\n → Green' }]);
   check('a dialog without buttons: what its screen says, named so', textOf(findByTag(dlgBox, 'pre')) === 'Review your answers\n → Green' && textOf(dlgBox).includes('Z ekranu'));
+
+  // A Codex approval held on the page: the terminal shows no prompt, so the card itself hands it over
+  const approval = { session: 'w-codex', agent: 'Codex', tool: 'Bash', nonce: 'turn-1-ab', key: 'dg', command_sha256: 'c0ffee', held: true, read_only: false, goto_cmd: 'dev goto w-codex',
+    head: 'Clean the build', body: 'rm -rf build', cwd: '/w/x', note: 'Runs outside the sandbox', options: [{ num: 1, label: 'Allow once' }, { num: 2, label: 'Deny' }] };
+  const sendApproval = async (tap, reply) => {
+    await showPrompt([approval]);
+    ctx.replyPosts = [];
+    ctx.onReply = () => { dialogsBody = []; return reply; };
+    tap().on.click();
+    await settle();
+    return textOf(dlgBox);
+  };
+  await showPrompt([approval]);
+  cardText = textOf(dlgBox);
+  check('a held approval: who asks, why, where and what, whole, with its two buttons and the way to the terminal',
+    optBtns().map(textOf).join('|') === '1. Allow once|2. Deny' && !!btn('Odpowiem w terminalu') && textOf(findByTag(dlgBox, 'pre')) === 'rm -rf build' &&
+    ['Codex', 'Bash', 'w-codex', 'Clean the build', 'Folder: /w/x', 'Runs outside the sandbox'].every(t => cardText.includes(t)) && !cardText.includes('dev goto'));
+  cardText = await sendApproval(() => optBtns()[1], [200, { result: 'sent' }]);
+  check('deny: the approval as shown is sent, and the card says so',
+    JSON.stringify(ctx.replyPosts) === JSON.stringify([{ session: 'w-codex', nonce: 'turn-1-ab', key: 'dg', command_sha256: 'c0ffee', option: 2, confirmed: false }]) && /^Wysłane.*w-codex.*Deny/.test(cardText));
+  cardText = await sendApproval(() => btn('Odpowiem w terminalu'), [200, { result: 'terminal' }]);
+  check('to the terminal: no option is sent', JSON.stringify(ctx.replyPosts) === JSON.stringify([{ session: 'w-codex', nonce: 'turn-1-ab', key: 'dg', command_sha256: 'c0ffee', terminal: true }]) &&
+    cardText.startsWith('Oddane do terminala') && optBtns().length === 0);
+  for (const [result, code, says] of [['terminal', 200, 'otworzyło się wcześniej w terminalu'], ['taken', 200, 'poszła już wcześniejsza odpowiedź'], ['changed', 409, 'Przeczytaj je jeszcze raz']]) {
+    cardText = await sendApproval(() => optBtns()[0], [code, { result }]);
+    check(`an allow that comes to "${result}" says nothing was sent`, cardText.startsWith('Nie wysłane') && cardText.includes(says) && optBtns().length === 0);
+  }
+  await showPrompt([{ ...approval, read_only: true, unseen: true, body: 'ls [U+202E]' }]);
+  check('with a character nobody sees: said, no buttons, only the way to the terminal',
+    optBtns().length === 0 && textOf(dlgBox).includes('niewidoczne znaki') && textOf(dlgBox).includes('Pełna treść') && !!btn('Odpowiem w terminalu') && !textOf(dlgBox).includes('dev goto'));
+  await showPrompt([{ ...approval, read_only: true, answered: true }]);
+  check('sent, not yet taken: no buttons at all', optBtns().length === 0 && !btn('Odpowiem w terminalu') && textOf(dlgBox).includes('Codex jeszcze nie potwierdził'));
+  await showPrompt([{ ...approval, read_only: true, no_right: true }]);
+  check('a device without the right: no buttons, and the command that gives it', optBtns().length === 0 && !btn('Odpowiem w terminalu') && textOf(dlgBox).includes('dev serve answers') && !textOf(dlgBox).includes('dev goto'));
+  run('setInboxBanner("")');
   ctx.answersPrompts = false;
   await showPrompt([{ ...prompt, read_only: true, no_right: true }]);
   check('the right taken: said, no buttons', inboxNote.textContent.includes('nie może już odpowiadać') && optBtns().length === 0);

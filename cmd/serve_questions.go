@@ -3,6 +3,8 @@ package cmd
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,16 +27,18 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// pageQuestions answers on /manager the questions Claude's hooks (dev question --page) hold there.
+// pageQuestions answers on /manager the questions Claude's hooks (dev question --page) hold there, and the approvals a
+// Codex hook (dev question --codex) does.
 type pageQuestions struct {
 	dir, log string
 	broker   pageask.Broker
 	ours     atomic.Bool // this dev serve holds them, not another one on dir
 }
 
-func newPageQuestions(c *tmux.Client, dir, log string, allowed func() (bool, error)) *pageQuestions {
+// newPageQuestions holds questions while allowed says a device may answer them, approvals while allowedApprovals does.
+func newPageQuestions(c *tmux.Client, dir, log string, allowed, allowedApprovals func() (bool, error)) *pageQuestions {
 	p := &pageQuestions{dir: dir, log: log}
-	p.broker = pageask.Broker{Dir: dir, Allowed: allowed, OnRun: func() { p.ours.Store(true) }, Known: func(socket, pane string) bool {
+	p.broker = pageask.Broker{Dir: dir, Allowed: allowed, AllowedApprovals: allowedApprovals, OnRun: func() { p.ours.Store(true) }, Known: func(socket, pane string) bool {
 		row, err := tmux.Display[struct {
 			Pane   string `tmux:"pane_id"`
 			Socket string `tmux:"socket_path"`
@@ -89,10 +93,30 @@ func (p *pageQuestions) flip(on bool) error {
 	return err
 }
 
+// The options of a held approval's card, by their number: Codex takes no lasting one from a hook.
+var approvalOptions = []string{"Allow once", "Deny"}
+
 // heldDialog is h, asked in the pane of r, as the page shows it.
 func heldDialog(h pageask.Held, r dialogPane) serve.LiveDialog {
 	d := serve.LiveDialog{Session: r.Session, Project: r.Project, Agent: "Claude Code", Tool: agent.AskUserQuestion, Nonce: h.ID, Key: h.Digest, OpenedAt: h.At,
 		Answered: h.Answering, ReadOnly: h.Answering, GotoCmd: "dev goto " + r.Session}
+	if a := h.Approval; a != nil {
+		// No title: the commands that list the cards say only the tool, never a word of the command
+		sum := sha256.Sum256([]byte(a.Command))
+		body, _ := clip(a.Command, maxOpenCodeBody)
+		d.Agent, d.Tool, d.Held, d.CommandSHA256 = "Codex", a.Tool, true, hex.EncodeToString(sum[:])
+		d.Head, d.Body, d.Cwd = markUnseen(a.Reason), markUnseen(body), markUnseen(a.Cwd)
+		d.Unseen = d.Head != a.Reason || d.Body != body || d.Cwd != a.Cwd
+		// Buttons only for what the hook itself would ask the page
+		d.ReadOnly = d.ReadOnly || !approvalOnPage(*a)
+		if a.Sandbox == "require_escalated" {
+			d.Note = "Runs outside the sandbox"
+		}
+		for i, label := range approvalOptions {
+			d.Options = append(d.Options, serve.LiveDialogOption{Num: i + 1, Label: label})
+		}
+		return d
+	}
 	mark := func(s string) string {
 		s, found := herd.MarkUnseen(s)
 		d.Unseen = d.Unseen || found
@@ -160,6 +184,9 @@ func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, m
 		return res, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: this dev serve doesn't hold the questions: it is just starting (try again in a moment), or another one on this Mac does (answer on its page)")}
 	case !may():
 		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer questions")}
+	case p.approval(req.Nonce) != nil:
+		// Its own right, which this route never checks: not to the terminal either
+		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("nothing was sent: an approval is answered with the right to answer permission prompts")}
 	case req.Terminal:
 		res.Result, err = p.broker.ToTerminal(req.Nonce, req.Key)
 	default:
@@ -171,7 +198,49 @@ func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, m
 	return res, nil
 }
 
-const macBrowserWarning = `a browser that agents drive too (on a Mac with the browse extension, say) then lets them answer questions meant for you`
+// approval is the approval held as call id, by this dev serve or another on dir; nil for a question, or none.
+func (p *pageQuestions) approval(id string) *pageask.Approval {
+	held, _ := p.list() // not read: none this dev serve can answer
+	for _, h := range held {
+		if h.ID == id {
+			return h.Approval
+		}
+	}
+	return nil
+}
+
+// replyApproval answers the held approval req names with its option, 1 to allow and 2 to deny, or opens its dialog in
+// the terminal; ok=false when req names none, and nothing was done. dialogs.reply calls it with the log open: entry is
+// the reply's line there, may the device's right to answer permission prompts, the only one that counts here. Only a
+// reply that names the command shown, by its hash, to a card that had buttons allows or denies.
+func (p *pageQuestions) replyApproval(req serve.DialogReply, entry *answerEntry, may func() bool) (res serve.DialogReplyResult, ok bool, err error) {
+	a := p.approval(req.Nonce)
+	if a == nil {
+		return res, false, nil
+	}
+	entry.Tool = a.Tool
+	sum := sha256.Sum256([]byte(a.Command))
+	switch {
+	case !p.ours.Load():
+		return res, true, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: another dev serve on this Mac holds the approval: answer on its page")}
+	case !may():
+		return res, true, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer permission prompts")}
+	case req.Terminal:
+		entry.Answer = "terminal"
+		res.Result, err = p.broker.ToTerminal(req.Nonce, req.Key)
+	case req.Option > len(approvalOptions) || req.CommandSHA256 != hex.EncodeToString(sum[:]) || !approvalOnPage(*a):
+		res.Result = serve.ReplyChanged
+	default:
+		entry.Answer = approvalOptions[req.Option-1]
+		res.Result, err = p.broker.AnswerApproval(req.Nonce, req.Key, req.Option == 1)
+	}
+	if err != nil {
+		return res, true, serve.Refused{Code: http.StatusBadRequest, Err: fmt.Errorf("nothing was sent: %w", err)}
+	}
+	return res, true, nil
+}
+
+const macBrowserWarning =`a browser that agents drive too (on a Mac with the browse extension, say) then lets them answer questions meant for you`
 
 func newServeQuestionsCmd() *cobra.Command {
 	cmd := &cobra.Command{

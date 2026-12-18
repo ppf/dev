@@ -1306,7 +1306,7 @@ function dialogText(d, key) {
     if (!set.delete(key)) set.add(key);
     renderDialogs();
   };
-  const name = d.command ? (d.truncated ? 'Podgląd (obcięto)' : 'Pełna treść') : whole || d.no_right || d.answered ? 'Pełna treść' : 'Z ekranu';
+  const name = d.command ? (d.truncated ? 'Podgląd (obcięto)' : 'Pełna treść') : whole || d.no_right || d.answered || d.held ? 'Pełna treść' : 'Z ekranu';
   const pre = el('pre', { class: 'cmd-pre' + (whole || ui.expandedCmds.has(key) ? ' is-expanded' : '') + (nowrap ? ' is-nowrap' : '') }, text);
   const more = el('button', { type: 'button', class: 'cmd-more', hidden: true, onclick: toggle(ui.expandedCmds) }, 'Widać tylko początek. Pokaż całość');
   cmdBoxes.push({ pre, more });
@@ -1347,6 +1347,20 @@ function dialogTerminal(d) {
       copyButton(d.goto_cmd, 'Kopiuj komendę', 'btn small subtle')
     ),
   ];
+}
+
+function heldTerminal(d) {
+  return el('div', { class: 'card-acts' }, dialogButton(d, 'terminal', { class: 'btn subtle' }, () => replyDialog(d, null), 'Odpowiem w terminalu'));
+}
+
+// heldReadOnly is the end of a card that waits on the page and has no buttons here: the terminal shows no prompt yet.
+function heldReadOnly(d) {
+  const opts = el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', null, o.label)));
+  if (d.answered) return [opts, el('p', { class: 'ro-line' }, `Wysłane, ale ${d.agent} jeszcze nie potwierdził. Sprawdź w terminalu.`)];
+  if (!d.no_right) return [opts, el('p', { class: 'ro-line' }, 'Na to nie odpowiesz ze strony. Oddaj to do terminala i odpowiedz tam.'), heldTerminal(d)];
+  return [opts,
+    el('p', { class: 'ro-line' }, 'Czeka na stronie, ale to urządzenie nie może na to odpowiedzieć. Odpowiedz na tym, które ma to prawo, albo nadaj je w zwykłym terminalu:'),
+    el('div', { class: 'ro-cmd' }, el('code', { class: 'goto-code' }, 'dev serve answers'), copyButton('dev serve answers', 'Kopiuj komendę', 'btn small subtle'))];
 }
 
 // settled runs act once the cards have lain where they do long enough to have been read
@@ -1414,7 +1428,7 @@ const REPLY_RESULTS = {
 };
 
 function dialogResult(r) {
-  const { tag, tone, text } = (r.dialog.questions ? ASK_RESULTS : REPLY_RESULTS)[r.result];
+  const { tag, tone, text } = (r.dialog.questions || r.dialog.held ? ASK_RESULTS : REPLY_RESULTS)[r.result];
   return el('article', { class: 'qcard', 'data-key': 'reply:' + r.id, role: 'status' },
     el('div', { class: 'qhead' },
       el('span', { class: 'tag' + tone }, tag),
@@ -1430,6 +1444,7 @@ function dialogResult(r) {
 }
 
 // replyDialog sends option o for the prompt d as it was shown: the Mac sends nothing when the prompt is another by now.
+// Without o it hands d, which waits on the page, to the terminal.
 async function replyDialog(d, o) {
   const id = dialogID(d);
   if (ui.pendingReply.has(id)) return;
@@ -1439,11 +1454,12 @@ async function replyDialog(d, o) {
   let result = 'unknown', text = '';
   try {
     const res = await api('POST', '/v1/manager/dialogs/reply', {
-      session: d.session, nonce: d.nonce, key: d.key, command_sha256: d.command_sha256 || '', option: o.num, confirmed: !!o.permanent,
+      session: d.session, nonce: d.nonce, key: d.key, command_sha256: d.command_sha256 || '', ...(o ? { option: o.num, confirmed: !!o.permanent } : { terminal: true }),
     }, REPLY_TIMEOUT_MS);
-    if (res.data?.result) [result, text] = [res.data.counted_out ? 'denied' : res.data.result, optionText(o)];
+    if (res.data?.result) [result, text] = [res.data.counted_out ? 'denied' : res.data.result, o ? optionText(o) : ''];
     else if (res.status >= 400 && res.status < 500) [result, text] = ['refused', res.data?.error || `Mac odmówił (${res.status}).`];
   } catch {} // no answer: unknown
+  if (result === 'terminal' && o) result = 'late';
   ui.pendingReply.delete(id);
   ui.dialogsRead = ui.dialogsSeq; // a list asked for before this has the prompt still open
   if (ui.confirming?.id === id) ui.confirming = null;
@@ -1451,7 +1467,7 @@ async function replyDialog(d, o) {
   if (result === 'open') {
     if (shown()) shown().answered = shown().read_only = true; // the card itself says it
   } else ui.dialogResults.push({ id, dialog: d, result, text });
-  if (result === 'sent' || result === 'gone' || result === 'denied' || result === 'changed') ui.dialogs = (ui.dialogs || []).filter(x => dialogID(x) !== id);
+  if (['sent', 'gone', 'denied', 'changed', 'terminal', 'late', 'taken'].includes(result)) ui.dialogs = (ui.dialogs || []).filter(x => dialogID(x) !== id);
   renderInbox();
   await refreshAll(false);
   if (result === 'open' && !shown()) {
@@ -1684,13 +1700,15 @@ function renderDialogs() {
       held.map(t => el('p', { class: 'qctx' }, 'Zadanie: ', t)),
       d.questions && askCard(d, pending),
       !d.questions && !picked && d.title && el('p', { class: 'qtitle' }, d.title),
+      !d.questions && d.unseen && el('p', { class: 'banner warn' }, 'W poleceniu są niewidoczne znaki. Pokazuję je jako kody, na przykład [U+202E].'),
       d.head && el('p', { class: 'qctx' }, d.head),
+      d.cwd && el('p', { class: 'qctx' }, 'Folder: ', el('code', null, d.cwd)),
       d.file && el('p', { class: 'qctx' }, 'Plik: ', el('code', null, d.file)),
       d.url && el('p', { class: 'qctx' }, 'URL: ', el('code', null, d.url)),
       dialogText(d, key),
       d.note && el('p', { class: 'qctx' }, d.note),
       d.denies_at && el('p', { class: 'qctx' }, `Claude sam odmówi około ${new Date(d.denies_at * 1000).toLocaleTimeString('pl-PL')}, jeśli nikt nie odpowie.`),
-      d.questions ? null : picked ? dialogConfirm(d, picked) : d.read_only !== false ? dialogTerminal(d) : dialogOptions(d),
+      d.questions ? null : picked ? dialogConfirm(d, picked) : d.read_only !== false ? (d.held ? heldReadOnly(d) : dialogTerminal(d)) : [dialogOptions(d), d.held && heldTerminal(d)],
       pending && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
     );
     cardState.set(card, state);

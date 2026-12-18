@@ -719,13 +719,19 @@ func (a *Auth) MayAnswerQuestions(r *http.Request) bool {
 }
 
 // AnyMayAnswerQuestions reports whether some paired device may answer Claude's own questions on this bind.
-func (a *Auth) AnyMayAnswerQuestions() (bool, error) {
+func (a *Auth) AnyMayAnswerQuestions() (bool, error) { return a.anyMay(ScopeQuestions) }
+
+// AnyMayAnswer reports whether some paired device may answer permission prompts on this bind.
+func (a *Auth) AnyMayAnswer() (bool, error) { return a.anyMay(ScopeAnswers) }
+
+// anyMay reports whether some paired device that sees the prompts has scope on this bind.
+func (a *Auth) anyMay(scope string) (bool, error) {
 	if a.BindKind == LAN {
 		return false, nil
 	}
 	sessions, err := readSessions(a.Dir)
 	return slices.ContainsFunc(sessions, func(s session) bool {
-		return sessionHasScope(s, ScopeQuestions) && sessionHasScope(s, ScopeDialogs)
+		return sessionHasScope(s, scope) && sessionHasScope(s, ScopeDialogs)
 	}), err
 }
 
