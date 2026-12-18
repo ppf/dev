@@ -380,10 +380,11 @@ func bareCommand(kind, project, session, dir string, worker bool, start agent.St
 		if err != nil {
 			return "", err
 		}
+		cmd := tmux.ShellJoin(argv...)
 		if worker {
-			return "CLAUDE_CODE_SUBAGENT_MODEL=sonnet " + tmux.ShellJoin(argv...), nil
+			cmd = agent.ClaudeSubagentModelEnv + "=" + agent.SonnetSubagentModel + " " + cmd
 		}
-		return tmux.ShellJoin(argv...), nil
+		return cmd, nil
 	default:
 		return "", fmt.Errorf("unknown agent %q, want claude, codex, agy or opencode", kind)
 	}

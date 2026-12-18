@@ -1264,7 +1264,11 @@ func ResumeCommand(kind, id, transcript, session, dir, workerExe string, start S
 	case Claude:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil
-		return tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...), resumed, nil
+		cmd := tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...)
+		if workerExe != "" {
+			cmd = ClaudeSubagentModelEnv + "=" + SonnetSubagentModel + " " + cmd
+		}
+		return cmd, resumed, nil
 	case Agy:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil
