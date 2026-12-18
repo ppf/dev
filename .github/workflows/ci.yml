@@ -31,9 +31,13 @@ jobs:
         with:
           version-file: .golangci-lint-version
 
-  integration:
+  integration-part:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        args: [others, shard 0 4, shard 1 4, shard 2 4, shard 3 4]
     env:
       TMUX_VERSION: "3.8"
       TMUX_SHA256: e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e
@@ -77,20 +81,17 @@ jobs:
           git -C ~/.tmux/plugins/tmux-resurrect checkout --quiet "$RESURRECT_SHA"
           sudo locale-gen en_US.UTF-8
       - run: test "$(tmux -V)" = "tmux $TMUX_VERSION"
-      - shell: bash
-        run: |
-          set -euo pipefail
-          base=$(go list -f '{{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./...)
-          tagged=$(go list -tags integration -f '{{.ImportPath}} {{.TestGoFiles}} {{.XTestGoFiles}}' ./...)
-          base=$(printf '%s\n' "$base" | LC_ALL=C sort)
-          tagged=$(printf '%s\n' "$tagged" | LC_ALL=C sort)
-          selected=$(LC_ALL=C comm -13 <(printf '%s\n' "$base") <(printf '%s\n' "$tagged") | awk '{print $1}')
-          pkgs=()
-          while IFS= read -r pkg; do
-            [ -n "$pkg" ] && pkgs+=("$pkg")
-          done <<< "$selected"
-          test "${#pkgs[@]}" -gt 0
-          go test -tags integration -count=1 -timeout 20m -v "${pkgs[@]}"
+      - run: ./scripts/ci-integration.sh ${{ matrix.args }}
       # Every test server runs on its own -L socket: the default one must never have been started
       - if: always()
         run: test ! -S "/tmp/tmux-$(id -u)/default"
+
+  # The check main requires: passes only when every part passed (a cancelled or skipped part fails it)
+  integration:
+    needs: integration-part
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: test "${{ needs.integration-part.result }}" = success
+      - run: ./scripts/ci-integration.sh matrix

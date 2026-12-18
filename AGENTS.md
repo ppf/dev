@@ -13,7 +13,7 @@ DEV_IT_NO_BASH_REF=1 go test -tags integration -count=1 -timeout 20m -v \
   ./cmd/ ./internal/closelist/ ./internal/inbox/ ./internal/integration/ ./internal/resurrect/ ./internal/selfreload/
 ```
 
-The last command covers every package with `integration`-tagged tests. It needs tmux 3.8 and more (see `internal/integration/doc.go`) and takes close to its 20 minute limit: locally, run the tests you touch with `-run`, and let CI run them all.
+The last command covers every package with `integration`-tagged tests. It needs tmux 3.8 and more (see `internal/integration/doc.go`) and takes close to its 20 minute limit in one go (CI splits it over parallel jobs, `scripts/ci-integration.sh`): locally, run the tests you touch with `-run`, and let CI run them all.
 
 Known failures, not yours to fix in an unrelated change:
 
