@@ -434,6 +434,14 @@ func TestRunCodexRules(t *testing.T) {
 		}
 		if args[0] == "send-keys" {
 			typed += strings.Join(args, " ")
+			// A long line is typed as its start file
+			if file, ok := strings.CutPrefix(args[3], `eval "$(command cat '`); ok {
+				line, err := os.ReadFile(strings.TrimSuffix(file, `')"`))
+				if err != nil {
+					t.Error(err)
+				}
+				typed += string(line)
+			}
 		}
 		return "", nil
 	})
@@ -491,6 +499,48 @@ func TestOpenCodeLayoutNetwork(t *testing.T) {
 		}
 		if launched != want {
 			t.Errorf("%s: LazyGit started = %t", model, launched)
+		}
+	}
+}
+
+// A start line too long to type goes to a start file. It stays for the pane's shell once typed, also when a later
+// step fails, and is removed when the session or the typing fails.
+func TestLongStartFile(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	starts := filepath.Join(state, "dev", "starts")
+	long := "codex " + strings.Repeat("x", agent.TypedMax)
+	for _, tt := range []struct {
+		fail string
+		left bool
+	}{{"", true}, {"new-window", true}, {"send-keys", false}, {"new-session", false}} {
+		if err := os.RemoveAll(starts); err != nil {
+			t.Fatal(err)
+		}
+		typed := ""
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "send-keys" && typed == "" {
+				typed = args[3]
+			}
+			if args[0] == tt.fail {
+				return "", errors.New("no " + tt.fail)
+			}
+			return "", nil
+		})
+		err := Options{Name: "proof"}.createLayout(c, "proof", t.TempDir(), long, 120, 40, func(string) {})
+		if (err != nil) != (tt.fail != "") {
+			t.Fatalf("failing %q: %v", tt.fail, err)
+		}
+		files, err := filepath.Glob(filepath.Join(starts, "*"))
+		if err != nil || (len(files) == 1) != tt.left {
+			t.Fatalf("failing %q: start files %q, %v; want one left: %t", tt.fail, files, err, tt.left)
+		}
+		if !tt.left {
+			continue
+		}
+		line, err := os.ReadFile(files[0])
+		if typed != `eval "$(command cat '`+files[0]+`')"` || err != nil || !strings.HasSuffix(string(line), " && "+long+"\n") {
+			t.Errorf("failing %q: typed %q for %s holding %.80q, %v", tt.fail, typed, files[0], line, err)
 		}
 	}
 }

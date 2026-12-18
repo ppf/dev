@@ -16,6 +16,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/ptywrap"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -285,7 +286,7 @@ func hasSession(c *tmux.Client, name string) (bool, error) {
 	return err == nil, err
 }
 
-// agentCommand is what session's Agent pane types to start kind (bareCommand), agent.MarkerEnv set for it alone: the
+// agentCommand is the line session's Agent pane runs to start kind (bareCommand; typed as agent.Typed has it), agent.MarkerEnv set for it alone: the
 // pane's shell runs user-only commands again once it exits or is suspended, and an alias for a bare codex applies.
 func (opts Options) agentCommand(session, dir, rules string) (string, error) {
 	kind := cmp.Or(opts.Agent, agent.Claude)
@@ -295,7 +296,7 @@ func (opts Options) agentCommand(session, dir, rules string) (string, error) {
 		return "", err
 	}
 	if kind == agent.Codex && rules != "" {
-		// Inline instructions can exceed the terminal's input limit.
+		// Inline instructions would put every such start over agent.TypedMax.
 		cmd += ` -c "developer_instructions=$_dev_codex_rules"`
 		line := agent.Marked(kind, cmd, worker && opts.WorkerGoTrimpath)
 		return `_dev_codex_rules=$(command cat ` + tmux.ShellJoin(rules) + `) && ` + line +
@@ -410,16 +411,24 @@ func (opts Options) createLayout(c *tmux.Client, session, path, agentCmd string,
 		return strings.TrimSpace(res)
 	}
 
+	// cd first: in a removed server directory tmux 3.8 starts panes there, ignoring -c
+	cd := "cd " + tmux.ShellJoin(path) + " && "
+	// Before the session: a start file that cannot be written leaves no session without its agent
+	typed, remove, err := agent.Typed(config.StateDir, cd+agentCmd)
+	if err != nil {
+		return fmt.Errorf("agent start file: %w", err)
+	}
+
 	// From home: with no server yet, this starts it
 	if _, err := c.RunFromHome("new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height),
 		"-s", session, "-c", path, "-n", "Agent"); err != nil {
-		return err
+		return errors.Join(err, remove())
 	}
 	if opts.Mark != nil {
 		if err := opts.Mark(session); err != nil {
 			// Run again, the start would take it for another's session and never mark it
 			_, killErr := c.Run("kill-session", "-t", target)
-			return errors.Join(fmt.Errorf("marking %s as a worker: %w", session, err), killErr)
+			return errors.Join(fmt.Errorf("marking %s as a worker: %w", session, err), killErr, remove())
 		}
 	}
 	run("set-option", "-t", target, "@project", opts.Name)
@@ -433,9 +442,11 @@ func (opts Options) createLayout(c *tmux.Client, session, path, agentCmd string,
 	if set := opts.Start.SetOptions(target); set != nil {
 		run(set...)
 	}
-	// cd first: in a removed server directory tmux 3.8 starts panes there, ignoring -c
-	cd := "cd " + tmux.ShellJoin(path) + " && "
-	run("send-keys", "-t", target+"1", cd+agentCmd, "Enter")
+	run("send-keys", "-t", target+"1", typed, "Enter")
+	if err != nil {
+		// Not typed. Once typed the file stays for the pane's shell, also when a later step fails
+		return errors.Join(err, remove())
+	}
 	claude := run("display-message", "-t", target+"1.1", "-p", "#{pane_id}")
 	lazygit := run("split-window", "-t", claude, "-h", "-l", "50%", "-c", path, "-PF", "#{pane_id}")
 	// LazyGit checks for updates over the network on startup.
