@@ -28,7 +28,7 @@ func TestApproval(t *testing.T) {
 	get := func(state string) Entry {
 		t.Helper()
 		e, err := s.Find("thursday")
-		if err != nil || e.State != state {
+		if err != nil || e.State != state || e.Usable() != (state == "approved") {
 			t.Fatalf("expected %s, got %s: %v", state, e.State, err)
 		}
 		return e

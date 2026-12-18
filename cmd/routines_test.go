@@ -99,6 +99,9 @@ check="private details"
 	if out := run("", "list"); !strings.Contains(out, "thursday  Thu 09:00  manager  approved") {
 		t.Fatal(out)
 	}
+	if out := run("", "approve", "thursday"); !strings.Contains(out, "already approved") || strings.Contains(out, "Type \"yes\"") {
+		t.Fatal(out)
+	}
 	if err := os.WriteFile(path, []byte(strings.Replace(string(data), "500", "501", 1)), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -228,5 +231,52 @@ func TestRoutineRequiresYes(t *testing.T) {
 	}
 	if _, _, err := execute(t, "yikes\n", "routines", "approve", "thursday"); err == nil || !strings.Contains(err.Error(), "not approved") {
 		t.Fatalf("accepted yikes: %v", err)
+	}
+}
+
+func TestRoutineInventoryErrors(t *testing.T) {
+	cfg, state := setupChannelsEnv(t, `[[project]]
+name="demo"
+path="/demo"
+[[project.channel]]
+name="mail"
+type="fake"
+check="demo"
+`)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, "Library", "LaunchAgents")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "dev.serve.plist"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(filepath.Dir(cfg), "routines.toml")
+	if out, _, err := execute(t, "", "routines", "list"); err != nil || !strings.Contains(out, path) {
+		t.Fatalf("%s %v", out, err)
+	}
+	if _, _, err := execute(t, "", "routines", "show", "absent"); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatal(err)
+	}
+	target := path + ".target"
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err := execute(t, "", "routines", "list"); err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(out, "demo/mail") || !strings.Contains(out, "dev.serve.plist") {
+		t.Fatalf("%s %v", out, err)
+	}
+	if err := os.WriteFile(target, []byte("[broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(state, "channels"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(state, "channels", "approvals.jsonl"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := execute(t, "", "routines", "list")
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "channel approvals") || !strings.Contains(out, "dev.serve.plist") {
+		t.Fatalf("%s %v", out, err)
 	}
 }

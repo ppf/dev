@@ -98,7 +98,9 @@ func readDefinitions(path string) ([]Definition, error) {
 	}
 	data, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil, nil
+		if _, statErr := os.Lstat(path); os.IsNotExist(statErr) {
+			return nil, nil
+		}
 	}
 	if err != nil {
 		return nil, err
@@ -123,10 +125,11 @@ func readDefinitions(path string) ([]Definition, error) {
 		if err := d.validate(); err != nil {
 			return nil, fmt.Errorf("routine %q: %w", d.ID, err)
 		}
-		if seen[d.ID] {
+		id := strings.ToLower(d.ID)
+		if seen[id] {
 			return nil, fmt.Errorf("duplicate routine %q", d.ID)
 		}
-		seen[d.ID] = true
+		seen[id] = true
 	}
 	return file.Routines, nil
 }

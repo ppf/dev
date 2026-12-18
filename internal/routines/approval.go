@@ -40,6 +40,8 @@ type Entry struct {
 	revision int
 }
 
+func (e Entry) Usable() bool { return e.State == "approved" }
+
 // Journal checksums pin record JSON. Never rename or reorder fields, and append new ones with omitempty.
 type record struct {
 	ID       string      `json:"ID"`
@@ -133,7 +135,10 @@ func (j journal) save(dir int) error {
 	if err := unix.Renameat(dir, tmp, dir, approvals); err != nil {
 		return err
 	}
-	return unix.Fsync(dir)
+	if err := unix.Fsync(dir); err != nil {
+		return fmt.Errorf("routine approval history saved, not confirmed on disk: %w", err)
+	}
+	return nil
 }
 
 func (j journal) entry(d Definition) Entry {
@@ -193,7 +198,7 @@ func (s Store) Find(id string) (Entry, error) {
 			return e, nil
 		}
 	}
-	return Entry{}, fmt.Errorf("routine %q not found", id)
+	return Entry{}, fmt.Errorf("routine %q not found in %s", id, s.ConfigPath)
 }
 
 func (s Store) Approve(shown Entry) error {
@@ -210,7 +215,7 @@ func (s Store) Approve(shown Entry) error {
 			if current.revision != shown.revision || d.SHA256() != shown.SHA256() {
 				break
 			}
-			if current.State == "approved" {
+			if current.Usable() {
 				return record{}, errors.New("routine already approved")
 			}
 			return record{ID: d.ID, SHA256: d.SHA256(), Snapshot: &d}, nil

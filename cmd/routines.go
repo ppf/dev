@@ -110,8 +110,12 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 		e.Agent, e.Model, effort, e.CostCapUSDCents/100, e.CostCapUSDCents%100, routineLines(e.Task), routineLines(e.Done), e.SHA256()); err != nil {
 		return err
 	}
-	if !approve || e.State == "approved" {
+	if !approve {
 		return nil
+	}
+	if e.Usable() {
+		_, err := fmt.Fprintf(out, "Routine %s is already approved.\n", e.ID)
+		return err
 	}
 	if err := checkRoutineAccess(cmd, e.Definition); err != nil {
 		return err
@@ -153,6 +157,16 @@ func routineLines(s string) string {
 }
 
 func listRoutines(cmd *cobra.Command, _ []string) error {
+	out := cmd.OutOrStdout()
+	fmt.Fprintln(out, "Routines (definitions only)")
+	routinesErr := listDefinitions(out)
+	fmt.Fprintln(out, "\nChannels")
+	channelsErr := listRoutineChannels(cmd, out)
+	fmt.Fprintln(out, "\nLaunchAgents (filenames only)")
+	return errors.Join(routinesErr, channelsErr, listLaunchAgentNames(out))
+}
+
+func listDefinitions(out io.Writer) error {
 	store, err := routines.DefaultStore()
 	if err != nil {
 		return err
@@ -161,15 +175,18 @@ func listRoutines(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	out := cmd.OutOrStdout()
-	fmt.Fprintln(out, "Routines (definitions only)")
+	if len(entries) == 0 {
+		_, err := fmt.Fprintf(out, "No routines configured in %s.\n", store.ConfigPath)
+		return err
+	}
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, e := range entries {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", e.ID, e.Schedule, e.Target, e.State)
 	}
-	if err := tw.Flush(); err != nil {
-		return err
-	}
+	return tw.Flush()
+}
+
+func listRoutineChannels(cmd *cobra.Command, out io.Writer) error {
 	channels, err := loadChannelStore(cmd)
 	if err != nil {
 		return err
@@ -178,13 +195,14 @@ func listRoutines(cmd *cobra.Command, _ []string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	fmt.Fprintln(out, "\nChannels")
+	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, job := range jobs {
 		fmt.Fprintf(tw, "%s/%s\tevery %dm\t%s\n", sanitizeTerminal(job.Project), sanitizeTerminal(job.Channel.Name), job.CheckMinutes, job.State)
 	}
-	if err := tw.Flush(); err != nil {
-		return err
-	}
+	return tw.Flush()
+}
+
+func listLaunchAgentNames(out io.Writer) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -193,7 +211,6 @@ func listRoutines(cmd *cobra.Command, _ []string) error {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	fmt.Fprintln(out, "\nLaunchAgents (filenames only)")
 	for _, file := range files {
 		name := file.Name()
 		if file.IsDir() || !strings.HasSuffix(name, ".plist") {

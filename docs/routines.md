@@ -4,7 +4,8 @@ Use one `[[routine]]` table per task in `~/.config/dev/routines.toml` (under
 `$XDG_CONFIG_HOME/dev` when set). See the [Thursday example](../internal/routines/testdata/thursday.toml).
 Thursday at 09:00 and USD 5 per run are examples only. Nothing is installed or run.
 
-- Give each routine a unique `id`. Set `schedule` to `daily` or a three-letter
+- Give each routine a unique `id` (duplicates differing only in case are rejected).
+  Set `schedule` to `daily` or a three-letter
   weekday (`Mon` through `Sun`), a space and local 24-hour `HH:MM`.
   Local means the Mac's time zone at run time. A zone change can repeat or skip a time.
 - Use `target = "manager"` without a project, or pair `project = "demo"`
@@ -17,7 +18,8 @@ Thursday at 09:00 and USD 5 per run are examples only. Nothing is installed or r
 - Optional `effort` for Claude and Codex accepts `low`, `medium`, `high`, `xhigh`
   or `max`. Codex also accepts `ultra`. Omit it for agy.
 - Write the literal task in `task` and completion criteria in `done`. Both
-  accept multiple lines. Use a positive integer for `cost_cap_usd_cents`.
+  accept multiple lines with at most two consecutive blank lines. Invisible
+  characters and variation selectors are rejected. Use a positive integer for `cost_cap_usd_cents`.
 
 `dev routines list` shows definitions, configured channels with their check
 intervals, and matching filenames in `~/Library/LaunchAgents` (plists starting
@@ -40,3 +42,5 @@ IDs, actions, timestamps and the full approved definitions, including task
 and completion text. Withdrawal retains that history. Keep secrets out of
 definitions. Re-approval shows changes from the last saved definition.
 If the journal is damaged, moving it aside returns every routine to `waiting`.
+Restoring an old journal can restore approvals you later withdrew. Check
+the current definitions and approvals after restoring a backup.
