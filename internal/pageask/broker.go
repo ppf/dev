@@ -1,0 +1,480 @@
+package pageask
+
+import (
+	"bufio"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"sync"
+	"syscall"
+	"time"
+)
+
+const (
+	socketFile = "questions.sock"
+	lockFile   = "questions.lock"
+	offFile    = "questions.off"
+	// maxLine caps a message: a longer question opens in the terminal.
+	maxLine = 1 << 20
+	// keepEnded is how long a call that ended is remembered, by its id alone, for an answer that comes too late.
+	keepEnded = 30 * time.Minute
+)
+
+// How a held call was let go, or why it wasn't held: its dialog opens in the terminal.
+const (
+	LetTerminal = "terminal" // the user picked it on the page
+	LetOff      = "off"      // the switch is off
+	LetNobody   = "nobody"   // no paired device may answer
+	LetRefused  = "refused"  // not a call this dev serve can hold
+)
+
+// What an answer, or a hand-over to the terminal, led to. Nothing was sent but for Sent, and maybe for Unknown.
+const (
+	Sent     = "sent"
+	Terminal = "terminal" // handed to the terminal, now or before
+	Taken    = "taken"    // answered before
+	Changed  = "changed"
+	Gone     = "gone"
+	Unknown  = "unknown"
+)
+
+// message is a line between the hook and the broker.
+type message struct {
+	// The hook's
+	Op     string          `json:"op,omitempty"` // "hold" or "list"
+	Socket string          `json:"socket,omitempty"`
+	Pane   string          `json:"pane,omitempty"`
+	ID     string          `json:"id,omitempty"`
+	Input  json.RawMessage `json:"input,omitempty"`
+	At     int64           `json:"at,omitempty"`
+	Took   *bool           `json:"took,omitempty"`
+	// The broker's
+	Held    bool   `json:"held,omitempty"`
+	Beat    bool   `json:"beat,omitempty"`
+	Let     string `json:"let,omitempty"`
+	Digest  string `json:"digest,omitempty"`
+	Picks   []Pick `json:"picks,omitempty"`
+	Holding []Held `json:"holding,omitempty"`
+}
+
+// Held is a call waiting for its answer.
+type Held struct {
+	ID     string `json:"id"`
+	Digest string `json:"digest"`
+	Socket string `json:"socket"` // the tmux server's
+	Pane   string `json:"pane"`
+	At     int64  `json:"at"`
+	Asks   []Ask  `json:"asks"`
+	// Answering: an answer went out and its hook hasn't said it took it
+	Answering bool `json:"answering,omitempty"`
+}
+
+type holding struct {
+	Held
+	call Call
+	conn *conn
+	took chan bool
+}
+
+type ended struct {
+	how string
+	at  time.Time
+}
+
+// Broker holds the questions of the Claudes whose hooks reach its socket, in dev serve.
+type Broker struct {
+	Dir string // private (0700): whoever reaches the socket reads the questions
+	// Allowed is whether any device may answer now.
+	Allowed func() (bool, error)
+	// Known is whether pane is on the tmux server of socket, which this dev serve shows.
+	Known func(socket, pane string) bool
+	// OnRun runs once Run holds the questions, no other dev serve.
+	OnRun func()
+
+	mu    sync.Mutex
+	held  map[string]*holding
+	ended map[string]ended
+}
+
+// Timings; tests shorten them.
+var (
+	beatEvery = 5 * time.Second
+	deadAfter = 20 * time.Second // of silence from the broker
+	ackWait   = 5 * time.Second
+	recheck   = 2 * time.Second
+	lockRetry = time.Second
+	sayWait   = 5 * time.Second
+)
+
+// Run holds questions until ctx ends, once no other dev serve on Dir does. What it held then goes back to the hooks, which
+// look for the next dev serve for a moment (Hold) before their dialogs open.
+func (b *Broker) Run(ctx context.Context) error {
+	lock, err := os.OpenFile(filepath.Join(b.Dir, lockFile), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			return fmt.Errorf("lock %s: %w", lock.Name(), err)
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(lockRetry):
+		}
+	}
+	path := filepath.Join(b.Dir, socketFile)
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) { // a crashed one's
+		return err
+	}
+	ln, err := net.Listen("unix", path)
+	if err != nil {
+		return err
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		_ = ln.Close()
+		return err
+	}
+	if b.OnRun != nil {
+		b.OnRun()
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		<-ctx.Done()
+		_ = ln.Close() // removes the socket too
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		for _, h := range b.held {
+			_ = h.conn.Close()
+		}
+	}()
+	go b.watch(ctx)
+	for {
+		c, err := ln.Accept()
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		go b.serve(ctx, newConn(c))
+	}
+}
+
+// watch lets every held question go once nobody may answer it any more, and beats to the hooks meanwhile.
+func (b *Broker) watch(ctx context.Context) {
+	check, beat := time.NewTicker(recheck), time.NewTicker(beatEvery)
+	defer check.Stop()
+	defer beat.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-beat.C:
+			for _, h := range b.holdings() {
+				_ = h.conn.say(message{Beat: true}) // a hook that is gone ends its serve
+			}
+		case <-check.C:
+			b.Recheck()
+		}
+	}
+}
+
+func (b *Broker) holdings() []*holding {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var hs []*holding
+	for _, h := range b.held {
+		hs = append(hs, h)
+	}
+	return hs
+}
+
+// Recheck lets every held question go if the switch is off or no device may answer.
+func (b *Broker) Recheck() {
+	hs := b.holdings()
+	if len(hs) == 0 {
+		return
+	}
+	if why := b.refusal(); why != "" {
+		for _, h := range hs {
+			b.letGo(h, why)
+		}
+	}
+}
+
+// refusal is why no question is held now; "" when they are.
+func (b *Broker) refusal() string {
+	if off, err := Off(b.Dir); off || err != nil {
+		return LetOff
+	}
+	if ok, err := b.Allowed(); !ok || err != nil {
+		return LetNobody
+	}
+	return ""
+}
+
+// letGo opens h's dialog in the terminal, unless an answer is on its way; false then.
+func (b *Broker) letGo(h *holding, why string) bool {
+	b.mu.Lock()
+	if h.Answering || b.held[h.ID] != h {
+		b.mu.Unlock()
+		return false
+	}
+	b.end(h, Terminal)
+	b.mu.Unlock()
+	_ = h.conn.say(message{Let: why}) // a hook that is gone asks nothing; one that doesn't hear it sees the close
+	_ = h.conn.Close()
+	return true
+}
+
+// end drops h, remembering how it ended. b.mu is held.
+func (b *Broker) end(h *holding, how string) {
+	delete(b.held, h.ID)
+	now := time.Now()
+	for id, e := range b.ended {
+		if now.Sub(e.at) > keepEnded {
+			delete(b.ended, id)
+		}
+	}
+	if b.ended == nil {
+		b.ended = map[string]ended{}
+	}
+	b.ended[h.ID] = ended{how, now}
+}
+
+func (b *Broker) serve(ctx context.Context, c *conn) {
+	defer func() { _ = c.Close() }()
+	_ = c.SetReadDeadline(time.Now().Add(sayWait))
+	m, err := c.hear()
+	if err != nil {
+		return
+	}
+	switch m.Op {
+	case "list":
+		_ = c.say(message{Holding: b.List()})
+		return
+	case "hold":
+	default:
+		return
+	}
+	_ = c.SetReadDeadline(time.Time{})
+	h, why := b.hold(c, m)
+	if why != "" {
+		_ = c.say(message{Let: why})
+		return
+	}
+	defer func() {
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.held[h.ID] == h {
+			if h.Answering {
+				b.end(h, Unknown)
+			} else if ctx.Err() == nil {
+				b.end(h, Gone)
+			} else {
+				delete(b.held, h.ID) // its hook finds the next dev serve
+			}
+		}
+	}()
+	if c.say(message{Held: true}) != nil {
+		return
+	}
+	for {
+		m, err := c.hear()
+		if err != nil {
+			return
+		}
+		if m.Took != nil {
+			select {
+			case h.took <- *m.Took:
+			default:
+			}
+		}
+	}
+}
+
+// hold takes m's call in, or says why not.
+func (b *Broker) hold(c *conn, m message) (*holding, string) {
+	call, err := Parse(m.ID, m.Input)
+	if err != nil || !b.Known(m.Socket, m.Pane) {
+		return nil, LetRefused
+	}
+	if why := b.refusal(); why != "" {
+		return nil, why
+	}
+	h := &holding{Held: Held{ID: call.ID, Digest: call.Digest, Socket: m.Socket, Pane: m.Pane, At: m.At, Asks: call.Asks}, call: call, conn: c, took: make(chan bool, 1)}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.held[h.ID] != nil {
+		return nil, LetRefused
+	}
+	if b.held == nil {
+		b.held = map[string]*holding{}
+	}
+	b.held[h.ID] = h
+	delete(b.ended, h.ID)
+	return h, ""
+}
+
+// List is the questions held now, the oldest first.
+func (b *Broker) List() []Held {
+	var out []Held
+	b.mu.Lock()
+	for _, h := range b.held {
+		out = append(out, h.Held)
+	}
+	b.mu.Unlock()
+	slices.SortFunc(out, func(x, y Held) int { return cmp.Or(cmp.Compare(x.At, y.At), cmp.Compare(x.ID, y.ID)) })
+	return out
+}
+
+// find is the call id held with digest and not answered yet, else what became of it. b.mu is held.
+func (b *Broker) find(id, digest string) (*holding, string) {
+	h := b.held[id]
+	switch {
+	case h == nil:
+		switch b.ended[id].how {
+		case Sent, Unknown:
+			return nil, Taken
+		case Terminal:
+			return nil, Terminal
+		}
+		return nil, Gone
+	case h.Digest != digest:
+		return nil, Changed
+	case h.Answering:
+		return nil, Taken
+	}
+	return h, ""
+}
+
+// Answer gives the call id, shown with digest, the picks: once, the first one wins. An error is the picks' own.
+func (b *Broker) Answer(id, digest string, picks []Pick) (string, error) {
+	b.mu.Lock()
+	h, why := b.find(id, digest)
+	if h == nil {
+		b.mu.Unlock()
+		return why, nil
+	}
+	if _, err := h.call.Answers(picks); err != nil {
+		b.mu.Unlock()
+		return "", err
+	}
+	h.Answering = true
+	b.mu.Unlock()
+	if err := h.conn.say(message{Digest: digest, Picks: picks}); err != nil {
+		_ = h.conn.Close()
+		return Unknown, nil
+	}
+	select {
+	case took := <-h.took:
+		how := Sent
+		if !took {
+			how = Changed
+		}
+		b.mu.Lock()
+		defer b.mu.Unlock()
+		if b.held[id] == h {
+			b.end(h, map[bool]string{true: Sent, false: Gone}[took])
+		}
+		return how, nil
+	case <-h.conn.closed:
+	case <-time.After(ackWait):
+	}
+	return Unknown, nil
+}
+
+// ToTerminal opens the dialog of the call id, shown with digest, in the terminal.
+func (b *Broker) ToTerminal(id, digest string) string {
+	b.mu.Lock()
+	h, why := b.find(id, digest)
+	b.mu.Unlock()
+	switch {
+	case h == nil:
+		return why
+	case !b.letGo(h, LetTerminal):
+		return Taken
+	}
+	return Terminal
+}
+
+// Off is whether the user turned the questions on the page off.
+func Off(dir string) (bool, error) {
+	_, err := os.Stat(filepath.Join(dir, offFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// Switch turns the questions on the page on or off; a running dev serve lets those it holds go within recheck.
+func Switch(dir string, on bool) error {
+	path := filepath.Join(dir, offFile)
+	if !on {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return err
+		}
+		return os.WriteFile(path, nil, 0o600)
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// conn is a connection of JSON lines, written from any goroutine.
+type conn struct {
+	net.Conn
+	in     *bufio.Scanner
+	mu     sync.Mutex
+	once   sync.Once
+	closed chan struct{}
+}
+
+func newConn(c net.Conn) *conn {
+	in := bufio.NewScanner(c)
+	in.Buffer(nil, maxLine)
+	return &conn{Conn: c, in: in, closed: make(chan struct{})}
+}
+
+func (c *conn) Close() error {
+	c.once.Do(func() { close(c.closed) })
+	return c.Conn.Close()
+}
+
+func (c *conn) say(m message) error {
+	line, err := json.Marshal(m)
+	if err != nil {
+		return err
+	}
+	if len(line) >= maxLine {
+		return errors.New("the message is too long")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_ = c.SetWriteDeadline(time.Now().Add(sayWait))
+	_, err = c.Write(append(line, '\n'))
+	return err
+}
+
+func (c *conn) hear() (message, error) {
+	var m message
+	if !c.in.Scan() {
+		return m, cmp.Or(c.in.Err(), net.ErrClosed)
+	}
+	return m, json.Unmarshal(c.in.Bytes(), &m)
+}

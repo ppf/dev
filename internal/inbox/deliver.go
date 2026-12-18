@@ -61,6 +61,7 @@ type workerView struct {
 	Since      string `tmux:"@agent_since"`
 	WaitingFor string `tmux:"@agent_waiting_for"`
 	Question   string `tmux:"@agent_question"`
+	Answers    string `tmux:"@dev_user_answers"`
 	Outside    string `tmux:"@dev_started_outside"`
 	Herd       string `tmux:"@dev_herd"` // set when the worker is itself a boss
 }

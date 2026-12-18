@@ -897,13 +897,13 @@ const (
 // is optional: a name starting with - would be taken for a flag. A worker (a new session dev agent start
 // opens from a pane; workerExe is its dev, "" for any other claude) starts without Remote Control, session unused, even
 // under remoteControlAtStartup: --settings outranks the user's settings. Every claude under DEV_PROOF (a proof or test
-// run) starts the same way. A worker also gets CompactHook, which brings back its standing rules.
+// run) starts the same way. A worker also gets Hooks.
 func ClaudeArgv(session, workerExe string, args ...string) []string {
 	argv := append([]string{Claude}, args...)
 	proof := os.Getenv(ProofEnv) != ""
 	switch {
 	case workerExe != "":
-		data, err := json.Marshal(map[string]any{"hooks": CompactHook(workerExe), "remoteControlAtStartup": false})
+		data, err := json.Marshal(map[string]any{"hooks": Hooks(workerExe), "remoteControlAtStartup": false})
 		if err != nil {
 			panic(err) // maps of strings, bools and ints always marshal
 		}
@@ -916,10 +916,21 @@ func ClaudeArgv(session, workerExe string, args ...string) []string {
 	return append(argv, "--remote-control="+session)
 }
 
-// CompactHook is the hooks setting running exe's dev state after a compaction, which the user's own hooks don't match.
-func CompactHook(exe string) map[string]any {
-	hook := map[string]any{"type": "command", "command": tmux.ShellJoin(exe, "state", "idle"), "timeout": 5}
-	return map[string]any{"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": []any{hook}}}}
+// pageHookTimeout is the page hook's in seconds, past the day it waits at most (pageask.Limit).
+const pageHookTimeout = 24*60*60 + 60
+
+// Hooks is the hooks setting of a Claude dev starts, beside the user's own hooks: exe's dev state after a compaction, which
+// brings back its standing rules or a boss's list, and dev question --page, which asks its questions on the manager page.
+func Hooks(exe string) map[string]any {
+	on := func(matcher string, hook map[string]any) []any {
+		hook["type"] = "command"
+		return []any{map[string]any{"matcher": matcher, "hooks": []any{hook}}}
+	}
+	return map[string]any{
+		"SessionStart": on("compact", map[string]any{"command": tmux.ShellJoin(exe, "state", "idle"), "timeout": 5}),
+		"PreToolUse": on(AskUserQuestion, map[string]any{"command": tmux.ShellJoin(exe, "question", "--page"), "timeout": pageHookTimeout,
+			"statusMessage": "The question waits on the manager page (dev)"}),
+	}
 }
 
 // Efforts are the levels claude's --effort takes.

@@ -852,14 +852,16 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	}
 	var spillErr error
 	var handErr error
-	if ok && n.Kind == Decision && w.Herd == "" && w.Outside == "" {
+	// The user took its question from the manager page to the terminal: no one relays it
+	theirs := n.Kind == Decision && agent.UserAnswers(w.Answers, w.Question) != ""
+	if ok && !theirs && n.Kind == Decision && w.Herd == "" && w.Outside == "" {
 		n.Handed, handErr = handOver(c, clk, b, w, n)
 	}
 	if ok && n.Kind != Decision {
 		// The worker moved on: its hand-over mark goes, or a decision of the same second (@agent_since) would match it
 		handErr = b.Box.unhand(w.Session)
 	}
-	if w.Herd == "" || up(n.Kind) || e.Name == "UserPromptSubmit" {
+	if !theirs && (w.Herd == "" || up(n.Kind) || e.Name == "UserPromptSubmit") {
 		if ok {
 			if n.Kind == Finished {
 				if text, err := b.Box.spill(n); text != n.Text {

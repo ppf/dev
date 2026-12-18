@@ -19,6 +19,7 @@ import (
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -73,6 +74,25 @@ type LiveDialog struct {
 	Cut      bool   `json:"cut,omitempty"`
 	Answered bool   `json:"answered,omitempty"`
 	GotoCmd  string `json:"goto_cmd"`
+	// Questions are those of a Claude's AskUserQuestion that waits on the page, not in the terminal: whole, and answered
+	// with a QuestionReply that names Nonce (the call) and Key (its content)
+	Questions []LiveQuestion `json:"questions,omitempty"`
+	// Unseen: characters a reader can't see are written out in Questions, as [U+202E]
+	Unseen bool `json:"unseen,omitempty"`
+}
+
+type LiveQuestion struct {
+	Question string               `json:"question"`
+	Header   string               `json:"header,omitempty"`
+	Multi    bool                 `json:"multi,omitempty"`
+	Options  []LiveQuestionOption `json:"options,omitempty"`
+}
+
+type LiveQuestionOption struct {
+	Label       string `json:"label"`
+	Desc        string `json:"desc,omitempty"`
+	Preview     string `json:"preview,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
 }
 
 // scrub puts all d shows of the prompt through f.
@@ -83,6 +103,32 @@ func (d *LiveDialog) scrub(f func(string) string) {
 		o.Label, o.Desc, _ = strings.Cut(f(o.Label+"\n"+o.Desc), "\n")
 	}
 	d.Title, d.Head, d.Body, d.Note = f(d.Title), f(d.Head), f(d.Body), f(d.Note)
+	d.Questions = slices.Clone(d.Questions)
+	for i := range d.Questions {
+		q := &d.Questions[i]
+		q.Question, q.Header, q.Options = f(q.Question), f(q.Header), slices.Clone(q.Options)
+		for k := range q.Options {
+			o := &q.Options[k]
+			o.Label, o.Desc, o.Preview = f(o.Label), f(o.Desc), f(o.Preview)
+		}
+	}
+}
+
+// QuestionReply answers the questions the page showed, told by their call (nonce) and content (key), one pick each; or
+// with Terminal opens their dialog in the terminal.
+type QuestionReply struct {
+	Session  string         `json:"session"`
+	Nonce    string         `json:"nonce"`
+	Key      string         `json:"key"`
+	Picks    []pageask.Pick `json:"picks"`
+	Terminal bool           `json:"terminal"`
+}
+
+func (r *QuestionReply) check() string {
+	if r.Nonce == "" || r.Key == "" || r.Terminal == (len(r.Picks) > 0) {
+		return "send the nonce and key of the questions shown, and picks or terminal"
+	}
+	return ""
 }
 
 // DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash.
@@ -325,6 +371,10 @@ type ManagerState struct {
 	TestMode bool `json:"test_mode,omitempty"`
 	// AnswersPrompts: the requesting device may answer permission prompts.
 	AnswersPrompts bool `json:"answers_prompts,omitempty"`
+	// AnswersQuestions: it may answer Claude's own questions, and turn them on the page on and off.
+	AnswersQuestions bool `json:"answers_questions,omitempty"`
+	// QuestionsOff: the user turned them off, so they open in the terminal.
+	QuestionsOff bool `json:"questions_off,omitempty"`
 	// MayRate: the requesting device may rate decisions/handoffs and overrule decisions.
 	MayRate bool `json:"may_rate,omitempty"`
 }

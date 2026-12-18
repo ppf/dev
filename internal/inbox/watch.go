@@ -83,6 +83,8 @@ type paneRow struct {
 	CodexLimit  string `tmux:"@dev_codex_limit"` // optCodexLimit
 	InboxOff    string `tmux:"@dev_boss_inbox"`  // "off" opts a boss out of manager supervision
 	StuckSince  string `tmux:"@dev_stuck_since"` // control.OptStuckSince
+	Question    string `tmux:"@agent_question"`
+	Answers     string `tmux:"@dev_user_answers"` // agent.OptUserAnswers
 }
 
 // teammates is the set of panes in rows that aren't their session's agent pane (agent.Detect, as dev agent
@@ -278,7 +280,10 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			}
 		}
 		since := time.Unix(unix(w.Since), 0)
+		userAnswers := agent.UserAnswers(w.Answers, w.Question)
 		switch {
+		case w.trusted == agent.Working && userAnswers == agent.OnPage:
+			// A tool run alongside its question ended: the question still waits
 		case w.trusted == agent.Working:
 			if w.screen != h.Screen {
 				h.Screen, h.ScreenAt = w.screen, now.Unix()
@@ -294,6 +299,8 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			}
 		case unix(w.Since) == 0:
 			// No stretch to time
+		case agent.Deciding(w.trusted, w.WaitingFor) && userAnswers != "":
+			// The user has it: notifyStuckDecisions reminds them, not the boss
 		case agent.Deciding(w.trusted, w.WaitingFor):
 			if held := now.Sub(since); held >= StuckDecision {
 				// Handed to the Manager, still there: it asks; else the boss relays it, and keeps it

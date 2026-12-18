@@ -17,7 +17,8 @@ import (
 )
 
 func newQuestionCmd() *cobra.Command {
-	return &cobra.Command{
+	var page bool
+	cmd := &cobra.Command{
 		Use:   "question",
 		Short: "Claude hook (PermissionRequest, PreToolUse of AskUserQuestion): record the dialog's question on its tmux pane (or a desktop app session's hook file)",
 		Long: `Claude hook for PermissionRequest and PreToolUse (matcher AskUserQuestion): records what the dialog asks
@@ -25,9 +26,17 @@ func newQuestionCmd() *cobra.Command {
 so dev boss's picker and inbox decision notes can show it; in a desktop app session, in its hook file for dev
 desktop board (an AskUserQuestion also as a decision). In the manager's pane a hand-on question (a "Hand it on"
 option) drops the user's latest prompt and hand-on pick (an item's pick stays), so a dismissed one leaves none to hand on with; each of its
-question dialogs is counted by kind (dev todo tally). It never decides: nothing goes to stdout, where Claude reads a decision.`,
+question dialogs is counted by kind (dev todo tally). It never decides: nothing goes to stdout, where Claude reads a decision.
+
+--page is the hook dev gives the workers, bosses and manager it starts (--settings), beside yours: it asks an AskUserQuestion on
+the manager page and prints your answer for Claude. With no dev serve, no device that may answer (dev serve questions), the
+questions switched off, after a day, or on any error it prints nothing, and the dialog opens in the terminal as without it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if page {
+				askOnPage(cmd)
+				return nil
+			}
 			if os.Getenv("GROK_HOOK_EVENT") != "" { // As in dev state: Grok runs Claude's hooks too.
 				return nil
 			}
@@ -99,4 +108,6 @@ question dialogs is counted by kind (dev todo tally). It never decides: nothing 
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&page, "page", false, "Claude hook (PreToolUse of AskUserQuestion): ask it on the manager page and wait for the answer")
+	return cmd
 }

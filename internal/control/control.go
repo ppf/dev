@@ -78,6 +78,8 @@ type Agent struct {
 	Effort string `json:"effort,omitempty"`
 	// Questions are every question (tab) of the AskUserQuestion dialog it waits on, open or not; omitted when none.
 	Questions []Question `json:"questions,omitempty"`
+	// UserAnswers is where the user answers Questions themselves, "page" or "terminal": not to be relayed. Else omitted.
+	UserAnswers string `json:"user_answers,omitempty"`
 	// Deciding marks a state waiting on the user's decision (a permission prompt or question), not Claude's idle reminder.
 	Deciding bool `json:"deciding,omitempty"`
 	// Wait is its planned wait (dev agent wait-until); omitted when none.
@@ -163,6 +165,7 @@ type row struct {
 	// Pane options of each pane: only the agent pane's count
 	WaitingFor string `tmux:"@agent_waiting_for"`
 	Question   string `tmux:"@agent_question"`
+	Answers    string `tmux:"@dev_user_answers"`
 	WaitUntil  string `tmux:"@dev_wait_until"`
 	WaitReason string `tmux:"@dev_wait_reason"`
 	// The key of its spent ledger, and the pane's conversation
@@ -335,7 +338,9 @@ func list(c *tmux.Client) (agents, without []Agent, err error) {
 		ag.ResumeAt, ag.Note = p.ResumeAt, p.Note
 		ag.Deciding = agent.Deciding(a.State, byID[a.Pane.ID].WaitingFor)
 		if p := byID[a.Pane.ID]; p.Question != "" {
-			ag.Questions = dialogQuestions(a.State, p.WaitingFor, p.Question)
+			if ag.Questions = dialogQuestions(a.State, p.WaitingFor, p.Question); ag.Questions != nil {
+				ag.UserAnswers = agent.UserAnswers(p.Answers, p.Question)
+			}
 		}
 		if a.CostOK {
 			ag.CostUSD = &a.Cost
@@ -517,6 +522,16 @@ type Status struct {
 	Since      string `tmux:"@agent_since"`
 	Session    string `tmux:"@agent_session"`
 	Active     string `tmux:"@agent_active"`
+	Question   string `tmux:"@agent_question"`
+	Answers    string `tmux:"@dev_user_answers"`
+}
+
+// UserAnswers is where the user answers the pane's question themselves (agent.UserAnswers), "" for no such question.
+func (s Status) UserAnswers() string {
+	if !agent.Deciding(s.Trusted(), s.WaitingFor) {
+		return ""
+	}
+	return agent.UserAnswers(s.Answers, s.Question)
 }
 
 // Trusted is the state when the hook that wrote it still runs in the pane, else "".
@@ -529,6 +544,9 @@ func (s Status) Trusted() string {
 func (s Status) checkPromptable() error {
 	if s.Trusted() != agent.Waiting || s.WaitingFor == agent.IdlePrompt {
 		return nil
+	}
+	if where := s.UserAnswers(); where != "" {
+		return fmt.Errorf("agent asks the user a question they answer themselves (%s): wait for it", where)
 	}
 	return fmt.Errorf("agent is waiting for a decision (%s): read it and answer with send-keys", cmp.Or(s.WaitingFor, "unknown"))
 }
@@ -553,6 +571,9 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 	st, err := ReadStatus(c, pane)
 	if err != nil {
 		return st, err
+	}
+	if agent.UserAnswers(st.Answers, st.Question) == agent.OnPage {
+		return st, nil // no dialog on its screen
 	}
 	if agent.AgyCommand(st.Command) && st.Trusted() == agent.Working {
 		return checkInterrupted(c, pane, st, screen.AgyInterrupted)
