@@ -476,7 +476,7 @@ func TestWorkerHookReviewLine(t *testing.T) {
 		{"fenced example, prose after", "Stop", "Example:\n~~~text\nreview: rounds=2 not_fixed=1\n~~~\nNo reviews ran.", unset},
 		{"no line", "Stop", "PR 8 open after 2 review rounds.", unset},
 		{"question after the line", "Stop", "Cap reached.\nreview: rounds=3 not_fixed=2\n\nMerge PR 7 or one more round?", unset},
-		{"prompt", "UserPromptSubmit", "", ""},
+		{"prompt", "UserPromptSubmit", "", unset},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
