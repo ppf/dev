@@ -80,3 +80,10 @@ func TestApproval(t *testing.T) {
 		t.Fatal("trusted damaged state")
 	}
 }
+
+func TestApprovalGolden(t *testing.T) {
+	s := Store{ConfigPath: "testdata/thursday.toml", StateDir: "testdata"}
+	if e, err := s.Find("thursday"); err != nil || e.State != "approved" {
+		t.Fatalf("stored approval: %s, %v", e.State, err)
+	}
+}

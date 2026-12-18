@@ -39,17 +39,18 @@ type Entry struct {
 	revision int
 }
 
+// Journal checksums pin record JSON. Never rename or reorder fields, and append new ones with omitempty.
 type record struct {
-	ID       string
-	SHA256   string
-	Withdraw bool
-	At       time.Time
+	ID       string    `json:"ID"`
+	SHA256   string    `json:"SHA256"`
+	Withdraw bool      `json:"Withdraw"`
+	At       time.Time `json:"At"`
 }
 
 // Keep the full history and its checksum in a single atomically replaced file.
 type journal struct {
-	Records  []record
-	Checksum string
+	Records  []record `json:"Records"`
+	Checksum string   `json:"Checksum"`
 }
 
 func (j journal) digest() (string, error) {

@@ -15,16 +15,17 @@ import (
 	"github.com/ppf/dev/internal/textcheck"
 )
 
+// Approval hashes pin this JSON layout. Never rename or reorder fields, and append new ones with omitempty.
 type Definition struct {
-	ID              string `toml:"id"`
-	Schedule        string `toml:"schedule"`
-	Project         string `toml:"project"`
-	Target          string `toml:"target"`
-	Agent           string `toml:"agent"`
-	Model           string `toml:"model"`
-	Task            string `toml:"task"`
-	Done            string `toml:"done"`
-	CostCapUSDCents int64  `toml:"cost_cap_usd_cents"`
+	ID              string `toml:"id" json:"ID"`
+	Schedule        string `toml:"schedule" json:"Schedule"`
+	Project         string `toml:"project" json:"Project"`
+	Target          string `toml:"target" json:"Target"`
+	Agent           string `toml:"agent" json:"Agent"`
+	Model           string `toml:"model" json:"Model"`
+	Task            string `toml:"task" json:"Task"`
+	Done            string `toml:"done" json:"Done"`
+	CostCapUSDCents int64  `toml:"cost_cap_usd_cents" json:"CostCapUSDCents"`
 }
 
 var (
