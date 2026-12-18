@@ -1,5 +1,5 @@
 // Package ratingbatch manages immutable batches of proposed decision ratings
-// for OpenBot chat confirmation (item #1185): pending queue listing with secret
+// for OpenBot chat confirmation: pending queue listing with secret
 // screening, canonical batch hashing, 24 h expiry, one state-wide append-only
 // hash-chained log under a single lock, history reconciliation, and user-only undo.
 package ratingbatch
@@ -19,7 +19,6 @@ import (
 	"unicode/utf8"
 
 	"github.com/ppf/dev/internal/inbox"
-	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/secrets"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
@@ -227,7 +226,7 @@ type ApplyRequest struct {
 	By        string
 	RequestID string
 	Payload   ApplyPayload
-	// CheckProjectAllowed, when non-nil, re-verifies that batch.Project and bot are still opted in before any write.
+	// CheckProjectAllowed, when non-nil, re-verifies that batch.Project is still opted in before any write.
 	CheckProjectAllowed func(project string) error
 }
 
@@ -607,6 +606,3 @@ func ParseBatchID(raw string) (string, error) {
 	}
 	return id, nil
 }
-
-// Verify openbot import stays used via request ID validation in store.go (keep package lean).
-var _ = openbot.CheckRequestID

@@ -543,11 +543,8 @@ func (s Store) loadLivePending(project string, now time.Time) (
 	}
 
 	slices.SortFunc(items, func(a, b PendingItem) int {
-		if !a.At.Equal(b.At) {
-			if a.At.Before(b.At) {
-				return -1
-			}
-			return 1
+		if c := a.At.Compare(b.At); c != 0 {
+			return c
 		}
 		return strings.Compare(a.Ref, b.Ref)
 	})

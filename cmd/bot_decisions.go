@@ -249,7 +249,7 @@ func newBotDecisionsApplyCmd() *cobra.Command {
 				By:                  by,
 				RequestID:           requestID,
 				Payload:             payload,
-				CheckProjectAllowed: func(project string) error { return checkBotDecisionProject(project) },
+				CheckProjectAllowed: checkBotDecisionProject,
 			}, time.Now())
 			if err != nil {
 				return botDecisionError(cmd, err)
@@ -292,7 +292,7 @@ func newBotDecisionsStatusCmd() *cobra.Command {
 			if err != nil {
 				return botFailure(cmd, 1, err)
 			}
-			out, err := st.Status(normID, by, true, func(project string) error { return checkBotDecisionProject(project) }, time.Now())
+			out, err := st.Status(normID, by, true, checkBotDecisionProject, time.Now())
 			if err != nil {
 				return botDecisionError(cmd, err)
 			}
