@@ -1,0 +1,45 @@
+
+\x1b[38;5;174m ▐\x1b[48;5;16m▛███▛█\x1b[39m\x1b[49m   \x1b[1mClaude Code\x1b[0m \x1b[38;5;248mv2.1.352\x1b[39m
+\x1b[38;5;174m▝▜\x1b[48;5;16m█████\x1b[49m█▀\x1b[39m  \x1b[38;5;248mOpus 5.5 · API Usage Billing\x1b[39m
+\x1b[38;5;174m ▝▝   ▝▝ \x1b[39m  \x1b[38;5;248m/private/tmp/ap13/work\x1b[39m
+
+
+\x1b[38;5;248m∷\x1b[39m \x1b[3m\x1b[38;5;248mAuto mode lets Claude handle permission prompts automatically — Claude checks each tool call for risky actions\x1b[0m
+  \x1b[3m\x1b[38;5;248mand prompt injection before executing. Actions Claude identifies as safe are executed, while actions Claude \x1b[0m
+  \x1b[3m\x1b[38;5;248midentifies as risky are blocked and Claude may try a different approach. Ideal for long-running tasks. \x1b[0m
+  \x1b[3m\x1b[38;5;248mSessions are slightly more expensive. Claude can make mistakes that allow harmful commands to run, it's \x1b[0m
+  \x1b[3m\x1b[38;5;248mrecommended to only use in isolated environments. Shift+Tab to change mode.\x1b[0m
+
+\x1b[38;5;248m\x1b[48;5;236m❯ \x1b[38;5;231mgo\x1b[39m
+
+\x1b[38;5;248m\x1b[49m⏺\x1b[39m Probing
+\x1b[38;5;248m  ⎿  $ rm -rf /tmp/ap13/work\x1b[39m
+
+
+
+
+
+
+
+
+
+
+
+
+\x1b[38;5;153m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+\x1b[39m \x1b[1m\x1b[38;5;153mBash command\x1b[0m
+ \x1b[38;5;248mprobe\x1b[39m
+
+\x1b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+\x1b[39m rm -rf /tmp/ap13/work
+\x1b[38;5;239m╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+
+\x1b[39m Dangerous rm operation on working directory or its ancestor: /tmp/ap13/work
+ \x1b[38;5;220m⚠ Claude Code will automatically block this request in 0:01, to avoid holding up an unattended session\x1b[39m
+
+
+ Do you want to proceed?
+ \x1b[38;5;153m❯\x1b[39m \x1b[38;5;248m1. \x1b[38;5;153mYes\x1b[39m
+   \x1b[38;5;248m2. \x1b[39mNo
+
+ \x1b[38;5;248mtab to amend · esc to cancel\x1b[39m
