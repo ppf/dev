@@ -26,8 +26,10 @@ func TestChain(t *testing.T) {
 		t.Fatal("the tick a wake replaced refreshed")
 	}
 	// A wake during that refresh runs another right after it, once
-	if c.Wake() || c.Wake() {
-		t.Fatal("a wake during a refresh started a second one")
+	for range 2 {
+		if c.Wake() {
+			t.Fatal("a wake during a refresh started a second one")
+		}
 	}
 	if again, _ := c.Done(); !again {
 		t.Fatal("the wake during the refresh was lost")

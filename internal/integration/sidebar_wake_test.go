@@ -38,7 +38,7 @@ func TestSidebarSleepsAndWakes(t *testing.T) {
 	// The hook's signal: only the marked panes of the session or window shown
 	dir := t.TempDir()
 	trap := func(name string) string {
-		return `sh -c 'trap "echo woke >> ` + filepath.Join(dir, name) + `" WINCH; while :; do sleep 0.05; done'`
+		return `exec sh -c 'trap "echo woke >> ` + filepath.Join(dir, name) + `" WINCH; while :; do sleep 0.05; done'`
 	}
 	read := func(name string) string { b, _ := os.ReadFile(filepath.Join(dir, name)); return string(b) }
 	for _, s := range []string{"trap", "other"} {
