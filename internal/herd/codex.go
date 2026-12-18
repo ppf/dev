@@ -10,6 +10,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/worktree"
 )
@@ -157,7 +158,11 @@ func codexCommand(role, prompt, exe string, args ...string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := CodexInstructions(role, string(rules))
+	global, err := memory.GlobalRules()
+	if err != nil {
+		return nil, err
+	}
+	file, err := CodexInstructions(role, global, string(rules))
 	if err != nil {
 		return nil, err
 	}
@@ -198,10 +203,11 @@ func codexProfile(roots []string) ([]string, error) {
 		"-c", "permissions.dev-boss.network.enabled=true"}, nil
 }
 
-// CodexInstructions writes text as a TOML value to a file named by role under the state directory, for
+// CodexInstructions writes nonempty instruction blocks as one TOML value under the state directory for
 // codex -c "developer_instructions=$(cat <file>)".
-func CodexInstructions(role, text string) (string, error) {
-	value, err := agent.TOMLValue(text)
+func CodexInstructions(role string, blocks ...string) (string, error) {
+	blocks = slices.DeleteFunc(blocks, func(s string) bool { return strings.TrimSpace(s) == "" })
+	value, err := agent.TOMLValue(strings.Join(blocks, "\n\n"))
 	if err != nil {
 		return "", err
 	}

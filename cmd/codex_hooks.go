@@ -22,6 +22,7 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -161,10 +162,12 @@ func codexHome(c *tmux.Client, warn io.Writer) (string, error) {
 	return filepath.Join(home, ".codex"), err
 }
 
-// codexWorkerRules writes the developer_instructions of a Codex worker in dir to a file and returns it: the user's own
-// (which a -c replaces), from the config.toml whose value Codex takes, then the worker rules and
-// the project's shared memory rules.
-func codexWorkerRules(c *tmux.Client, warn io.Writer, dir, projectName string) (string, error) {
+// codexSessionRules preserves the config.toml instructions that -c replaces. Only workers have a worker project.
+func codexSessionRules(c *tmux.Client, warn io.Writer, dir, workerProject string) (string, error) {
+	global, err := memory.GlobalRules()
+	if err != nil || global == "" && workerProject == "" {
+		return "", err
+	}
 	home, err := codexHome(c, warn)
 	if err != nil {
 		return "", err
@@ -188,11 +191,14 @@ func codexWorkerRules(c *tmux.Client, warn io.Writer, dir, projectName string) (
 			break
 		}
 	}
-	text := skill.WorkerRules(agent.Codex) + "\n\n" + inbox.CodexWorkerMemoryRule(projectName)
-	if own := cfg.Instructions; own != nil && strings.TrimSpace(*own) != "" {
-		text = *own + "\n\n" + text
+	var own string
+	if cfg.Instructions != nil {
+		own = *cfg.Instructions
 	}
-	return herd.CodexInstructions("worker-codex", text)
+	if workerProject == "" {
+		return herd.CodexInstructions("session-codex", own, global)
+	}
+	return herd.CodexInstructions("worker-codex", own, global, skill.WorkerRules(agent.Codex), inbox.CodexWorkerMemoryRule(workerProject))
 }
 
 // readCodexConfig reads a Codex config.toml; a missing file sets nothing.

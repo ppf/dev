@@ -13,6 +13,29 @@ import (
 	"github.com/ppf/dev/internal/config"
 )
 
+// GlobalRules reads only the optional canonical rules, independently of project memory sharing.
+func GlobalRules() (string, error) {
+	root, err := config.MemoryDir()
+	if err != nil {
+		return "", err
+	}
+	dir := filepath.Join(root, GlobalScope)
+	if err := checkRegularFile(dir, GlobalRulesFile, false); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return "", nil
+		}
+		return "", err
+	}
+	if err := CheckScopeContained(root, GlobalScope); err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, GlobalRulesFile))
+	if strings.TrimSpace(string(data)) == "" {
+		return "", err
+	}
+	return string(data), err
+}
+
 // DoctorOptions configures Diagnose.
 type DoctorOptions struct {
 	ClaudeDir     string

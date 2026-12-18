@@ -91,7 +91,7 @@ func TestAgentCommand(t *testing.T) {
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "", agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'"+workerMemory {
 		t.Errorf("codex with a model and effort = %q", got)
 	}
-	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "/state/rules.toml", agent.Start{}); got != codex+workerMemory+` -c "developer_instructions=$(command cat '/state/rules.toml')"` {
+	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "/state/rules.toml", agent.Start{}); !strings.Contains(got, codex+workerMemory+` -c "developer_instructions=$_dev_codex_rules"`) {
 		t.Errorf("codex worker with rules = %q", got)
 	}
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, false, "", agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'"+memory {
@@ -390,7 +390,27 @@ func TestRunClosesUnmarkedSession(t *testing.T) {
 	}
 }
 
-// A Codex worker's rules are written for its worktree, whose config.toml Codex reads; the user's own Codex gets none.
+func TestCodexRulesReadBeforeLaunch(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing rules.toml")
+	line, err := agentCommand("codex", "app", "app", dir, false, path, agent.Start{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() ([]byte, error) {
+		return exec.Command("sh", "-c", "codex() { echo called \"$DEV_AGENT\" \"$@\"; }; "+line).CombinedOutput()
+	}
+	if out, err := run(); err == nil || bytes.Contains(out, []byte("called")) {
+		t.Fatalf("missing rules: %s (%v)", out, err)
+	}
+	if err := os.WriteFile(path, []byte(`"quoted $HOME"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(); err != nil || !bytes.Contains(out, []byte("called codex ")) || !bytes.Contains(out, []byte(`developer_instructions="quoted $HOME"`)) {
+		t.Fatalf("readable rules: %s (%v)", out, err)
+	}
+}
+
 func TestRunCodexRules(t *testing.T) {
 	t.Setenv("TMUX", "")
 	repo, err := filepath.EvalSymlinks(t.TempDir())
@@ -420,7 +440,7 @@ func TestRunCodexRules(t *testing.T) {
 	var dirs []string
 	opts := Options{Path: repo, Name: "x", Worktree: "fix", Detach: true, Agent: agent.Codex, Mark: func(string) error { return nil },
 		CodexRules: func(dir string) (string, error) { dirs = append(dirs, dir); return "", errors.New("unreadable") }}
-	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "codex worker rules: unreadable") || !slices.Equal(dirs, []string{wt}) {
+	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "codex rules: unreadable") || !slices.Equal(dirs, []string{wt}) {
 		t.Errorf("a worker's start = %v, rules asked for %q; want them for %s and their error", err, dirs, wt)
 	}
 	opts.CodexRules = func(string) (string, error) { return "/rules", nil }
@@ -428,10 +448,9 @@ func TestRunCodexRules(t *testing.T) {
 	if err := Run(c, opts, &bytes.Buffer{}); !strings.Contains(typed, `"memory", "mcp", "x", "x-fix"`) {
 		t.Errorf("a worker's start = %v typed %q; want its memory server with project x", err, typed)
 	}
-	opts.CodexRules = func(dir string) (string, error) { dirs = append(dirs, dir); return "", nil }
-	opts.Mark, dirs = nil, nil
-	if err := Run(c, opts, &bytes.Buffer{}); dirs != nil || err != nil && strings.Contains(err.Error(), "rules") {
-		t.Errorf("the user's own start = %v, rules asked for %q; want none", err, dirs)
+	opts.Mark, typed = nil, ""
+	if err := Run(c, opts, &bytes.Buffer{}); !strings.Contains(typed, "developer_instructions=") || !strings.Contains(typed, "/rules") {
+		t.Errorf("the user's own start = %v, typed %q; want global rules", err, typed)
 	}
 }
 

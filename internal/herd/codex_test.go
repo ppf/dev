@@ -152,6 +152,45 @@ func TestCodexArgv(t *testing.T) {
 	}
 }
 
+func TestCodexCoordinatorGlobalRules(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	scope := filepath.Join(dir, "dev/memory/_global")
+	if err := os.MkdirAll(scope, 0700); err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(dir, "prompt")
+	if err := os.WriteFile(prompt, []byte("role"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(scope, "AGENTS.md")
+	if err := os.Symlink(prompt, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexCommand("boss-codex", prompt, ""); err == nil {
+		t.Fatal("accepted redirected global rules")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	const global = "The violet heron counts 734 lanterns.\n"
+	if err := os.WriteFile(path, []byte(global), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"boss-codex", "manager-codex"} {
+		argv, err := codexCommand(role, prompt, "dev")
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(argv[3])
+		var got struct{ V string }
+		if _, decErr := toml.Decode("v = "+string(data), &got); err != nil || decErr != nil || got.V != global+"\n\nrole" {
+			t.Errorf("%s instructions = %q, %v, %v", role, got.V, err, decErr)
+		}
+	}
+}
+
 func TestCodexManagerRoleAtCreation(t *testing.T) {
 	state, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
