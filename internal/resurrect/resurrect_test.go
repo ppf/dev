@@ -674,6 +674,41 @@ func TestWorkerFableSubagentRestore(t *testing.T) {
 	}
 }
 
+// A resume command too long to type goes to a start file, removed when the typing fails.
+func TestRestoreLongCommand(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	model := strings.Repeat("m", agent.TypedMax)
+	for _, fail := range []bool{true, false} {
+		var line string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				return "sh" + tmux.Sep + "%1" + tmux.Sep + "/repo", nil
+			case "send-keys":
+				line = args[4]
+				if fail {
+					return "", errors.New("no pane")
+				}
+			}
+			return "", nil
+		})
+		a := agentEntry{Session: "app", Pos: "1.2", Kind: agent.Claude, Path: "/repo"}
+		err := resumeAgents(c, []agentEntry{a}, nil, nil, map[string]agent.Start{"app": {Model: model}}, nil, "sh")
+		files, globErr := filepath.Glob(filepath.Join(state, "dev", "starts", "*"))
+		if globErr != nil || (err != nil) != fail || (len(files) == 0) != fail {
+			t.Fatalf("typing failing %t: %v, start files %q, %v", fail, err, files, globErr)
+		}
+		if fail {
+			continue
+		}
+		text, err := os.ReadFile(files[0])
+		if line != `eval "$(command cat '`+files[0]+`')"` || err != nil || !strings.Contains(string(text), "\nexport DEV_AGENT= && ") || !strings.Contains(string(text), model) {
+			t.Errorf("typed %q for %s holding %.80q, %v", line, files[0], text, err)
+		}
+	}
+}
+
 func TestWorkerTrimpathRestore(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", dir)

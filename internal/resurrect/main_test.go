@@ -2,6 +2,7 @@ package resurrect
 
 import (
 	"os"
+	"path/filepath"
 	"syscall"
 	"testing"
 )
@@ -19,6 +20,10 @@ func TestMain(m *testing.M) {
 		panic(err)
 	}
 	if err := os.Setenv("XDG_CONFIG_HOME", dir); err != nil {
+		panic(err)
+	}
+	// A long start line goes to a file under the state directory
+	if err := os.Setenv("XDG_STATE_HOME", filepath.Join(dir, "state")); err != nil {
 		panic(err)
 	}
 	code := m.Run()

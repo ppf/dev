@@ -621,7 +621,7 @@ func workerTrimpathRoots(c *tmux.Client, entries []entry) map[string]string {
 	return roots
 }
 
-// resumeAgents types each saved agent's resume command into its restored pane, in a session the restore
+// resumeAgents types each saved agent's resume command (as agent.Typed has it) into its restored pane, in a session the restore
 // created; a pane back in another directory gets a fresh agent, as its conversation is stored by directory.
 // Nothing is restarted while resurrect restarts claude itself: two commands would be typed into one pane.
 // A worker (in startedBy) resumes without Remote Control, as it started, and each agent with its Start's args
@@ -699,9 +699,15 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, entries []entry, startedB
 		}
 		root, optedIn := roots[a.Session]
 		trimpath := workerExe != "" && optedIn && (path == root || strings.HasPrefix(path, root+"/"))
-		line := agent.Marked(a.Kind, cmd, trimpath)
+		line, remove, err := agent.Typed(config.StateDir, agent.Marked(a.Kind, cmd, trimpath))
+		if err != nil {
+			err = &stepError{"start file " + a.Session + ":" + a.Pos, err}
+			warn(c, err.Error())
+			errs = append(errs, err)
+			continue
+		}
 		if _, err := c.Run("send-keys", "-t", pane, "-l", line, ";", "send-keys", "-t", pane, "Enter"); err != nil {
-			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, err}
+			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, errors.Join(err, remove())}
 			warn(c, err.Error())
 			errs = append(errs, err)
 		}

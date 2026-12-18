@@ -761,7 +761,8 @@ func AgyPermission(c *tmux.Client, pane, since, prompts, active, tool, what, tit
 	if what == "" {
 		fallbackTool = "dialog"
 	}
-	q = Question{Tool: cmp.Or(tool, fallbackTool), Description: cut(title)}
+	truncated := len([]rune(what)) > maxDetail || len([]rune(title)) > maxDetail
+	q = Question{Tool: cmp.Or(tool, fallbackTool), Truncated: truncated, Description: cut(title)}
 	if what != "" && (strings.Contains(strings.ToLower(title), "file") || tool == "File access") {
 		q.File = cut(what)
 	} else {
@@ -1028,8 +1029,8 @@ const CodexMemoryWorkerEnv = "DEV_CODEX_MEMORY_WORKER"
 
 // CodexMemory are codex's args for an MCP server of session's own, dev memory mcp, that saves to shared memory without a
 // prompt: it runs outside Codex's sandbox, which keeps the folder closed. Codex gives a server few of its variables, so
-// the directories dev uses are passed. Short: a worker's command is typed, and a shell still starting loses a line of
-// over 1000 bytes on macOS. None for CodexNoSaveProject.
+// the directories dev uses are passed. Short: a worker's command is typed, and one over TypedMax goes through a start
+// file. None for CodexNoSaveProject.
 func CodexMemory(project, session string) ([]string, error) {
 	return codexMemory(project, session, false)
 }
