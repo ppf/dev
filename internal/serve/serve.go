@@ -107,6 +107,10 @@ type Config struct {
 	QuestionsSwitch func(on bool) error
 	// QuestionsRun holds the questions until ctx ends.
 	QuestionsRun func(ctx context.Context)
+	// PushGuard wraps /v1/manager/push and the routes below it; nil refuses them all.
+	PushGuard func(http.Handler) http.Handler
+	// PushDir keeps the notifications' switch, key and subscriptions; without it the routes refuse too.
+	PushDir string
 	// DialogsGuard wraps GET /v1/manager/dialogs; defaults to ManagerGuard when nil.
 	DialogsGuard func(http.Handler) http.Handler
 	// AnswersGuard wraps POST /v1/manager/dialogs/reply; nil refuses every reply.
@@ -166,6 +170,14 @@ func Handler(cfg Config) http.Handler {
 			})
 		}
 	}
+	pushGuard := cfg.PushGuard
+	if pushGuard == nil || cfg.PushDir == "" { // no other guard stands in for it, and no folder means the working directory
+		pushGuard = func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeError(w, http.StatusForbidden, "this server sends no notifications")
+			})
+		}
+	}
 
 	mux.Handle("GET /v1/board", cfg.Guard(http.HandlerFunc(cfg.board)))
 	mux.Handle("GET /v1/events", cfg.Guard(cfg.events()))
@@ -181,6 +193,9 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/manager/dialogs/reply", answersGuard(fromPage(http.HandlerFunc(cfg.managerDialogReply))))
 	mux.Handle("POST /v1/manager/questions/reply", questionsGuard(fromPage(http.HandlerFunc(cfg.questionReply))))
 	mux.Handle("POST /v1/manager/questions/switch", questionsGuard(fromPage(http.HandlerFunc(cfg.questionsSwitch))))
+	mux.Handle("GET /v1/manager/push", pushGuard(http.HandlerFunc(cfg.pushState)))
+	mux.Handle("POST /v1/manager/push/subscribe", pushGuard(fromPage(http.HandlerFunc(cfg.pushSubscribe))))
+	mux.Handle("POST /v1/manager/push/unsubscribe", pushGuard(fromPage(http.HandlerFunc(cfg.pushUnsubscribe))))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
 	mux.Handle("DELETE /v1/manager/queue/{id}", sendGuard(fromPage(http.HandlerFunc(cfg.managerQueueRemove))))
@@ -202,7 +217,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/overrule", rateGuard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/manager/questions/reply", "/v1/manager/questions/switch", "/v1/done", "/v1/start", "/v1/unstart", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/manager/questions/reply", "/v1/manager/questions/switch", "/v1/manager/push/subscribe", "/v1/manager/push/unsubscribe", "/v1/done", "/v1/start", "/v1/unstart", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")

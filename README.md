@@ -633,6 +633,15 @@ tailscale serve --bg http://127.0.0.1:8417
 dev serve pair --scope all
 ```
 
+### Notifications on an iPhone or iPad (test)
+
+Off by default. `dev serve push on` (in a shell, never an agent's session) shows "Włącz powiadomienia" at the bottom of the panel "Czeka na Ciebie", on a device paired with the `manager` scope; `dev serve push off` hides it and sends nothing, and the subscriptions stay.
+
+- The button works only in `/manager` opened from its Home Screen icon (Safari → Share → Add to Home Screen), at the Tailscale HTTPS address above. The icon may ask to be paired: use another device name than in Safari, as a name paired again replaces the first.
+- `dev serve push test` sends "dev: Coś czeka na Ciebie" to every subscribed device and prints one line for each; a tap opens `/manager`. Nothing else notifies yet.
+- A message goes from the Mac to Apple's push service only (`https://*.push.apple.com`, which the Mac must reach), encrypted for the device (RFC 8291). Apple sees the device's push address, the time, the size and this repository's address as the sender's contact (VAPID): not the text.
+- In `$XDG_STATE_HOME/dev/serve/`, mode 0600: `push-key.json` (the signing key, made once: without it every device must subscribe again) and `push.json` (per paired device: its push address and keys). `dev serve unpair` drops the device's subscription; so does an answer from Apple that it is gone.
+
 ### Clear the manager from the page
 
 `Clear context` by the message box of `/manager` runs `dev agent clear manager`, with all its checks and never `--force`, on a device paired with the `manager` scope (the guard of writing to the manager, on `127.0.0.1` too; not on a plain LAN address). The press first shows every reason it can't go now (the manager is working, a boss it started waits on a decision, notes wait in its inbox, …; bosses at work are none), checked again every 10 s; `Clear it` there starts it. `Clear it` on an offer card an older dev left does the same, on either page; a device paired for the board only, or on a plain LAN address, is refused and the card stays open. Picked in a terminal it is an answer like any other and clears nothing.

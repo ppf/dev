@@ -419,10 +419,10 @@ func Unpair(dir, device string) ([]string, error) {
 		return nil, err
 	}
 	var kept []session
-	var dropped []string
+	var dropped, pairIDs []string
 	for _, s := range sessions {
 		if device == "" || s.Device == device || s.Device == stored {
-			dropped = append(dropped, s.Device)
+			dropped, pairIDs = append(dropped, s.Device), append(pairIDs, s.PairID)
 		} else {
 			kept = append(kept, s)
 		}
@@ -430,7 +430,14 @@ func Unpair(dir, device string) ([]string, error) {
 	if len(dropped) == 0 {
 		return nil, nil
 	}
-	return dropped, writeFile(dir, sessionFile, kept)
+	if err := writeFile(dir, sessionFile, kept); err != nil {
+		return dropped, err
+	}
+	// After the sessions: a subscription left behind gets nothing (PushTargets), while a device left paired keeps its whole access
+	if err := dropPushSubsLocked(dir, func(s PushSub) bool { return slices.Contains(pairIDs, s.PairID) }); err != nil {
+		return dropped, fmt.Errorf("unpaired, but the notification subscriptions weren't dropped: %w", err)
+	}
+	return dropped, nil
 }
 
 type PairedDeviceInfo struct {
@@ -875,14 +882,21 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 		scopes = []string{ScopeBoard, ScopeManager}
 	}
 	kept := []session{{Device: device, Hash: hash(token), Paired: a.Now().Unix(), Scopes: scopes, PairID: p.Salt}}
+	var replaced []string
 	for _, s := range sessions {
 		if s.Device != device {
 			kept = append(kept, s)
+		} else {
+			replaced = append(replaced, s.PairID)
 		}
 	}
 	if err := writeFile(a.Dir, sessionFile, kept); err != nil {
 		a.fail(w, err)
 		return
+	}
+	// Else the device's push address stays taken by the pairing it replaced, and it can't subscribe again
+	if err := dropPushSubsLocked(a.Dir, func(s PushSub) bool { return slices.Contains(replaced, s.PairID) }); err != nil {
+		log.Printf("dev serve: the replaced pairing's notification subscription wasn't dropped: %v", err)
 	}
 	log.Printf("dev serve: paired device %q (scopes=%v)", device, scopes)
 	http.SetCookie(w, &http.Cookie{Name: cookieName(r), Value: token, Path: "/", MaxAge: int(cookieAge.Seconds()),

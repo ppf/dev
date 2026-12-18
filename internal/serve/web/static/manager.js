@@ -394,8 +394,12 @@ function renderHeader() {
   byId('inbox-foot').hidden = !later;
   byId('inbox-foot').textContent = later ? `Odłożone: ${later}. ${later === 1 ? 'Wróci' : 'Wrócą'} tu w swoim dniu.` : '';
   const unread = !!unreadNote();
-  byId('inbox-bar').hidden = !waits && !unread && !ui.undos.length;
-  byId('inbox-bar-text').textContent = waits || !unread ? text : 'Nie odczytano wszystkiego';
+  // The panel must be in reach to turn notifications on or off, with nothing waiting too
+  const quiet = !waits && !unread && !ui.undos.length;
+  const pushText = pushBar();
+  byId('inbox-bar').hidden = quiet && !pushText;
+  byId('inbox-bar').classList.toggle('calm', quiet); // nothing waits: no alarm colour
+  byId('inbox-bar-text').textContent = quiet ? pushText : waits || !unread ? text : 'Nie odczytano wszystkiego';
 
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();
@@ -1751,6 +1755,7 @@ function renderCards() {
   byId('inbox-decisions').hidden = !byId('dialogs-list').children.length && !byId('questions-list').children.length;
   byId('inbox-tasks').hidden = !byId('tasks-list').children.length;
   renderAskSwitch();
+  renderPushRow();
   const receipt = byId('inbox-receipt');
   receipt.hidden = !ui.receipt;
   if (receipt.textContent !== ui.receipt) receipt.textContent = ui.receipt;
