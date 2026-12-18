@@ -6,7 +6,6 @@ import (
 	"testing"
 )
 
-// codexApprovalTrusted says a Codex started with -c hooks.PermissionRequest=… runs without "Hooks need review".
 func TestCodexApprovalTrusted(t *testing.T) {
 	tmp := t.TempDir()
 
@@ -20,17 +19,14 @@ func TestCodexApprovalTrusted(t *testing.T) {
 	}{
 		{
 			"trusted",
-			`
-[hooks.state."` + key + `"]
-enabled = true
+			`[hooks.state."` + key + `"]
 trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed1c4df3d"
 `,
 			true,
 		},
 		{
 			"enabled false",
-			`
-[hooks.state."` + key + `"]
+			`[hooks.state."` + key + `"]
 enabled = false
 trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed1c4df3d"
 `,
@@ -38,21 +34,26 @@ trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed
 		},
 		{
 			"empty trusted_hash",
-			`
-[hooks.state."` + key + `"]
-enabled = true
+			`[hooks.state."` + key + `"]
 trusted_hash = ""
 `,
 			false,
 		},
 		{
 			"wrong key",
-			`
-[hooks.state."/x/hooks.json:stop:0:0"]
+			`[hooks.state."/x/hooks.json:stop:0:0"]
 enabled = true
 trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed1c4df3d"
 `,
 			false,
+		},
+		{
+			"enabled true",
+			`[hooks.state."` + key + `"]
+enabled = true
+trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed1c4df3d"
+`,
+			true,
 		},
 		{
 			"missing file",
