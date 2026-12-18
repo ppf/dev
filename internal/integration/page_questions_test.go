@@ -143,6 +143,14 @@ func TestPageQuestions(t *testing.T) {
 	relay := strings.Replace(input("PreToolUse", "t5"), "Which color?", "Permission: w wants to run ls?", 2)
 	check(t, "a permission relayed stays in the terminal", ends("relay", hook(relay, "--page"))+option("@dev_user_answers"), "t2 terminal")
 
+	s.T("new-session", "-d", "-s", "below", "sleep", "600")
+	s.T("set-option", "-t", "=below:", "@dev_started_by", s.T("display", "-t", "=w:", "-p", "#{session_id}"))
+	for name, value := range map[string]string{"@agent_state": "waiting", "@agent_cmd": "sleep", "@agent_waiting_for": "permission_prompt", "@agent_question": `{"tool":"Bash","command":"ls"}`} {
+		s.T("set-option", "-p", "-t", "=below:", name, value)
+	}
+	check(t, "asked while a worker shows a permission prompt", ends("prompt below", hook(input("PreToolUse", "t6"), "--page"))+option("@dev_user_answers"), "t2 terminal")
+	s.T("kill-session", "-t", "=below")
+
 	out = hook(input("PreToolUse", "t3"), "--page")
 	held("t3")
 	if err := srv.Process.Signal(os.Interrupt); err != nil {

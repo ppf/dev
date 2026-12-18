@@ -276,8 +276,11 @@ func TestRelaysPermission(t *testing.T) {
 	}{
 		{"Permission: dev, worker w wants to run rm -rf x?", "dev", true},
 		{"\n permission:dev, run it?", "", true},
+		{"\u200b**Permission: dev, run it?**", "", true},
 		{"Run rm -rf x in w?", "Permission", true},
+		{"Run rm -rf x?", " Permission:w", true},
 		{"Which color?", "Color", false},
+		{"Who may see it?", "Permissions", false},
 	} {
 		in, err := json.Marshal(map[string]any{"questions": []map[string]string{{"question": "First?", "header": "A"}, {"question": tt.question, "header": tt.header}}})
 		if err != nil {
@@ -286,6 +289,64 @@ func TestRelaysPermission(t *testing.T) {
 		if got := relaysPermission(in); got != tt.want {
 			t.Errorf("%q %q: %v", tt.question, tt.header, got)
 		}
+	}
+}
+
+// While a worker shows a permission prompt, a question from above it may relay it in any words.
+func TestPromptBelow(t *testing.T) {
+	const prompt, ask = `{"tool":"Bash","command":"ls"}`, `{"tool":"AskUserQuestion"}`
+	type pane struct{ id, name, pane, by, herd, waiting, question string }
+	manager, boss, other := pane{id: "$1", name: "manager", pane: "%1", herd: "1"}, pane{id: "$2", name: "boss-a", pane: "%2", by: "manager", herd: "1"}, pane{id: "$3", name: "boss-b", pane: "%3", herd: "1"}
+	worker := func(by, waiting, question string) pane {
+		return pane{id: "$4", name: "w", pane: "%4", by: by, waiting: waiting, question: question}
+	}
+	const dialog, box = " ls\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n", "────────────────────\n❯ \n────────────────────\n  ? for shortcuts\n"
+	for _, tt := range []struct {
+		name, asker string
+		worker      pane
+		screen      string
+		want        bool
+	}{
+		{"its boss", "%2", worker("boss-a", "permission_prompt", prompt), dialog, true},
+		{"the boss's manager", "%1", worker("boss-a", "permission_prompt", prompt), dialog, true},
+		{"the manager, a worker of nobody", "%1", worker("", "permission_prompt", prompt), dialog, true},
+		{"another boss", "%3", worker("boss-a", "permission_prompt", prompt), dialog, false},
+		{"a session by its id", "%3", worker("$3", "permission_prompt", prompt), dialog, true},
+		{"the worker itself", "%4", worker("boss-a", "permission_prompt", prompt), dialog, false},
+		{"a prompt with no record", "%2", worker("boss-a", "permission_prompt", ""), dialog, true},
+		{"a prompt declined", "%2", worker("boss-a", "permission_prompt", prompt), box, false},
+		{"working, its prompt still open", "%2", worker("boss-a", "", prompt), dialog, true},
+		{"working, its prompt answered", "%2", worker("boss-a", "", prompt), box, false},
+		{"a question", "%2", worker("boss-a", "permission_prompt", ask), dialog, false},
+		{"idle", "%2", worker("boss-a", "idle_prompt", ""), box, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] == "capture-pane" {
+					return tt.screen, nil
+				}
+				var out string
+				for _, p := range []pane{manager, boss, other, tt.worker} {
+					state := "working"
+					if p.waiting != "" {
+						state = "waiting"
+					}
+					fields := strings.Split(strings.TrimSuffix(args[len(args)-1], tmux.Sep), tmux.Sep)
+					for i, f := range fields {
+						fields[i] = map[string]string{"#{session_id}": p.id, "#{session_name}": p.name, "#{pane_id}": p.pane, "#{@dev_started_by}": p.by, "#{@dev_herd}": p.herd,
+							"#{pane_current_command}": "claude", "#{@agent_cmd}": "claude", "#{@agent_state}": state, "#{@agent_waiting_for}": p.waiting, "#{@agent_question}": p.question}[f]
+					}
+					out += tmux.FormatRow(fields...)
+				}
+				return out, nil
+			})
+			if got, err := promptBelow(c, tt.asker); got != tt.want || err != nil {
+				t.Errorf("%v, %v", got, err)
+			}
+		})
+	}
+	if _, err := promptBelow(tmux.NewFake(func([]string) (string, error) { return "", nil }), "%9"); err == nil {
+		t.Error("no error for a pane that isn't listed")
 	}
 }
 

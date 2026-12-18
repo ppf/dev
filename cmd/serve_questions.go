@@ -161,10 +161,11 @@ func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, m
 	case !may():
 		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer questions")}
 	case req.Terminal:
-		res.Result = p.broker.ToTerminal(req.Nonce, req.Key)
-		return res, nil
+		res.Result, err = p.broker.ToTerminal(req.Nonce, req.Key)
+	default:
+		res.Result, err = p.broker.Answer(req.Nonce, req.Key, req.Picks)
 	}
-	if res.Result, err = p.broker.Answer(req.Nonce, req.Key, req.Picks); err != nil {
+	if err != nil {
 		return res, serve.Refused{Code: http.StatusBadRequest, Err: fmt.Errorf("nothing was sent: %w", err)}
 	}
 	return res, nil
@@ -182,7 +183,8 @@ you pick "Odpowiem w terminalu", after a day or on any error, the dialog opens i
 
 A device with dev serve answers may answer questions too. Any other starts without, a browser on this Mac too: no pairing
 gives the right, not even --scope all. dev serve questions on <device> does, off takes it away, at once and for that one
-pairing; it never covers permission prompts, so a question that relays one ("Permission: …") stays in the terminal. Unlike dev serve answers it takes a browser on a Mac. Mind that
+pairing; it never covers permission prompts, so a question that relays one ("Permission: …") stays in the terminal, and so does
+any question of a session while one it started (for the manager: any other) shows a permission prompt. Unlike dev serve answers it takes a browser on a Mac. Mind that
 ` + macBrowserWarning + `:
 dev can't tell you from an agent in the same browser. The refusal of a Mac by dev serve answers goes by the device's
 name alone, which the browser picks: a guard against a slip, not against a program that sets out to act as you.

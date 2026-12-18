@@ -1157,6 +1157,33 @@ func stillOpen(c *tmux.Client, pane, since string, st control.Status) (bool, err
 	return dialogShown(c, pane, deciding, codex)
 }
 
+// PermissionOpen reports whether pane shows a permission prompt, not a question, by st and its question record and, where
+// the hooks can't tell, its screen.
+func PermissionOpen(c *tmux.Client, pane, question string, st control.Status) (bool, error) {
+	q, recorded := agent.ParseQuestion(question)
+	deciding, working := agent.Deciding(st.Trusted(), st.WaitingFor), st.Trusted() == agent.Working
+	claude, codex := agent.ClaudeCommand(st.Command), agent.CodexCommand(st.Command)
+	switch {
+	case deciding && q.Tool == agent.AskUserQuestion:
+		return false, nil
+	case deciding && (claude || codex) && time.Since(time.Unix(unix(st.Since), 0)) > permissionGrace:
+		return dialogShown(c, pane, true, codex) // no hook tells of one declined, nor of one Codex runs
+	case working && agent.AgyCommand(st.Command): // none tells of its prompts
+		shot, err := c.Run("capture-pane", "-p", "-t", pane)
+		if err != nil {
+			return false, err
+		}
+		_, _, _, open := screen.AgyPermission(shot)
+		return open, nil
+	case working && (codex || claude && recorded && q.Tool != agent.AskUserQuestion): // Codex's hooks record no question
+		return dialogShown(c, pane, false, codex) // a tool run alongside may have ended meanwhile
+	}
+	return deciding, nil
+}
+
+// permissionGrace is how long a prompt counts as open by its record alone: its dialog may not be drawn yet.
+const permissionGrace = 2 * time.Second
+
 // dialogShown reports a decision's dialog open on the screen of a Claude or Codex pane, deciding by its state or not.
 func dialogShown(c *tmux.Client, pane string, deciding, codex bool) (bool, error) {
 	shot, err := c.Run("capture-pane", "-p", "-e", "-t", pane)

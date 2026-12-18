@@ -100,7 +100,7 @@ func TestAnswerOnce(t *testing.T) {
 func TestLetGo(t *testing.T) {
 	b, allowed, stop := broker(t)
 	h, done := ask(t, b, "toolu_1")
-	if got := b.ToTerminal(h.ID, h.Digest); got != Terminal {
+	if got, err := b.ToTerminal(h.ID, h.Digest); got != Terminal || err != nil {
 		t.Errorf("to the terminal: %q", got)
 	}
 	if o := <-done; o.answered || o.let != LetTerminal || o.out != "" {
@@ -249,11 +249,17 @@ func TestAnswerRightAfterStart(t *testing.T) {
 	if got, err := b.Answer("toolu_1", "d", picks); got != "" || !errors.Is(err, ErrStarting) {
 		t.Errorf("just started: %q %v", got, err)
 	}
+	if got, err := b.ToTerminal("toolu_1", "d"); got != "" || !errors.Is(err, ErrStarting) {
+		t.Errorf("just started, to the terminal: %q %v", got, err)
+	}
 	b.mu.Lock()
 	b.since = time.Now().Add(-time.Minute)
 	b.mu.Unlock()
 	if got, err := b.Answer("toolu_1", "d", picks); got != Gone || err != nil {
 		t.Errorf("later: %q %v", got, err)
+	}
+	if got, err := b.ToTerminal("toolu_1", "d"); got != Gone || err != nil {
+		t.Errorf("later, to the terminal: %q %v", got, err)
 	}
 }
 
@@ -278,7 +284,7 @@ func TestNothingPastAnAnswerOnItsWay(t *testing.T) {
 	if got, err := b.Answer(h.ID, h.Digest, picks); got != Taken || err != nil {
 		t.Errorf("a second answer: %q %v", got, err)
 	}
-	if got := b.ToTerminal(h.ID, h.Digest); got != Taken {
+	if got, err := b.ToTerminal(h.ID, h.Digest); got != Taken || err != nil {
 		t.Errorf("to the terminal: %q", got)
 	}
 	allowed.Store(false)
@@ -337,7 +343,7 @@ func TestBeats(t *testing.T) {
 		t.Errorf("gave up on a live broker: %+v", o)
 	case <-time.After(4 * deadAfter):
 	}
-	b.ToTerminal("toolu_1", b.List()[0].Digest)
+	_, _ = b.ToTerminal("toolu_1", b.List()[0].Digest)
 	<-done
 	stop()
 }

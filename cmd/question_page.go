@@ -12,13 +12,16 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"unicode"
 
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/pageask"
+	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -53,6 +56,10 @@ func askOnPage(cmd *cobra.Command) {
 	}
 	c := tmux.New()
 	if call, err := inbox.CallPane(c, pane); err != nil || call {
+		warn(err)
+		return
+	}
+	if open, err := promptBelow(c, pane); err != nil || open {
 		warn(err)
 		return
 	}
@@ -115,7 +122,59 @@ func relaysPermission(toolInput json.RawMessage) bool {
 		return false // refused as a form dev doesn't know (pageask.Parse)
 	}
 	prefix := strings.ToLower(strings.TrimSpace(inbox.PermissionRelay))
+	noLetter := func(r rune) bool { return !unicode.IsLetter(r) }
 	return slices.ContainsFunc(in.Questions, func(a agent.Ask) bool {
-		return strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Question)), prefix) || strings.HasPrefix(strings.ToLower(strings.TrimSpace(a.Header)), strings.TrimSuffix(prefix, ":"))
+		return strings.HasPrefix(strings.ToLower(strings.TrimLeftFunc(a.Question, noLetter)), prefix) ||
+			slices.Index(strings.FieldsFunc(strings.ToLower(a.Header), noLetter), strings.TrimSuffix(prefix, ":")) == 0
 	})
+}
+
+// promptBelow reports whether a session that pane's started, itself or through others, shows a permission prompt now; for
+// the manager, any other session. A question asked meanwhile may relay it, whatever its words, so it stays in the terminal.
+func promptBelow(c *tmux.Client, pane string) (bool, error) {
+	type row struct {
+		ID         string `tmux:"session_id"`
+		Name       string `tmux:"session_name"`
+		Pane       string `tmux:"pane_id"`
+		StartedBy  string `tmux:"@dev_started_by"`
+		Herd       string `tmux:"@dev_herd"`
+		Command    string `tmux:"pane_current_command"`
+		State      string `tmux:"@agent_state"`
+		StateCmd   string `tmux:"@agent_cmd"`
+		WaitingFor string `tmux:"@agent_waiting_for"`
+		Since      string `tmux:"@agent_since"`
+		Question   string `tmux:"@agent_question"`
+	}
+	rows, err := tmux.Query[row](c, "list-panes", "-a")
+	if err != nil {
+		return false, err
+	}
+	i := slices.IndexFunc(rows, func(r row) bool { return r.Pane == pane })
+	if i < 0 {
+		return false, fmt.Errorf("pane %s isn't listed", pane)
+	}
+	below := map[string]bool{rows[i].ID: true}
+	for grew := true; grew; {
+		grew = false
+		for _, r := range rows {
+			if below[r.ID] {
+				continue
+			}
+			if rows[i].Name == inbox.Manager || slices.ContainsFunc(rows, func(by row) bool {
+				return below[by.ID] && sidebar.Names(r.StartedBy, by.ID, by.Name, by.Herd != "")
+			}) {
+				below[r.ID], grew = true, true
+			}
+		}
+	}
+	for _, r := range rows {
+		if r.Pane == pane || !below[r.ID] {
+			continue
+		}
+		open, err := inbox.PermissionOpen(c, r.Pane, r.Question, control.Status{Command: r.Command, State: r.State, StateCmd: r.StateCmd, WaitingFor: r.WaitingFor, Since: r.Since})
+		if err != nil || open {
+			return open, err
+		}
+	}
+	return false, nil
 }

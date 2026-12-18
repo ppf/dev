@@ -428,17 +428,20 @@ func (b *Broker) took(h *holding, took bool) string {
 }
 
 // ToTerminal opens the dialog of the call id, shown with digest, in the terminal.
-func (b *Broker) ToTerminal(id, digest string) string {
+func (b *Broker) ToTerminal(id, digest string) (string, error) {
 	b.mu.Lock()
 	h, why := b.find(id, digest)
+	since := b.since
 	b.mu.Unlock()
 	switch {
+	case h == nil && why == Gone && time.Since(since) < reloadGrace:
+		return "", ErrStarting
 	case h == nil:
-		return why
+		return why, nil
 	case !b.letGo(h, LetTerminal):
-		return Taken
+		return Taken, nil
 	}
-	return Terminal
+	return Terminal, nil
 }
 
 // Off is whether the user turned the questions on the page off.

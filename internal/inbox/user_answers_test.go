@@ -1,14 +1,17 @@
 package inbox
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -138,5 +141,41 @@ func TestObserveUserAnswers(t *testing.T) {
 				t.Errorf("stuck note = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// agy tells of no prompt, and Codex of none it goes on to run: their screens do.
+func TestPermissionOpen(t *testing.T) {
+	const prompt = `{"tool":"Bash","command":"ls"}`
+	agy := func(name string) string {
+		shot, err := os.ReadFile("../screen/testdata/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.ReplaceAll(string(shot), `\x1b`, "\x1b")
+	}
+	old, fresh := "1", strconv.FormatInt(time.Now().Unix(), 10)
+	for _, tt := range []struct {
+		name, command, state, since, question, screen string
+		want                                          bool
+	}{
+		{"agy working on a prompt", "agy", "working", old, "", agy("agy-permission.txt"), true},
+		{"agy working", "agy", "working", old, "", agy("agy-idle.txt"), false},
+		{"codex, a prompt open", "codex", "waiting", old, "", "  Would you like to run it?\n› 1. Yes, proceed\n  2. No\n", true},
+		{"codex, working on a prompt", "codex", "working", old, "", "  Would you like to run it?\n› 1. Yes, proceed\n  2. No\n", true},
+		{"claude, just asked, not drawn yet", "claude", "waiting", fresh, prompt, "────────────────────\n❯ \n────────────────────\n  ? for shortcuts\n", true},
+		{"claude working, nothing asked", "claude", "working", old, "", "1. a list it prints\n", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c := tmux.NewFake(func([]string) (string, error) { return tt.screen, nil })
+			st := control.Status{Command: tt.command, StateCmd: tt.command, State: tt.state, Since: tt.since, WaitingFor: agent.PermissionPrompt}
+			if got, err := PermissionOpen(c, "%1", tt.question, st); got != tt.want || err != nil {
+				t.Errorf("%v, %v", got, err)
+			}
+		})
+	}
+	failing := tmux.NewFake(func([]string) (string, error) { return "", errors.New("no screen") })
+	if _, err := PermissionOpen(failing, "%1", prompt, control.Status{Command: "claude", StateCmd: "claude", State: agent.Waiting, Since: old}); err == nil {
+		t.Error("no error for a screen it can't read")
 	}
 }
