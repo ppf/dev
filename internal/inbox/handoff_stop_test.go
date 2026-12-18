@@ -945,7 +945,9 @@ func placeQueuedHandoff(t *testing.T, r *sureRig, key, id string) {
 		}
 		return r.c.Run(args...)
 	})
-	if f, err := r.boss.Place(c, control.RealClock, n); err != nil || !f.Queued || f.Waits == "" || f.Waits == keptForNext {
+	// On the rig's clock: a note stamped a wall-clock second after r.now is not due at r.now plus the collect window.
+	clk := control.Clock{Now: func() time.Time { return r.now }, Sleep: func(time.Duration) {}}
+	if f, err := r.boss.Place(c, clk, n); err != nil || !f.Queued || f.Waits == "" || f.Waits == keptForNext {
 		t.Fatalf("Place(%s) = %+v, %v", id, f, err)
 	}
 }
