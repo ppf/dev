@@ -7,7 +7,6 @@ import (
 	"net"
 	"os"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1108,14 +1107,17 @@ func allowing(b *Broker, h Held) <-chan string {
 }
 
 // looking is approvals whose check fails while failing is set, and nothing looks at the rights but an answer. arm gives
-// a channel closed at the check's next look.
-func looking(t *testing.T) (b *Broker, right, failing *atomic.Bool, arm func() <-chan struct{}) {
+// a channel closed at the check's next look. questions, if any, is the check of the questions right.
+func looking(t *testing.T, questions func() (bool, error)) (b *Broker, right, failing *atomic.Bool, arm func() <-chan struct{}) {
 	t.Helper()
 	noRecheck(t)
 	right, failing = new(atomic.Bool), new(atomic.Bool)
 	right.Store(true)
 	var next atomic.Pointer[chan struct{}]
 	b, _, _ = brokerWith(t, func(b *Broker) {
+		if questions != nil {
+			b.Allowed = questions
+		}
 		b.AllowedApprovals = func() (bool, error) {
 			ok, err := right.Load(), error(nil)
 			if failing.Load() {
@@ -1151,50 +1153,38 @@ func allowLate(b *Broker, h Held, arm func() <-chan struct{}, gone func()) strin
 
 // The answers right goes while the answer's look at the rights waits on the questions' check: no allow is written.
 func TestApprovalRightGoesWhileRecheckWaits(t *testing.T) {
-	noRecheck(t)
-	var answers, looked, steer atomic.Bool
-	answers.Store(true)
+	var steer atomic.Bool
 	waiting, resume := make(chan struct{}), make(chan struct{})
-	b, _, _ := brokerWith(t, func(b *Broker) {
-		b.AllowedApprovals = func() (bool, error) {
-			looked.Store(true)
-			return answers.Load(), nil
+	b, right, _, arm := looking(t, func() (bool, error) {
+		if steer.Load() {
+			waiting <- struct{}{}
+			<-resume
 		}
-		b.Allowed = func() (bool, error) {
-			if steer.Load() && looked.Load() {
-				waiting <- struct{}{}
-				<-resume
-			}
-			return true, nil
-		}
+		return true, nil
 	})
 	q, asked := ask(t, b, "toolu_1")
-	// Which kind an answer looks at first is open: one that began with the questions is sent, and the next is tried.
-	for try := 0; ; try++ {
-		if try == 64 {
-			t.Fatal("the approvals' check never came first")
-		}
-		h, done := mustApproval(t, b, "turn-"+strconv.Itoa(try))
-		looked.Store(false)
-		steer.Store(true)
-		got := allowing(b, h)
-		select {
-		case <-got:
-			steer.Store(false)
-			<-done
-			continue
-		case <-waiting:
-		}
-		answers.Store(false)
-		steer.Store(false)
+	h, done := mustApproval(t, b, "turn-1")
+	looked := arm()
+	steer.Store(true)
+	got := allowing(b, h)
+	<-waiting
+	steer.Store(false)
+	select {
+	case <-looked:
+		right.Store(false)
 		resume <- struct{}{}
-		if g := <-got; g != Terminal {
-			t.Errorf("answer: %q", g)
-		}
-		if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
-			t.Errorf("hook: %+v", o)
-		}
-		break
+	default: // the questions came first: the right goes after the approvals' look, before the answer goes on
+		b.mu.Lock()
+		resume <- struct{}{}
+		<-looked
+		right.Store(false)
+		b.mu.Unlock()
+	}
+	if g := <-got; g != Terminal {
+		t.Errorf("answer: %q", g)
+	}
+	if o := <-done; o.answered || o.let != LetNobody || o.out != "" {
+		t.Errorf("hook: %+v", o)
 	}
 	if l := b.List(); len(l) != 1 || l[0].ID != q.ID {
 		t.Errorf("held: %+v", l)
@@ -1203,7 +1193,8 @@ func TestApprovalRightGoesWhileRecheckWaits(t *testing.T) {
 	<-asked
 }
 
-// The right, the switch or the check goes while the allow waits for the connection's write lock: nothing is written.
+// The right, the switch or the check goes after the answer's look, before the allow can have the connection's write
+// lock: nothing is written.
 func TestApprovalGoneBeforeTheWrite(t *testing.T) {
 	for _, tt := range []struct {
 		name string
@@ -1215,7 +1206,7 @@ func TestApprovalGoneBeforeTheWrite(t *testing.T) {
 		{"the switch goes off", func(b *Broker, _, _ *atomic.Bool) error { return Switch(b.Dir, false) }, LetOff},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			b, right, failing, arm := looking(t)
+			b, right, failing, arm := looking(t, nil)
 			h, done := mustApproval(t, b, "turn-1")
 			got := allowLate(b, h, arm, func() {
 				if err := tt.gone(b, right, failing); err != nil {
@@ -1237,7 +1228,7 @@ func TestApprovalGoneBeforeTheWrite(t *testing.T) {
 
 // An allow refused at the write has sent the call to the terminal: an answer after it sends nothing, the right back or not.
 func TestApprovalSecondAnswerAfterRefusal(t *testing.T) {
-	b, right, _, arm := looking(t)
+	b, right, _, arm := looking(t, nil)
 	h, done := mustApproval(t, b, "turn-1")
 	if got := allowLate(b, h, arm, func() { right.Store(false) }); got != Terminal {
 		t.Errorf("answer: %q", got)
