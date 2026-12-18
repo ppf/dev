@@ -63,6 +63,8 @@ const (
 	CloseIt = "may be closed"
 	// Channel is new messages in one of the project's channels (dev channels poll): the channel's name and its IDs' file
 	Channel = "channel"
+	// Routine is a timed task the user approved (dev routines): its whole text
+	Routine = "routine"
 	// Triage is to the manager: a bot's batch of uncertain cards waiting for its verdicts (dev bot triage send)
 	Triage = "triage batch"
 	// WorkDone is to the manager: a boss ticked a completed item on its list (dev todo done)
@@ -73,7 +75,7 @@ const (
 // workerless reports a kind of note about no worker of the boss's: its line has no worker, its key no dedupe.
 func workerless(kind string) bool {
 	switch kind {
-	case Message, Answered, Start, ToDo, UserOn, User, Channel, Triage:
+	case Message, Answered, Start, ToDo, UserOn, User, Channel, Routine, Triage:
 		return true
 	}
 	return false
@@ -93,7 +95,7 @@ func up(kind string) bool {
 // wrong, a decision or question a worker waits on, and the user's own answers and moves. Other notes wait collectWindow for more (due).
 func urgent(kind string) bool {
 	switch kind {
-	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User, Channel, Triage:
+	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User, Channel, Routine, Triage:
 		return true
 	}
 	return false
@@ -614,6 +616,9 @@ func (bt Batch) String() string {
 	}
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Channel }) {
 		b.WriteString("\n" + channelHint)
+	}
+	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Routine }) {
+		b.WriteString("\n" + routineHint)
 	}
 	return b.String()
 }

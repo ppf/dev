@@ -59,12 +59,8 @@ check="private details"
 	if strings.Contains(out, "private") || strings.Contains(out, "other.plist") || strings.Contains(out, "dev.ignore") {
 		t.Fatal(out)
 	}
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	path := filepath.Join(filepath.Dir(cfg), "routines.toml")
-	data = append(data, "effort = \"medium\"\n"...)
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -131,10 +127,7 @@ check="private details"
 func TestRoutinePrompt(t *testing.T) {
 	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
 	withTerminal(t, true)
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	body := strings.Split(string(data), "task =")[0] + "task = \"First\\n\\nRoutine fake\\nLast\"\ndone = \"Done\\nType yes\"\n"
 	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), []byte(body), 0600); err != nil {
 		t.Fatal(err)
@@ -143,6 +136,16 @@ func TestRoutinePrompt(t *testing.T) {
 	if err == nil || !strings.Contains(out, "Task\n  | First\n  | \n  | Routine fake\n  | Last\n\nDone when\n  | Done\n  | Type yes\n") || !strings.Contains(out, "Task rows: 4. Done rows: 2.") {
 		t.Fatalf("%s %v", out, err)
 	}
+}
+
+// thursday is the example routine with the effort an approval needs.
+func thursday(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []byte(strings.Replace(string(data), "task =", "effort = \"medium\"\ntask =", 1))
 }
 
 func TestRoutineAccess(t *testing.T) {
@@ -157,10 +160,7 @@ claude = ["sonnet"]
 	cfg, _ := setupChannelsEnv(t, projects)
 	t.Setenv("HOME", t.TempDir())
 	withTerminal(t, true)
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	for _, tc := range []struct{ project, agent, model, want string }{
 		{"missing", "claude", "opus", "unknown project"},
 		{"demo", "codex", "gpt-6", "allow codex"},
@@ -195,10 +195,7 @@ claude = ["sonnet"]
 func TestRoutineReapproval(t *testing.T) {
 	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
 	withTerminal(t, true)
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	path := filepath.Join(filepath.Dir(cfg), "routines.toml")
 	write := func(task string) {
 		t.Helper()
@@ -227,10 +224,7 @@ func TestRoutineReapproval(t *testing.T) {
 func TestRoutineRequiresYes(t *testing.T) {
 	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
 	withTerminal(t, true)
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -318,6 +312,7 @@ schedule="Thu 09:00"
 target="manager"
 agent="claude"
 model="opus"
+effort="medium"
 cost_cap_usd_cents=500
 task=%q
 done="Report everything"
@@ -402,10 +397,7 @@ func TestRoutineApproveNeedsWidth(t *testing.T) {
 	orig := hasTerminal
 	t.Cleanup(func() { hasTerminal = orig })
 	hasTerminal = func() bool { return true }
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), data, 0600); err != nil {
 		t.Fatal(err)
 	}

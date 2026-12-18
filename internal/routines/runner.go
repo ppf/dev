@@ -1,0 +1,480 @@
+package routines
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/unix"
+)
+
+const (
+	maxTries   = 5
+	retryAfter = 10 * time.Minute
+	// lateGrace lets a run started before midnight still be delivered after it.
+	lateGrace = time.Hour
+	// restFor is how long the session rests before its run counts as finished: a worker's note may start it again.
+	restFor = time.Minute
+	// watchFor is how long a delivered run may take.
+	watchFor = 24 * time.Hour
+)
+
+var (
+	// ErrTickRunning is Tick's refusal while another one runs.
+	ErrTickRunning = errors.New("another routines tick is running")
+	// ErrNotApproved is Deliver's refusal once still said no: nothing was queued.
+	ErrNotApproved = errors.New("no longer approved, or all routines were switched off")
+)
+
+// Session is a routine's target as Look found it.
+type Session struct {
+	Open bool
+	// Key names the exact tmux session.
+	Key                  string
+	Agent, Model, Effort string
+	// Resting since Since: idle, with nothing queued, planned or still worked on for it.
+	Resting bool
+	Since   time.Time
+	// CostCents is what it and its workers cost so far; nil: unknown.
+	CostCents *int64
+	// CostUnknown reports work since the task whose cost no agent tells.
+	CostUnknown bool
+}
+
+// Host is what the runner needs of tmux, the inboxes and the limits.
+type Host interface {
+	// Check refuses a routine projects.toml doesn't allow now.
+	Check(d Definition) error
+	Socket() (string, error)
+	// Hold is why the limits let nothing be delivered now, "" when they do.
+	Hold(ctx context.Context, d Definition) string
+	// Look reads target; since is when it got the task.
+	Look(target string, since time.Time) (Session, error)
+	// Start starts the closed target on the routine's agent, model and effort.
+	Start(ctx context.Context, d Definition) error
+	// Deliver queues the task once, asking still again as it does; ErrNotApproved when still said no.
+	Deliver(d Definition, r Run, still func() (bool, error)) error
+	// Taken reports the task in the target's inbox, or past it.
+	Taken(r Run) (bool, error)
+	// Waiting reports the task not read yet.
+	Waiting(r Run) (bool, error)
+	// OverCap tells the session to stop the run's work.
+	OverCap(d Definition, r Run) error
+	// Warn tells the user; name is the routine's, or "" for all.
+	Warn(name, text string)
+}
+
+// Runner starts due routines and follows their runs.
+type Runner struct {
+	Store Store
+	Host  Host
+	Now   func() time.Time
+	// DailyLimit is how many routines one target gets a day.
+	DailyLimit int
+}
+
+// tick is one Tick's view of the files.
+type tick struct {
+	*Runner
+	runs []Run
+	said map[string]string
+	errs []error
+}
+
+// Tick records missed runs, starts the due ones, and follows those under way; ErrTickRunning when another one runs.
+func (r *Runner) Tick(ctx context.Context) error {
+	if err := r.Store.mkdir(); err != nil {
+		return err
+	}
+	lock, err := unix.Open(r.Store.StateDir+"/"+tickLock, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = unix.Close(lock) }()
+	if err := unix.Flock(lock, unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) {
+		return ErrTickRunning
+	} else if err != nil {
+		return err
+	}
+	t := &tick{Runner: r, said: map[string]string{}}
+	// Damaged, it only lets a warning come again
+	_ = r.Store.read(saidFile, &t.said)
+	if t.said == nil {
+		t.said = map[string]string{}
+	}
+	if t.runs, err = r.Store.Runs(); err != nil {
+		t.say("runs", "", err.Error())
+		return err
+	}
+	t.hush("runs")
+	sw, err := r.Store.Switch()
+	if err != nil {
+		t.say("switch", "", err.Error())
+		t.errs = append(t.errs, err)
+	} else {
+		t.hush("switch")
+	}
+	entries, lerr := r.Store.List()
+	if lerr != nil {
+		t.say("definitions", "", lerr.Error())
+		t.errs = append(t.errs, lerr)
+	} else {
+		t.hush("definitions")
+	}
+	for i := range t.runs {
+		switch run := &t.runs[i]; {
+		case !run.open():
+		case run.Deliver != nil:
+			t.fail(run, t.watch(ctx, run, entries))
+		case lerr == nil:
+			t.fail(run, t.push(ctx, run, sw))
+		}
+	}
+	if lerr == nil && !sw.Off {
+		for _, e := range entries {
+			t.claim(ctx, e, sw)
+		}
+	}
+	return errors.Join(t.errs...)
+}
+
+func (t *tick) fail(run *Run, err error) {
+	if err != nil {
+		t.errs = append(t.errs, fmt.Errorf("%s: %w", run.Routine, err))
+	}
+}
+
+// say warns the user of text unless the last warning under key was the same.
+func (t *tick) say(key, name, text string) {
+	if t.said[key] == text {
+		return
+	}
+	t.said[key] = text
+	if err := t.Store.write(saidFile, t.said); err != nil {
+		// Unsaved it would be said every minute: only the log gets it
+		t.errs = append(t.errs, fmt.Errorf("%s (not shown: %w)", text, err))
+		return
+	}
+	t.Host.Warn(name, text)
+}
+
+// hush forgets key's warning: the next one is news.
+func (t *tick) hush(key string) {
+	if _, ok := t.said[key]; !ok {
+		return
+	}
+	delete(t.said, key)
+	if err := t.Store.write(saidFile, t.said); err != nil {
+		t.errs = append(t.errs, err)
+	}
+}
+
+func (t *tick) save() error { return t.Store.write(runsFile, t.runs) }
+
+func (t *tick) ran(id, date string) bool {
+	return slices.ContainsFunc(t.runs, func(r Run) bool { return strings.EqualFold(r.Routine, id) && r.Date == date })
+}
+
+// claim starts e's run of today when it is due, and records the last one when it was missed.
+func (t *tick) claim(ctx context.Context, e Entry, sw Switch) {
+	now, key := t.Now(), "hold "+strings.ToLower(e.ID)
+	if !e.Usable() {
+		if date, due := e.DueOn(now, time.Time{}); due && !t.ran(e.ID, date) {
+			t.say(key, e.ID, fmt.Sprintf("not run: its definition is %s, not approved", e.State))
+		}
+		return
+	}
+	since := e.ApprovedAt
+	if sw.At.After(since) {
+		since = sw.At
+	}
+	_, at := e.clock()
+	if date := e.previous(now, since); date != "" && !t.ran(e.ID, date) {
+		reason := "missed: the Mac was off or asleep for the rest of that day"
+		if why := t.said[key]; why != "" {
+			reason = "missed: " + why
+		}
+		t.runs = append(t.runs, Run{Routine: e.ID, Date: date, Due: date + " " + at, SHA256: e.SHA256(), Target: e.Target,
+			Started: now, Failed: &now, Reason: reason})
+		if err := t.save(); err != nil {
+			t.errs = append(t.errs, err)
+			return
+		}
+		t.Host.Warn(e.ID, "its run of "+date+" "+at+" was missed")
+	}
+	date, due := e.DueOn(now, since)
+	if !due || t.ran(e.ID, date) {
+		return
+	}
+	if why := t.hold(ctx, e.Definition, date); why != "" {
+		t.say(key, e.ID, why)
+		return
+	}
+	t.hush(key)
+	t.runs = trimRuns(append(t.runs, Run{Routine: e.ID, Date: date, Due: date + " " + at, SHA256: e.SHA256(), Target: e.Target, Started: now}))
+	run := &t.runs[len(t.runs)-1]
+	if err := t.save(); err != nil {
+		t.fail(run, err)
+		return
+	}
+	t.fail(run, t.push(ctx, run, sw))
+}
+
+// hold is why d can't start now though it is due; it waits for the rest of the day.
+func (t *tick) hold(ctx context.Context, d Definition, date string) string {
+	if err := t.Host.Check(d); err != nil {
+		return "not run: " + err.Error()
+	}
+	today := 0
+	for _, r := range t.runs {
+		if r.Target == d.Target && r.Date == date && r.Tries > 0 {
+			today++
+		}
+	}
+	if today >= t.DailyLimit {
+		return fmt.Sprintf("waits: %s already got %d routines today", d.Target, today)
+	}
+	return t.Host.Hold(ctx, d)
+}
+
+// oneLine is s on one line, at most 300 characters.
+func oneLine(s string) string {
+	r := []rune(strings.Join(strings.Fields(s), " "))
+	if len(r) > 300 {
+		r = append(r[:299], '…')
+	}
+	return string(r)
+}
+
+// end closes run as failed for why and tells the user.
+func (t *tick) end(run *Run, why string) error {
+	now := t.Now()
+	run.Failed, run.Reason, run.RetryAt = &now, oneLine(why), nil
+	if err := t.save(); err != nil {
+		return err
+	}
+	t.Host.Warn(run.Routine, "run of "+run.Due+" failed: "+run.Reason)
+	return nil
+}
+
+// retry keeps run open for a later try after err.
+func (t *tick) retry(run *Run, err error) error {
+	at := t.Now().Add(retryAfter)
+	run.RetryAt, run.Reason = &at, oneLine(err.Error())
+	return errors.Join(err, t.save())
+}
+
+// approved finds run's definition again, still approved as it was when the run started.
+func (t *tick) approved(run *Run) (Definition, bool, error) {
+	entries, err := t.Store.List()
+	if err != nil {
+		return Definition{}, false, err
+	}
+	for _, e := range entries {
+		if strings.EqualFold(e.ID, run.Routine) {
+			return e.Definition, e.Usable() && e.SHA256() == run.SHA256, nil
+		}
+	}
+	return Definition{}, false, nil
+}
+
+// still is approved with the switch, for the moment the task is queued.
+func (t *tick) still(run *Run) func() (bool, error) {
+	return func() (bool, error) {
+		if sw, err := t.Store.Switch(); sw.Off || err != nil {
+			return false, err
+		}
+		_, ok, err := t.approved(run)
+		return ok, err
+	}
+}
+
+// push starts run's target when closed and hands it the task. Every step is saved before it, and the inbox takes the
+// delivery ID once: a crash in between neither loses the task nor sends it twice.
+func (t *tick) push(ctx context.Context, run *Run, sw Switch) error {
+	now := t.Now()
+	if run.Tries > 0 {
+		if taken, err := t.Host.Taken(*run); err != nil {
+			run.Reason = oneLine(err.Error())
+			if t.tooLate(run) {
+				return t.end(run, "unknown whether the task was delivered: "+err.Error())
+			}
+			return err
+		} else if taken {
+			// Since the try that queued it: the session may have finished by now
+			return t.delivered(run, *run.TriedAt)
+		}
+	}
+	switch {
+	case sw.Off:
+		return t.end(run, "all routines were switched off")
+	case t.tooLate(run):
+		return t.end(run, "not delivered in time: "+run.Reason)
+	}
+	d, ok, err := t.approved(run)
+	switch {
+	case err != nil:
+		return err
+	case !ok:
+		return t.end(run, "its definition was changed, withdrawn or removed before delivery")
+	case run.RetryAt != nil && now.Before(*run.RetryAt):
+		return nil
+	case run.Tries >= maxTries:
+		return t.end(run, fmt.Sprintf("given up after %d tries: %s", run.Tries, run.Reason))
+	}
+	if err := t.Host.Check(d); err != nil {
+		return t.end(run, err.Error())
+	}
+	socket, err := t.Host.Socket()
+	if err != nil {
+		return err
+	}
+	run.Tries++
+	run.RetryAt, run.TriedAt, run.Socket = nil, &now, socket
+	if err := t.save(); err != nil {
+		return err
+	}
+	if err := t.open(ctx, run, d); err != nil {
+		return t.retry(run, err)
+	}
+	if err := t.Host.Deliver(d, *run, t.still(run)); errors.Is(err, ErrNotApproved) {
+		return t.end(run, err.Error())
+	} else if err != nil {
+		return t.retry(run, err)
+	}
+	return t.delivered(run, t.Now())
+}
+
+func (t *tick) tooLate(run *Run) bool {
+	now := t.Now()
+	return now.Format(dateLayout) != run.Date && now.Sub(run.Started) > lateGrace
+}
+
+// open starts run's target when it is closed and records the cost it has before the task.
+func (t *tick) open(ctx context.Context, run *Run, d Definition) error {
+	s, err := t.Host.Look(run.Target, t.Now())
+	if err != nil {
+		return err
+	}
+	run.BaseCents = s.CostCents
+	if !s.Open {
+		if err := t.Host.Start(ctx, d); err != nil {
+			return err
+		}
+		run.BaseCents = new(int64)
+	}
+	return t.save()
+}
+
+// delivered records the task taken at at, and by what.
+func (t *tick) delivered(run *Run, at time.Time) error {
+	run.Deliver, run.Reason, run.RetryAt = &at, "", nil
+	err := t.save()
+	s, lerr := t.Host.Look(run.Target, at)
+	if lerr != nil {
+		return errors.Join(err, lerr)
+	}
+	if s.Open {
+		t.seen(run, s)
+	}
+	return errors.Join(err, t.save())
+}
+
+// seen records what run's session is.
+func (t *tick) seen(run *Run, s Session) {
+	run.Session, run.Agent, run.Effort = s.Key, s.Agent, s.Effort
+	if s.Model != "" {
+		run.Model = s.Model
+	}
+}
+
+// watch follows a delivered run: its cost, its cap, and its end.
+func (t *tick) watch(ctx context.Context, run *Run, entries []Entry) error {
+	now := t.Now()
+	waiting, err := t.Host.Waiting(*run)
+	if err != nil {
+		return err
+	}
+	s, err := t.Host.Look(run.Target, *run.Deliver)
+	if err != nil {
+		return err
+	}
+	expired := now.Sub(*run.Deliver) > watchFor
+	if !s.Open || run.Session != "" && s.Key != run.Session {
+		switch {
+		case !waiting:
+			return t.end(run, "its session closed before dev saw it finish")
+		case expired:
+			return t.end(run, "its task still waits for "+run.Target+", which closed before reading it")
+		case !s.Open:
+			return t.reopen(ctx, run)
+		}
+		// The new session takes the waiting task; what it cost before is not known
+		run.BaseCents, run.CostUnknown = nil, true
+	}
+	before := *run
+	t.seen(run, s)
+	run.CostUnknown = run.CostUnknown || s.CostUnknown
+	var spent *int64
+	if run.BaseCents != nil && s.CostCents != nil && *s.CostCents >= *run.BaseCents {
+		c := *s.CostCents - *run.BaseCents
+		spent = &c
+	}
+	if run.CostUnknown || spent == nil {
+		run.CostCents = nil
+	} else if run.CostCents == nil || *run.CostCents != *spent {
+		run.CostCents = spent
+	}
+	i := slices.IndexFunc(entries, func(e Entry) bool { return strings.EqualFold(e.ID, run.Routine) })
+	if spent != nil && i >= 0 && *spent > entries[i].CostCapUSDCents && !run.OverCap {
+		if err := t.Host.OverCap(entries[i].Definition, *run); err != nil {
+			return err
+		}
+		run.OverCap = true
+		t.Host.Warn(run.Routine, fmt.Sprintf("over its cost cap of USD %d.%02d: %s was told to stop", entries[i].CostCapUSDCents/100, entries[i].CostCapUSDCents%100, run.Target))
+	}
+	switch {
+	case !waiting && s.Resting && s.Since.Unix() >= run.Deliver.Unix() && now.Sub(s.Since) >= restFor:
+		run.Finished = &now
+	case expired:
+		return t.end(run, "no finish seen within 24 hours")
+	}
+	if *run == before {
+		return nil
+	}
+	return t.save()
+}
+
+// reopen starts the closed target again for the task still waiting in its inbox.
+func (t *tick) reopen(ctx context.Context, run *Run) error {
+	now := t.Now()
+	if run.RetryAt != nil && now.Before(*run.RetryAt) {
+		return nil
+	}
+	if run.Tries >= maxTries {
+		return t.end(run, fmt.Sprintf("%s closed before reading the task, %d starts", run.Target, run.Tries))
+	}
+	if off, err := t.Store.Switch(); off.Off || err != nil {
+		return err
+	}
+	d, ok, err := t.approved(run)
+	if !ok || err != nil {
+		return err
+	}
+	if err := t.Host.Check(d); err != nil {
+		return t.end(run, err.Error())
+	}
+	run.Tries++
+	run.RetryAt, run.Session = nil, ""
+	if err := t.save(); err != nil {
+		return err
+	}
+	if err := t.Host.Start(ctx, d); err != nil {
+		return t.retry(run, err)
+	}
+	run.BaseCents, run.Reason = new(int64), ""
+	return t.save()
+}

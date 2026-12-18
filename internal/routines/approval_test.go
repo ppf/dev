@@ -17,7 +17,7 @@ func TestApproval(t *testing.T) {
 	for _, key := range approvalMarkers {
 		t.Setenv(key, "")
 	}
-	s := Store{filepath.Join(t.TempDir(), "routines.toml"), t.TempDir()}
+	s := Store{ConfigPath: filepath.Join(t.TempDir(), "routines.toml"), StateDir: t.TempDir()}
 	data, err := os.ReadFile("testdata/thursday.toml")
 	if err != nil {
 		t.Fatal(err)

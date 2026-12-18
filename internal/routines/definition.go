@@ -30,6 +30,9 @@ type Definition struct {
 	Effort          string `toml:"effort" json:"Effort,omitempty"`
 }
 
+// maxText keeps a delivered task under the 10 KB past which agents show a hook's text only in part.
+const maxText = 6000
+
 var (
 	keyPattern      = regexp.MustCompile(`^[a-z_]+$`)
 	namePattern     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
@@ -61,6 +64,9 @@ func (d Definition) validate() error {
 		if d.Agent == agent.Agy || !slices.Contains(levels, d.Effort) {
 			return fmt.Errorf("unsupported effort %q for %s", d.Effort, d.Agent)
 		}
+	}
+	if len(d.Task)+len(d.Done) > maxText {
+		return fmt.Errorf("task and done take more than %d bytes together: an agent's hook would cut them, so name a file with the details", maxText)
 	}
 	for _, s := range []string{d.Task, d.Done} {
 		if strings.ContainsFunc(s, conjoiningJamo) {

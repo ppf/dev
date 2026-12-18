@@ -1,0 +1,567 @@
+package routines
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+type crash struct{ step string }
+
+// world is a fake Host; it outlives the runners that crash in it.
+type world struct {
+	t     *testing.T
+	now   time.Time
+	store Store
+	// sessions holds the open targets; inbox counts the deliveries by ID, as DeliverOnce does.
+	sessions map[string]*Session
+	inbox    map[string][]string
+	unread   map[string]bool
+	starts   []Definition
+	stops    []string
+	warned   []string
+	crashAt  string
+	startErr error
+	hold     string
+	checkErr error
+	// between runs between a delivery's start and its queueing.
+	between func()
+	keys    int
+}
+
+func (w *world) step(name string) {
+	if w.crashAt == name {
+		w.crashAt = ""
+		panic(crash{name})
+	}
+}
+
+func (w *world) Check(Definition) error                  { return w.checkErr }
+func (w *world) Hold(context.Context, Definition) string { return w.hold }
+func (w *world) Socket() (string, error)                 { w.step("before try is saved"); return "/tmp/s", nil }
+
+func (w *world) Look(target string, _ time.Time) (Session, error) {
+	w.step("look")
+	if s := w.sessions[target]; s != nil {
+		return *s, nil
+	}
+	return Session{}, nil
+}
+
+func (w *world) Start(_ context.Context, d Definition) error {
+	w.step("before start")
+	if w.startErr != nil {
+		return w.startErr
+	}
+	w.starts = append(w.starts, d)
+	w.keys++
+	w.sessions[d.Target] = &Session{Open: true, Key: fmt.Sprint("$", w.keys), Agent: d.Agent, Model: d.Model, Effort: d.Effort, Resting: true, Since: w.now}
+	w.step("after start")
+	return nil
+}
+
+func (w *world) Deliver(d Definition, r Run, still func() (bool, error)) error {
+	w.step("before delivery")
+	if len(w.inbox[r.DeliveryID()]) > 0 {
+		return nil
+	}
+	if w.between != nil {
+		w.between()
+	}
+	if ok, err := still(); err != nil {
+		return err
+	} else if !ok {
+		return ErrNotApproved
+	}
+	w.inbox[r.DeliveryID()] = append(w.inbox[r.DeliveryID()], d.Task)
+	w.step("after delivery")
+	return nil
+}
+
+func (w *world) Taken(r Run) (bool, error)   { return len(w.inbox[r.DeliveryID()]) > 0, nil }
+func (w *world) Waiting(r Run) (bool, error) { return w.unread[r.DeliveryID()], nil }
+func (w *world) OverCap(_ Definition, r Run) error {
+	w.stops = append(w.stops, r.DeliveryID())
+	return nil
+}
+func (w *world) Warn(name, text string) { w.warned = append(w.warned, name+": "+text) }
+
+// tick runs one tick; crashed reports that it died at crashAt.
+func (w *world) tick() (err error, crashed bool) {
+	defer func() {
+		if p := recover(); p != nil {
+			if _, ok := p.(crash); !ok {
+				panic(p)
+			}
+			crashed = true
+		}
+	}()
+	r := &Runner{Store: w.store, Host: w, Now: func() time.Time { return w.now }, DailyLimit: 6}
+	return r.Tick(context.Background()), false
+}
+
+func (w *world) mustTick() {
+	w.t.Helper()
+	if err, crashed := w.tick(); err != nil || crashed {
+		w.t.Fatalf("tick: %v, crashed %v", err, crashed)
+	}
+}
+
+func (w *world) runsNow() []Run {
+	w.t.Helper()
+	runs, err := w.store.Runs()
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	return runs
+}
+
+func (w *world) define(body string) {
+	w.t.Helper()
+	if err := os.WriteFile(w.store.ConfigPath, []byte(body), 0600); err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func (w *world) approve(id string) {
+	w.t.Helper()
+	e, err := w.store.Find(id)
+	if err == nil {
+		err = w.store.Approve(e)
+	}
+	if err != nil {
+		w.t.Fatal(err)
+	}
+}
+
+func warsaw(t *testing.T, at string) time.Time {
+	t.Helper()
+	zone, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	when, err := time.ParseInLocation("2006-01-02 15:04", at, zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return when
+}
+
+func routineBody(id, schedule string) string {
+	return fmt.Sprintf(`[[routine]]
+id = %q
+schedule = %q
+project = "demo"
+target = "boss-demo"
+agent = "codex"
+model = "gpt-x"
+effort = "medium"
+cost_cap_usd_cents = 500
+task = "Line one\n  line two"
+done = "Reported"
+`, id, schedule)
+}
+
+// newWorld is a world with routine "morning", daily 09:00, approved the day before.
+func newWorld(t *testing.T) *world {
+	t.Helper()
+	noAgent(t)
+	w := &world{t: t, sessions: map[string]*Session{}, inbox: map[string][]string{}, unread: map[string]bool{}, now: warsaw(t, "2026-12-17 20:00")}
+	w.store = Store{ConfigPath: filepath.Join(t.TempDir(), "routines.toml"), StateDir: t.TempDir(), Now: func() time.Time { return w.now }}
+	w.define(routineBody("morning", "daily 09:00"))
+	w.approve("morning")
+	return w
+}
+
+func TestRunOnceAtItsTime(t *testing.T) {
+	w := newWorld(t)
+	w.now = warsaw(t, "2026-12-18 08:59")
+	w.mustTick()
+	if len(w.starts) != 0 || len(w.runsNow()) != 0 {
+		t.Fatal("ran before its time")
+	}
+	w.now = warsaw(t, "2026-12-18 09:00")
+	for range 3 {
+		w.mustTick()
+	}
+	id := "routine morning 2026-12-18"
+	if got := w.inbox[id]; !slices.Equal(got, []string{"Line one\n  line two"}) {
+		t.Fatalf("delivered %q", got)
+	}
+	if len(w.starts) != 1 || w.starts[0].Agent != "codex" || w.starts[0].Model != "gpt-x" || w.starts[0].Effort != "medium" {
+		t.Fatalf("started %+v", w.starts)
+	}
+	s := w.sessions["boss-demo"]
+	s.Resting = false
+	w.now = w.now.Add(time.Minute)
+	w.mustTick()
+	if r := w.runsNow()[0]; r.Outcome() != "delivered" {
+		t.Fatalf("working, but %s", r.Outcome())
+	}
+	s.Resting, s.Since = true, w.now
+	w.mustTick()
+	if w.runsNow()[0].Finished != nil {
+		t.Fatal("finished without resting a minute")
+	}
+	w.now = w.now.Add(time.Minute)
+	w.mustTick()
+	r := w.runsNow()[0]
+	if r.Outcome() != "finished" || r.Cost() != "unknown" || r.Due != "2026-12-18 09:00" || r.Model != "gpt-x" || r.Session != "$1" {
+		t.Fatalf("%+v", r)
+	}
+	w.now = warsaw(t, "2026-12-19 09:01")
+	w.mustTick()
+	if len(w.inbox) != 2 || len(w.starts) != 1 {
+		t.Fatal("the next day's run didn't go to the open session")
+	}
+}
+
+// A crash at each step: the next tick finishes the run, the task is delivered once.
+func TestRunSurvivesCrashes(t *testing.T) {
+	for _, step := range []string{"before try is saved", "look", "before start", "after start", "before delivery", "after delivery"} {
+		t.Run(step, func(t *testing.T) {
+			w := newWorld(t)
+			w.now = warsaw(t, "2026-12-18 09:00")
+			w.crashAt = step
+			if _, crashed := w.tick(); !crashed {
+				t.Fatal("no crash")
+			}
+			w.now = w.now.Add(time.Minute)
+			w.mustTick()
+			if got := len(w.inbox["routine morning 2026-12-18"]); got != 1 || len(w.starts) != 1 {
+				t.Fatalf("delivered %d times, %d starts", got, len(w.starts))
+			}
+			if r := w.runsNow(); len(r) != 1 || r[0].Deliver == nil {
+				t.Fatalf("%+v", r)
+			}
+		})
+	}
+}
+
+// The session may end its work before the tick that finds the task delivered.
+func TestFinishAfterCrashedDelivery(t *testing.T) {
+	w := newWorld(t)
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.crashAt = "after delivery"
+	w.tick()
+	w.sessions["boss-demo"].Since = w.now.Add(20 * time.Second)
+	w.now = w.now.Add(2 * time.Minute)
+	w.mustTick()
+	w.mustTick()
+	if r := w.runsNow()[0]; r.Finished == nil {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestMissedRuns(t *testing.T) {
+	w := newWorld(t)
+	// Asleep from the 18th to the 21st at 14:30
+	w.now = warsaw(t, "2026-12-21 14:30")
+	w.mustTick()
+	w.mustTick()
+	runs := w.runsNow()
+	if len(runs) != 2 || runs[0].Date != "2026-12-20" || !strings.HasPrefix(runs[0].Outcome(), "failed: missed") || runs[1].Date != "2026-12-21" || runs[1].Deliver == nil {
+		t.Fatalf("%+v", runs)
+	}
+	if len(w.inbox) != 1 {
+		t.Fatalf("caught up %d runs", len(w.inbox))
+	}
+}
+
+func TestApprovalAndSwitchWaitForTheNextTime(t *testing.T) {
+	w := newWorld(t)
+	w.now = warsaw(t, "2026-12-18 10:00")
+	w.define(routineBody("late", "daily 09:00"))
+	w.approve("late")
+	w.mustTick()
+	if len(w.inbox) != 0 {
+		t.Fatal("ran for a time before its approval")
+	}
+	if err := w.store.TurnOff(); err != nil {
+		t.Fatal(err)
+	}
+	w.now = warsaw(t, "2026-12-19 09:00")
+	w.mustTick()
+	w.now = warsaw(t, "2026-12-19 12:00")
+	if err := w.store.TurnOn(); err != nil {
+		t.Fatal(err)
+	}
+	w.mustTick()
+	if len(w.inbox) != 0 || len(w.runsNow()) != 0 {
+		t.Fatal("ran for a time while all were off")
+	}
+	w.now = warsaw(t, "2026-12-20 09:00")
+	w.mustTick()
+	if len(w.inbox) != 1 {
+		t.Fatal("didn't run at its next time")
+	}
+}
+
+func TestClockChanges(t *testing.T) {
+	w := newWorld(t)
+	w.define(routineBody("night", "daily 02:30"))
+	w.now = warsaw(t, "2027-03-27 12:00")
+	w.approve("night")
+	// 02:00 to 03:00 is skipped on the 28th
+	w.now = time.Date(2027, 3, 28, 0, 59, 0, 0, time.UTC).In(w.now.Location())
+	w.mustTick()
+	if len(w.inbox) != 0 {
+		t.Fatal("ran before the skipped hour")
+	}
+	w.now = w.now.Add(time.Minute)
+	w.mustTick()
+	if len(w.inbox) != 1 || w.now.Format("15:04") != "03:00" {
+		t.Fatal("the skipped hour lost the run")
+	}
+	// 02:00 to 03:00 comes twice on 31 October
+	w = newWorld(t)
+	w.define(routineBody("night", "daily 02:30"))
+	w.now = warsaw(t, "2027-10-30 12:00")
+	w.approve("night")
+	w.now = time.Date(2027, 10, 31, 0, 30, 0, 0, time.UTC).In(w.now.Location())
+	for range 4 {
+		w.mustTick()
+		w.now = w.now.Add(30 * time.Minute)
+	}
+	if len(w.inbox) != 1 || len(w.runsNow()) != 1 {
+		t.Fatalf("%d runs", len(w.runsNow()))
+	}
+}
+
+// What isn't approved now never runs, and is said once.
+func TestUnusableRunsNothing(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		make func(w *world)
+		want string
+	}{
+		{"changed", func(w *world) {
+			w.define(strings.Replace(routineBody("morning", "daily 09:00"), "line two", "line 2", 1))
+		}, "changed"},
+		{"withdrawn", func(w *world) { _ = w.store.Withdraw("morning") }, "withdrawn"},
+		{"never approved", func(w *world) { w.define(routineBody("other", "daily 09:00")) }, "waiting"},
+		{"not allowed", func(w *world) { w.checkErr = errors.New("project demo doesn't allow codex") }, "doesn't allow"},
+		{"low limit", func(w *world) { w.hold = "waits: weekly limit" }, "weekly limit"},
+		{"broken file", func(w *world) { w.define("[broken") }, "toml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newWorld(t)
+			tc.make(w)
+			w.now = warsaw(t, "2026-12-18 09:00")
+			for range 3 {
+				w.tick()
+				w.now = w.now.Add(time.Minute)
+			}
+			if len(w.inbox) != 0 || len(w.starts) != 0 || len(w.runsNow()) != 0 {
+				t.Fatal("it ran")
+			}
+			if len(w.warned) != 1 || !strings.Contains(w.warned[0], tc.want) {
+				t.Fatalf("warned %q", w.warned)
+			}
+		})
+	}
+}
+
+// Withdrawn, changed or switched off between the start and the delivery: nothing is queued.
+func TestStoppedBeforeDelivery(t *testing.T) {
+	for name, stop := range map[string]func(w *world){
+		"withdrawn":  func(w *world) { _ = w.store.Withdraw("morning") },
+		"changed":    func(w *world) { w.define(routineBody("morning", "daily 09:01")) },
+		"all off":    func(w *world) { _ = w.store.TurnOff() },
+		"definition": func(w *world) { w.define("") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, crashed := range []bool{false, true} {
+				w := newWorld(t)
+				w.now = warsaw(t, "2026-12-18 09:00")
+				if crashed {
+					w.crashAt = "after start"
+					w.tick()
+					stop(w)
+				} else {
+					w.between = func() { stop(w) }
+				}
+				w.mustTick()
+				w.mustTick()
+				if len(w.inbox) != 0 {
+					t.Fatal("delivered")
+				}
+				if r := w.runsNow(); len(r) != 1 || r[0].Failed == nil || len(w.warned) != 1 {
+					t.Fatalf("%+v %q", r, w.warned)
+				}
+			}
+		})
+	}
+}
+
+func TestFailedStartGivesUp(t *testing.T) {
+	w := newWorld(t)
+	w.startErr = errors.New("no such\nmodel")
+	w.now = warsaw(t, "2026-12-18 09:00")
+	for range 120 {
+		w.tick()
+		w.now = w.now.Add(time.Minute)
+	}
+	r := w.runsNow()
+	if len(r) != 1 || r[0].Failed == nil || r[0].Tries != maxTries || !strings.Contains(r[0].Reason, "no such model") || len(w.warned) != 1 {
+		t.Fatalf("%+v %q", r, w.warned)
+	}
+}
+
+func TestRunNotStartedDaysLater(t *testing.T) {
+	w := newWorld(t)
+	w.startErr = errors.New("asleep")
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.tick()
+	w.startErr = nil
+	w.now = warsaw(t, "2026-12-20 08:00")
+	w.mustTick()
+	if len(w.inbox) != 0 || !strings.Contains(w.runsNow()[0].Reason, "not delivered in time") {
+		t.Fatalf("%+v", w.runsNow())
+	}
+}
+
+func TestCostAndCap(t *testing.T) {
+	w := newWorld(t)
+	base, cents := int64(1200), func(n int64) *int64 { return &n }
+	w.sessions["boss-demo"] = &Session{Open: true, Key: "$9", Agent: "claude", Model: "fable", CostCents: &base}
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.mustTick()
+	if r := w.runsNow()[0]; len(w.starts) != 0 || r.Agent != "claude" || r.Model != "fable" || r.Cost() != "unknown" {
+		t.Fatalf("an open session: %+v", r)
+	}
+	s := w.sessions["boss-demo"]
+	s.CostCents = cents(1650)
+	w.now = w.now.Add(time.Minute)
+	w.mustTick()
+	if r := w.runsNow()[0]; r.Cost() != "USD 4.50" || len(w.stops) != 0 {
+		t.Fatalf("%+v", r)
+	}
+	s.CostCents = cents(1701)
+	for range 2 {
+		w.now = w.now.Add(time.Minute)
+		w.mustTick()
+	}
+	if r := w.runsNow()[0]; !r.OverCap || len(w.stops) != 1 || len(w.warned) != 1 {
+		t.Fatalf("%+v %q", r, w.stops)
+	}
+	// Part of the work on an agent that tells no cost
+	s.CostUnknown = true
+	w.mustTick()
+	if r := w.runsNow()[0]; r.Cost() != "unknown" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestClosedSession(t *testing.T) {
+	w := newWorld(t)
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.mustTick()
+	id := "routine morning 2026-12-18"
+	w.unread[id] = true
+	delete(w.sessions, "boss-demo")
+	w.now = w.now.Add(time.Minute)
+	w.mustTick()
+	if len(w.starts) != 2 || len(w.inbox[id]) != 1 {
+		t.Fatalf("unread: %d starts, %q", len(w.starts), w.inbox[id])
+	}
+	w.unread[id] = false
+	delete(w.sessions, "boss-demo")
+	w.mustTick()
+	if r := w.runsNow()[0]; r.Failed == nil || len(w.starts) != 2 || r.Cost() != "unknown" {
+		t.Fatalf("%+v", r)
+	}
+}
+
+func TestDailyLimit(t *testing.T) {
+	w := newWorld(t)
+	var body strings.Builder
+	for i := range 8 {
+		body.WriteString(routineBody(fmt.Sprint("r", i), "daily 09:00"))
+	}
+	w.define(body.String())
+	for i := range 8 {
+		w.approve(fmt.Sprint("r", i))
+	}
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.mustTick()
+	w.mustTick()
+	if len(w.inbox) != 6 || len(w.warned) != 2 {
+		t.Fatalf("%d delivered, %q", len(w.inbox), w.warned)
+	}
+}
+
+func TestDamagedFilesStopRoutines(t *testing.T) {
+	for _, name := range []string{runsFile, switchFile} {
+		w := newWorld(t)
+		if err := os.WriteFile(filepath.Join(w.store.StateDir, name), []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		w.now = warsaw(t, "2026-12-18 09:00")
+		w.tick()
+		if err, _ := w.tick(); err == nil || len(w.inbox) != 0 || len(w.warned) != 1 {
+			t.Fatalf("%s: %v %q", name, err, w.warned)
+		}
+	}
+}
+
+func TestOneTickAtATime(t *testing.T) {
+	w := newWorld(t)
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.between = func() {
+		if err, _ := w.tick(); !errors.Is(err, ErrTickRunning) {
+			t.Errorf("second tick: %v", err)
+		}
+	}
+	w.mustTick()
+}
+
+func TestSwitchOnRefusesAgents(t *testing.T) {
+	w := newWorld(t)
+	t.Setenv("CLAUDECODE", "1")
+	if err := w.store.TurnOff(); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.store.TurnOn(); err == nil {
+		t.Fatal("an agent switched routines on")
+	}
+}
+
+func TestNext(t *testing.T) {
+	d := Definition{Schedule: "Thu 09:00"}
+	for at, want := range map[string]string{
+		"2026-12-17 08:59": "2026-12-17 09:00",
+		"2026-12-17 09:00": "2026-12-24 09:00",
+		"2026-12-18 12:00": "2026-12-24 09:00",
+	} {
+		if got := d.Next(warsaw(t, at)); got != want {
+			t.Errorf("%s: %s, want %s", at, got, want)
+		}
+	}
+}
+
+func TestTrimRuns(t *testing.T) {
+	var runs []Run
+	for i := range keepRuns + 5 {
+		runs = append(runs, Run{Routine: "a", Date: fmt.Sprint(i)}, Run{Routine: "A", Date: fmt.Sprint(i)})
+	}
+	runs = append(runs, Run{Routine: "b"})
+	got := trimRuns(runs)
+	if len(got) != keepRuns+1 || got[len(got)-2].Date != fmt.Sprint(keepRuns+4) {
+		t.Fatalf("%d kept", len(got))
+	}
+}
+
+// noAgent drops the marks of an agent session the tests run in.
+func noAgent(t *testing.T) {
+	t.Helper()
+	for _, key := range approvalMarkers {
+		t.Setenv(key, "")
+	}
+}

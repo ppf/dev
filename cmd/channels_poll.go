@@ -47,12 +47,17 @@ func newChannelsPollCmd() *cobra.Command {
 background when closed, at most ` + strconv.Itoa(channels.DailyLimit) + ` deliveries per channel a day, none while Claude's weekly limit
 is under 10%. Messages over a limit wait and go together with the next delivery; nothing is lost.
 Only the channel's name and the IDs' file reach the boss. A channel that stops answering warns once.
-It also removes dev's macOS notifications whose card, decision, failure or session is over.
+It also starts the routines that are due (dev routines), in a process of their own, and
+removes dev's macOS notifications whose card, decision, failure or session is over.
 The launchd agent (dev channels install) runs this every minute.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if err := refuseCodexManager(tmux.New(), "dev channels poll"); err != nil {
 				return err
+			}
+			// Before the mail check, in its own process: neither can stop or delay the other
+			if err := spawnRoutineTick(); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev routines: tick not started: %v\n", err)
 			}
 			// Each tick also wakes a closed manager when urgent or mature notes wait in pending, channels or not.
 			defer wakeManagerIfDue(cmd.Context(), tmux.New(), cmd.ErrOrStderr())
@@ -230,20 +235,23 @@ func startChannelBoss(ctx context.Context, project string) error {
 	return nil
 }
 
-// claudeQuotaLow reports Claude out, or its weekly limit under channelQuotaFloor; an unknown figure doesn't hold
-// delivery back.
-func claudeQuotaLow(ctx context.Context) bool {
+// claudeQuotaLow is weekLow of Claude.
+func claudeQuotaLow(ctx context.Context) bool { return weekLow(ctx, agent.Claude, "") }
+
+// weekLow reports the agent's limit for model out, or its weekly one under channelQuotaFloor; an unknown figure doesn't
+// hold delivery back.
+func weekLow(ctx context.Context, kind, model string) bool {
 	r, err := limitsReader()
 	if err != nil {
 		return false
 	}
-	r.Allowed, r.Windows = []string{agent.Claude}, true
+	r.Allowed, r.Windows = []string{kind}, true
 	snap, _ := selector.ReadQuota(ctx, r)
 	if snap == nil {
 		return false
 	}
 	for _, p := range snap.Limits(r.MinRemainingPct, time.Now()) {
-		if p.Pool == agent.Claude {
+		if p.Pool == selector.Pool(kind, model) {
 			return p.Out || p.Week.RemainingPct != nil && *p.Week.RemainingPct < channelQuotaFloor
 		}
 	}

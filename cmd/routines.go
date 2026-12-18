@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"text/tabwriter"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
@@ -18,15 +19,16 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/channels"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/routines"
 	"github.com/ppf/dev/internal/selector"
 )
 
 func newRoutinesCmd() *cobra.Command {
-	root := &cobra.Command{Use: "routines", Short: "Review scheduled task definitions (no execution)",
-		Long: "Review scheduled task definitions without running them.\n\n" + channelsLimitHelp}
+	root := &cobra.Command{Use: "routines", Short: "Review, approve and follow timed tasks for a boss or the manager",
+		Long: "Timed tasks that dev channels poll starts by itself once the user approved them.\n" + missedRule + "\n\n" + channelsLimitHelp}
 	root.AddCommand(
-		&cobra.Command{Use: "list", Short: "List routines, channels and dev LaunchAgents", Args: cobra.NoArgs, RunE: listRoutines},
+		&cobra.Command{Use: "list", Short: "List routines with their last and next run, channels and dev LaunchAgents", Args: cobra.NoArgs, RunE: listRoutines},
 		&cobra.Command{Use: "show <id>", Short: "Show the definition and approval state", Args: cobra.ExactArgs(1), RunE: reviewRoutine},
 		&cobra.Command{Use: "approve <id>", Short: "Approve the displayed definition in a terminal",
 			Long: "Review the definition and type \"yes\" in a plain terminal outside an agent session.\n\n" + channelsLimitHelp,
@@ -44,11 +46,41 @@ func newRoutinesCmd() *cobra.Command {
 				_, err = fmt.Fprintf(cmd.OutOrStdout(), "Withdrew approval for routine %s.\n", args[0])
 				return err
 			}},
+		&cobra.Command{Use: "history [id]", Short: "Show the latest 20 runs: times, agent, cost and outcome", Args: cobra.MaximumNArgs(1), RunE: routineHistory},
+		&cobra.Command{Use: "off", Short: "Stop all routines at once: nothing more starts or is delivered", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			store, err := routines.DefaultStore()
+			if err == nil {
+				err = store.TurnOff()
+			}
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), "All routines are off. A task already delivered goes on: stop it in its session.")
+			return err
+		}},
+		&cobra.Command{Use: "on", Short: "Let approved routines run again, from their next time (user only)", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+			store, err := routines.DefaultStore()
+			if err == nil {
+				err = store.TurnOn()
+			}
+			if err != nil {
+				return err
+			}
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Routines are on. Each starts at its next time.")
+			return err
+		}},
+		newRoutinesTickCmd(),
 	)
 	return root
 }
 
 func checkRoutineAccess(cmd *cobra.Command, d routines.Definition) error {
+	switch {
+	case d.Target == herd.Manager && !config.ManagerRunsOn(d.Agent):
+		return fmt.Errorf("the manager runs on claude or agy, not %s", d.Agent)
+	case d.Agent != agent.Agy && d.Effort == "":
+		return fmt.Errorf("routine %s names no effort: set one, so that what runs is what was approved", d.ID)
+	}
 	path, err := config.DefaultPath()
 	if err != nil {
 		return err
@@ -115,7 +147,10 @@ func reviewRoutine(cmd *cobra.Command, args []string) error {
 	}
 	effort := e.Effort
 	if effort == "" {
-		effort = "unspecified"
+		effort = "not set, approval needs one"
+		if e.Agent == agent.Agy {
+			effort = "agy's own setting"
+		}
 	}
 	fmt.Fprintf(&header, "Agent      %s\nModel      %s\nEffort     %s\nCost cap   USD %d.%02d per run", e.Agent, e.Model, effort, e.CostCapUSDCents/100, e.CostCapUSDCents%100)
 	for line := range strings.SplitSeq(header.String(), "\n") {
@@ -232,7 +267,7 @@ func routineRows(s string, width int) string {
 
 func listRoutines(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
-	fmt.Fprintln(out, "Routines (definitions only)")
+	fmt.Fprintln(out, "Routines")
 	routinesErr := listDefinitions(out)
 	fmt.Fprintln(out, "\nChannels")
 	channelsErr := listRoutineChannels(cmd, out)
@@ -253,11 +288,32 @@ func listDefinitions(out io.Writer) error {
 		_, err := fmt.Fprintf(out, "No routines configured in %s.\n", store.ConfigPath)
 		return err
 	}
+	runs, runsErr := store.Runs()
+	sw, swErr := store.Switch()
+	now := time.Now()
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 	for _, e := range entries {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", e.ID, e.Schedule, e.Target, e.State)
+		last := "never ran"
+		for _, r := range slices.Backward(runs) {
+			if strings.EqualFold(r.Routine, e.ID) {
+				last = fmt.Sprintf("last %s %s, cost %s", r.Due, sanitizeTerminal(r.Outcome()), r.Cost())
+				break
+			}
+		}
+		if runsErr != nil {
+			last = "last run unknown"
+		}
+		next := "next " + e.Next(now)
+		switch {
+		case sw.Off:
+			next = "all routines off"
+		case !e.Usable():
+			next = "doesn't run"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", e.ID, e.Schedule, e.Target, e.State, next, last)
 	}
-	return tw.Flush()
+	fmt.Fprintln(tw, missedRule)
+	return errors.Join(tw.Flush(), runsErr, swErr)
 }
 
 func listRoutineChannels(cmd *cobra.Command, out io.Writer) error {
