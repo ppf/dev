@@ -505,7 +505,7 @@ function compactLimits(pools) {
 }
 
 function renderLimits() {
-  const pools = (ui.limits || []).filter(p => p.pool !== 'opencode' && limitPool(p));
+  const pools = (ui.limits || []).filter(p => p.pool !== 'opencode' && p.pool !== 'agy-claude' && limitPool(p));
   byId('limits').hidden = !ui.paired || (!pools.length && !ui.limitsFailed);
   byId('limits-table').hidden = ui.limitsFailed;
   byId('limits-read').className = ui.limitsFailed ? 'wait' : '';

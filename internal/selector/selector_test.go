@@ -1193,3 +1193,71 @@ func TestReviewerOpenCode(t *testing.T) {
 		t.Fatalf("reviewer = %+v, %v; want OpenCode with a note", res, err)
 	}
 }
+
+// Regression for item #1298: dev never picks the agy-claude pool for normal picks, review fallback, or NextFallback.
+func TestNeverPicksAgyClaude(t *testing.T) {
+	now := time.Date(2026, 12, 18, 2, 0, 0, 0, time.UTC)
+	agents := []string{"claude", "codex", "agy"}
+	q := &QuotaSnapshot{
+		FetchedAt: now,
+		Pools: map[string]PoolQuota{
+			"claude":     {RemainingPct: 0, Known: true},
+			"codex":      {RemainingPct: 0, Known: true},
+			"agy-gemini": {RemainingPct: 0, Known: true},
+			"agy-claude": {RemainingPct: 100, Known: true},
+		},
+	}
+
+	for _, row := range Table {
+		for _, ch := range []string{Simple, Normal, Hard} {
+			reason := ""
+			if ch == Hard {
+				reason = "test"
+			}
+			res, err := Resolve(Request{Kind: row.Kind, Change: ch, Reason: reason, Agents: agents, Quota: q, Now: now})
+			if err != nil {
+				t.Fatalf("Resolve(%s, %s): %v", row.Kind, ch, err)
+			}
+			for _, o := range append([]Option{res.Pick, res.Start}, res.Alternatives...) {
+				if Pool(o.Agent, o.Model) == "agy-claude" {
+					t.Errorf("Resolve(%s, %s) returned agy-claude option %v", row.Kind, ch, o)
+				}
+			}
+		}
+	}
+	legacy := []Row{{Kind: Feature, Options: []Option{
+		{Agent: "agy", Model: "claude-opus-5-5-medium"},
+		{Agent: "agy", Model: "gpt-6.3-astra"},
+		{Agent: "codex", Model: "gpt-6.3-astra", Effort: "medium"},
+	}}}
+	res, err := Resolve(Request{Kind: Feature, Table: legacy, Agents: agents, Quota: q, Now: now})
+	if err != nil {
+		t.Fatalf("Resolve(legacy): %v", err)
+	}
+	for _, o := range append([]Option{res.Pick, res.Start}, res.Alternatives...) {
+		if Pool(o.Agent, o.Model) == "agy-claude" {
+			t.Errorf("Resolve(legacy) returned agy-claude option %v", o)
+		}
+	}
+
+	for _, author := range []string{"claude", "codex", "agy:gemini-4-neon-medium"} {
+		for _, ch := range []string{Simple, Normal, Hard} {
+			rev, err := ResolveReviewer(ReviewRequest{Author: author, Change: ch, Agents: agents, Quota: q, Now: now})
+			if err == nil || !strings.Contains(err.Error(), "no cross-model reviewer") {
+				t.Errorf("ResolveReviewer(%s, %s) = (%+v, %v); want no cross-model reviewer refusal when only agy-claude has quota", author, ch, rev, err)
+			}
+		}
+	}
+	if rev, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: append(slices.Clone(agents), "opencode"), Quota: q, Now: now}); err != nil || rev.Start.Agent != "opencode" {
+		t.Errorf("ResolveReviewer(claude, with opencode) = (%+v, %v); want opencode fallback, not agy-claude", rev, err)
+	}
+
+	for _, from := range []string{"claude", "codex", "agy-gemini"} {
+		if got := NextFallback(from, agents, nil, q, 10, now); got != "none (all allowed pools low)" {
+			t.Errorf("NextFallback(%s) = %q; want none (all allowed pools low)", from, got)
+		}
+		if got := NextFallback(from, append(slices.Clone(agents), "opencode"), nil, q, 10, now); got != "opencode" {
+			t.Errorf("NextFallback(%s, with opencode) = %q; want opencode", from, got)
+		}
+	}
+}
