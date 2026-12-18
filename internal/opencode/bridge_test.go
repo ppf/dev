@@ -539,6 +539,8 @@ func TestLocalRulesShell(t *testing.T) {
 		"cat .env", "cat sub/.env", "cat .env.local", "cat ~/.ssh/config", "cat /home/test/.aws/credentials", "ls ~/.ssh/", "cat id_rsa", "cat server.pem", "cat ~/.netrc",
 		"echo x >> AGENTS.md", "echo x > .git/config", "echo x > .github/workflows/ci.yml",
 		"echo x > .claude/settings.json", "echo x >> sub/CLAUDE.md", "echo K=V >.env", "cat ~/.config/gh/hosts.yml", "ls ~/.gnupg/", "cat server.key", "cat cert.p12",
+		"git push origin ':feature-x'", "git push origin \":feature-x\"", "git -C sub push origin ':x'", "git push -du origin x", "git push -ud origin x", "git push -ufn origin x",
+		"git push -nfu origin x", "git -C sub push -qf origin x", "echo x > .git", "echo x >.git", "cat 'private.key'", "cat \".env.local\"", "echo \"cat .env\"",
 		"cat cert.pfx", "cat id_ed25519", "cat id_ecdsa", "cat id_dsa", "git push --branches origin", "git push --prune origin", "git -C sub push origin HEAD:main",
 		"git -C sub push origin refs/heads/x:refs/heads/main", "gh api repos/o/r/releases -F tag_name=v1", "gh api repos/o/r --field a=b", "gh api repos/o/r --raw-field a=b",
 		"cat \".env\"", "cat '.env'", "cat \"$PWD/.env\"", "cat \"certs/server.pem\"", "cat \"$HOME/.netrc\"", "grep -r TOKEN \".env.local\"",
@@ -551,10 +553,11 @@ func TestLocalRulesShell(t *testing.T) {
 		"gh pr create --title x --body \"do not merge; release soon\"", "gh pr view 1", "gh api repos/o/r/pulls", "go test ./...", "go vet ./...", "go build ./...",
 		"./scripts/lint.sh", "git grep x", "wc -l", "rm y", "echo hi > out.txt", "cat main.go", "ls -la", "git diff main", "git log --oneline -3 -- AGENTS.md", "cat AGENTS.md",
 		"echo sudo tmux launchctl", "git add docs/tmux.md", "go test -run TestInstall ./...", "git checkout -b main-fix",
-		"cat .envrc", "git add .gitignore", "ssh-keygen -l", "cat docs/aws.md",
+		"cat .envrc", "git add .gitignore", "echo x >> .gitignore", "cat \".environment\"", "cat docs/.environment.md", "echo \".envrc\"", "git push -u fork feature-x",
+		"git push -u origin fix-d", "git push -q origin feature-x", "git push --dry-run -u origin dev-x", "git commit -m \"read the environment, not a .git file\"", "ssh-keygen -l", "cat docs/aws.md",
 		// not expressible in the rules: each of these runs (README)
 		"FOO=1 git push origin main", "command git push origin main", "git push origin ma\\in", "sh -c \"git push origin main\"", "git push origin $(echo main)",
-		"git  push origin main", "env sudo -n true", "Sudo -n true", "eval \"sudo -n true\"", "git push -vnuf origin x", "cat .e*", "cat .en''v", "rm -f /home/test/x", "tee -a sub/CLAUDE.md",
+		"git  push origin main", "/usr/bin/git push origin main", "cat <.env", "git push -vnuf origin y", "env sudo -n true", "Sudo -n true", "eval \"sudo -n true\"", "git push -vnuf origin x", "cat .e*", "cat .en''v", "rm -f /home/test/x", "tee -a sub/CLAUDE.md",
 	}
 	for want, commands := range map[string][]string{"deny": deny, "allow": allow} {
 		for _, command := range commands {
