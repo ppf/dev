@@ -691,6 +691,7 @@ func managerMCPTools() []managerMCPTool {
 		bossLastSessionTool(),
 		cliTool("projects_list", "List configured projects from projects.toml.", []string{"list"}, nil, nil),
 		cliTool("limits", "Show usage limits and known reset times.", []string{"limits"}, []mcpField{fJSON}, nil),
+		cliTool("status", "Show what waits on the user, every boss and worker with why an idle one is open, and the limits.", []string{"status"}, []mcpField{fJSON}, nil),
 		cliTool("rules_list", "List decision rules (read-only).", []string{"rules"}, []mcpField{
 			{name: "project", kind: "s", target: "--project", desc: "Project name"}, fJSON,
 		}, nil),

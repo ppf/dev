@@ -29,12 +29,18 @@ const (
 	refused  = "refused"
 	failed   = "check failed"
 	report   = "report only"
+
+	// For dev status, which says them in its own words
+	WouldClose  = would
+	CheckFailed = failed
+	NoAgent     = "agent exited or not detected"
 )
 
 type Result struct {
 	Session   string    `json:"session"`
 	Verdict   string    `json:"verdict"`
 	Reason    string    `json:"reason"`
+	Detail    string    `json:"detail,omitempty"` // the open thread and its other side, "m9 boss-b"
 	IdleSince time.Time `json:"idle_since,omitzero"`
 }
 
@@ -125,7 +131,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 	case v.Starter == "":
 		return report, "started by hand"
 	case !live:
-		return report, "agent exited or not detected"
+		return report, NoAgent
 	}
 	r.recipient = a.StartedBy
 	p, err := tmux.Display[pane](s.c, a.Pane)
@@ -260,6 +266,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 			return failed, "cannot check open threads"
 		}
 		if thread != nil {
+			r.Detail = thread.ID + " " + thread.Messages[0].To
 			return refused, "open thread"
 		}
 	}
