@@ -406,6 +406,8 @@ func TestBridgeResyncOnlySubagent(t *testing.T) {
 
 // decide is the effect of rules on a resource, last match winning, as OpenCode matches: backslashes taken as
 // slashes, "*" any text, "?" any character, a trailing " *" also the bare command, the case ignored but for a shell command.
+var decideCache = map[string]*regexp.Regexp{}
+
 func decide(rules []Rule, action, command string) string {
 	effect := ""
 	for _, r := range rules {
@@ -418,7 +420,12 @@ func decide(rules []Rule, action, command string) string {
 		if action != "shell" {
 			flags = "(?si)"
 		}
-		if (r.Action == "*" || r.Action == action) && regexp.MustCompile(flags+"^"+pattern+"$").MatchString(strings.ReplaceAll(command, `\`, "/")) {
+		re := decideCache[flags+pattern]
+		if re == nil {
+			re = regexp.MustCompile(flags + "^" + pattern + "$")
+			decideCache[flags+pattern] = re
+		}
+		if (r.Action == "*" || r.Action == action) && re.MatchString(strings.ReplaceAll(command, `\`, "/")) {
 			effect = r.Effect
 		}
 	}
@@ -473,22 +480,35 @@ func TestRulesShell(t *testing.T) {
 
 // A local model's worker: Rules, then the local ones, their denials after their allows; the Google plan's as they were.
 func TestRulesForLocal(t *testing.T) {
-	base, local := Rules(), RulesFor("local/test")
-	if !slices.Equal(RulesFor(""), base) || !slices.Equal(RulesFor("gemini-4-neon"), base) {
+	base, local := Rules(), RulesFor("local/test", "/wt/dev")
+	if !slices.Equal(RulesFor("", "/wt/dev"), base) || !slices.Equal(RulesFor("gemini-4-neon", "/wt/dev"), base) {
 		t.Error("the Google plan's rules changed")
 	}
 	if len(local) <= len(base) || !slices.Equal(local[:len(base)], base) {
 		t.Fatal("local rules don't start with Rules")
 	}
-	denies := false
+	// Allow for all, then the asks with their narrow allows, then the denials; after them only tmux -L <name>
+	stage := 0
 	for _, r := range local[len(base):] {
-		if r.Effect != "allow" && r.Effect != "deny" || r.Action == "" || r.Resource == "" {
+		if r.Action == "" || r.Resource == "" {
 			t.Errorf("bad local rule %+v", r)
 		}
-		if r.Effect == "allow" && (denies || r.Resource != "*" || r.Action != "edit" && r.Action != "shell") {
-			t.Errorf("local allow %+v", r)
+		switch {
+		case r.Effect == "allow" && r.Resource == "*" && (r.Action == "edit" || r.Action == "shell"):
+			if stage > 0 {
+				t.Errorf("allow for all %+v after an ask or deny", r)
+			}
+		case r.Effect == "ask", r.Effect == "allow" && stage == 1:
+			if stage > 1 || r.Action != "shell" {
+				t.Errorf("%+v among the denials", r)
+			}
+			stage = 1
+		case r.Effect == "deny":
+			stage = 2
+		case r.Effect == "allow" && r.Resource == "tmux -L *":
+		default:
+			t.Errorf("bad local rule %+v", r)
 		}
-		denies = denies || r.Effect == "deny"
 	}
 	for resource, want := range map[string]string{"/home/test/.ssh/*": "deny", "/home/test/.aws/*": "deny", "/srv/other/*": "ask", "/home/test/*": "ask"} {
 		if got := decide(local, "external_directory", resource); got != want {
@@ -504,7 +524,7 @@ func TestRulesForLocal(t *testing.T) {
 
 // Resources as OpenCode 2.6.3 gives them: a path relative to the worktree, absolute outside it.
 func TestLocalRulesFiles(t *testing.T) {
-	rules := RulesFor("local/test")
+	rules := RulesFor("local/test", "/wt/dev")
 	for path, want := range map[string]string{
 		"main.go": "allow", "internal/opencode/new.go": "allow", "scripts/lint.sh": "allow", "docs/environment.md": "allow", "/home/test/x.txt": "allow",
 		"docs/subagents.md": "allow", "docs/MYCLAUDE.md": "allow", "agents.md": "deny", "sub/Claude.md": "deny", ".ENV": "deny", "ID_RSA": "deny",
@@ -526,7 +546,7 @@ func TestLocalRulesFiles(t *testing.T) {
 // One resource per command of a chain or pipe (OpenCode splits at &&, ;, | and a newline, and leaves out a cd
 // into the worktree), so each is decided alone.
 func TestLocalRulesShell(t *testing.T) {
-	rules := RulesFor("local/test")
+	rules := RulesFor("local/test", "/wt/dev")
 	deny := []string{
 		"git push origin main", "git push origin master", "git push -u origin main", "git push origin HEAD:main", "git push origin feature:main",
 		"git push origin refs/heads/x:refs/heads/main", "git push origin main:main", "git push origin main feature", "git push origin \"main\"", "git push origin 'main'",
@@ -536,6 +556,8 @@ func TestLocalRulesShell(t *testing.T) {
 		"gh pr merge 1", "gh pr merge --squash 1", "gh pr -R o/r merge 1", "gh release create v0", "gh release list", "gh repo delete o/r --yes",
 		"gh api -X DELETE repos/o/r", "gh api repos/o/r --method PATCH", "gh api repos/o/r -f a=b", "gh api repos/o/r --input f",
 		"sudo -n true", "sudo", "/usr/bin/sudo -n true", "go install ./...", "go install", "go -C sub install ./...", "launchctl list", "tmux", "tmux kill-server", "/opt/homebrew/bin/tmux ls",
+		"tmux ls", "tmux -L default kill-server", "tmux -L default", "tmux -Ldefault ls", "tmux -L  default ls", "tmux -L \"default\" ls", "tmux -L x -L default ls",
+		"tmux -L x -S /tmp/s ls", "tmux -S /tmp/s ls", "tmux  -L x ls",
 		"cat .env", "cat sub/.env", "cat .env.local", "cat ~/.ssh/config", "cat /home/test/.aws/credentials", "ls ~/.ssh/", "cat id_rsa", "cat server.pem", "cat ~/.netrc",
 		"echo x >> AGENTS.md", "echo x > .git/config", "echo x > .github/workflows/ci.yml",
 		"echo x > .claude/settings.json", "echo x >> sub/CLAUDE.md", "echo K=V >.env", "cat ~/.config/gh/hosts.yml", "ls ~/.gnupg/", "cat server.key", "cat cert.p12",
@@ -552,17 +574,51 @@ func TestLocalRulesShell(t *testing.T) {
 		"git add -A", "git commit -m \"merge main, no sudo, tmux or force push -f\"", "git commit --allow-empty -m 'push to main later'",
 		"gh pr create --title x --body \"do not merge; release soon\"", "gh pr view 1", "gh api repos/o/r/pulls", "go test ./...", "go vet ./...", "go build ./...",
 		"./scripts/lint.sh", "git grep x", "wc -l", "rm y", "echo hi > out.txt", "cat main.go", "ls -la", "git diff main", "git log --oneline -3 -- AGENTS.md", "cat AGENTS.md",
-		"echo sudo tmux launchctl", "git add docs/tmux.md", "go test -run TestInstall ./...", "git checkout -b main-fix",
+		"echo sudo tmux launchctl", "git add docs/tmux.md", "tmux -L dev-proof -f /dev/null new-session -d -s proof sh", "tmux -L dev-proof send-keys -t proof \"/tmp/x/dev --version\" Enter",
+		"tmux -L dev-proof capture-pane -p -t proof", "tmux -L dev-proof kill-server", "tmux -L default-2 ls", "go test -run TestInstall ./...", "git checkout -b main-fix",
 		"cat .envrc", "git add .gitignore", "echo x >> .gitignore", "cat \".environment\"", "cat docs/.environment.md", "echo \".envrc\"", "git push -u fork feature-x",
 		"git push -u origin fix-d", "git push -q origin feature-x", "git push --dry-run -u origin dev-x", "git commit -m \"read the environment, not a .git file\"", "ssh-keygen -l", "cat docs/aws.md",
 		// not expressible in the rules: each of these runs (README)
 		"FOO=1 git push origin main", "command git push origin main", "git push origin ma\\in", "sh -c \"git push origin main\"", "git push origin $(echo main)",
-		"git  push origin main", "/usr/bin/git push origin main", "cat <.env", "git push -vnuf origin y", "env sudo -n true", "Sudo -n true", "eval \"sudo -n true\"", "git push -vnuf origin x", "cat .e*", "cat .en''v", "rm -f /home/test/x", "tee -a sub/CLAUDE.md",
+		"git  push origin main", "/usr/bin/git push origin main", "cat <.env", "git push -vnuf origin y", "env sudo -n true", "Sudo -n true", "eval \"sudo -n true\"", "git push -vnuf origin x", "cat .e*", "cat .en''v", "tee -a sub/CLAUDE.md",
+		"/bin/rm -rf /home/test/x", "env rm -rf /home/test/x", "python3 x.py /home/test/x", "rm -rf -t/home/test x", "git commit -m x > /home/test/x",
 	}
-	for want, commands := range map[string][]string{"deny": deny, "allow": allow} {
+	ask := []string{
+		"rm -f /home/test/x", "rm -rf ~/Documents", "rm -rf ~", "rm -rf ../other", "rm -rf ..", "rm -rf $HOME/x", "rm -rf \"$HOME/x\"", "rm -rf ${HOME}/x", "rm -rf '/home/test/x'",
+		"rm -rf \"/home/test/x\"", "rm -rf sub/../../x", "rmdir /home/test/x", "mv a.go /tmp/a.go", "mv /tmp/a.go .", "cp -r . /tmp/copy", "cp /etc/hosts .", "ln -s /etc/hosts h",
+		"chmod 777 /tmp/x", "chown x /tmp/x", "touch /tmp/x", "mkdir -p /tmp/x/y", "tee /tmp/x", "tee -a ~/x", "sed -i s/a/b/ /etc/hosts", "sed -i '' 's/a/b/' ~/x", "dd if=x of=/tmp/y",
+		"rsync -a . /tmp/y", "rsync -a . --target=/tmp/y", "truncate -s 0 /tmp/x", "find / -name x", "find ~ -delete", "find /wt/dev-other -delete",
+		"cat /etc/passwd", "head -5 /tmp/x", "tail -f ~/x.log", "ls /", "ls -la ~", "ls ..", "wc -l /tmp/x", "stat /tmp/x", "du -sh ~", "less /tmp/x", "tree /tmp",
+		"echo x > /tmp/y", "echo x >/tmp/y", "echo x >> ~/y", "echo x > ../y", "echo x > \"/tmp/y\"", "echo x > $HOME/y", "go test ./... > /tmp/out.txt", "git log >/tmp/log.txt",
+		// one of two paths outside, or more paths than the rules follow
+		"cp /wt/dev/a /tmp/b", "cp /tmp/b /wt/dev/a", "cat /wt/dev/a > /etc/x", "cat /wt/dev/a >/etc/x", "rm -rf /wt/dev/a ~/x", "rm /etc/x 2>/dev/null", "rm /etc/x 2> /dev/null",
+		"rm /wt/dev/a /wt/dev/b /etc/x", "rm /wt/dev/a /etc/x 2>/dev/null", "echo x >/etc/y 2>/dev/null", "echo x >/wt/dev/a 2>/etc/y", "cp /wt/dev/../x y", "rm \"/wt/dev/a\"",
+		"echo x >/dev/null 2>/dev/null >/etc/y", "cat /wt/dev-other/a", "cat /wt/devx",
+	}
+	allow = append(allow,
+		"rm -rf sub/x", "rm /wt/dev/a", "rm -rf /wt/dev/sub /wt/dev/b", "cp /wt/dev/a /wt/dev/b", "cp a.go b.go 2>/dev/null", "rm -f x 2> /dev/null", "rm /wt/dev/a 2>/dev/null",
+		"cat /dev/null", "cat /wt/dev/main.go", "ls -la /wt/dev", "ls /wt/dev/sub 2>/dev/null", "mkdir -p a/b", "chmod +x scripts/x.sh", "touch a/b.txt", "find . -name '*.go'",
+		"sed -i '' 's/a/b/' x.go", "sed -n '/foo/,/bar/p' x.go", "tail -5 out.log", "head -n 3 a/b", "ls -la", "wc -l a b", "echo x > out.txt", "echo x > /wt/dev/out.txt",
+		"echo x >/dev/null 2>/dev/null", "go test ./... > /dev/null 2>&1", "go test ./... 2>&1", "git commit -m \"route /a -> /b, see ~/x and ../y\"",
+		"gh pr create --title x --body \"paths: /tmp/x > /dev/null\"", "git grep -n \"/api/v1\"", "grep -rn '/usr/local' .", "git log --oneline -- /wt/dev/a",
+		"git add /wt/dev/a", "go test /wt/dev/...", "curl -s http://localhost:1/x",
+	)
+	for want, commands := range map[string][]string{"deny": deny, "allow": allow, "ask": ask} {
 		for _, command := range commands {
 			if got := decide(rules, "shell", command); got != want {
 				t.Errorf("%q: %s, want %s", command, got, want)
+			}
+		}
+	}
+}
+
+// A worktree path the patterns can't hold safely gets no allow of its own: its absolute paths ask.
+func TestLocalRulesOddWorktree(t *testing.T) {
+	for _, dir := range []string{"/wt/my dir", "/wt/a*", "wt/rel", ""} {
+		rules := RulesFor("local/test", dir)
+		for command, want := range map[string]string{"rm /wt/my dir/a": "ask", "rm /wt/a*/b": "ask", "rm /wt/ab/c": "ask", "rm /etc/x": "ask", "echo x > /tmp/y": "ask", "rm a": "allow"} {
+			if got := decide(rules, "shell", command); got != want {
+				t.Errorf("%q in %q: %s, want %s", command, dir, got, want)
 			}
 		}
 	}

@@ -3,7 +3,10 @@ package opencode
 import (
 	_ "embed"
 	"encoding/json"
+	"path/filepath"
+	"slices"
 	"strings"
+	"unicode"
 )
 
 // Rule is an OpenCode permission rule: the last rule matching a tool call's action and resource decides it.
@@ -28,13 +31,101 @@ var localJSON []byte
 // Rules are the permission rules of a worker's session.
 func Rules() []Rule { return parseRules(rulesJSON) }
 
-// RulesFor are the rules of a worker on model: for a local one ("local/<id>") Rules, then localJSON. Its denials
-// come last, as the last match wins; a deny also holds against an approval OpenCode saved, an ask doesn't.
-func RulesFor(model string) []Rule {
+// RulesFor are the rules of a worker on model in the worktree dir: for a local one ("local/<id>") Rules, then
+// localJSON with outsideRules after its allows. Its denials come last, as the last match wins; a deny also holds
+// against an approval OpenCode saved, an ask doesn't.
+func RulesFor(model, dir string) []Rule {
 	if !strings.HasPrefix(model, "local/") {
 		return Rules()
 	}
-	return append(Rules(), parseRules(localJSON)...)
+	local := parseRules(localJSON)
+	allows := slices.IndexFunc(local, func(r Rule) bool { return r.Effect != "allow" })
+	return slices.Concat(Rules(), local[:allows], outsideRules(dir), local[allows:])
+}
+
+// fileCommands change or read the files they name: one that names a path outside the worktree asks. A name
+// also covers the commands that start with it (rm: rmdir).
+var fileCommands = []string{"rm", "mv", "cp", "ln", "chmod", "chown", "touch", "mkdir", "tee", "sed", "dd", "rsync", "truncate", "find",
+	"cat", "head", "tail", "ls", "wc", "stat", "du", "less", "more", "tree"}
+
+// outsideRules ask for a shell command that names a path outside the worktree dir: a redirect of any command, an
+// argument of fileCommands. OpenCode asks by itself only for its file tools and a cd. A rule can't say "not
+// under dir", so every absolute path asks and the ones known to be fine are allowed again: one path under dir or
+// /dev/null, or two of them. Any further path asks, as do a quoted absolute path, ~, .. and $HOME, whose rules
+// come after those allows.
+func outsideRules(dir string) []Rule {
+	var rules []Rule
+	add := func(effect string, resources ...string) {
+		for _, r := range resources {
+			rules = append(rules, Rule{Action: "shell", Resource: r, Effect: effect})
+		}
+	}
+	own := filepath.IsAbs(dir) && !strings.ContainsFunc(dir, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("/._-", r)
+	})
+	null := "/dev/null"
+	// A redirect of any command
+	add("ask", "*>/*", "*> /*")
+	add("allow", "*>"+null+"*", "*> "+null+"*")
+	if own {
+		add("allow", "*>"+dir+"/*", "*> "+dir+"/*")
+	}
+	for _, a := range []string{">/", "> /"} {
+		for _, b := range []string{">/", "> /"} {
+			add("ask", "*"+a+"*"+b+"*")
+		}
+	}
+	for _, a := range []string{">", "> "} {
+		for _, b := range []string{">", "> "} {
+			add("allow", "*"+a+null+"*"+b+null+"*")
+			if own {
+				add("allow", "*"+a+dir+"/*"+b+null+"*")
+			}
+		}
+	}
+	add("ask", "*>*/*>*/*>*/*")
+	for _, q := range []string{"\"", "'"} {
+		add("ask", "*>"+q+"/*", "*> "+q+"/*", "*>"+q+"~*", "*> "+q+"~*", "*>"+q+"..*", "*> "+q+"..*")
+	}
+	add("ask", "*>~*", "*> ~*", "*>..*", "*> ..*", "*>*/../*", "*>*$HOME*", "*>*${HOME*")
+	// Their text is prose, where "-> /x" is no redirect
+	add("allow", "git commit *", "gh pr *", "gh issue *")
+	// An argument or redirect of a file command
+	for _, c := range fileCommands {
+		c += "*"
+		add("ask", c+" /*", c+">/*")
+		add("allow", c+" "+null, c+" "+null+" *", c+">"+null+"*")
+		if own {
+			add("allow", c+" "+dir, c+" "+dir+" *", c+" "+dir+"/*")
+		}
+		for _, a := range []string{" /", ">/"} {
+			for _, b := range []string{" /", ">/"} {
+				add("ask", c+a+"*"+b+"*")
+			}
+		}
+		add("allow", c+">"+null+"*>"+null+"*", c+">"+null+"* "+null+"*", c+" "+null+"*>"+null+"*")
+		if own {
+			for _, a := range []string{" " + dir + "/*", " " + dir + " *"} {
+				add("allow", c+a+">"+null+"*", c+a+" "+null+"*", c+a+" "+dir+"/*", c+a+" "+dir+" *", c+a+" "+dir)
+			}
+			add("allow", c+" "+dir+">"+null+"*")
+		}
+		for _, a := range []string{" /", ">/"} {
+			for _, b := range []string{" /", ">/"} {
+				for _, d := range []string{" /", ">/"} {
+					add("ask", c+a+"*"+b+"*"+d+"*")
+				}
+			}
+		}
+		add("ask", c+"=/*", c+"=~*", c+"=..*", c+"/../*", c+"/..", c+"/.. *", c+"$HOME*", c+"${HOME*", c+" ~*", c+" ..*", c+">~*", c+">..*")
+		for _, q := range []string{"\"", "'"} {
+			add("ask", c+">"+q+"/*", c+"="+q+"/*", c+" "+q+"~*", c+">"+q+"~*", c+" "+q+"..*", c+">"+q+"..*", c+"/.."+q+"*")
+			if c != "sed*" { // its script is often '/x/...'
+				add("ask", c+" "+q+"/*")
+			}
+		}
+	}
+	return rules
 }
 
 func parseRules(data []byte) []Rule {

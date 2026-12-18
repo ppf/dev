@@ -223,5 +223,14 @@
   {"action": "shell", "resource": "*>*.github/*", "effect": "deny"},
   {"action": "shell", "resource": "*>*AGENTS.md*", "effect": "deny"},
   {"action": "shell", "resource": "*>*CLAUDE.md*", "effect": "deny"},
-  {"action": "shell", "resource": "*>*.env*", "effect": "deny"}
+  {"action": "shell", "resource": "*>*.env*", "effect": "deny"},
+  {"action": "shell", "resource": "tmux -L *", "effect": "allow"},
+  {"action": "shell", "resource": "tmux -L  *", "effect": "deny"},
+  {"action": "shell", "resource": "tmux -L default", "effect": "deny"},
+  {"action": "shell", "resource": "tmux -L default *", "effect": "deny"},
+  {"action": "shell", "resource": "tmux -L \"*", "effect": "deny"},
+  {"action": "shell", "resource": "tmux -L '*", "effect": "deny"},
+  {"action": "shell", "resource": "tmux -L -*", "effect": "deny"},
+  {"action": "shell", "resource": "tmux -L * -L*", "effect": "deny"},
+  {"action": "shell", "resource": "tmux -L * -S*", "effect": "deny"}
 ]
