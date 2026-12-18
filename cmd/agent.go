@@ -29,6 +29,7 @@ import (
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/open"
+	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/skill"
@@ -775,7 +776,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					// A start run again uses no new limit: it finds the agent named, or (limits on) the one it fell back to
 					if a, err := control.Resolve(c, session); err == nil && strings.EqualFold(a.Label, pick.agent) {
 						useQuota, capped = false, nil
-						if reviewOf != "" && start.Model == "" {
+						if reviewOf != "" && start.Model == "" && !openCodeStandIn(a) {
 							// The fallback's, which must still be one of the reviewers
 							start.Model = a.Model
 						}
@@ -785,6 +786,15 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 				agentCmd, start = sel.Start.Agent, agent.Start{Model: sel.Start.Model, Effort: sel.Start.Effort}
+				if missing == nil && reviewOf != "" && agentCmd == agent.OpenCode && start.Model == opencode.WorkerModel.ID {
+					// A reviewer checkOpenCodeModel started on the stand-in is still the row's, while the project allows it
+					if a, err := control.Resolve(c, session); err == nil && openCodeStandIn(a) {
+						if err := planModelAllowed(cmd, args[0])(opencode.FallbackModel); err != nil {
+							return err
+						}
+						start.Model = opencode.FallbackModel
+					}
+				}
 			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, &start, missing == nil); err != nil {
 				return err
 			}
@@ -1192,6 +1202,8 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	} else if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, &start, false); err != nil {
 		return err
 	}
+	// The retry asks for this, not for a stand-in checkOpenCodeModel moves the start to: its row may not hold that
+	asked := start.Model
 	// Validate target agent flags before TakeOver kills the worker session.
 	if selector.Pool(agentCmd, start.Model) == "local" {
 		unlock, err := reserveLocal(cmd, c, a.Session, start.Model)
@@ -1251,7 +1263,7 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	// failed is err after the worker's session closed, naming the plain start that brings it back
 	failed := func(err error) error {
 		retry := []string{"dev", "agent", "start", a.Project, took.Name}
-		flags := [][2]string{{"--model", start.Model}, {"--effort", start.Effort}, {"--boss", boss}, {"--kind", pick.kind}, {"--review-of", pick.reviewOf}, {"--override", pick.override}}
+		flags := [][2]string{{"--model", asked}, {"--effort", start.Effort}, {"--boss", boss}, {"--kind", pick.kind}, {"--review-of", pick.reviewOf}, {"--override", pick.override}}
 		if pick.given() {
 			flags = append(flags, [2]string{"--change", pick.change}, [2]string{"--reason", pick.reason})
 		}

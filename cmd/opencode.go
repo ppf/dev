@@ -146,6 +146,11 @@ func planModelAllowed(cmd *cobra.Command, project string) func(string) error {
 	}
 }
 
+// openCodeStandIn reports an OpenCode worker that checkOpenCodeModel started on opencode.FallbackModel.
+func openCodeStandIn(a control.Agent) bool {
+	return strings.EqualFold(a.Label, agent.OpenCode) && a.Model == opencode.FallbackModel
+}
+
 // openCodeSession is the id of the session pane's TUI shows: the one it showed before, while the server still
 // has it, else a new one in dir.
 func openCodeSession(c *tmux.Client, api *opencode.Client, pane, dir, model string) (string, error) {

@@ -331,3 +331,49 @@ func runDev(env []string, stdin string, args ...string) (string, string, string)
 	err := cmd.Run()
 	return out.String(), errOut.String(), errStatus(err)
 }
+
+// While opencode lists only the stand-in for gemini-helium: a reviewer started on the stand-in is found again by
+// the start that made it, and a takeover that fails names a retry asking for gemini-helium, which the row holds.
+func TestAgentStartOpenCodeStandIn(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\nset -g @dev_restored 1\n")
+	stubs := filepath.SplitList(d.path)[0]
+	d.T("new-session", "-d", "-s", "coord", "sleep 600")
+	d.T("set-option", "-t", "=coord:", "@dev_herd", "1")
+	coord := d.T("display", "-t", "=coord:", "-p", "#{pane_id}")
+	coordID := d.T("display", "-t", "=coord:", "-p", "#{session_id}")
+	repo := newRepo(t, "", "")
+	worker := func(wt, agentCmd, model string) {
+		t.Helper()
+		dir := filepath.Join(repo, ".claude", "worktrees", wt)
+		git(t, repo, "worktree", "add", "-q", "-b", wt, dir, "origin/main")
+		session := "standin-" + wt
+		d.T("new-session", "-d", "-s", session, "-c", dir, sleeper(t, agentCmd), "600")
+		pane := d.T("display", "-t", "="+session+":", "-p", "#{pane_id}")
+		waitFor(t, session+" running", func() bool { return d.T("display", "-t", pane, "-p", "#{pane_current_command}") == agentCmd })
+		d.T("set-option", "-t", "="+session+":", "@project", "standin")
+		d.T("set-option", "-t", "="+session+":", "@dev_started_by", coordID)
+		if model != "" {
+			d.T("set-option", "-t", "="+session+":", "@dev_model", model)
+		}
+		d.T("set-option", "-p", "-t", pane, "@agent_cmd", agentCmd)
+		d.T("set-option", "-p", "-t", pane, "@agent_state", "idle")
+		d.T("set-option", "-p", "-t", pane, "@agent_session", "old-"+wt)
+	}
+	worker("rev", "opencode", "gemini-4-hydrogen")
+	worker("easy", "claude", "")
+	env := append(d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "standin", repo, "claude", "opencode"))...), "TMUX_PANE="+coord)
+	writeFile(t, filepath.Join(stubs, "opencode"), "#!/bin/sh\necho google-ai-plan/gemini-4-hydrogen\n")
+	if err := os.Chmod(filepath.Join(stubs, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut, status := devAgent(env, "", "start", "standin", "rev", "--review-of", "claude", "--agent", "opencode", "--no-quota", "--json", "--timeout", "30s")
+	if status != "0" || !strings.Contains(out, `"model": "gemini-4-hydrogen"`) {
+		t.Errorf("❌ review start run again on the stand-in: exit %s: %q %q", status, out, errOut)
+	}
+
+	_, errOut, status = devAgent(env, "", "start", "--from", "standin-easy", "--kind", "easy", "--agent", "opencode", "--no-quota", "--timeout", "5s")
+	if want := "retry with\n   dev agent start standin easy --model gemini-helium --kind easy "; status == "0" || !strings.Contains(errOut, want) {
+		t.Errorf("❌ failed takeover onto the stand-in = exit %s, %q; want %q in it", status, errOut, want)
+	}
+}
