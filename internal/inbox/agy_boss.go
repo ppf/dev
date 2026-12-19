@@ -71,8 +71,8 @@ func AgyBossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out stri
 	}
 }
 
-func agyBossInit(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint) (parts []string, errs []error) {
-	if e.Conversation == "" {
+func agyBossInit(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint, rulesOnly bool) (parts []string, errs []error) {
+	if e.Conversation == "" && !rulesOnly {
 		return nil, nil
 	}
 	compactions, cerr := agyCompactions(e.Transcript)
@@ -80,14 +80,17 @@ func agyBossInit(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint)
 		errs = append(errs, cerr)
 	}
 	meta, merr := c.Run("display-message", "-p", "-t", pane, "#{"+OptAgyInit+"}\t#{"+OptAgyPrompt+"}")
-	if merr != nil {
+	if merr != nil && !rulesOnly {
 		return nil, append(errs, merr)
+	}
+	if merr != nil {
+		errs = append(errs, merr)
 	}
 	initID, promptPath, _ := strings.Cut(strings.TrimSuffix(meta, "\n"), "\t")
 	prevConv, seenCompactions, resumedPrefix := parseAgyInit(initID)
-	resumedInit := resumedPrefix && prevConv == e.Conversation
+	resumedInit := !rulesOnly && resumedPrefix && prevConv == e.Conversation
 	compacted := !resumedPrefix && prevConv == e.Conversation && compactions > seenCompactions
-	if prevConv != e.Conversation || resumedInit || compacted {
+	if rulesOnly || prevConv != e.Conversation || resumedInit || compacted {
 		var promptErr error
 		if !resumedInit && promptPath != "" {
 			if rules, rerr := os.ReadFile(promptPath); rerr != nil {
@@ -97,11 +100,15 @@ func agyBossInit(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint)
 			}
 		}
 		if b.Name == Manager && !resumedInit {
-			if extra, merr := readManagerClaudeMD(compacted); merr != nil {
+			if extra, merr := readManagerClaudeMD(compacted || rulesOnly); merr != nil {
 				promptErr = errors.Join(promptErr, merr)
 			} else if extra != "" {
 				parts = append(parts, extra)
 			}
+		}
+		// A rejected receipt may belong to a prior conversation. Leave its successor's markers and list alone.
+		if rulesOnly {
+			return parts, append(errs, promptErr)
 		}
 		source := "startup"
 		switch {
@@ -129,7 +136,11 @@ func agyBossInit(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint)
 }
 
 func agyBossSessionStart(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint) (string, bool, error) {
-	parts, errs := agyBossInit(c, pane, b, e, hint)
+	parts, errs := agyBossInit(c, pane, b, e, hint, false)
+	return agyInitOutput(parts, errs)
+}
+
+func agyInitOutput(parts []string, errs []error) (string, bool, error) {
 	text := strings.Join(parts, "\n\n")
 	if text == "" {
 		return "", false, errors.Join(errs...)
@@ -151,10 +162,19 @@ func agyBossSessionStart(c *tmux.Client, pane string, b Boss, e agyBossEvent, hi
 }
 
 func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, hint Hint) (string, bool, error) {
-	parts, errs := agyBossInit(c, pane, b, e, hint)
 	firstInv := e.Invocation != nil && *e.Invocation == 0
+	day := firstInv && b.Name == Manager && strings.HasPrefix(e.Prompt, dayPrefix)
+	target := dayTarget{b, pane, e.Conversation}
+	var receiptErr error
+	if day {
+		receiptErr = target.accept(c, e.Prompt)
+	}
+	parts, errs := agyBossInit(c, pane, b, e, hint, receiptErr != nil)
+	if receiptErr != nil {
+		return agyInitOutput(append(parts, dayRejected), append(errs, receiptErr))
+	}
 
-	if firstInv {
+	if firstInv && !day {
 		if aerr := b.Box.Arrived(e.Prompt, time.Now()); aerr != nil {
 			errs = append(errs, aerr)
 		}
@@ -189,7 +209,11 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 	var okSelf bool
 	var list string
 	var listReady bool
-	if got, ok, serr := Self(c, pane); serr != nil {
+	got, ok, serr := Self(c, pane)
+	if day && (serr != nil || !ok) {
+		return agyInitOutput(append(parts, dayReplay), append(errs, serr))
+	}
+	if serr != nil {
 		errs = append(errs, serr)
 	} else if ok {
 		sb, okSelf = got, true
@@ -197,11 +221,27 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 		if werr != nil {
 			errs = append(errs, werr)
 		}
-		if _, _, held, cerr := clearing(c, pane); cerr != nil {
+		_, _, held, cerr := clearing(c, pane)
+		if day && (held || cerr != nil) {
+			return agyInitOutput(append(parts, dayReplay), append(errs, cerr))
+		}
+		if cerr != nil {
 			errs = append(errs, cerr)
 		} else if !held {
 			var terr error
-			bt, terr = sb.Box.Take()
+			if day {
+				review, err := target.prepareMorning(c, e.Prompt, time.Now())
+				if err != nil || review == dayReplay {
+					return agyInitOutput(append(parts, dayReplay), append(errs, err))
+				}
+				bt, terr = target.takeWithDay(c, sb.Box)
+				if terr != nil {
+					return agyInitOutput(append(parts, dayReplay), append(errs, terr))
+				}
+				parts = append(parts, review)
+			} else {
+				bt, terr = sb.Box.Take()
+			}
 			if terr != nil {
 				errs = append(errs, terr)
 			}

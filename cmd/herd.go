@@ -115,6 +115,9 @@ agent is installed (on loopback: one on that address), never with --no-serve or 
 				if start, err = managerOnFable(cmd, c, kind, start); err != nil {
 					return err
 				}
+				if os.Getenv("DEV_MANAGER_MORNING") == "1" && !autoStarted && !agent.InAgent() {
+					return openManagerMorning(cmd, c, kind, start, background, noServe, timeout)
+				}
 				if background {
 					if err := openManagerBackground(cmd, c, kind, start, timeout, autoStarted); err != nil {
 						return err

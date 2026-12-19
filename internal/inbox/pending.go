@@ -1451,6 +1451,10 @@ func (s *state) hold(now time.Time) Batch {
 	if !slices.ContainsFunc(s.Notes, sure) {
 		return s.take()
 	}
+	return s.holdBatch(now)
+}
+
+func (s *state) holdBatch(now time.Time) Batch {
 	bt := s.take()
 	bt.id = batchID("h")
 	s.Held = bt.flight(now)

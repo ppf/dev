@@ -139,12 +139,24 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 		return "", false, nil
 	}
 	var actionNote string
+	var day *dayTarget
 	if e.Name == "UserPromptSubmit" {
 		b, ok, err := Coordinator(c, pane)
 		if !ok || err != nil {
 			return "", false, err
 		}
-		if err := b.Box.Arrived(e.Prompt, time.Now()); err != nil {
+		if b.Name == Manager && strings.HasPrefix(e.Prompt, dayPrefix) {
+			day = &dayTarget{b, pane, e.Session}
+			if err := day.accept(c, e.Prompt); err != nil {
+				var list string
+				_, ownerErr := day.checkOwner(c)
+				if ownerErr == nil {
+					list, ownerErr = openList(c, pane, e.Session)
+				}
+				out, encErr := PromptContext(strings.TrimSpace(dayRejected + "\n" + list))
+				return out, false, errors.Join(err, ownerErr, encErr)
+			}
+		} else if err := b.Box.Arrived(e.Prompt, time.Now()); err != nil {
 			return "", false, err
 		}
 		// Explicit manager commands only: /stop or /stop <id> (never plain "stop"/"anuluj"/"cofnij" in sentences, m1910),
@@ -171,6 +183,9 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 	}
 	b, ok, err := Self(c, pane)
 	if !ok || err != nil {
+		if day != nil {
+			return interruptedMorning(err)
+		}
 		if actionNote != "" && e.Name == "UserPromptSubmit" {
 			if data, jerr := json.Marshal(promptContext(actionNote)); jerr == nil {
 				return string(data), false, err
@@ -180,14 +195,27 @@ func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []by
 	}
 	werr := errors.Join(drainPending(c, pane), b.backAndCheck(c, time.Now()))
 	if _, _, held, err := clearing(c, pane); held || err != nil {
+		if day != nil {
+			return interruptedMorning(errors.Join(werr, err))
+		}
 		// Its notes wait for the clear's end (dev agent clear starts with none but quiet ones waiting)
 		return "", false, errors.Join(werr, err)
 	}
 	take := b.Box.Take
+	if day != nil {
+		actionNote, err = day.prepareMorning(c, e.Prompt, time.Now())
+		if err != nil || actionNote == dayReplay {
+			return interruptedMorning(errors.Join(werr, err))
+		}
+		take = func() (Batch, error) { return day.takeWithDay(c, b.Box) }
+	}
 	if e.Name == "Stop" {
 		take = b.Box.TakeAwake
 	}
 	bt, err := take()
+	if err != nil && day != nil {
+		return interruptedMorning(errors.Join(werr, err))
+	}
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}
@@ -734,6 +762,11 @@ func StartContext(s todo.Store, workers func() ([]todo.Session, error), hint Hin
 // hookContext is a hook event's output adding text to Claude's context.
 func hookContext(event, text string) any {
 	return map[string]any{"hookSpecificOutput": map[string]string{"hookEventName": event, "additionalContext": text}}
+}
+
+func interruptedMorning(err error) (string, bool, error) {
+	out, encErr := PromptContext(dayReplay)
+	return out, false, errors.Join(err, encErr)
 }
 
 // promptContext is a UserPromptSubmit hook's output adding text to the prompt.

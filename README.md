@@ -142,6 +142,12 @@ A second `PermissionRequest` hook, `dev question --codex`, asks the approval of 
 
 Codex 0.177.4 runs the `compact` start hook before the next model request, including an automatic mid-turn continuation. Use one matching synchronous handler per source. A resumed conversation can retain earlier hook output. The CLI normally replaces context above 2,500 estimated tokens with a preview.
 
+### Manager morning review
+
+The morning review is off by default. Run `DEV_MANAGER_MORNING=1 dev boss` for one launch or `export DEV_MANAGER_MORNING=1` for the shell. Use `unset DEV_MANAGER_MORNING` or set it to `0` to turn it off again. This setting does not schedule a wake.
+
+On the first explicit start of a fresh Claude or agy manager each local day, dev checks the manager's open `Rano YYYY-MM-DD` plan against the current lists. It saves one read-only summary in the private dev state directory under `inbox/manager-days`. Later starts show that same summary. After an interrupted delivery, start again with the setting enabled to recover without pasting another prompt. An existing session, a dialog or uncertain input gets no automatic typing. The review grants no consent, starts no work and sends no messages.
+
 ### Codex manager
 
 Public start remains disabled. After acceptance, do these steps yourself in a terminal outside tmux. Stop on any error. Keep `CODEX_HOME` local to each command so workers and project bosses keep their own profiles.

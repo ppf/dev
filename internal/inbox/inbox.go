@@ -602,7 +602,7 @@ type Batch struct {
 	Dropped   int
 	DroppedIn string // "" when an older dev dropped them, keeping none
 	lost      bool   // taken with PasteNext set: a Restore sets it again
-	id        string // of a batch with a pending note, kept in Held or InFlight until the coordinator got it
+	id        string // of a batch kept in Held or InFlight until the coordinator got it
 }
 
 // String is the batch as the coordinator gets it; "" for none.
@@ -670,7 +670,7 @@ type state struct {
 	DroppedIn string             `json:"dropped_in,omitempty"` // the file with them (keepDropped)
 	LastPaste int64              `json:"last_paste,omitempty"`
 	InFlight  *flight            `json:"in_flight,omitempty"`
-	// Held is the batch with a pending note a hook took, until dev printed it (HookPrinted)
+	// Held protects pending notes and notes accompanying a day prompt until HookPrinted.
 	Held *flight `json:"held,omitempty"`
 	// PasteNext: a sent batch went unseen (Claude drops a repeated message; Codex got it maxSends times), so the
 	// next batch is pasted

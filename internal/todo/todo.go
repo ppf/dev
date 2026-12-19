@@ -825,6 +825,15 @@ func Snapshot(c *tmux.Client, pane string, now time.Time) (List, error) {
 	return s.Read(now)
 }
 
+// CardSnapshot checks finished history too and retries a concurrent list replacement.
+func CardSnapshot(c *tmux.Client, pane string, now time.Time) (List, error) {
+	s, err := forPane(c, pane, false)
+	if err != nil {
+		return List{}, err
+	}
+	return s.readCardList(now)
+}
+
 // Verified is Snapshot failing on a history of finished items it can't read, which Snapshot shows as none.
 func Verified(c *tmux.Client, pane string, now time.Time) (List, error) {
 	s, err := forPane(c, pane, false)
@@ -942,14 +951,23 @@ func AllWithSource(c *tmux.Client, now time.Time, keep func(string) bool, closed
 	if err != nil {
 		return nil, false, err
 	}
-	lists, err = serverLists(c, sessions, now, keep, closed, finished)
+	lists, err = serverLists(c, sessions, now, keep, closed, finished, true)
 	for i := range lists {
 		lists[i].Source = "tmux"
 	}
 	return lists, false, err
 }
 
-func serverLists(c *tmux.Client, sessions []bossSession, now time.Time, keep func(string) bool, closed, finished bool) ([]BossList, error) {
+// SnapshotAll includes closed bosses on this server without moving legacy lists.
+func SnapshotAll(c *tmux.Client, now time.Time) ([]BossList, error) {
+	sessions, err := tmux.Query[bossSession](c, "list-sessions")
+	if err != nil {
+		return nil, err
+	}
+	return serverLists(c, sessions, now, nil, true, false, false)
+}
+
+func serverLists(c *tmux.Client, sessions []bossSession, now time.Time, keep func(string) bool, closed, finished, migrate bool) ([]BossList, error) {
 	slices.SortFunc(sessions, func(a, b bossSession) int { return strings.Compare(a.Name, b.Name) })
 	var lists []BossList
 	live := map[string]bool{}
@@ -959,7 +977,7 @@ func serverLists(c *tmux.Client, sessions []bossSession, now time.Time, keep fun
 			continue
 		}
 		target := tmux.SessionTarget(sess.Name)
-		s, err := ForPane(c, target)
+		s, err := forPane(c, target, migrate)
 		var l List
 		if err == nil {
 			l, err = s.Read(now)
