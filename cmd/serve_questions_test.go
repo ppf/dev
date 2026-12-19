@@ -641,6 +641,26 @@ func TestCodexApprovalOnPage(t *testing.T) {
 	}
 }
 
+// holdTwoApprovals holds two approvals of pane %1, and gives them with the end of each hook, by command.
+func holdTwoApprovals(t *testing.T, p *pageQuestions, h *hookTmux) (held []pageask.Held, ends map[string]<-chan hookEnd) {
+	t.Helper()
+	ends = map[string]<-chan hookEnd{}
+	for i, command := range []string{"ls one", "ls two"} {
+		ends[command] = codexHook(t, "%1", codexHookInput(t, "/w", command, "Why"))
+		// One after the other: a test's environment isn't set from two goroutines at once
+		for wait := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			_, notes := h.userAnswers()
+			if held = p.broker.List(); len(held) == i+1 && notes == strings.TrimSpace(strings.Repeat("page ", i+1)) {
+				break
+			}
+			if time.Now().After(wait) {
+				t.Fatalf("held %+v, notes %q", held, notes)
+			}
+		}
+	}
+	return held, ends
+}
+
 // Two commands of one answer are two cards of one pane, each answered by its own id. Whichever ends first, the pane goes
 // on saying the user answers on the page while the other waits, also after a command that ran recorded it working.
 func TestCodexApprovalsTwoAtOnce(t *testing.T) {
@@ -649,21 +669,7 @@ func TestCodexApprovalsTwoAtOnce(t *testing.T) {
 	own := true
 	for _, namedFirst := range []bool{true, false} {
 		h := codexHookTmux(t, &own)
-		ends := map[string]<-chan hookEnd{}
-		var held []pageask.Held
-		for i, command := range []string{"ls one", "ls two"} {
-			ends[command] = codexHook(t, "%1", codexHookInput(t, "/w", command, "Why"))
-			// One after the other: a test's environment isn't set from two goroutines at once
-			for wait := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-				_, notes := h.userAnswers()
-				if held = p.broker.List(); len(held) == i+1 && notes == strings.TrimSpace(strings.Repeat("page ", i+1)) {
-					break
-				}
-				if time.Now().After(wait) {
-					t.Fatalf("held %+v, notes %q", held, notes)
-				}
-			}
-		}
+		held, ends := holdTwoApprovals(t, p, h)
 		cards := []serve.LiveDialog{heldDialog(held[0], dialogPane{Session: "w"}), heldDialog(held[1], dialogPane{Session: "w"})}
 		if cards[0].Nonce == cards[1].Nonce || cards[0].Key == cards[1].Key || cards[0].Body == cards[1].Body || cards[0].ReadOnly || cards[1].ReadOnly {
 			t.Fatalf("the two cards: %+v", cards)
@@ -705,19 +711,7 @@ func TestCodexApprovalsOneToTerminal(t *testing.T) {
 	own := true
 	for _, namedFirst := range []bool{true, false} {
 		h := codexHookTmux(t, &own)
-		ends := map[string]<-chan hookEnd{}
-		for i, command := range []string{"ls one", "ls two"} {
-			ends[command] = codexHook(t, "%1", codexHookInput(t, "/w", command, "Why"))
-			for wait := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-				if _, notes := h.userAnswers(); len(p.broker.List()) == i+1 && notes == strings.TrimSpace(strings.Repeat("page ", i+1)) {
-					break
-				}
-				if time.Now().After(wait) {
-					t.Fatalf("held %+v", p.broker.List())
-				}
-			}
-		}
-		held := p.broker.List()
+		held, ends := holdTwoApprovals(t, p, h)
 		taken, kept := held[0], held[1]
 		if strings.HasPrefix(h.opts[agent.OptUserAnswers], taken.ID+" ") != namedFirst {
 			taken, kept = kept, taken
