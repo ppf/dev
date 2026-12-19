@@ -32,8 +32,6 @@ const (
 	DefaultErrorCooldown = 10 * time.Minute
 	// MaxErrorCooldown caps exponential backoff on consecutive failed starts.
 	MaxErrorCooldown = time.Hour
-	// DefaultQuotaFloor is the minimum remaining quota percentage required for an auto-start pool.
-	DefaultQuotaFloor = 10.0
 )
 
 // Outcome describes what a Wake attempt did.
@@ -89,7 +87,6 @@ type Waker struct {
 	ServerKey     string // tmux server key; "" defaults to "default"
 	Enabled       bool
 	Agents        []string // preference order; empty defaults to config.DefaultManagerAutoStartAgents
-	QuotaFloor    float64  // <= 0 uses DefaultQuotaFloor (10%)
 	DailyCap      int      // <= 0 uses DefaultDailyCap
 	ErrorCooldown time.Duration
 	WaitForLock   bool // false: non-blocking flock (OutcomeLocked on contention); true: block until lock free
@@ -239,7 +236,7 @@ func (w *Waker) Wake(ctx context.Context, force bool) (Result, error) {
 					if werr := writeStateAt(dirFD, w.stateName(), st); werr != nil {
 						return werr
 					}
-					w.warn("all configured manager pools are below quota (" + reason + "): notes remain in pending")
+					w.warn("all configured manager pools are out of quota (" + reason + "): notes remain in pending")
 				}
 				return nil
 			}
@@ -316,13 +313,6 @@ func (w *Waker) baseCooldown() time.Duration {
 	return DefaultErrorCooldown
 }
 
-func (w *Waker) quotaFloor() float64 {
-	if w.QuotaFloor > 0 {
-		return w.QuotaFloor
-	}
-	return DefaultQuotaFloor
-}
-
 func errorBackoff(base time.Duration, consecutive int) time.Duration {
 	if consecutive <= 1 {
 		return min(base, MaxErrorCooldown)
@@ -366,18 +356,17 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model str
 			w.warn(fmt.Sprintf("quota unread, starting by agent order: %v", qerr))
 		}
 	}
-	floor := w.quotaFloor()
 	var limits map[string]selector.PoolLimits
 	if snap != nil {
 		limits = make(map[string]selector.PoolLimits, 4)
-		for _, p := range snap.Limits(floor, now) {
+		for _, p := range snap.Limits(now) {
 			limits[p.Pool] = p
 		}
 	}
 
 	for _, a := range candidates {
 		if a == agent.Agy {
-			healthyPool, depleted, why := agyPoolStatus(limits, floor)
+			healthyPool, depleted, why := agyPoolStatus(limits)
 			if depleted {
 				anyQuotaLow = true
 				reasons = append(reasons, fmt.Sprintf("%s: %s", a, why))
@@ -399,7 +388,7 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model str
 			}
 			return a, m, false, reasons
 		}
-		if depleted, why := AgentQuotaDepleted(a, limits, floor); depleted {
+		if depleted, why := AgentQuotaDepleted(a, limits); depleted {
 			anyQuotaLow = true
 			reasons = append(reasons, fmt.Sprintf("%s: %s", a, why))
 			continue
@@ -412,47 +401,41 @@ func (w *Waker) pickAgent(ctx context.Context, now time.Time) (picked, model str
 // agyPoolStatus inspects agy's allowed Google quota pool (agy-gemini; agy-claude is disallowed):
 //   - agy-gemini known depleted -> ("", true, reason)
 //   - otherwise -> ("agy-gemini", false, "") so the caller always pins an available Gemini model
-func agyPoolStatus(limits map[string]selector.PoolLimits, floor float64) (healthyPool string, depleted bool, reason string) {
+func agyPoolStatus(limits map[string]selector.PoolLimits) (healthyPool string, depleted bool, reason string) {
 	if gem, hasGem := limits["agy-gemini"]; hasGem {
-		if gemLow, gemWhy := poolDepleted(gem, floor); gemLow {
+		if gemLow, gemWhy := poolDepleted(gem); gemLow {
 			return "", true, fmt.Sprintf("agy-gemini (%s)", gemWhy)
 		}
 	}
 	return "agy-gemini", false, ""
 }
 
-// AgentQuotaDepleted reports whether agentKind's quota pool(s) are below floor or exhausted.
-// Unknown figures do not hold back auto-start (matching cmd/channels_poll.go's claudeQuotaLow).
-func AgentQuotaDepleted(agentKind string, limits map[string]selector.PoolLimits, floor float64) (bool, string) {
+// AgentQuotaDepleted reports whether agentKind's quota pool has nothing left.
+// Unknown figures do not hold back auto-start (matching cmd/channels_poll.go's claudeOut).
+func AgentQuotaDepleted(agentKind string, limits map[string]selector.PoolLimits) (bool, string) {
 	if len(limits) == 0 {
 		return false, ""
 	}
 	switch agentKind {
 	case agent.Claude:
 		if p, ok := limits["claude"]; ok {
-			return poolDepleted(p, floor)
+			return poolDepleted(p)
 		}
 	case agent.Codex:
 		if p, ok := limits["codex"]; ok {
-			return poolDepleted(p, floor)
+			return poolDepleted(p)
 		}
 	case agent.Agy:
 		if gem, ok := limits["agy-gemini"]; ok {
-			return poolDepleted(gem, floor)
+			return poolDepleted(gem)
 		}
 	}
 	return false, ""
 }
 
-func poolDepleted(p selector.PoolLimits, floor float64) (bool, string) {
+func poolDepleted(p selector.PoolLimits) (bool, string) {
 	if p.Out {
 		return true, "quota out"
-	}
-	if p.FiveHour.RemainingPct != nil && *p.FiveHour.RemainingPct < floor {
-		return true, fmt.Sprintf("5h %.0f%% < %.0f%%", *p.FiveHour.RemainingPct, floor)
-	}
-	if p.Week.RemainingPct != nil && *p.Week.RemainingPct < floor {
-		return true, fmt.Sprintf("week %.0f%% < %.0f%%", *p.Week.RemainingPct, floor)
 	}
 	if p.FiveHour.State == selector.LimitDisabled && p.Week.State == selector.LimitDisabled {
 		return true, "disabled"

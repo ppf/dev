@@ -944,7 +944,7 @@ func TestServeScopedAuthAndLoopback(t *testing.T) {
 		cfg.ManagerDialogs = func() ([]serve.LiveDialog, error) {
 			return []serve.LiveDialog{{Session: "boss-dev", Tool: "Bash", ReadOnly: true, GotoCmd: "dev goto boss-dev"}}, nil
 		}
-		cfg.ManagerLimits = func() ([]selector.PoolLimits, error) { return (&selector.QuotaSnapshot{}).Limits(0, now), nil }
+		cfg.ManagerLimits = func() ([]selector.PoolLimits, error) { return (&selector.QuotaSnapshot{}).Limits(now), nil }
 		cfg.ManagerSend = func(clientMsgID, text string, _ []serve.ManagerImage, _ *openbot.Device) (serve.ManagerSendResult, error) {
 			return serve.ManagerSendResult{ClientMsgID: clientMsgID, State: inbox.UserSendUncertain, Via: todo.ViaPage}, nil
 		}

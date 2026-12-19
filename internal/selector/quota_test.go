@@ -566,11 +566,11 @@ func TestRunCodexRateLimits(t *testing.T) {
 	}
 }
 
-// A cached Codex figure below the configured threshold is read again, so a reset counts at once.
+// A cached low Codex figure is read again, so a reset counts at once.
 func TestCodexCacheThreshold(t *testing.T) {
-	now, dir, used := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC), t.TempDir(), 80
+	now, dir, used := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC), t.TempDir(), 95
 	read := func() float64 {
-		q, _ := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"codex"}, MinRemainingPct: 30, Now: now,
+		q, _ := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"codex"}, Now: now,
 			RunCodex: func(context.Context, string) ([]byte, error) {
 				return []byte(`{"rateLimits":{"primary":{"usedPercent":` + strconv.Itoa(used) + `}}}`), nil
 			}})
@@ -579,8 +579,8 @@ func TestCodexCacheThreshold(t *testing.T) {
 	}
 	first := read()
 	used = 0
-	if second := read(); first != 20 || second != 100 {
-		t.Errorf("%v, then %v after the reset; want 20, 100", first, second)
+	if second := read(); first != 5 || second != 100 {
+		t.Errorf("%v, then %v after the reset; want 5, 100", first, second)
 	}
 }
 

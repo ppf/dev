@@ -25,9 +25,9 @@ func newLimitsCmd() *cobra.Command {
 		Long: `Show what is left of each usage limit and when it resets for Claude, Codex and Antigravity's Gemini pool.
 The JSON output also includes Antigravity's Claude/GPT pool and OpenCode's Google AI Ultra pool.
 It asks no model and spends no tokens. Each figure has its source and age;
-"low" is below min_remaining_pct. Codex's and agy's are those dev agent pick picks by. Claude's come from its status line
-(dev statusline), so they are as old as the last change a session of this account saw, and picks don't go by them, only
-by a Claude limit hit in the last 15 minutes. With claude_on_fable set under [selector], a line shows Fable's own week
+"low" is 10% or less, for the eye only: picks still use the pool. Codex's and agy's are those dev agent pick picks by. Claude's come from its status line
+(dev statusline), so they are as old as the last change a session of this account saw; picks go by them
+and by a Claude limit hit in the last 15 minutes. With claude_on_fable set under [selector], a line shows Fable's own week
 as claude's /usage gives it (asked when it was last asked over 5 minutes ago, or before a limit hit of a Fable session of this account;
 no model, no tokens).
 Codex and agy are asked when their last figures are over 5 minutes old or a session hit a limit since (Codex also when
@@ -44,7 +44,7 @@ figure it gave before stays until its reset). One agy has disabled has no figure
 			// Each pool's Error says what failed; the error itself may hold account data
 			snap, _ := selector.ReadQuota(cmd.Context(), r)
 			now := time.Now()
-			limits := snap.Limits(r.MinRemainingPct, now)
+			limits := snap.Limits(now)
 			fable, err := selector.ConfiguredFable(cmd.Context(), cfg, now, true)
 			if err != nil {
 				return err
@@ -83,7 +83,7 @@ func limitsConfig() (selector.QuotaReader, config.SelectorConfig, error) {
 	if err != nil {
 		return selector.QuotaReader{}, cfg, err
 	}
-	return selector.QuotaReader{StateDir: dir, MinRemainingPct: cfg.QuotaThreshold()}, cfg, nil
+	return selector.QuotaReader{StateDir: dir}, cfg, nil
 }
 
 func printLimits(out io.Writer, limits []selector.PoolLimits, now time.Time) error {

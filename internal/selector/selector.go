@@ -254,12 +254,11 @@ type Request struct {
 	ModelsSource         string              // config path shown in refusal messages
 	CodexCap             *CodexCap           // nil skips Codex worker concurrency cap
 	Quota                *QuotaSnapshot      // nil skips quota filtering
-	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
 	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model or --model fable, see Fable.apply
 }
 
-// SkippedOption records a row option skipped because its quota pool is below the threshold.
+// SkippedOption records a row option skipped because its quota pool is out or Codex is over its cap.
 type SkippedOption struct {
 	Option  Option     `json:"option"`
 	Pool    string     `json:"pool"`
@@ -273,6 +272,7 @@ type Result struct {
 	Kind         string          `json:"kind"`
 	Pick         Option          `json:"pick"`  // the table's pick for the project after quota and pace selection
 	Start        Option          `json:"start"` // what starts: the pick, the option of the row chosen, or the override's
+	Full         Option          `json:"-"`     // Start before a low pool lowered its effort: what flags of the row name
 	Alternatives []Option        `json:"alternatives,omitempty"`
 	Skipped      []SkippedOption `json:"skipped,omitempty"`
 	Pools        []PoolState     `json:"pools,omitempty"`
@@ -439,7 +439,6 @@ type ReviewRequest struct {
 	Models               map[string][]string // nil leaves all models allowed
 	ModelsSource         string              // config path shown in refusal messages
 	Quota                *QuotaSnapshot      // nil skips quota filtering
-	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
 	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model or --model fable, see Fable.apply
 }
@@ -497,7 +496,7 @@ func AuthorFamily(author string) (string, error) {
 	}
 }
 
-// ResolveReviewer picks the highest-ranked allowed reviewer outside the author's family with sufficient quota.
+// ResolveReviewer picks the highest-ranked allowed reviewer outside the author's family whose pool isn't out.
 // If none qualify, it refuses and reports the first known reset.
 func ResolveReviewer(r ReviewRequest) (Result, error) {
 	authorFam, err := AuthorFamily(r.Author)
@@ -551,7 +550,7 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 		now = time.Now()
 	}
 	res, err := resolve(Request{Kind: row.Kind, Change: change, Area: area, Table: []Row{row}, Agents: r.Agents, Agent: r.Agent, Model: r.Model, Effort: r.Effort, Override: r.Override,
-		Models: r.Models, ModelsSource: r.ModelsSource, CodexCap: r.CodexCap, Quota: r.Quota, MinRemainingPct: r.MinRemainingPct, Now: now}, false)
+		Models: r.Models, ModelsSource: r.ModelsSource, CodexCap: r.CodexCap, Quota: r.Quota, Now: now}, false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -579,7 +578,7 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 }
 
 // Resolve picks r's start, applying --change difficulty across all models, enforcing sensitive-area guardrails,
-// skipping pools below the minimum floor, and balancing fresh healthy pools by pace headroom.
+// skipping pools with nothing left, and balancing the other fresh pools by pace headroom.
 // With no --agent, --model or --effort it picks the row's first eligible option. Otherwise it matches
 // the given flags (no --agent: the pick's agent; no --agent or --model: the pick's model). One outside the row
 // needs an override's reason, and starts with the flags given, the rest from the row's first option of that agent
@@ -622,14 +621,24 @@ func Resolve(r Request) (Result, error) {
 }
 
 func (res *Result) finishPick(q *QuotaSnapshot, models map[string][]string, now time.Time) {
-	if q != nil && res.Override == "" {
-		pq := q.Pools[Pool(res.Start.Agent, res.Start.Model)]
-		_, fresh, _ := windowHeadroom(pq.Week, week, cmp.Or(pq.At, q.FetchedAt), now)
-		if pq.Known && !pq.hit() && fresh && pq.Week.RemainingPct <= 10 {
-			res.reduceEffort(models, pq.Week.RemainingPct)
-		}
+	res.Full = res.Start
+	if pct, low := q.lowWeek(Pool(res.Start.Agent, res.Start.Model), now); low && res.Override == "" {
+		res.reduceEffort(models, pct)
 	}
 	res.PickReason = formatPickReason(*res)
+}
+
+// lowWeek is what is left of pool's week, and whether a fresh reading puts it at LowPct or less.
+func (q *QuotaSnapshot) lowWeek(pool string, now time.Time) (pct float64, low bool) {
+	if q == nil {
+		return 0, false
+	}
+	pq := q.Pools[pool]
+	_, fresh, _ := windowHeadroom(pq.Week, week, cmp.Or(pq.At, q.FetchedAt), now)
+	if !pq.Known || pq.hit() || !fresh {
+		return 0, false
+	}
+	return pq.Week.RemainingPct, pq.Week.RemainingPct <= LowPct
 }
 
 func (res *Result) reduceEffort(models map[string][]string, pct float64) {
@@ -855,7 +864,7 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 	if slices.ContainsFunc(opts, func(o Option) bool { return o.Agent == "claude" }) {
 		res.Fable = fableNote
 	}
-	skippedByIndex, healthy := applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, r.CodexCap, r.Now)
+	skippedByIndex, healthy := applyQuotaSelection(&res, opts, r.Quota, r.CodexCap, r.Now)
 	// Returned only once the flags are known to be right
 	var full error
 	if reason := r.CodexCap.Exceeded(res.Pick); reason != "" {
@@ -900,7 +909,12 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 	switch {
 	case match >= 0:
 		sk, out := skippedByIndex[match]
+		pct, low := r.Quota.lowWeek(Pool(opts[match].Agent, opts[match].Model), r.Now)
 		switch {
+		case !out && low && r.Override != "":
+			res.Start, res.Override, res.fellBack = opts[match], r.Override, false
+			res.Rule = fmt.Sprintf("override: %s; effort kept at %g%% weekly remaining", r.Override, pct)
+			return res, nil
 		case !out && r.Override != "":
 			return Result{}, fmt.Errorf("%s is inside the %s row: drop --override", opts[match], r.Kind)
 		case !out:
@@ -968,22 +982,14 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 	return res, nil
 }
 
-func quotaLow(_ string, pct, minPct float64) bool {
-	return pct < minPct
-}
-
-func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRemainingPct float64, cap *CodexCap, now time.Time) (map[int]SkippedOption, []Option) {
-	useQuota := quota != nil && minRemainingPct >= 0
+func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, cap *CodexCap, now time.Time) (map[int]SkippedOption, []Option) {
+	useQuota := quota != nil
 	if !useQuota && cap == nil {
 		res.Pick = opts[0]
 		res.Start = opts[0]
 		res.Alternatives = opts[1:]
 		res.Rule = "table order (no quota check)"
 		return nil, opts
-	}
-	minPct := minRemainingPct
-	if minPct == 0 {
-		minPct = DefaultMinRemainingPct
 	}
 	if now.IsZero() {
 		now = time.Now()
@@ -1007,8 +1013,8 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 	for idx, o := range opts {
 		pool := Pool(o.Agent, o.Model)
 		if useQuota && pool != "local" {
-			if pct, known := quota.Remaining(pool, now); known && quotaLow(pool, pct, minPct) {
-				reason := fmt.Sprintf("%s %.0f%% < %.0f%%", pool, pct, minPct)
+			if pct, known := quota.Remaining(pool, now); known && pct <= 0 {
+				reason := pool + " 0% left"
 				var resetAt *time.Time
 				if pq, ok := quota.Pools[pool]; ok && pq.ResetAt != nil && !pq.ResetAt.IsZero() && pq.ResetAt.After(now) {
 					resetAt = pq.ResetAt
@@ -1055,27 +1061,21 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 		res.Alternatives = healthy[1:]
 		return skippedByIndex, healthy
 	}
-	// All allowed options are skipped: pick the highest remaining % (ties broken by row order), one over the Codex cap last.
-	bestIdx, bestPct := 0, -1.0
-	for idx, o := range opts {
-		if pct := skippedByIndex[idx].Pct; pct > bestPct && cap.Exceeded(o) == "" {
-			bestIdx, bestPct = idx, pct
-		}
-	}
-	bestPct = max(bestPct, 0)
+	// All allowed options are skipped: the row's first, one over the Codex cap last.
+	bestIdx := max(slices.IndexFunc(opts, func(o Option) bool { return cap.Exceeded(o) == "" }), 0)
 	res.Pick = opts[bestIdx]
 	res.Start = opts[bestIdx]
 	res.fellBack = true
-	res.Rule = fmt.Sprintf("all pools low: highest remaining (%s %.0f%%)", Pool(res.Pick.Agent, res.Pick.Model), bestPct)
+	res.Rule = "every option skipped: table order"
 	for idx, o := range opts {
 		if idx != bestIdx {
 			res.Alternatives = append(res.Alternatives, o)
 		}
 	}
 	if pool, at, ok := earliestReset(res.Skipped, now); ok {
-		res.QuotaNote = fmt.Sprintf("all allowed options skipped (%s; first reset: %s at %s); falling back to %s (%.0f%%)", formatSkippedPools(res.Skipped), pool, wait.Clock(at, now), res.Pick, bestPct)
+		res.QuotaNote = fmt.Sprintf("all allowed options skipped (%s; first reset: %s at %s); falling back to %s", formatSkippedPools(res.Skipped), pool, wait.Clock(at, now), res.Pick)
 	} else {
-		res.QuotaNote = fmt.Sprintf("all allowed options skipped (%s); falling back to %s (%.0f%%)", formatSkippedPools(res.Skipped), res.Pick, bestPct)
+		res.QuotaNote = fmt.Sprintf("all allowed options skipped (%s); falling back to %s", formatSkippedPools(res.Skipped), res.Pick)
 	}
 	return skippedByIndex, nil
 }
@@ -1312,11 +1312,7 @@ func earliestReset(skipped []SkippedOption, now time.Time) (pool string, at time
 }
 
 // NextFallback names the next allowed agent with quota left once exhaustedPool hits its limit.
-func NextFallback(exhaustedPool string, allowed []string, models map[string][]string, quota *QuotaSnapshot, minRemainingPct float64, now time.Time) string {
-	minPct := minRemainingPct
-	if minPct == 0 {
-		minPct = DefaultMinRemainingPct
-	}
+func NextFallback(exhaustedPool string, allowed []string, models map[string][]string, quota *QuotaSnapshot, now time.Time) string {
 	if now.IsZero() {
 		now = time.Now()
 	}
@@ -1336,7 +1332,7 @@ func NextFallback(exhaustedPool string, allowed []string, models map[string][]st
 		if !slices.Contains(allowed, agentName) || !poolAllowedByModels(models, agentName, pool) {
 			continue
 		}
-		if pct, known := quota.Remaining(pool, now); known && minPct > 0 && quotaLow(pool, pct, minPct) {
+		if pct, known := quota.Remaining(pool, now); known && pct <= 0 {
 			continue
 		}
 		if shared {
@@ -1344,7 +1340,7 @@ func NextFallback(exhaustedPool string, allowed []string, models map[string][]st
 		}
 		return agentName
 	}
-	return "none (all allowed pools low)"
+	return "none (all allowed pools are out)"
 }
 
 func poolAllowedByModels(models map[string][]string, agentName, pool string) bool {

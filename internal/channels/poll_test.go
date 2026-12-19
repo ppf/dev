@@ -193,7 +193,7 @@ func TestPollDailyLimitQueuesAndDrains(t *testing.T) {
 	}
 }
 
-// Under 10% of Claude's weekly limit no boss is started; one warning, delivered together once it's back.
+// With Claude's limit used up no boss is started; one warning, delivered together once it's back.
 func TestPollQuotaLowDefers(t *testing.T) {
 	r := newPollRig(t, scriptAnswer{ids: []string{"<m1@orlen.pl>"}})
 	r.low = true

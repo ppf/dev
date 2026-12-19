@@ -94,17 +94,17 @@ func TestCallQuota(t *testing.T) {
 		left       float64
 		deny, warn bool
 	}{
-		{"codex", 0, true, false}, {"codex", 0.01, false, true}, {"codex", 10, false, true}, {"codex", 10.01, false, false}, {"agy-gemini", 9, true, false}, {"claude", 0, true, false},
+		{"codex", 0, true, false}, {"codex", 0.01, false, true}, {"codex", 10, false, true}, {"codex", 10.01, false, false}, {"agy-gemini", 9, false, true}, {"agy-gemini", 11, false, false}, {"claude", 1, false, true}, {"claude", 0, true, false},
 	} {
 		q := &selector.QuotaSnapshot{Pools: map[string]selector.PoolQuota{tc.pool: {Known: true, RemainingPct: tc.left}}}
-		warn, err := callQuota(q, tc.pool, 0, now)
+		warn, err := callQuota(q, tc.pool, now)
 		if (err != nil) != tc.deny || warn != tc.warn {
 			t.Errorf("%+v: %v %v", tc, warn, err)
 		}
 	}
 	past, future := now.Add(-time.Hour), now.Add(time.Hour)
 	q := &selector.QuotaSnapshot{Pools: map[string]selector.PoolQuota{"codex": {Known: true, ResetAt: &past, Week: &selector.Window{ResetAt: &future}}}}
-	if _, err := callQuota(q, "codex", 0, now); err == nil {
+	if _, err := callQuota(q, "codex", now); err == nil {
 		t.Error("exhausted week after five-hour reset")
 	}
 }

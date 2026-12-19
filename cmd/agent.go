@@ -683,7 +683,7 @@ and --effort; its to do items stay linked to it. It takes no <project> or [workt
 
 --kind <kind> picks agent, model and effort from dev's one table (dev agent pick shows it): the first option of the
 kind's row the project allows (projects.toml's agents entry; none, Claude only) and its allowed models ([selector.models]
-and optional per-project [project.models]) with positive Codex quota or the minimum for other pools (unless --no-quota) and within the
+and optional per-project [project.models]) with quota left (10% or less of a week lowers the effort one step; --no-quota skips both) and within the
 Codex worker cap (default max_codex_workers = 3, max_codex_high = 1). When Codex is out or over cap, dev falls back
 automatically to Google (Antigravity's Gemini) and then Claude, printing one line on stderr naming what it skipped (or
 which running Codex workers fill the cap) and why; this also applies when --agent names an option in the row whose pool
@@ -948,7 +948,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	addChangeFlags(cmd, &change, &reason, &area)
 	cmd.MarkFlagsMutuallyExclusive("kind", "review-of")
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind or --review-of picks an agent")
-	cmd.Flags().StringVar(&override, "override", "", "with --kind or --review-of, why the start leaves the row (logged)")
+	cmd.Flags().StringVar(&override, "override", "", "with --kind or --review-of, why the start leaves the row, or keeps its effort on a low pool (logged)")
 	cmd.Flags().IntVar(&item, "item", 0, "number of the to do item the worker works on, for the selector log and dev bot todo done")
 	cmd.Flags().StringVar(&why, "why", "", "with --from, why the worker is taken over, for the selector log: "+strings.Join(selector.Whys, ", "))
 	addBossFlag(cmd, &boss)
@@ -1287,7 +1287,11 @@ func startFrom(cmd *cobra.Command, from, why, boss, agentCmd string, pick startP
 	// failed is err after the worker's session closed, naming the plain start that brings it back
 	failed := func(err error) error {
 		retry := []string{"dev", "agent", "start", a.Project, took.Name}
-		flags := [][2]string{{"--model", asked}, {"--effort", start.Effort}, {"--boss", boss}, {"--kind", pick.kind}, {"--review-of", pick.reviewOf}, {"--override", pick.override}}
+		model, effort := asked, start.Effort
+		if sel != nil {
+			model, effort = sel.Full.Model, sel.Full.Effort
+		}
+		flags := [][2]string{{"--model", model}, {"--effort", effort}, {"--boss", boss}, {"--kind", pick.kind}, {"--review-of", pick.reviewOf}, {"--override", pick.override}}
 		if pick.given() {
 			flags = append(flags, [2]string{"--change", pick.change}, [2]string{"--reason", pick.reason})
 		}

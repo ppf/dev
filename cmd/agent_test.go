@@ -713,7 +713,7 @@ agents = ["agy"]
 		return out, stderr
 	}
 	const disabled = "Gemini Models\tFive Hour Limit Remaining\tdisabled\t\n"
-	for week, skipped := range map[string]bool{"0%": true, "9%": true, "50%": false, "100%": false} {
+	for week, skipped := range map[string]bool{"0%": true, "9%": false, "50%": false, "100%": false} {
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
 		want, warned := pick(t, week, "")
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -807,20 +807,20 @@ agents = ["opencode"]
 		t.Errorf("hard feature pick = %q, %v", outHard, err)
 	}
 
-	// Low agy-gemini quota falls back to codex unless --no-quota is passed.
+	// Used-up agy-gemini quota falls back to codex unless --no-quota is passed.
 	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
-		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":3,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
+		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":0,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
 		time.Now().UTC().Format(time.RFC3339),
 	)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	outLow, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
 	wantLow := "scoped-code (normal): codex gpt-6.3-astra medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
-		"  rule: fallback (skipped agy-gemini 3% < 10%); table order (codex meter unknown)\n" +
-		"  pools: agy-gemini 3% (skipped), codex (unknown), claude (unknown)\n" +
-		"  alternative: claude sonnet medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 3% < 10%)\n  skipped: agy gemini-helium-medium (agy-gemini 3% < 10%)\n  pilot allows claude, codex, agy\n"
+		"  rule: fallback (skipped agy-gemini 0% left); table order (codex meter unknown)\n" +
+		"  pools: agy-gemini 0% (skipped), codex (unknown), claude (unknown)\n" +
+		"  alternative: claude sonnet medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 0% left)\n  skipped: agy gemini-helium-medium (agy-gemini 0% left)\n  pilot allows claude, codex, agy\n"
 	if err != nil || outLow != wantLow {
-		t.Errorf("pick low quota = %q, %v; want %q", outLow, err, wantLow)
+		t.Errorf("pick with no quota = %q, %v; want %q", outLow, err, wantLow)
 	}
 	outNoQ, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code", "--no-quota")
 	if err != nil || !strings.HasPrefix(outNoQ, "scoped-code (normal): agy gemini-4-neon-medium ") {
@@ -847,7 +847,7 @@ agents = ["opencode"]
 	codexReset := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Minute)
 	gemReset := time.Now().Add(5 * time.Hour).UTC().Truncate(time.Minute)
 	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
-		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":3,"reset_at":%q,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
+		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":0,"reset_at":%q,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
 		time.Now().UTC().Format(time.RFC3339), gemReset.Format(time.RFC3339),
 	)), 0o600); err != nil {
 		t.Fatal(err)
@@ -1215,5 +1215,15 @@ func TestFinalNoteOwnPane(t *testing.T) {
 	}
 	if want := []string{"show-options -pqv -t %1 " + inbox.OptNote}; !slices.Equal(asked, want) {
 		t.Errorf("tmux calls = %q, want %q", asked, want)
+	}
+}
+
+// A projects.toml that still has min_remaining_pct starts as before, with a line that it does nothing.
+func TestPickOldFloorSetting(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	withConfig(t, fmt.Sprintf("[selector]\nmin_remaining_pct = 90\n[[project]]\nname = \"app\"\npath = %q\n", t.TempDir()))
+	out, errOut, err := execute(t, "", "agent", "pick", "app", "--kind", "feature")
+	if err != nil || !strings.HasPrefix(out, "feature (normal): claude opus medium ") || strings.Count(errOut, "min_remaining_pct no longer does anything") != 1 {
+		t.Errorf("pick = %q, %q, %v; want the pick and one warning", out, errOut, err)
 	}
 }

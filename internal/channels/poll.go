@@ -87,7 +87,7 @@ type Poller struct {
 	Sleep    func(time.Duration)
 	Debounce time.Duration
 	Timeout  time.Duration
-	// QuotaLow reports Claude's weekly limit below 10% or out: no boss is started or woken then.
+	// QuotaLow reports Claude's limit used up: no boss is started or woken then.
 	QuotaLow func(ctx context.Context) bool
 	// Deliver hands d to the project's boss (starting it when closed); nil only once its inbox kept the note.
 	Deliver func(ctx context.Context, d Delivery) error
@@ -267,7 +267,7 @@ func (p *Poller) check(ctx context.Context, e Entry, force bool, r Result) (Resu
 				return finish(OutcomeQuotaLow, err)
 			}
 			if warn {
-				p.warn(e, "Claude's weekly limit is below 10%: new messages wait until it is back")
+				p.warn(e, "Claude's limit is used up: new messages wait until it is back")
 			}
 			return finish(OutcomeQuotaLow, nil)
 		}

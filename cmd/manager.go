@@ -151,12 +151,6 @@ func newManagerWaker(c *tmux.Client, warn io.Writer, timeout time.Duration, wait
 	if err != nil {
 		return nil, err
 	}
-	floor := managerwake.DefaultQuotaFloor
-	if path, perr := config.DefaultPath(); perr == nil {
-		if sc, serr := config.Selector(path); serr == nil && sc.MinRemainingPct != nil && *sc.MinRemainingPct > 0 {
-			floor = *sc.MinRemainingPct
-		}
-	}
 	dailyCap := managerwake.DefaultDailyCap
 	if v := strings.TrimSpace(os.Getenv("DEV_MANAGER_WAKE_DAILY_CAP")); v != "" {
 		if n, nerr := strconv.Atoi(v); nerr == nil && n > 0 {
@@ -175,7 +169,6 @@ func newManagerWaker(c *tmux.Client, warn io.Writer, timeout time.Duration, wait
 		ServerKey:     config.ServerKey(socket),
 		Enabled:       cfg.Enabled,
 		Agents:        cfg.Agents,
-		QuotaFloor:    floor,
 		DailyCap:      dailyCap,
 		ErrorCooldown: cooldown,
 		WaitForLock:   waitForLock,

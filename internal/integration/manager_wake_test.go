@@ -133,8 +133,8 @@ done
 }
 
 // TestManagerWakeLowQuotaFallbackAndOptOut verifies:
-//   - claude quota <10% -> falls back to agy and marks auto-started
-//   - both claude and agy <10% -> returns quota_low, starts nothing, preserves pending
+//   - claude quota out -> falls back to agy and marks auto-started
+//   - both claude and agy out -> returns quota_low, starts nothing, preserves pending
 //   - manager_auto_start = false -> returns disabled, starts nothing
 func TestManagerWakeLowQuotaFallbackAndOptOut(t *testing.T) {
 	d := newDevServer(t, "set -g @dev_notify off\n")
@@ -182,8 +182,8 @@ func main() {
 
 	now := time.Now()
 	reset := now.Add(4 * time.Hour)
-	// Record Claude week quota at 4% (<10%) via claude-limits.json.
-	writeFile(t, filepath.Join(devState, "claude-limits.json"), fmt.Sprintf(`{"":{"five_hour":{"remaining_pct":50,"reset_at":%q,"at":%q,"source":"claude-statusline"},"week":{"remaining_pct":4,"reset_at":%q,"at":%q,"source":"claude-statusline"}}}`,
+	// Record Claude week quota used up via claude-limits.json.
+	writeFile(t, filepath.Join(devState, "claude-limits.json"), fmt.Sprintf(`{"":{"five_hour":{"remaining_pct":50,"reset_at":%q,"at":%q,"source":"claude-statusline"},"week":{"remaining_pct":0,"reset_at":%q,"at":%q,"source":"claude-statusline"}}}`,
 		reset.Format(time.RFC3339), now.Format(time.RFC3339), reset.Format(time.RFC3339), now.Format(time.RFC3339)))
 
 	// Queue an urgent note for the closed manager.
@@ -203,13 +203,13 @@ func main() {
 		t.Fatalf("decode %q: %v", out, err)
 	}
 	if res.Outcome != managerwake.OutcomeStarted || res.Agent != agent.Agy {
-		t.Fatalf("low-claude wake = %+v, want started/agy", res)
+		t.Fatalf("claude-out wake = %+v, want started/agy", res)
 	}
 	check(t, "fallback agent option", d.T("show-option", "-qv", "-t", "=manager:", "@dev_boss_agent"), agent.Agy)
 	check(t, "fallback auto-started mark", d.T("show-option", "-qv", "-t", "=manager:", control.OptAutoStartedManager),
 		d.T("display", "-t", "=manager:", "-p", "#{session_id}-#{session_created}"))
 
-	// Kill manager and deplete agy too (cached 3% in quota-cache.json) -> quota_low, no start, pending preserved.
+	// Kill manager and deplete agy too (cached 0% in quota-cache.json) -> quota_low, no start, pending preserved.
 	d.T("kill-session", "-t", "=manager")
 	urgent2 := inbox.Note{Kind: inbox.Failed, Worker: "boss-app", Key: "fail:2", DeliveryID: "fail:2", Text: "still broken"}
 	if err := inbox.AddPendingNote(sock, inbox.Manager, urgent2); err != nil {
@@ -218,12 +218,12 @@ func main() {
 	lowSnap := selector.QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]selector.PoolQuota{
-			"agy-gemini": {Known: true, RemainingPct: 3, ResetAt: &reset, At: now, Source: selector.SourceAgy,
-				FiveHour: &selector.Window{RemainingPct: 3, ResetAt: &reset, At: now, Source: selector.SourceAgy},
-				Week:     &selector.Window{RemainingPct: 3, ResetAt: &reset, At: now, Source: selector.SourceAgy}},
-			"agy-claude": {Known: true, RemainingPct: 2, ResetAt: &reset, At: now, Source: selector.SourceAgy,
-				FiveHour: &selector.Window{RemainingPct: 2, ResetAt: &reset, At: now, Source: selector.SourceAgy},
-				Week:     &selector.Window{RemainingPct: 2, ResetAt: &reset, At: now, Source: selector.SourceAgy}},
+			"agy-gemini": {Known: true, RemainingPct: 0, ResetAt: &reset, At: now, Source: selector.SourceAgy,
+				FiveHour: &selector.Window{RemainingPct: 0, ResetAt: &reset, At: now, Source: selector.SourceAgy},
+				Week:     &selector.Window{RemainingPct: 0, ResetAt: &reset, At: now, Source: selector.SourceAgy}},
+			"agy-claude": {Known: true, RemainingPct: 0, ResetAt: &reset, At: now, Source: selector.SourceAgy,
+				FiveHour: &selector.Window{RemainingPct: 0, ResetAt: &reset, At: now, Source: selector.SourceAgy},
+				Week:     &selector.Window{RemainingPct: 0, ResetAt: &reset, At: now, Source: selector.SourceAgy}},
 		},
 	}
 	snapBytes, _ := json.Marshal(lowSnap)
@@ -231,10 +231,10 @@ func main() {
 
 	out, errOut, st = runDev(env, "", "manager", "wake", "--json", "--timeout", "15s")
 	if st != "0" {
-		t.Fatalf("both-low wake exit %s: %s (out=%s)", st, errOut, out)
+		t.Fatalf("both-out wake exit %s: %s (out=%s)", st, errOut, out)
 	}
 	if err := json.Unmarshal([]byte(out), &res); err != nil || res.Outcome != managerwake.OutcomeQuotaLow {
-		t.Fatalf("both-low wake = (%+v, %v), want quota_low", res, err)
+		t.Fatalf("both-out wake = (%+v, %v), want quota_low", res, err)
 	}
 	if _, err := d.Try("has-session", "-t", "=manager:"); err == nil {
 		t.Fatal("manager started despite both pools being depleted")

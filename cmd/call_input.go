@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -143,42 +142,35 @@ func callStart(cmd *cobra.Command, ctx selectorContext, kind, state string) (age
 		return agent.Start{}, fmt.Errorf("%s is not allowed in this project's notes row", kind)
 	}
 	pool := selector.Pool(kind, pick.Start.Model)
-	q, err := selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: state, Allowed: []string{kind}, Windows: true, MinRemainingPct: ctx.minPct})
+	q, err := selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: state, Allowed: []string{kind}, Windows: true})
 	if err != nil || q.Pools[pool].Error != "" {
 		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %s quota could not be fully refreshed\n", pool)
 	}
-	warn, err := callQuota(q, pool, ctx.minPct, time.Now())
+	warn, err := callQuota(q, pool, time.Now())
 	if err != nil {
 		return agent.Start{}, err
 	}
 	if warn {
-		fmt.Fprintln(cmd.ErrOrStderr(), "⚠ Codex: 10% or less quota remaining")
+		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %s: %d%% or less quota remaining\n", pool, selector.LowPct)
 	}
 	return agent.Start{Model: pick.Start.Model, Effort: pick.Start.Effort}, nil
 }
 
-func callQuota(q *selector.QuotaSnapshot, pool string, minPct float64, now time.Time) (bool, error) {
+// callQuota reports whether pool is low, an error when it is out.
+func callQuota(q *selector.QuotaSnapshot, pool string, now time.Time) (bool, error) {
 	left, known := q.Remaining(pool, now)
-	for _, limits := range q.Limits(minPct, now) {
+	for _, limits := range q.Limits(now) {
 		if limits.Pool != pool {
 			continue
 		}
 		if limits.Out {
 			return false, fmt.Errorf("%s quota exhausted", pool)
 		}
-		if pool == agent.Codex {
-			for _, w := range []selector.Limit{limits.Week, limits.FiveHour} {
-				if w.RemainingPct != nil && *w.RemainingPct <= 10 {
-					return true, nil
-				}
+		for _, w := range []selector.Limit{limits.Week, limits.FiveHour} {
+			if w.RemainingPct != nil && *w.RemainingPct <= selector.LowPct {
+				return true, nil
 			}
 		}
 	}
-	if pool == agent.Codex {
-		return known && left <= 10, nil
-	}
-	if known && left < cmp.Or(minPct, selector.DefaultMinRemainingPct) {
-		return false, fmt.Errorf("%s quota below the configured threshold", pool)
-	}
-	return false, nil
+	return known && left <= selector.LowPct, nil
 }

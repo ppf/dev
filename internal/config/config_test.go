@@ -509,10 +509,10 @@ func TestManagerAutoCompact(t *testing.T) {
 
 func TestSelectorConfig(t *testing.T) {
 	project := "[[project]]\nname = \"a\"\npath = \"/a\"\n"
-	if got, err := Selector(filepath.Join(t.TempDir(), "missing.toml")); err != nil || got.MinRemainingPct != nil || got.Order != nil {
+	if got, err := Selector(filepath.Join(t.TempDir(), "missing.toml")); err != nil || got.Order != nil {
 		t.Fatalf("missing file = %+v, %v", got, err)
 	}
-	if got, err := Selector(write(t, "unset.toml", project)); err != nil || got.MinRemainingPct != nil || got.Order != nil {
+	if got, err := Selector(write(t, "unset.toml", project)); err != nil || got.Order != nil {
 		t.Fatalf("unset = %+v, %v", got, err)
 	}
 	valid := `[selector]
@@ -539,8 +539,11 @@ agy = ["gemini-4-neon", "gemini-4-hydrogen"]
 	if off, err := Selector(write(t, "fable-off.toml", "[selector]\nmin_remaining_pct = 15\n"+project)); err != nil || off.ClaudeOnFable {
 		t.Fatalf("claude_on_fable left out = %v, %v; want false", off.ClaudeOnFable, err)
 	}
-	if got.MinRemainingPct == nil || *got.MinRemainingPct != 15 {
-		t.Fatalf("MinRemainingPct = %v, want 15", got.MinRemainingPct)
+	// It does nothing now, so no value of it stops a start
+	for _, v := range []string{"0", "15", "-1", "101", "12.5", `"ten"`} {
+		if got, err := Selector(write(t, "old.toml", "[selector]\nmin_remaining_pct = "+v+"\nmax_codex_high = 2\n"+project)); err != nil || got.MinRemainingPct == nil || got.MaxCodexHigh == nil {
+			t.Errorf("min_remaining_pct = %s: %+v, %v; want it read and the rest kept", v, got, err)
+		}
 	}
 	if got.MaxCodexWorkers == nil || *got.MaxCodexWorkers != 4 {
 		t.Fatalf("MaxCodexWorkers = %v, want 4", got.MaxCodexWorkers)
@@ -574,8 +577,6 @@ codex = ["gpt-6.3-astra"]
 
 	for name, content := range map[string]string{
 		"unknown key":                     "[selector]\nfoo = 1\n" + project,
-		"negative min_remaining_pct":      "[selector]\nmin_remaining_pct = -1\n" + project,
-		"over 100 min_remaining_pct":      "[selector]\nmin_remaining_pct = 101\n" + project,
 		"manager_autocompact in selector": "[selector]\nmanager_autocompact = 200000\n" + project,
 		"empty selector.models list":      "[selector.models]\ncodex = []\n" + project,
 		"blank model in selector.models":  "[selector.models]\ncodex = [\"  \"]\n" + project,

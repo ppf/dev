@@ -146,7 +146,7 @@ func TestStage2PaceBalancingAndSnapshots(t *testing.T) {
 	both := []string{"codex", "agy"}
 
 	// Replay of 2026-12-17 09:45 live snapshot from stage1-report.md:
-	// claude: 8% weekly (< 10% floor, skipped)
+	// claude: 8% weekly, resets in 9h15m (5.5% of 7d) -> headroom +2.5pp
 	// codex: 12% weekly, resets in 52h50m (31.4% of 7d) -> headroom -19.4pp (5h unknown)
 	// agy-gemini: 30% weekly, resets in 127h09m (75.7% of 7d) -> headroom -45.7pp; 5h 84% / 4h15m -> -1.0pp (tighter is -45.7pp)
 	codexReset := now.Add(52*time.Hour + 50*time.Minute)
@@ -173,8 +173,15 @@ func TestStage2PaceBalancingAndSnapshots(t *testing.T) {
 		},
 	}
 
-	// scoped-code: codex (-19.4pp) beats agy-gemini (-45.7pp); claude is skipped (< 10%).
+	// The low claude (+2.5pp) wins near its reset, one effort step lower.
 	res, err := Resolve(Request{Kind: ScopedCode, Agents: both, Quota: snapDec17, Now: now})
+	if want := (Option{"claude", "sonnet", "low"}); err != nil || res.Pick != want || !strings.Contains(res.Rule, "pace: claude") {
+		t.Errorf("dec17 scoped-code with claude at 8%% = %v, %v; want %v (rule=%q)", res.Pick, err, want, res.Rule)
+	}
+
+	// With claude out, codex (-19.4pp) beats agy-gemini (-45.7pp).
+	snapDec17.Pools["claude"] = PoolQuota{ResetAt: &claudeReset, Known: true, At: now, Source: SourceStatusline}
+	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Quota: snapDec17, Now: now})
 	if err != nil {
 		t.Fatalf("dec17 scoped-code: %v", err)
 	}
@@ -272,8 +279,7 @@ func TestStage2StaleAndUnknownMetersDoNotReorder(t *testing.T) {
 		t.Errorf("stale secondary rule = %q, want note about claude meter stale", res.Rule)
 	}
 
-	// 3. Asymmetry: a stale active Claude window BELOW min_remaining_pct (8% 2h ago, still before ResetAt)
-	//    IS a valid upper bound and MUST be skipped by the floor.
+	// 3. A stale low Claude window (8% 2h ago, still before ResetAt) neither takes the pool out nor reorders.
 	snapStaleLow := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
@@ -288,8 +294,15 @@ func TestStage2StaleAndUnknownMetersDoNotReorder(t *testing.T) {
 		},
 	}
 	res, err = Resolve(Request{Kind: Feature, Agents: both, Quota: snapStaleLow, Now: now})
+	if err != nil || res.Pick != opusMedium || !strings.Contains(res.Rule, "claude meter stale") {
+		t.Fatalf("stale low claude = %v, %v; want %v (rule=%q)", res.Pick, err, opusMedium, res.Rule)
+	}
+	// A stale reading of nothing left does: the window hasn't reset since.
+	snapStaleLow.Pools["claude"] = PoolQuota{ResetAt: &weekReset, Known: true, At: now.Add(-2 * time.Hour), Source: SourceStatusline,
+		Week: freshWin(0, weekReset, now.Add(-2*time.Hour), SourceStatusline)}
+	res, err = Resolve(Request{Kind: Feature, Agents: both, Quota: snapStaleLow, Now: now})
 	if err != nil || res.Pick != codexAstra {
-		t.Fatalf("stale low claude = %v, %v; want %v (floor still enforced)", res.Pick, err, codexAstra)
+		t.Fatalf("stale empty claude = %v, %v; want %v", res.Pick, err, codexAstra)
 	}
 
 	// 4. Unknown meter on top pool preserves table order and states why.
@@ -619,7 +632,7 @@ func TestStage2CarbonStaysFallbackInHardestPaceBalancing(t *testing.T) {
 		t.Errorf("hardest alternatives = %v, want carbon last", res.Alternatives)
 	}
 
-	// 2. Only one primary (Claude +10pp) is healthy (Codex skipped below floor), Carbon has +45pp:
+	// 2. Only one primary (Claude +10pp) has headroom (Codex is low, -45pp), Carbon has +45pp:
 	//    still picks Claude, NOT Carbon.
 	snapOnePrimary := &QuotaSnapshot{
 		FetchedAt: now,
@@ -647,17 +660,17 @@ func TestStage2CarbonStaysFallbackInHardestPaceBalancing(t *testing.T) {
 		t.Errorf("hardest one primary pick = %v, want %v (rule=%q)", res.Pick, wantOpusHigh, res.Rule)
 	}
 
-	// 3. All primary candidates (Claude and Codex) exhausted (<10%): falls back to Carbon.
+	// 3. All primary candidates (Claude and Codex) used up: falls back to Carbon.
 	snapPrimariesOut := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
 			"claude": {
-				RemainingPct: 5, ResetAt: &weekReset, Known: true, At: now, Source: SourceStatusline,
-				Week: freshWin(5, weekReset, now, SourceStatusline),
+				RemainingPct: 0, ResetAt: &weekReset, Known: true, At: now, Source: SourceStatusline,
+				Week: freshWin(0, weekReset, now, SourceStatusline),
 			},
 			"codex": {
-				RemainingPct: 5, ResetAt: &weekReset, Known: true, At: now, Source: SourceCodex,
-				Week: freshWin(5, weekReset, now, SourceCodex),
+				RemainingPct: 0, ResetAt: &weekReset, Known: true, At: now, Source: SourceCodex,
+				Week: freshWin(0, weekReset, now, SourceCodex),
 			},
 			"agy-gemini": {
 				RemainingPct: 95, ResetAt: &weekReset, Known: true, At: now, Source: SourceAgy,
@@ -687,25 +700,57 @@ func TestAgentWeeklyEffort(t *testing.T) {
 	} {
 		t.Run(tc.agent, func(t *testing.T) {
 			for _, c := range []struct {
-				name  string
-				pct   float64
-				age   time.Duration
-				lower bool
+				name       string
+				pct        float64
+				age        time.Duration
+				lower, out bool
 			}{
-				{"boundary", 10, 30 * time.Minute, true},
-				{"above", 11, 0, false},
-				{"fallback", 7, 0, true},
-				{"stale", 8, 31 * time.Minute, false},
-				{"unknown", 9, 0, false},
+				{"nothing left", 0, 0, false, true},
+				{"limit hit", 50, 0, false, true},
+				{"one percent", 1, 0, true, false},
+				{"below", 9, 0, true, false},
+				{"boundary", 10, 30 * time.Minute, true, false},
+				{"above", 11, 0, false, false},
+				{"stale", 8, 31 * time.Minute, false, false},
+				{"unknown", 9, 0, false, false},
 			} {
 				t.Run(c.name, func(t *testing.T) {
 					pq := PoolQuota{Known: true, RemainingPct: c.pct, Week: freshWin(c.pct, reset, now.Add(-c.age), SourceCodex)}
-					if c.name == "unknown" {
-						pq.Week = nil
-					}
+					pool := Pool(tc.agent, tc.normal.Model)
 					q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"claude": {Known: true}}}
-					q.Pools[Pool(tc.agent, tc.normal.Model)] = pq
 					agents := []string{tc.agent}
+					switch c.name {
+					case "unknown":
+						pq = PoolQuota{}
+					case "limit hit":
+						pq.RemainingPct, pq.Source = 0, SourceLimitHit
+					}
+					if c.out {
+						pq.ResetAt = &reset
+						q.Pools = map[string]PoolQuota{pool: pq}
+						kind := Request{Kind: Feature, Agents: []string{"codex", "agy"}, Agent: tc.agent, Quota: q, Now: now}
+						res, err := Resolve(kind)
+						if err != nil || res.Start.Agent == tc.agent || !strings.Contains(res.FallbackLine(), pool+" 0% left, resets ") {
+							t.Fatalf("start %v, note %q, %v; want another agent", res.Start, res.FallbackLine(), err)
+						}
+						review := ReviewRequest{Author: tc.author, Agents: agents, Quota: q, Now: now}
+						if res, err := ResolveReviewer(review); err == nil || !strings.Contains(err.Error(), "first reset: "+pool+" at ") {
+							t.Fatalf("review = %v, %v; want a refusal with the reset", res.Start, err)
+						}
+						kind.Override = "manual"
+						if res, err := Resolve(kind); err != nil || res.Start != tc.normal {
+							t.Fatalf("override: %v %v", res.Start, err)
+						}
+						kind.Override, kind.Now, review.Now = "", reset.Add(time.Minute), reset.Add(time.Minute)
+						if res, err := Resolve(kind); err != nil || res.Start != tc.normal {
+							t.Fatalf("after the reset: %v %v", res.Start, err)
+						}
+						if res, err := ResolveReviewer(review); err != nil || res.Start != tc.normal {
+							t.Fatalf("review after the reset: %v %v", res.Start, err)
+						}
+						return
+					}
+					q.Pools[pool] = pq
 					want := tc.normal
 					if c.lower {
 						want = tc.low
@@ -717,13 +762,18 @@ func TestAgentWeeklyEffort(t *testing.T) {
 						}
 					}
 					check(Resolve(Request{Kind: Feature, Agents: agents, Quota: q, Now: now}))
-					review := ReviewRequest{Author: tc.author, Agents: agents, Quota: q, Now: now, MinRemainingPct: 5}
-					check(ResolveReviewer(review))
-					if c.name == "fallback" {
-						review.MinRemainingPct = 0
-						if _, err := ResolveReviewer(review); err == nil {
-							t.Fatal("skipped reviewer accepted")
-						}
+					check(ResolveReviewer(ReviewRequest{Author: tc.author, Agents: agents, Quota: q, Now: now}))
+					// Full's flags name the same start again, as a failed takeover's retry does
+					full := Request{Kind: Feature, Agents: agents, Quota: q, Now: now}
+					first, _ := Resolve(full)
+					if first.Full != tc.normal {
+						t.Fatalf("full = %v, want %v", first.Full, tc.normal)
+					}
+					full.Agent, full.Model, full.Effort = first.Full.Agent, first.Full.Model, first.Full.Effort
+					if res, err := Resolve(full); err != nil || res.Start != want {
+						t.Fatalf("full's flags: %v %v, want %v", res.Start, err, want)
+					}
+					if c.name == "below" {
 						res, err := Resolve(Request{Kind: Feature, Agents: agents, Quota: q, Now: now, Agent: tc.agent, Override: "manual"})
 						if err != nil || res.Start != tc.normal {
 							t.Fatalf("override: %v %v", res.Start, err)

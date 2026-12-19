@@ -267,7 +267,6 @@ func TestResolveClaudeOnFable(t *testing.T) {
 			"claude fable medium", on.Note},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			tt.r.MinRemainingPct = -1
 			res, err := Resolve(tt.r)
 			if err != nil || res.Start.String() != tt.want || res.Fable != tt.note {
 				t.Fatalf("Resolve = %s, fable %q, %v; want %s, %q", res.Start, res.Fable, err, tt.want, tt.note)
@@ -281,7 +280,7 @@ func TestResolveClaudeOnFable(t *testing.T) {
 		})
 	}
 	// The Claude option stays where it was in the row
-	res, err := Resolve(Request{Kind: ScopedCode, Agents: all, Fable: on, MinRemainingPct: -1})
+	res, err := Resolve(Request{Kind: ScopedCode, Agents: all, Fable: on})
 	if err != nil || len(res.Alternatives) < 2 || res.Alternatives[1].String() != "claude fable medium" {
 		t.Errorf("scoped-code alternatives = %v, %v; want claude fable medium third in the row", res.Alternatives, err)
 	}
@@ -307,7 +306,6 @@ func TestResolveReviewerClaudeOnFable(t *testing.T) {
 		{"Claude's own code: no Claude reviewer, no note", ReviewRequest{Author: "claude", Agents: []string{"codex"}, Fable: on}, "codex gpt-6.3-astra medium", ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			tt.r.MinRemainingPct = -1
 			res, err := ResolveReviewer(tt.r)
 			if err != nil || res.Start.String() != tt.want || res.Fable != tt.note {
 				t.Fatalf("ResolveReviewer = %s, fable %q, %v; want %s, %q", res.Start, res.Fable, err, tt.want, tt.note)
