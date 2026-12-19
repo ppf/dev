@@ -16,6 +16,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
@@ -32,14 +33,26 @@ type codexConfig struct {
 			TrustedHash string `toml:"trusted_hash"`
 		} `toml:"state"`
 	} `toml:"hooks"`
-	Instructions *string `toml:"developer_instructions"`
-	Projects     map[string]struct {
+	ApprovalsReviewer string  `toml:"approvals_reviewer"`
+	Instructions      *string `toml:"developer_instructions"`
+	Projects          map[string]struct {
 		TrustLevel string `toml:"trust_level"`
 	} `toml:"projects"`
 }
 
 // codexApprovalKey is what Codex writes in its config.toml when the user trusts dev's approval hook.
 const codexApprovalKey = "/<session-flags>/config.toml:permission_request:0:0"
+
+// codexApprovalHookFile stores the exact flag text the user trusted (in config.StateDir()).
+const codexApprovalHookFile = "codex-approval-hook"
+
+// codexHookExe returns the current dev binary path; tests override it.
+var codexHookExe = os.Executable
+
+// codexApprovalFlagText is the shell-quoted -c flag text for exe's Codex approval hook.
+func codexApprovalFlagText(exe string) string {
+	return shellLine(agent.CodexApprovalHook(exe))
+}
 
 // codexApprovalTrusted says a Codex started with -c hooks.PermissionRequest=… runs without "Hooks need review".
 func codexApprovalTrusted(cfg codexConfig) bool {
@@ -51,6 +64,74 @@ func codexApprovalTrusted(cfg codexConfig) bool {
 		return false
 	}
 	return true
+}
+
+// codexHomeEnv returns the Codex home for plain-shell commands: $CODEX_HOME when set, else ~/.codex.
+func codexHomeEnv() (string, error) {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return real, nil
+		}
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".codex"), err
+}
+
+// codexApprovalHookEnabled says whether a Codex worker should start with exe's approval hook: enabled in stateDir,
+// matching exe's exact flag text, trusted in cfg, and not overridden by guardian_subagent.
+func codexApprovalHookEnabled(stateDir string, cfg codexConfig, exe string, warn io.Writer) bool {
+	raw, err := os.ReadFile(filepath.Join(stateDir, codexApprovalHookFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ reading Codex approval hook state: "+err.Error())
+		return false
+	}
+	stored := strings.TrimSpace(string(raw))
+	if stored == "" {
+		return false
+	}
+	if cfg.ApprovalsReviewer == "guardian_subagent" {
+		return false
+	}
+	if !codexApprovalTrusted(cfg) {
+		return false
+	}
+	if stored != codexApprovalFlagText(exe) {
+		fmt.Fprintln(warn, "⚠ Codex approval hook flag changed since it was trusted: starting without it (trust the flag from dev question --codex --flag in codex, then run dev serve approvals codex on)")
+		return false
+	}
+	return true
+}
+
+// useCodexApprovalHook checks whether a new Codex worker should receive the approval hook flag.
+func useCodexApprovalHook(c *tmux.Client, warn io.Writer) bool {
+	stateDir, err := config.StateDir()
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ Codex approval hook: "+err.Error())
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, codexApprovalHookFile)); errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	exe, err := codexHookExe()
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ Codex approval hook: "+err.Error())
+		return false
+	}
+	home, err := herd.CodexHome(c, warn)
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ Codex approval hook: "+err.Error())
+		return false
+	}
+	cfg, err := readCodexConfig(filepath.Join(home, "config.toml"))
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ Codex approval hook: "+err.Error())
+		return false
+	}
+	return codexApprovalHookEnabled(stateDir, cfg, exe, warn)
 }
 
 // codexUnhooked says why a Codex started in dir would not run dev state --codex on each of events, "" when it would:

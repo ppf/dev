@@ -244,13 +244,17 @@ func openProject(cmd *cobra.Command, name, wt string, detach, fresh bool, mark f
 		return codexSessionRules(c, cmd.ErrOrStderr(), dir, workerProject)
 	}
 	subagent := ""
+	codexApprovalHook := false
 	if mark != nil {
 		if subagent, err = workerSubagent(cmd, path, agentCmd, start); err != nil {
 			return false, err
 		}
+		if agentCmd == agent.Codex {
+			codexApprovalHook = useCodexApprovalHook(c, cmd.ErrOrStderr())
+		}
 	}
 	err = open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, New: fresh, Created: &created, Agent: agentCmd, Mark: mark,
-		WorkerGoTrimpath: p.WorkerGoTrimpath, CodexRules: rules, Boss: boss, Start: start, SubagentModel: subagent}, out)
+		WorkerGoTrimpath: p.WorkerGoTrimpath, CodexRules: rules, CodexApprovalHook: codexApprovalHook, Boss: boss, Start: start, SubagentModel: subagent}, out)
 	return created, err
 }
 

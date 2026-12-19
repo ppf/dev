@@ -17,7 +17,7 @@ import (
 )
 
 func newQuestionCmd() *cobra.Command {
-	var page, codex bool
+	var page, codex, printFlag bool
 	cmd := &cobra.Command{
 		Use:   "question",
 		Short: "Claude hook (PermissionRequest, PreToolUse of AskUserQuestion): record the dialog's question on its tmux pane (or a desktop app session's hook file)",
@@ -32,8 +32,9 @@ question dialogs is counted by kind (dev todo tally). It never decides: nothing 
 the manager page and prints your answer for Claude. With no dev serve, no device that may answer (dev serve questions), the
 questions switched off, after a day, or on any error it prints nothing, and the dialog opens in the terminal as without it.
 
---codex is a Codex hook (PermissionRequest) that no start command gives yet: it asks the approval of a shell command on the
-manager page and prints your decision, allow or deny, for Codex. It prints nothing, and Codex's own dialog opens in the
+--codex is the Codex hook (PermissionRequest) dev gives Codex workers once trusted and enabled with dev serve approvals codex on:
+it asks the approval of a shell command on the manager page and prints your decision, allow or deny, for Codex. --codex --flag
+prints the exact -c flag for starting codex once to trust the hook. It prints nothing, and Codex's own dialog opens in the
 terminal, for anything else Codex asks (a file change, or a command with a field dev doesn't know), for a command, a reason
 or a folder with a character you couldn't see, a no-break space in the command or the folder, a command too long for the
 page, outside tmux, for a hook its pane's own Codex doesn't run in that pane's folder, in a dev call's pane, with no dev
@@ -41,11 +42,22 @@ serve, no device that may answer approvals, the questions switched off (dev serv
 approvals too), after a day, or on any error.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if printFlag && !codex {
+				return errors.New("--flag requires --codex")
+			}
 			if page {
 				askOnPage(cmd)
 				return nil
 			}
 			if codex {
+				if printFlag {
+					exe, err := codexHookExe()
+					if err != nil {
+						return err
+					}
+					_, err = fmt.Fprintln(cmd.OutOrStdout(), codexApprovalFlagText(exe))
+					return err
+				}
 				approveOnPage(cmd)
 				return nil
 			}
@@ -127,6 +139,8 @@ approvals too), after a day, or on any error.`,
 	}
 	cmd.Flags().BoolVar(&page, "page", false, "Claude hook (PreToolUse of AskUserQuestion): ask it on the manager page and wait for the answer")
 	cmd.Flags().BoolVar(&codex, "codex", false, "Codex hook (PermissionRequest): ask the approval of a shell command on the manager page and wait for the decision")
+	cmd.Flags().BoolVar(&printFlag, "flag", false, "with --codex: print the exact -c flag for trusting the hook once in codex")
 	cmd.MarkFlagsMutuallyExclusive("page", "codex")
+	cmd.MarkFlagsMutuallyExclusive("page", "flag")
 	return cmd
 }
