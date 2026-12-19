@@ -38,13 +38,8 @@ func (e takenErr) Error() string {
 	return fmt.Sprintf("session %s was opened by someone else during the start: run it again to use that one", e.session)
 }
 
-func (e takenErr) Is(target error) bool {
-	return errors.Is(target, ErrTaken)
-}
-
-// TakenErrForTest creates a takenErr with the given session name for testing purposes.
-func TakenErrForTest(session string) error {
-	return takenErr{session: session}
+func (e takenErr) Unwrap() error {
+	return ErrTaken
 }
 
 // Options select the session to open.

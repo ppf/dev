@@ -888,12 +888,11 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			openErr := openProject(cmd, args[0], wt, true, missing != nil, mark, agentCmd, boss, start)
 			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
-			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil {
-				// Before the wait and any later failure: the session runs from here
-				if missing != nil && !errors.Is(openErr, open.ErrTaken) {
+			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil && !errors.Is(openErr, open.ErrTaken) {
+				if missing != nil {
 					logStart(cmd, entry, sel, agentCmd, start)
-					markItem(cmd, c, session, pane, boss, item)
 				}
+				markItem(cmd, c, session, pane, boss, item)
 			}
 			if openErr != nil {
 				return openErr
