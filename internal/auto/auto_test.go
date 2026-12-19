@@ -679,14 +679,66 @@ func TestDecideRecoversAfterAFailureBehindTheCommit(t *testing.T) {
 	if status, err := st.Status(now); err != nil || status.Consecutive != 0 {
 		t.Fatalf("status = %+v, %v", status, err)
 	}
+}
 
-	// Another request for the decided card is refused.
+func TestDecideRetryOfAnOpenCardKeepsItsFuseSlot(t *testing.T) {
+	st := OpenDir(t.TempDir())
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 1)
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
 	}
-	req.RequestID = "other-1"
-	if _, err := st.Decide(proj, req, repeat, now); !errors.Is(err, todo.ErrStaleAsk) {
-		t.Fatalf("second request = %v, want stale", err)
+	commit := func(id int, fail error) func(string, func(todo.Item) error) (todo.AutoDecisionResult, error) {
+		return func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
+			it := testItem(id, 1)
+			return todo.AutoDecisionResult{Item: it, Seq: 1, AskKey: "k", Rev: 1}, errors.Join(check(it), fail)
+		}
+	}
+	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", RequestID: "slot-1"}
+	if _, err := st.Decide(proj, req, commit(1, errors.New("disk full")), now); err == nil {
+		t.Fatal("want the write's error")
+	}
+	other := req
+	other.ItemID, other.RequestID = 2, "slot-2"
+	if _, err := st.Decide(proj, other, commit(2, nil), now); gateCode(err) != GateMaxConsecutive {
+		t.Fatalf("another request = %v, want %s", err, GateMaxConsecutive)
+	}
+	if _, err := st.Decide(proj, req, commit(1, nil), now); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if status, err := st.Status(now); err != nil || status.Consecutive != 1 {
+		t.Fatalf("status = %+v, %v, want one slot", status, err)
+	}
+
+	// After a reset the slot is gone: a retry takes a new one, never another decision's.
+	req.ItemID, req.RequestID = 3, "slot-3"
+	if err := st.RecordUserIntervention("alpha", 9, now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Decide(proj, req, commit(3, errors.New("disk full")), now); err == nil {
+		t.Fatal("want the write's error")
+	}
+	if err := st.RecordUserIntervention("alpha", 9, now); err != nil {
+		t.Fatal(err)
+	}
+	other.RequestID = "slot-4"
+	if _, err := st.Decide(proj, other, commit(2, nil), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Decide(proj, req, commit(3, nil), now); gateCode(err) != GateMaxConsecutive {
+		t.Fatalf("retry after a reset = %v, want %s", err, GateMaxConsecutive)
+	}
+}
+
+func TestReadAuditShowsADecisionOnce(t *testing.T) {
+	st := OpenDir(t.TempDir())
+	for _, outcome := range []string{AuditOutcomeStarted, AuditOutcomeDecided, AuditOutcomeDecided} {
+		if err := st.appendAuditLocked(AuditEntry{Outcome: outcome, RequestID: "r1"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if entries, total, err := st.ReadAudit("all", 0); err != nil || total != 1 || entries[0].Outcome != AuditOutcomeDecided {
+		t.Fatalf("audit = %+v, %d, %v", entries, total, err)
 	}
 }
 
@@ -737,11 +789,25 @@ func TestLimitsChangedSinceTurnedOnStopDecisions(t *testing.T) {
 			t.Fatalf("pending passed with %+v", changed.AutoMode)
 		}
 		req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", RequestID: "lim-1"}
-		if _, err := st.Decide(changed, req, func(string, func(todo.Item) error) (todo.AutoDecisionResult, error) {
+		loaded := st
+		loaded.loadProjects = func() ([]config.Project, error) { return []config.Project{changed}, nil }
+		if _, err := loaded.Decide(changed, req, func(string, func(todo.Item) error) (todo.AutoDecisionResult, error) {
 			t.Fatal("must not reach the commit")
 			return todo.AutoDecisionResult{}, nil
 		}, now); gateCode(err) != GateLimitsChanged {
 			t.Fatalf("Decide = %v, want %s", err, GateLimitsChanged)
 		}
+	}
+
+	// Changed while the decision waits for the list's lock.
+	cur := proj
+	st.loadProjects = func() ([]config.Project, error) { return []config.Project{cur}, nil }
+	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", RequestID: "lim-2"}
+	if _, err := st.Decide(proj, req, func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
+		cur = testProject("alpha", []string{ActionMergeGreenPR}, nil, 5)
+		cur.AutoMode.Enabled = false
+		return todo.AutoDecisionResult{}, check(it)
+	}, now); gateCode(err) != GateProjectDisabled {
+		t.Fatalf("Decide = %v, want %s", err, GateProjectDisabled)
 	}
 }

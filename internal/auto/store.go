@@ -71,6 +71,8 @@ type Receipt struct {
 	AuditPending bool      `json:"audit_pending,omitempty"`
 	// Open: the decision was started, its outcome not recorded yet.
 	Open bool `json:"open,omitempty"`
+	// Epoch is State.Epoch when the receipt took its fuse slot.
+	Epoch uint64 `json:"epoch,omitempty"`
 }
 
 // State is stored in $XDG_STATE_HOME/dev/auto-mode.json under auto-mode.lock.
@@ -407,6 +409,7 @@ func (s Store) RecordUserIntervention(project string, itemID int, now time.Time)
 		}
 		changed := cur.Consecutive != 0
 		cur.Consecutive = 0
+		cur.Epoch++
 		if project != "" && itemID > 0 && len(cur.Escalations) > 0 {
 			before := len(cur.Escalations)
 			cur.Escalations = slices.DeleteFunc(cur.Escalations, func(e Escalation) bool {
@@ -419,7 +422,6 @@ func (s Store) RecordUserIntervention(project string, itemID int, now time.Time)
 		if !changed {
 			return nil
 		}
-		cur.Epoch++
 		cur.UpdatedAt = ts.UTC()
 		return s.writeLocked(cur)
 	})
@@ -642,10 +644,14 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 		}
 
 		gate := func(at time.Time) error {
-			if err := CheckDecisionGate(st, p, req, at); err != nil {
+			cur, err := s.currentProject(p)
+			if err != nil {
 				return err
 			}
-			return s.checkLimits(st, p)
+			if err := CheckDecisionGate(st, cur, req, at); err != nil {
+				return err
+			}
+			return s.checkLimits(st, cur)
 		}
 		if !retry {
 			if err := gate(ts); err != nil {
@@ -673,6 +679,7 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			Action:      req.Action,
 			At:          ts.UTC(),
 			Open:        true,
+			Epoch:       st.Epoch,
 		}
 		if st.Requests == nil {
 			st.Requests = make(map[string]Receipt)
@@ -682,6 +689,9 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			at := now
 			if at.IsZero() {
 				at = time.Now()
+			}
+			if retry && prev.Epoch == st.Epoch && st.Consecutive > 0 {
+				st.Consecutive-- // the slot its first try took
 			}
 			if err := gate(at); err != nil {
 				return err
@@ -701,9 +711,6 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			started = true
 			return nil
 		})
-		if err == nil && res.Repeat && !retry {
-			err = todo.ErrStaleAsk
-		}
 		if started && err != nil {
 			e := auditEntry(rec, AuditOutcomeUnconfirmed)
 			e.Error = safeReason(err.Error())

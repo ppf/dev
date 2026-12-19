@@ -206,11 +206,16 @@ func (s Store) ReadAudit(filter string, limit int) ([]AuditEntry, int, error) {
 	if err := sc.Err(); err != nil {
 		return nil, 0, err
 	}
-	closed := map[string]bool{}
+	closed, decided := map[string]bool{}, map[string]bool{}
 	var matched []AuditEntry
 	for _, e := range slices.Backward(all) {
 		switch e.Outcome {
-		case AuditOutcomeDecided, AuditOutcomeUnconfirmed:
+		case AuditOutcomeDecided:
+			if decided[e.RequestID] { // written again after a failed state write
+				continue
+			}
+			decided[e.RequestID], closed[e.RequestID] = true, true
+		case AuditOutcomeUnconfirmed:
 			closed[e.RequestID] = true
 		case AuditOutcomeStarted:
 			if closed[e.RequestID] {

@@ -361,6 +361,22 @@ func (s Store) checkLimits(st State, p config.Project) error {
 	return GateError{Code: GateLimitsChanged, Message: fmt.Sprintf("auto_mode settings of project %q changed since Auto Mode was turned on: the user turns it on again to use them", p.Name)}
 }
 
+// currentProject is p as projects.toml has it now.
+func (s Store) currentProject(p config.Project) (config.Project, error) {
+	if s.loadProjects == nil {
+		return p, nil
+	}
+	projects, err := s.loadProjects()
+	if err != nil {
+		return p, err
+	}
+	cur, ok := config.Find(projects, p.Name)
+	if !ok {
+		return p, GateError{Code: GateProjectDisabled, Message: fmt.Sprintf("project %q is no longer configured", p.Name)}
+	}
+	return cur, nil
+}
+
 // CheckProjectTodo verifies per-project [project.auto_mode] flags and non-empty allow_actions.
 func CheckProjectTodo(p config.Project) error {
 	if !p.AutoModeEnabled() {

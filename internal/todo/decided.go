@@ -144,6 +144,7 @@ const NotObvious = "-"
 type Decided struct {
 	By        string       `json:"by"`
 	DecidedBy string       `json:"decided_by,omitempty"`
+	Request   string       `json:"request,omitempty"` // AutoDecision.RequestID
 	Pick      string       `json:"pick"`
 	Over      []string     `json:"over,omitempty"`
 	Why       string       `json:"why"`

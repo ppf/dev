@@ -17,6 +17,8 @@ type AutoDecision struct {
 	Pick      string
 	Reason    string
 	DecidedBy string
+	// RequestID finds the decision again on a repeat.
+	RequestID string
 	CheckItem func(Item) error
 }
 
@@ -26,7 +28,7 @@ type AutoDecisionResult struct {
 	Seq    uint64
 	AskKey string
 	Rev    uint64
-	// Repeat: this bot settled the ask with this pick before; nothing was written now.
+	// Repeat: this request settled the ask before; nothing was written now.
 	Repeat bool
 }
 
@@ -196,6 +198,7 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 		p.Decided = &Decided{
 			By:        DecidedBot,
 			DecidedBy: decidedBy,
+			Request:   in.RequestID,
 			Pick:      pickedRaw,
 			Over:      over,
 			Why:       reason,
@@ -238,10 +241,10 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 	return res, err
 }
 
-// settled reports it as the ask in names, settled by the same bot with the same pick before.
+// settled reports it as the ask in names, settled by the same request before.
 func (in AutoDecision) settled(it Item, decidedBy string) bool {
-	if it.Done == 0 || it.ID != in.ItemID || it.OpenBot == nil || it.OpenBot.Key != in.AskKey || it.OpenBot.Rev != in.Rev ||
-		it.Decided == nil || it.Decided.By != DecidedBot || it.Decided.DecidedBy != decidedBy {
+	if in.RequestID == "" || it.Done == 0 || it.ID != in.ItemID || it.OpenBot == nil || it.OpenBot.Key != in.AskKey || it.OpenBot.Rev != in.Rev ||
+		it.Decided == nil || it.Decided.By != DecidedBot || it.Decided.DecidedBy != decidedBy || it.Decided.Request != in.RequestID {
 		return false
 	}
 	answer, err := Pick(it.Options, in.Pick)
