@@ -815,7 +815,7 @@ func CodexTurnEnded(path, turn, active string) bool {
 		}
 		switch entry.Payload.Type {
 		case "task_started":
-			if !ended[entry.Payload.Turn] {
+			if entry.Payload.Turn == "" || !ended[entry.Payload.Turn] {
 				return false
 			}
 		case "task_complete", "turn_aborted":

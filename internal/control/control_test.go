@@ -1242,6 +1242,7 @@ func TestReadCheckedCodexTurnEndedWithoutHook(t *testing.T) {
 		{name: "two panes on one rollout, the other's turn ended", screen: rested, rollout: other + started + otherEnded},
 		{name: "two panes on one rollout, both turns ended", screen: rested, rollout: other + started + refused + otherEnded, wantSettle: true},
 		{name: "two panes on one rollout, the other's whole turn after its own", screen: rested, rollout: started + refused + event(7*time.Second, `{"type":"task_started","turn_id":"t3"}`) + event(9*time.Second, `{"type":"task_complete","turn_id":"t3"}`), wantSettle: true},
+		{name: "a later turn without an id started and ended", screen: rested, rollout: started + refused + event(7*time.Second, `{"type":"task_started"}`) + event(9*time.Second, `{"type":"task_complete"}`)},
 		{name: "its turn unknown", screen: rested, rollout: started + refused, turn: "none"},
 		{name: "its turn and the end's unknown", screen: rested, rollout: event(5*time.Second, `{"type":"task_complete"}`), turn: "none"},
 		{name: "its last line half written", screen: rested, rollout: started + refused + `{"timestamp":"2026-12-14T14:45:21.420Z","type":"event_msg","payl`},
