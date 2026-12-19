@@ -52,6 +52,18 @@ func TestPrivateCloseList(t *testing.T) {
 			run("set-option", "-t", name, "@dev_started_by", "boss-test")
 		}
 	}
+	// A pane counts as an agent's once its command is the agent's: Tick must not see the shell before its exec.
+	for _, name := range []string{"boss-test", "finished", "waiting", "limited", "manual"} {
+		ready := func() bool {
+			return run("display-message", "-p", "-t", name, "#{pane_current_command}") == "sleep" &&
+				(name == "boss-test" || strings.Contains(run("capture-pane", "-p", "-t", name), "❯"))
+		}
+		for deadline := time.Now().Add(10 * time.Second); !ready(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("pane of %s never ran sleep with its prompt on screen", name)
+			}
+		}
+	}
 	at := time.Now()
 	for _, name := range []string{"boss-test", "finished", "waiting", "limited", "manual"} {
 		for k, v := range map[string]string{"@agent_cmd": "sleep", "@agent_state": "idle", "@agent_since": strconv.FormatInt(at.Add(-time.Hour).Unix(), 10), "@agent_prompts": "1", "@agent_background": "0"} {

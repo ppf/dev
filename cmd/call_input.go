@@ -97,7 +97,12 @@ func callInput(root, topic, kind, details string) (string, error) {
 		if err != nil {
 			return "", errors.New("invalid --details path")
 		}
-		rel, err := filepath.Rel(root, path)
+		// path has its links resolved: root needs the same, or a project behind one (macOS's /var) is not seen
+		base, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			return "", err
+		}
+		rel, err := filepath.Rel(base, path)
 		if err != nil || filepath.IsLocal(rel) {
 			return "", errors.New("--details must be outside the project")
 		}

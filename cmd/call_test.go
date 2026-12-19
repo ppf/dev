@@ -67,6 +67,16 @@ func TestCallInputs(t *testing.T) {
 	deny("")
 	write(skill, rules)
 	deny(filepath.Dir(private) + "/missing/../details.md")
+	t.Run("project behind a link", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(dir, link); err != nil {
+			t.Fatal(err)
+		}
+		write(filepath.Join(dir, "details"), details)
+		if _, err := callInput(link, "demo", "codex", filepath.Join(dir, "details")); err == nil {
+			t.Error("accepted a brief inside the project reached through a link")
+		}
+	})
 	t.Run("logical working directory", func(t *testing.T) {
 		alias := filepath.Join(t.TempDir(), "alias")
 		if err := os.Symlink(dir, alias); err != nil {
