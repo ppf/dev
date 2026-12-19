@@ -660,6 +660,24 @@ func TestTaskNotTakenBack(t *testing.T) {
 		t.Fatalf("the session that read it: %+v", r)
 	}
 
+	// Same when the first session already had cost before the task: the new session's cost starts from zero, not the old base
+	w = newWorld(t)
+	base := int64(400)
+	w.sessions["boss-demo"] = &Session{Open: true, Key: "$1", Agent: "claude", CostCents: &base}
+	w.now = warsaw(t, "2026-12-18 09:00")
+	w.mustTick()
+	w.unread[id], w.drained = true, true
+	delete(w.sessions, "boss-demo")
+	_ = w.store.Withdraw("morning")
+	w.now = w.now.Add(time.Minute)
+	w.mustTick()
+	spent = 501
+	w.sessions["boss-demo"] = &Session{Open: true, Key: "$7", Agent: "claude", CostCents: &spent}
+	w.mustTick()
+	if r := w.runsNow()[0]; !r.open() || r.Session != "$7" || r.Cost() != "USD 5.01" || !r.OverCap {
+		t.Fatalf("the session that read it after a costlier one: %+v", r)
+	}
+
 	w = newWorld(t)
 	w.now = warsaw(t, "2026-12-18 09:00")
 	w.mustTick()

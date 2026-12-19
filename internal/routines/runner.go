@@ -218,7 +218,7 @@ func (t *tick) claim(ctx context.Context, e Entry, sw Switch) {
 		}
 		missed := newRun(e, at, now)
 		missed.Failed, missed.Reason = &now, reason
-		t.runs = append(t.runs, missed)
+		t.runs = trimRuns(append(t.runs, missed))
 		if err := t.save(); err != nil {
 			t.errs = append(t.errs, err)
 			return
@@ -480,13 +480,14 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 	}
 	t.hush(unknownKey(run))
 	// past ends the run at its 24 hour limit, a task still unread taken back first
+	var s Session
 	past := func(why string) error {
 		if waiting {
-			return t.unsend(run, why)
+			return t.unsend(run, why, s)
 		}
 		return t.end(run, why)
 	}
-	s, err := t.Host.Look(run.Target, *run.Deliver)
+	s, err = t.Host.Look(run.Target, *run.Deliver)
 	if err != nil {
 		if expired {
 			return past("no finish seen within 24 hours: " + err.Error())
@@ -502,7 +503,7 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 			return err
 		}
 		if why != "" {
-			return t.unsend(run, "taken back from "+run.Target+" unread: "+why)
+			return t.unsend(run, "taken back from "+run.Target+" unread: "+why, s)
 		}
 	}
 	if !s.Open || run.Session != "" && s.Key != run.Session {
@@ -556,7 +557,7 @@ func (t *tick) watch(ctx context.Context, run *Run) error {
 
 // unsend takes run's unread task back and ends the run for why. A task its target got meanwhile stays, and the run
 // with it.
-func (t *tick) unsend(run *Run, why string) error {
+func (t *tick) unsend(run *Run, why string, s Session) error {
 	gone, err := t.Host.Unsend(*run)
 	switch {
 	case err != nil:
@@ -566,7 +567,16 @@ func (t *tick) unsend(run *Run, why string) error {
 	}
 	// Got just now or on its way, by whatever session has it: that one is the run's, followed from here for its 24 hours
 	now := t.Now()
-	run.Session, run.Deliver = "", &now
+	run.Deliver = &now
+	sameSession := s.Open && (run.Session == "" || s.Key == run.Session)
+	if !sameSession {
+		run.Session = ""
+		if s.Open {
+			run.BaseCents, run.CostUnknown = nil, true
+		} else {
+			run.BaseCents = new(int64)
+		}
+	}
 	return t.save()
 }
 
@@ -577,10 +587,10 @@ func (t *tick) reopen(ctx context.Context, run *Run, d Definition) error {
 		return nil
 	}
 	if run.Tries >= maxTries {
-		return t.unsend(run, fmt.Sprintf("%s closed before reading the task, %d starts", run.Target, run.Tries))
+		return t.unsend(run, fmt.Sprintf("%s closed before reading the task, %d starts", run.Target, run.Tries), Session{})
 	}
 	if err := t.Host.Check(d); err != nil {
-		return t.unsend(run, err.Error())
+		return t.unsend(run, err.Error(), Session{})
 	}
 	if held, err := t.held(ctx, run, d); held || err != nil {
 		return err
