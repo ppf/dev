@@ -251,6 +251,9 @@ const IdlePrompt = "idle_prompt"
 // PermissionPrompt is the Notification type of Claude's permission prompts and questions.
 const PermissionPrompt = "permission_prompt"
 
+// NotReady is why a pane Cleared recorded waits: its screen hasn't shown Claude's empty input box yet.
+const NotReady = "not_ready"
+
 // Deciding reports a trusted state waiting on the user's decision (a permission prompt or question),
 // not just Claude's idle reminder; waitingFor is @agent_waiting_for.
 func Deciding(state, waitingFor string) bool {
@@ -360,7 +363,8 @@ func HookSession(input []byte) Session {
 // Codex's PermissionRequest), unsetting @agent_question at a turn's start
 // or end, recording h's socket (OptSocket), pid (OptPID) and permission mode (OptMode), and bumping @dev_pr_gen on a PostToolUse
 // of a gh command that changes a PR; Clear (or no session) unsets the session options; Clear keeps the
-// cleared conversation in OptEndedSession and OptEndedTranscript.
+// cleared conversation in OptEndedSession and OptEndedTranscript. /clear's SessionStart writes nothing on a pane that
+// has s already: a hook of the new conversation came first, and its state is newer.
 func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 	unset := func(option string) []string { return []string{"set-option", "-pu", "-t", pane, option} }
 	set := func(option, value string) []string { return []string{"set-option", "-p", "-t", pane, option, value} }
@@ -444,6 +448,15 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 			args = append(args, ";")
 		}
 		args = append(args, cmd...)
+	}
+	if h.Event == "SessionStart" && h.Source == "clear" && s.ID != "" {
+		for i, arg := range args {
+			if arg != ";" {
+				args[i] = tmuxQuote(arg)
+			}
+		}
+		// One tmux command, so no hook lands between the check and the writes
+		args = []string{"if-shell", "-F", "-t", pane, "#{!=:#{@agent_session}," + s.ID + "}", strings.Join(args, " ")}
 	}
 	_, err := c.Run(args...)
 	if state == Clear || slices.Contains(TurnBounds, h.Event) {
@@ -602,20 +615,26 @@ func Interrupted(c *tmux.Client, pane, since, prompts string) error {
 	return settle(c, pane, cond, Idle)
 }
 
-// Cleared records Idle with no session on a pane /clear left without a state, when the next conversation's start hook
-// is late: no dev agent command finds a pane without one. A pane a hook recorded meanwhile, or that command (the
-// agent's) no longer runs in, is left alone: the check and the writes run as one tmux command.
+// Cleared records Waiting on NotReady, with no session, on a pane /clear left without a state, when the next
+// conversation's start hook is late: no dev agent command finds a pane without one. A pane a hook recorded meanwhile,
+// or that command (the agent's) no longer runs in, is left alone: the check and the writes run as one tmux command.
 func Cleared(c *tmux.Client, pane, command string) error {
 	stamp := strconv.FormatInt(now().Unix(), 10)
 	cond := "#{&&:#{==:#{@agent_state},},#{==:#{pane_current_command}," + strings.NewReplacer(",", "#,", "}", "#}").Replace(command) + "}}"
 	set := strings.Join([]string{
-		"set-option -p -t " + pane + " @agent_state " + Idle,
+		"set-option -p -t " + pane + " @agent_state " + Waiting,
+		"set-option -p -t " + pane + " @agent_waiting_for " + NotReady,
 		"set-option -p -t " + pane + " @agent_since " + stamp,
 		"set-option -p -t " + pane + " " + OptActive + " " + stamp,
 		"set-option -pF -t " + pane + " @agent_cmd '#{pane_current_command}'",
 	}, " ; ")
 	_, err := c.Run("if-shell", "-F", "-t", pane, cond, set)
 	return err
+}
+
+// ClearedReady records Idle on a pane still as Cleared left it, its screen now showing an empty input box.
+func ClearedReady(c *tmux.Client, pane string) error {
+	return settle(c, pane, "#{&&:#{==:#{@agent_state},"+Waiting+"},#{==:#{@agent_waiting_for},"+NotReady+"}}", Idle)
 }
 
 // AgyLastReply is the last reply of the turn agy's transcript (transcript_full.jsonl, path) ends on: its last model
