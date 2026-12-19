@@ -26,7 +26,7 @@ func TestCodexApprovalTrusted(t *testing.T) {
 		{
 			"trusted",
 			`[hooks.state."` + key + `"]
-trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed1c4df3d"
+trusted_hash = "` + testCodexApprovalHash + `"
 `,
 			true,
 		},
@@ -34,7 +34,14 @@ trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed
 			"enabled false",
 			`[hooks.state."` + key + `"]
 enabled = false
-trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed1c4df3d"
+trusted_hash = "` + testCodexApprovalHash + `"
+`,
+			false,
+		},
+		{
+			"another hook's trust",
+			`[hooks.state."` + key + `"]
+trusted_hash = "sha256:883fcbb9d361d8c333c0c4baaf305c1b8153e84e847c46c92dd67531af3d0178"
 `,
 			false,
 		},
@@ -49,7 +56,7 @@ trusted_hash = ""
 			"wrong key",
 			`[hooks.state."/x/hooks.json:stop:0:0"]
 enabled = true
-trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed1c4df3d"
+trusted_hash = "` + testCodexApprovalHash + `"
 `,
 			false,
 		},
@@ -57,7 +64,7 @@ trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed
 			"enabled true",
 			`[hooks.state."` + key + `"]
 enabled = true
-trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed1c4df3d"
+trusted_hash = "` + testCodexApprovalHash + `"
 `,
 			true,
 		},
@@ -85,7 +92,7 @@ trusted_hash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed
 				t.Fatalf("readCodexConfig: %v", err)
 			}
 
-			got := codexApprovalTrusted(cfg)
+			got := codexApprovalTrusted(cfg, "/usr/local/bin/dev")
 			if got != tt.want {
 				t.Errorf("codexApprovalTrusted = %v, want %v", got, tt.want)
 			}
@@ -160,7 +167,7 @@ func TestCodexApprovalHookEnabled(t *testing.T) {
 
 	t.Run("left out when approvals_reviewer is auto_review", func(t *testing.T) {
 		state := t.TempDir()
-		if err := os.WriteFile(filepath.Join(state, codexApprovalHookFile), formatCodexApprovalHookState(codexApprovalFlagText(exe), testCodexApprovalHash), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(state, codexApprovalHookFile), []byte(codexApprovalFlagText(exe)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		var warn bytes.Buffer
@@ -174,7 +181,7 @@ func TestCodexApprovalHookEnabled(t *testing.T) {
 
 	t.Run("allowed when approvals_reviewer is user", func(t *testing.T) {
 		state := t.TempDir()
-		if err := os.WriteFile(filepath.Join(state, codexApprovalHookFile), formatCodexApprovalHookState(codexApprovalFlagText(exe), testCodexApprovalHash), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(state, codexApprovalHookFile), []byte(codexApprovalFlagText(exe)+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		var warn bytes.Buffer
@@ -186,19 +193,22 @@ func TestCodexApprovalHookEnabled(t *testing.T) {
 		}
 	})
 
-	t.Run("mismatched trusted_hash gives no flag and warns", func(t *testing.T) {
-		state := t.TempDir()
-		if err := os.WriteFile(filepath.Join(state, codexApprovalHookFile), formatCodexApprovalHookState(codexApprovalFlagText(exe), "sha256:old"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		var warn bytes.Buffer
-		if codexApprovalHookEnabled(state, trustedCfg(""), exe, &warn) {
-			t.Error("got true, want false when trusted_hash mismatches")
-		}
-		if !strings.Contains(warn.String(), "dev serve approvals codex on") {
-			t.Errorf("warning = %q, want it to name dev serve approvals codex on", warn.String())
-		}
-	})
+	// A state of the dev before recorded the old trust with the new flag
+	for name, stored := range map[string]string{"": "", ", its hash recorded": testCodexApprovalHash + "\n"} {
+		t.Run("another hook's trust gives no flag and warns"+name, func(t *testing.T) {
+			state := t.TempDir()
+			if err := os.WriteFile(filepath.Join(state, codexApprovalHookFile), []byte(codexApprovalFlagText(otherExe)+"\n"+stored), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var warn bytes.Buffer
+			if codexApprovalHookEnabled(state, trustedCfg(""), otherExe, &warn) {
+				t.Error("got true, want false with the trust of another path's hook")
+			}
+			if !strings.Contains(warn.String(), "dev serve approvals codex on") {
+				t.Errorf("warning = %q, want it to name dev serve approvals codex on", warn.String())
+			}
+		})
+	}
 
 	t.Run("left out when config.toml has no trust and warns", func(t *testing.T) {
 		state := t.TempDir()
@@ -265,7 +275,7 @@ func TestOpenProjectCodexApprovalHook(t *testing.T) {
 	if err := os.MkdirAll(state, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(state, codexApprovalHookFile), formatCodexApprovalHookState(codexApprovalFlagText(exe), testCodexApprovalHash), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(state, codexApprovalHookFile), []byte(codexApprovalFlagText(exe)+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 

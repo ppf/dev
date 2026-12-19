@@ -10,7 +10,8 @@ import (
 	"github.com/ppf/dev/internal/agent"
 )
 
-const testCodexApprovalHash = "sha256:7b835ea2b9f377586a6d444297277f78977a215758260047cd493f6ed1c4df3d"
+// testCodexApprovalHash is Codex's trust for /usr/local/bin/dev's hook.
+const testCodexApprovalHash = "sha256:75139a5e6666ddaca3fec98f7a5f542885241e4ce5c11acefe6926d6dd7b86aa"
 
 func writeTrustedCodexConfig(t *testing.T, dir, extra string) {
 	t.Helper()
@@ -93,6 +94,15 @@ func TestServeApprovalsCodex(t *testing.T) {
 		t.Errorf("on without trust: err = %v, want error naming dev question --codex --flag", err)
 	}
 
+	// Trust for something else is none
+	writeTrustedCodexConfigHash(t, codexHome, "", "sha256:1111111111111111111111111111111111111111111111111111111111111111")
+	if _, _, err := run("codex", "on"); err == nil || !strings.Contains(err.Error(), "question --codex --flag") {
+		t.Errorf("first on with another hook's trust: err = %v, want a refusal", err)
+	}
+	if _, err := os.Stat(filepath.Join(state, codexApprovalHookFile)); !os.IsNotExist(err) {
+		t.Errorf("a refused on left its state: %v", err)
+	}
+
 	// Trusted in Codex config.toml -> on writes exact flag text to state dir
 	writeTrustedCodexConfig(t, codexHome, "")
 	out, _, err = run("codex", "on")
@@ -107,9 +117,8 @@ func TestServeApprovalsCodex(t *testing.T) {
 		t.Fatalf("read stored hook: %v", err)
 	}
 	wantFlag := codexApprovalFlagText(exe)
-	gotFlag, gotHash := parseCodexApprovalHookState(stored)
-	if gotFlag != wantFlag || gotHash != testCodexApprovalHash {
-		t.Errorf("stored = (%q, %q), want (%q, %q)", gotFlag, gotHash, wantFlag, testCodexApprovalHash)
+	if string(stored) != wantFlag+"\n" {
+		t.Errorf("stored = %q, want %q", stored, wantFlag)
 	}
 
 	// Status shows on
@@ -130,12 +139,18 @@ func TestServeApprovalsCodex(t *testing.T) {
 	if !strings.Contains(out, "off") || !strings.Contains(out, "dev serve approvals codex on") {
 		t.Errorf("status after exe change = %q, want off + command", out)
 	}
-	if _, _, err := run("codex", "on"); err == nil || !strings.Contains(err.Error(), "previous hook's trust hash") {
-		t.Errorf("on with stale trust hash after exe change: err = %v, want stale trust hash refusal", err)
+	if _, _, err := run("codex", "on"); err == nil || !strings.Contains(err.Error(), "question --codex --flag") {
+		t.Errorf("on with the old trust after exe change: err = %v, want a refusal", err)
+	}
+	if _, _, err := run("codex", "off"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := run("codex", "on"); err == nil || !strings.Contains(err.Error(), "question --codex --flag") {
+		t.Errorf("off, exe moved, on with the old trust: err = %v, want a refusal", err)
 	}
 
 	// Re-trusted in Codex config.toml with new hash -> on succeeds and auto_review warns
-	const newHash = "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	const newHash = "sha256:883fcbb9d361d8c333c0c4baaf305c1b8153e84e847c46c92dd67531af3d0178"
 	writeTrustedCodexConfigHash(t, codexHome, "approvals_reviewer = \"auto_review\"\n", newHash)
 	out, errOut, err := run("codex", "on")
 	if err != nil {

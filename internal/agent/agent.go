@@ -5,6 +5,7 @@ package agent
 import (
 	"bytes"
 	"cmp"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1091,12 +1092,29 @@ func Hooks(exe string) map[string]any {
 // CodexApprovalHook returns the -c flag value for a Codex approval hook. The text is trusted by its hash, so a change needs
 // the user's trust again.
 func CodexApprovalHook(exe string) []string {
-	command := tmux.ShellJoin(exe, "question", "--codex")
+	command := codexApprovalCommand(exe)
 	// TOML basic string: first every \ becomes \\, then every " becomes \"
 	tomlCommand := strings.ReplaceAll(command, `\`, `\\`)
 	tomlCommand = strings.ReplaceAll(tomlCommand, `"`, `\"`)
 	value := `hooks.PermissionRequest=[{hooks=[{type="command",command="` + tomlCommand + `",timeout=` + strconv.Itoa(pageHookTimeout) + `}]}]`
 	return []string{"-c", value}
+}
+
+func codexApprovalCommand(exe string) string {
+	return tmux.ShellJoin(exe, "question", "--codex")
+}
+
+// CodexApprovalHash is the trusted_hash Codex writes for CodexApprovalHook(exe) once the user trusts it: hook_hash in
+// its hooks/src/engine/discovery.rs, as of 0.179.0. A Codex that counts it another way leaves the hook untrusted to dev.
+func CodexApprovalHash(exe string) string {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	// Compact, its keys in order. Strings and numbers always encode
+	_ = enc.Encode(map[string]any{"event_name": "permission_request", "hooks": []any{
+		map[string]any{"type": "command", "command": codexApprovalCommand(exe), "timeout": pageHookTimeout, "async": false},
+	}})
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(bytes.TrimSuffix(b.Bytes(), []byte("\n"))))
 }
 
 // Efforts are the levels claude's --effort takes.

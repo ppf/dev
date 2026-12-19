@@ -1540,6 +1540,18 @@ func TestCodexApprovalHook(t *testing.T) {
 	}
 }
 
+// The hashes are currentHash in the answer of codex app-server (0.179.0) to hooks/list, started with CodexApprovalHook's flag.
+func TestCodexApprovalHash(t *testing.T) {
+	for exe, want := range map[string]string{
+		"/usr/local/bin/dev":             "sha256:75139a5e6666ddaca3fec98f7a5f542885241e4ce5c11acefe6926d6dd7b86aa",
+		"/opt/my tools/a<b>&ż\"q\\x/dev": "sha256:1c8213c42fab5dc1541f9d0ee8cb75fd41cdfd0c7934d74b7b109fa9b070648c",
+	} {
+		if got := CodexApprovalHash(exe); got != want {
+			t.Errorf("%s: %s, want %s", exe, got, want)
+		}
+	}
+}
+
 // An approval's pane is the hook's TMUX_PANE only when that pane's own codex runs the hook in its directory: never the
 // match by directory, even where it would name the very same pane.
 func TestCodexHookPane(t *testing.T) {
