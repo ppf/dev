@@ -788,3 +788,21 @@ func TestFailedText(t *testing.T) {
 		}
 	}
 }
+
+func TestLimitLowBoundary(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+
+	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 90, reset), now); err != nil {
+		t.Fatal(err)
+	}
+	wantLimit(t, "10% left", cachedLimits(t, dir, now)["claude"].Week, LimitLow, 10, now)
+
+	later := now.Add(time.Minute)
+	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 89, reset.Add(time.Hour)), later); err != nil {
+		t.Fatal(err)
+	}
+	wantLimit(t, "11% left", cachedLimits(t, dir, later)["claude"].Week, LimitOK, 11, later)
+}

@@ -1227,3 +1227,80 @@ func TestPickOldFloorSetting(t *testing.T) {
 		t.Errorf("pick = %q, %q, %v; want the pick and one warning", out, errOut, err)
 	}
 }
+
+func TestAgentFromLowWeekRetryFullEffort(t *testing.T) {
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	repo := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(repo); err == nil {
+		repo = resolved
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit(repo, "init", "-b", "main")
+	runGit(repo, "config", "user.email", "test@example.com")
+	runGit(repo, "config", "user.name", "Test")
+	runGit(repo, "commit", "--allow-empty", "-m", "init")
+	wt := filepath.Join(repo, ".claude", "worktrees", "w1")
+	runGit(repo, "worktree", "add", "-b", "w1", wt)
+
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	now := time.Now()
+	if err := selector.RecordClaudeLimits(filepath.Join(stateDir, "dev"), agent.Status{
+		FiveHour: agent.RateLimit{UsedPct: 10, ResetsAt: now.Add(2 * time.Hour).Unix()},
+		SevenDay: agent.RateLimit{UsedPct: 91, ResetsAt: now.Add(48 * time.Hour).Unix()},
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	origTmux := startFromTmux
+	t.Cleanup(func() { startFromTmux = origTmux })
+	t.Setenv("TMUX_PANE", "%1")
+	bossRow := tmux.FormatRow(
+		"boss-app", "1", "%1", repo, "claude", "claude", "idle", "claude", "", "app", "", "$1", "",
+		"1", "", "", "opus", "medium", "", "", "", "", "/tmp/tmux-test", "1700000000", "", "", "", "",
+	)
+	row := tmux.FormatRow(
+		"app-w1", "1", "%2", wt, "claude", "claude", "idle", "claude", "", "app", "", "$2", "boss-app",
+		"", "", "", "opus", "medium", "", "", "", "", "/tmp/tmux-test", "1700000000", "", "", "", "",
+	)
+	startFromTmux = func() *tmux.Client {
+		return tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "list-panes":
+				if strings.Contains(strings.Join(args, " "), "@agent_state") {
+					return bossRow + row, nil
+				}
+				return tmux.FormatRow("", ""), nil
+			case "display-message":
+				if slices.Contains(args, "#{session_name}") {
+					return "boss-app\n", nil
+				}
+				if slices.Contains(args, "#{@agent_transcript}") {
+					return "", nil
+				}
+				return tmux.FormatRow("claude", "idle", "claude", "", "", "1700000000", "", "", "", ""), nil
+			case "kill-session", "has-session":
+				return "", errors.New("gone")
+			default:
+				return "", nil
+			}
+		})
+	}
+
+	withConfig(t, fmt.Sprintf("[[project]]\nname = \"app\"\npath = %q\nagents = [\"claude\"]\n", repo))
+	_, _, err := execute(t, "", "agent", "start", "--from", "app-w1", "--kind", "feature")
+	if err == nil || !strings.Contains(err.Error(), "retry with") ||
+		!strings.Contains(err.Error(), "--model opus --effort medium") ||
+		strings.Contains(err.Error(), "--effort low") {
+		t.Fatalf("start --from retry err = %v; want retry with pre-reduction --model opus --effort medium", err)
+	}
+}

@@ -774,9 +774,28 @@ func TestAgentWeeklyEffort(t *testing.T) {
 						t.Fatalf("full's flags: %v %v, want %v", res.Start, err, want)
 					}
 					if c.name == "below" {
-						res, err := Resolve(Request{Kind: Feature, Agents: agents, Quota: q, Now: now, Agent: tc.agent, Override: "manual"})
-						if err != nil || res.Start != tc.normal {
-							t.Fatalf("override: %v %v", res.Start, err)
+						for _, req := range []Request{
+							{Kind: Feature, Agents: agents, Quota: q, Now: now, Agent: tc.agent, Override: "manual"},
+							{Kind: Feature, Agents: agents, Quota: q, Now: now, Override: "manual"},
+						} {
+							res, err := Resolve(req)
+							if err != nil || res.Start != tc.normal || res.Override != "manual" || !strings.Contains(res.Rule, "effort kept at 9% weekly remaining") {
+								t.Fatalf("override (%q): %v, rule %q, err %v", req.Agent, res.Start, res.Rule, err)
+							}
+						}
+						for _, rev := range []ReviewRequest{
+							{Author: tc.author, Agents: agents, Quota: q, Now: now, Override: "manual"},
+							{Author: tc.author, Agents: agents, Agent: tc.agent, Quota: q, Now: now, Override: "manual"},
+						} {
+							res, err := ResolveReviewer(rev)
+							if err != nil || res.Start != tc.normal || res.Override != "manual" || !strings.Contains(res.Rule, "effort kept at 9% weekly remaining") {
+								t.Fatalf("review override (%q): %v, rule %q, err %v", rev.Agent, res.Start, res.Rule, err)
+							}
+						}
+					}
+					if c.name == "above" {
+						if _, err := Resolve(Request{Kind: Feature, Agents: agents, Quota: q, Now: now, Override: "manual"}); err == nil || !strings.Contains(err.Error(), "--override goes with --agent, --model or --effort") {
+							t.Fatalf("bare override above LowPct: err = %v", err)
 						}
 					}
 				})
@@ -806,6 +825,41 @@ func TestAgentLowerEffort(t *testing.T) {
 	pinned := Option{"agy", "gemini-4-neon-high", ""}
 	if got := lowerEffort(pinned, map[string][]string{"agy": {pinned.Model}}); got != pinned {
 		t.Errorf("pinned model became %v", got)
+	}
+}
+
+func TestLowWeekOverrideIrreducible(t *testing.T) {
+	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+	lowWin := freshWin(9, reset, now, SourceCodex)
+	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{
+		"claude":     {Known: true, RemainingPct: 9, Week: lowWin},
+		"codex":      {Known: true, RemainingPct: 9, Week: lowWin},
+		"agy-gemini": {Known: true, RemainingPct: 9, Week: lowWin},
+	}}
+
+	for _, tc := range []struct {
+		name string
+		req  Request
+		want string
+	}{
+		{"claude haiku", Request{Kind: Easy, Agents: []string{"claude"}, Agent: "claude", Quota: q, Now: now, Override: "manual"}, "drop --override"},
+		{"simple already low", Request{Kind: ScopedCode, Change: Simple, Agents: []string{"codex"}, Agent: "codex", Quota: q, Now: now, Override: "manual"}, "drop --override"},
+		{"bare override on simple", Request{Kind: ScopedCode, Change: Simple, Agents: []string{"codex"}, Quota: q, Now: now, Override: "manual"}, "--override goes with --agent, --model or --effort"},
+		{"blocked lower variant", Request{Kind: Feature, Agents: []string{"agy"}, Agent: "agy", Models: map[string][]string{"agy": {"gemini-4-neon-medium"}}, Quota: q, Now: now, Override: "manual"}, "drop --override"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if res, err := Resolve(tc.req); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Resolve = (%v, %v); want error containing %q", res.Start, err, tc.want)
+			}
+		})
+	}
+
+	if res, err := ResolveReviewer(ReviewRequest{Author: "claude", Change: Simple, Agents: []string{"codex"}, Agent: "codex", Quota: q, Now: now, Override: "manual"}); err == nil || !strings.Contains(err.Error(), "drop --override") {
+		t.Fatalf("ResolveReviewer with --agent on simple = (%v, %v); want drop --override", res.Start, err)
+	}
+	if res, err := ResolveReviewer(ReviewRequest{Author: "claude", Change: Simple, Agents: []string{"codex"}, Quota: q, Now: now, Override: "manual"}); err == nil || !strings.Contains(err.Error(), "--override goes with --agent, --model or --effort") {
+		t.Fatalf("ResolveReviewer bare override on simple = (%v, %v); want --override goes with --agent, --model or --effort", res.Start, err)
 	}
 }
 

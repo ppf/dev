@@ -873,6 +873,11 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 
 	if r.Agent == "" && r.Model == "" && r.Effort == "" {
 		if r.Override != "" {
+			if pct, low := r.Quota.lowWeek(Pool(res.Start.Agent, res.Start.Model), r.Now); full == nil && len(healthy) > 0 && low && lowerEffort(res.Start, r.Models) != res.Start {
+				res.Override = r.Override
+				res.Rule = fmt.Sprintf("override: %s; effort kept at %g%% weekly remaining", r.Override, pct)
+				return res, nil
+			}
 			return Result{}, fmt.Errorf("--override goes with --agent, --model or --effort outside the %s row", r.Kind)
 		}
 		return res, full
@@ -911,7 +916,7 @@ func resolve(r Request, applyDifficulty bool) (Result, error) {
 		sk, out := skippedByIndex[match]
 		pct, low := r.Quota.lowWeek(Pool(opts[match].Agent, opts[match].Model), r.Now)
 		switch {
-		case !out && low && r.Override != "":
+		case !out && low && r.Override != "" && lowerEffort(opts[match], r.Models) != opts[match]:
 			res.Start, res.Override, res.fellBack = opts[match], r.Override, false
 			res.Rule = fmt.Sprintf("override: %s; effort kept at %g%% weekly remaining", r.Override, pct)
 			return res, nil

@@ -1197,11 +1197,13 @@ func finalNote(c *tmux.Client, a control.Agent) (string, error) {
 	return c.Run("show-options", "-pqv", "-t", a.Pane, inbox.OptReview)
 }
 
+var startFromTmux = tmux.New
+
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,
 // keeping its worktree, and a fresh agent (Claude, Codex or agy) started in it under the same name, with the
 // worker's to do items.
 func startFrom(cmd *cobra.Command, from, why, boss, agentCmd string, pick startPick, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
-	c := tmux.New()
+	c := startFromTmux()
 	pane, err := callerPane(c, boss)
 	if err != nil {
 		return err
