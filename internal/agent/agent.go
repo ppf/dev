@@ -1652,6 +1652,7 @@ const OptContext = "@agent_context"
 // Status is what a Claude status line's stdin says of its session: cost.total_cost_usd and
 // context_window.used_percentage, each ok=false when missing, malformed or negative; and of its account: rate_limits.
 type Status struct {
+	SessionID string
 	Cost      float64
 	CostOK    bool
 	Context   int
@@ -1679,7 +1680,13 @@ func ParseStatus(input []byte) Status {
 			Used *float64 `json:"used_percentage"`
 		} `json:"context_window"`
 	}
+	var session struct {
+		ID string `json:"session_id"`
+	}
 	var st Status
+	if json.Unmarshal(input, &session) == nil {
+		st.SessionID = session.ID
+	}
 	if json.Unmarshal(input, &cost) == nil && cost.Cost.USD != nil && *cost.Cost.USD >= 0 {
 		st.Cost, st.CostOK = *cost.Cost.USD, true
 	}
