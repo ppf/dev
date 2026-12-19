@@ -33,6 +33,11 @@ const (
 	StuckWorking = 25 * time.Minute
 	// StuckDecision is how long a decision waits unanswered.
 	StuckDecision = notify.AnswerLimit
+	// PageWait is how long a decision waits for the user's answer on the /manager page before someone asks them: with a
+	// round's delay (the previews' 15 s and its own time) well before Claude denies some prompts itself, 2 minutes old.
+	PageWait = 30 * time.Second
+	// watchedWithin is how long after a round Watch counts as running (pageFirst).
+	watchedWithin = time.Minute
 	// StuckIdlePR is how long a worker sits idle before its open PR is checked for merge conflicts and CI.
 	StuckIdlePR = 15 * time.Minute
 	// AskAgain is when an unanswered question is first repeated, after it was asked; then at 2×, 4×, … AskAgain.
@@ -269,7 +274,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			h.WaitEnd = w.waitEnd
 		}
 		stuck := func(text, key string, handed bool) {
-			n := Note{Worker: w.Session, Kind: Stuck, Text: text, Key: Stuck + "\x00" + key, Outside: w.Outside != "", Handed: handed, OnPage: handed && h.OnPage}
+			n := Note{Worker: w.Session, Kind: Stuck, Text: text, Key: Stuck + "\x00" + key, Outside: w.Outside != "", Handed: handed}
 			if handed {
 				// The Manager gone later, the boss gets the plain note
 				n.Key += "\x00handed"
@@ -299,13 +304,24 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 		case agent.Deciding(w.trusted, w.WaitingFor) && agent.UserAnswers(w.Answers, w.Question) != "":
 			// The user has it: notifyStuckDecisions reminds them, not the boss
 		case agent.Deciding(w.trusted, w.WaitingFor):
-			if held := now.Sub(since); held >= StuckDecision {
-				// Handed to the Manager, still there: it asks; else the boss relays it, and keeps it
-				if !w.managed && h.Handed == w.Since {
-					h.Handed, h.OnPage = "", false
-				}
-				stuck("waiting on a decision for "+Span(held)+", unanswered", w.trusted+w.Since, w.managed && h.Handed == w.Since)
+			held := now.Sub(since)
+			if held < StuckDecision && !h.pageOver(w.Since, held) {
+				break
 			}
+			// Handed to the Manager, still there: it asks; else the boss relays it, and keeps it
+			if !w.managed && h.Handed == w.Since {
+				h.Handed = ""
+			}
+			handed := w.managed && h.Handed == w.Since
+			if held >= StuckDecision {
+				stuck("waiting on a decision for "+Span(held)+", unanswered", w.trusted+w.Since, handed)
+				break
+			}
+			text := fmt.Sprintf("still not answered on the /manager page after %ds", int(held.Seconds()))
+			if !handed {
+				text += ": ask the user now"
+			}
+			stuck(text, "page"+w.Since, handed)
 		case resting(w.trusted, w.WaitingFor) && !w.waiting:
 			kind, text, _ := strings.Cut(w.Note, ": ")
 			text, _ = sidebar.Unanswered(text)
@@ -341,6 +357,11 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 		}
 	}
 	return holding
+}
+
+// pageOver reports the wait since, held so long, as one the page had first (pageFirst) and no longer has.
+func (h *health) pageOver(since string, held time.Duration) bool {
+	return h != nil && h.Page == since && held >= PageWait
 }
 
 // observePR records worker's PR check for its idle stretch since (once conclusive) and queues its note: a
@@ -566,7 +587,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			}
 		case unix(r.Since) == 0:
 			// No stretch to time
-		case agent.Deciding(w.trusted, r.WaitingFor) && (held >= StuckDecision || agent.AgyCommand(r.Command)):
+		case agent.Deciding(w.trusted, r.WaitingFor) && (held >= StuckDecision || known[r.Session].pageOver(r.Since, held) || agent.AgyCommand(r.Command)):
 			// A dialog answered No or Esc fired no hook: it isn't unanswered (agy's checked every round, not only once stuck)
 			st, err := control.ReadChecked(c, r.Pane)
 			if err != nil && strings.Contains(err.Error(), "can't find pane") {
@@ -616,7 +637,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	var holding []Note
 	if err := b.Box.update(func(s *state) error {
-		holding = s.observe(now, live, sights)
+		holding, s.Watched = s.observe(now, live, sights), now.Unix()
 		return nil
 	}); err != nil {
 		return err
@@ -637,7 +658,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	errs = append(errs, notifyStuckDecisions(c, sights, now))
 	if managed {
-		errs = append(errs, remindManager(c, clk, b, m, panes, holding))
+		errs = append(errs, remindManager(c, clk, b, m, holding))
 	}
 	if b.Name == Manager && socket != "" {
 		// A note queued for it as closed while it started (after its start's drain) still reaches it
@@ -957,73 +978,32 @@ func checkPRs(c *tmux.Client, clk control.Clock, b Boss, due []paneRow) error {
 	return errors.Join(errs...)
 }
 
-// OnPageNow reports whether the user can answer the prompt on pane on the /manager page now. The command sets it: the
-// page's cards are its to read. nil keeps what the hook found.
-var OnPageNow func(c *tmux.Client, pane string) (bool, error)
-
 // remindManager queues in the Manager's inbox, once each, the stuck notes of decisions handed to it (handOver) that
-// still wait, and delivers them: it may have lost the first note to a /clear. Not while a note of that worker
-// still waits there: the Manager would get the one dialog twice. A reminder says the page answers only while the user can still
-// answer the worker's prompt there (OnPageNow); once they can't, or that can't be read, one more has the Manager ask
-// the user, the last one of that wait: a new one, or the note that still waits there (the first, or an earlier
-// reminder), which then says so itself.
-func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, panes map[string]string, holding []Note) error {
+// still wait, and delivers them: the page didn't get the answer (PageWait), or the Manager may have lost the first note to
+// a /clear. Not while a note that has it ask still waits there: the Manager would get the one dialog twice.
+func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note) error {
 	directOnly := coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex
 	queued := false
-	var errs []error
 	for _, n := range holding {
 		if n.Kind != Stuck || !n.Handed {
 			continue
 		}
-		offPage := n.Key + "\x00off the page"
-		if n.OnPage && OnPageNow != nil {
-			told, err := m.Box.locked()
-			if err != nil {
-				return errors.Join(append(errs, err)...)
-			}
-			if told.Last[n.Worker] == offPage || told.OffPage[n.Worker] == offPage {
-				continue
-			}
-			on, err := OnPageNow(c, panes[n.Worker])
-			if err != nil && strings.Contains(err.Error(), "can't find pane") {
-				continue // closed since this round saw it
-			}
-			errs = append(errs, err)
-			if !on || err != nil {
-				n.OnPage, n.Key = false, offPage
-			}
-		}
 		n.Handed, n.Of, n.DirectOnly = false, b.Name, directOnly
 		var added bool
 		if err := m.Box.update(func(s *state) error {
-			waits := false
-			for i, q := range s.Notes {
-				if q.Worker != n.Worker || q.Of == "" {
-					continue
-				}
-				waits = true
-				// The page stopped answering before the Manager read it: that note has it ask, and is the last of the wait
-				if q.OnPage && n.Key == offPage {
-					s.Notes[i].OnPage = false
-					if s.OffPage == nil {
-						s.OffPage = map[string]string{}
-					}
-					s.OffPage[n.Worker] = offPage
-				}
-			}
-			if !waits {
+			if !slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Worker == n.Worker && q.Of != "" && !q.OnPage }) {
 				added = s.add(n, clk.Now())
 			}
 			return nil
 		}); err != nil {
-			return errors.Join(append(errs, err)...)
+			return err
 		}
 		queued = queued || added
 	}
-	if queued {
-		errs = append(errs, Deliver(c, clk, m))
+	if !queued {
+		return nil
 	}
-	return errors.Join(errs...)
+	return Deliver(c, clk, m)
 }
 
 // notifyUnanswered sends the 3-minute fallback Mac notification for an unanswered decision; tests replace it.

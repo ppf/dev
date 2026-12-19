@@ -31,11 +31,6 @@ import (
 // answersLog is the file in authDir with every answer sent, or refused, from the page: one JSON object a line.
 const answersLog = "answers.log"
 
-// openAnswers opens the log of answers at path to add a line, as each reply does before anything is sent.
-func openAnswers(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-}
-
 // optAnswered is the pane option with the nonce of the last prompt the page answered (a key, or for an OpenCode worker
 // a reply to its server): never a second one, from another dev serve or after a restart neither.
 const optAnswered = "@dev_answered"
@@ -371,7 +366,7 @@ func nothingSent(what string, err error) error {
 // too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it; may
 // checks the device's right again after that wait.
 func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
-	file, err := openAnswers(d.log)
+	file, err := os.OpenFile(d.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return res, nothingSent("can't write the log of answers", err)
 	}

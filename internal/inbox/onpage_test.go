@@ -1,0 +1,203 @@
+package inbox
+
+import (
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
+)
+
+// pageRig is a worker app-w under boss-app, under the Manager or not, its coordinators at work: their notes wait.
+type pageRig struct {
+	*watchRig
+	t    *testing.T
+	base time.Time
+}
+
+func newPageRig(t *testing.T, managed bool) *pageRig {
+	t.Helper()
+	r := &pageRig{t: t, base: time.Unix(1700000000, 0)}
+	panes := []watchPane{
+		makeWatchPane("boss-app", "$1", "%2", "1", "", agent.Working, "", r.ts(0), ""),
+		makeWatchPane("app-w", "$2", "%3", "", "boss-app", agent.Working, "", r.ts(0), ""),
+	}
+	if managed {
+		panes = append(panes, makeWatchPane(Manager, "$0", "%1", "1", "", agent.Working, "", r.ts(0), ""))
+	}
+	r.watchRig = newWatchRig(t, panes)
+	captureFallback(t, r.watchRig)
+	return r
+}
+
+func (r *pageRig) ts(d time.Duration) string { return strconv.FormatInt(r.base.Add(d).Unix(), 10) }
+
+func (r *pageRig) clock(d time.Duration) control.Clock {
+	return control.Clock{Now: func() time.Time { return r.base.Add(d) }, Sleep: func(time.Duration) {}}
+}
+
+// asks has the agent of pane wait on a prompt from at on, which its hook says the user can answer on the page.
+func (r *pageRig) asks(pane string, at time.Duration) {
+	r.t.Helper()
+	p := r.byID[pane]
+	p["@agent_state"], p["@agent_waiting_for"], p["@agent_since"] = agent.Waiting, agent.PermissionPrompt, r.ts(at)
+	if err := WorkerHook(r.client, r.clock(at), pane, []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt",`+
+		`"message":"Claude needs your permission","`+OnPageField+`":"1"}`)); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *pageRig) watch(pane string, at time.Duration) {
+	r.t.Helper()
+	if err := Watch(r.client, r.clock(at), pane); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// took is the lines of the notes taken from the inbox of the boss in pane.
+func (r *pageRig) took(pane string) []string {
+	r.t.Helper()
+	b, ok, err := Here(r.client, pane)
+	if !ok || err != nil {
+		r.t.Fatalf("no inbox in %s: %v", pane, err)
+	}
+	bt, err := b.Box.Take()
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	var lines []string
+	for _, n := range bt.Notes {
+		lines = append(lines, n.String())
+	}
+	return lines
+}
+
+func (r *pageRig) want(what string, got []string, want ...string) {
+	r.t.Helper()
+	if !slices.Equal(got, want) {
+		r.t.Errorf("%s:\n%s\nwant:\n%s", what, strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+const (
+	pageFirstNote = "app-w (boss-app's worker) needs a decision: Claude needs your permission; " + onPage +
+		", and send-keys only a pick they give you to app-w yourself (its boss leaves it to you)"
+	pageAskNote = "app-w (boss-app's worker) stuck: still not answered on the /manager page after 30s; ask the user, " +
+		"then send-keys only their pick to app-w yourself (its boss leaves it to you)"
+	plainFirstNote = "app-w (boss-app's worker) needs a decision: Claude needs your permission; ask the user, " +
+		"then send-keys only their pick to app-w yourself (its boss leaves it to you)"
+)
+
+// A prompt the page has is the Manager's to ask about PageWait later, once, whatever it still has unread; then its
+// 3-minute reminder comes as for any other.
+func TestOnPageManagerAsksSoon(t *testing.T) {
+	r := newPageRig(t, true)
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.watch("%2", time.Second+PageWait-time.Second)
+	r.want("the Manager before PageWait", r.took("%1"), pageFirstNote)
+	for d := range 3 {
+		r.watch("%2", time.Second+PageWait+time.Duration(d)*15*time.Second)
+	}
+	r.want("the Manager after PageWait", r.took("%1"), pageAskNote)
+	const leave = "; " + leaveToManager
+	r.want("the boss", r.took("%2"), "app-w needs a decision: Claude needs your permission"+leave,
+		"app-w stuck: still not answered on the /manager page after 30s"+leave)
+	for range 2 {
+		r.watch("%2", time.Second+StuckDecision)
+	}
+	r.want("the Manager after 3 minutes", r.took("%1"), "app-w (boss-app's worker) stuck: waiting on a decision for 3m, unanswered; "+
+		"ask the user, then send-keys only their pick to app-w yourself (its boss leaves it to you)")
+}
+
+// The first note still unread holds back no ask and stays as it is: another wait's, it is of a prompt already answered.
+func TestOnPageFirstNoteUnread(t *testing.T) {
+	r := newPageRig(t, true)
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.byID["%3"]["@agent_state"] = agent.Working
+	r.asks("%3", 20*time.Second)
+	r.watch("%2", time.Second+PageWait)
+	r.want("the second wait, 11 seconds old", r.took("%1"), pageFirstNote, pageFirstNote)
+
+	r = newPageRig(t, true)
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.watch("%2", time.Second+PageWait)
+	r.want("one wait, its first note unread", r.took("%1"), pageFirstNote, pageAskNote)
+}
+
+// A prompt answered within PageWait is asked about by no one, nor one the terminal answered with no hook.
+func TestOnPageAnswered(t *testing.T) {
+	r := newPageRig(t, true)
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.took("%1")
+	r.byID["%3"]["@agent_state"] = agent.Working
+	r.watch("%2", time.Second+PageWait)
+	r.want("answered", r.took("%1"))
+
+	r = newPageRig(t, true)
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.took("%1")
+	r.captures["%3"] = "────────────────────\n❯ \n────────────────────\n" // Claude's empty input box
+	r.watch("%2", time.Second+PageWait)
+	r.want("Esc in the terminal", r.took("%1"))
+}
+
+// No Manager over the boss: it is the one to ask, PageWait later.
+func TestOnPageBossAsksSoon(t *testing.T) {
+	r := newPageRig(t, false)
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.want("at once", r.took("%2"), "app-w needs a decision: Claude needs your permission; "+onPage)
+	r.watch("%2", time.Second+PageWait)
+	r.want("after PageWait", r.took("%2"), "app-w stuck: still not answered on the /manager page after 30s: ask the user now")
+}
+
+// A boss's own prompt: the Manager's rounds time it.
+func TestOnPageBossOwnPrompt(t *testing.T) {
+	r := newPageRig(t, true)
+	r.byID["%2"]["@dev_started_by"] = Manager
+	r.watch("%1", 0)
+	r.took("%1")
+	r.asks("%2", time.Second)
+	r.want("at once", r.took("%1"), "boss-app needs a decision: Claude needs your permission; "+onPage)
+	r.watch("%1", time.Second+PageWait)
+	r.want("after PageWait", r.took("%1"), "boss-app stuck: still not answered on the /manager page after 30s: ask the user now")
+}
+
+// Only the boss's Watch has a page's prompt asked: without a round of late, no note leaves the prompt to the page.
+func TestOnPageNeedsWatch(t *testing.T) {
+	r := newPageRig(t, true)
+	r.asks("%3", time.Second)
+	r.want("no round yet", r.took("%1"), plainFirstNote)
+	r.watch("%2", 2*time.Second)
+	r.asks("%3", 2*time.Second+watchedWithin)
+	r.want("a round just within", r.took("%1"), pageFirstNote)
+	r.asks("%3", 3*time.Second+watchedWithin)
+	r.want("the last round too long ago", r.took("%1"), plainFirstNote)
+}
+
+// A teammate's prompt, which Watch passes over, is asked at once.
+func TestOnPageTeammate(t *testing.T) {
+	r := newPageRig(t, false)
+	mate := makeWatchPane("app-w", "$2", "%4", "", "boss-app", agent.Working, "", r.ts(0), "")
+	r.panes, r.byID["%4"] = append(r.panes, mate), mate
+	r.watch("%2", 0)
+	r.asks("%4", time.Second)
+	r.want("a teammate's", r.took("%2"), "app-w (%4) needs a decision: Claude needs your permission")
+}
+
+// A note for a closed Manager reaches one whose inbox times no page's wait: it has it ask at once.
+func TestOnPagePending(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	r.keep(Note{Worker: "boss-app", Kind: Decision, Key: "k", Text: "allow Bash: ls", OnPage: true})
+	if notes := r.state().Notes; len(notes) != 1 || notes[0].OnPage {
+		t.Errorf("drained %+v, want the note without the page", notes)
+	}
+}

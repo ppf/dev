@@ -383,8 +383,27 @@ func TestOpenCodeReplyRefusedByServer(t *testing.T) {
 	}
 }
 
-// The note says the page answers only for a request whose card has buttons, and only where a dev serve that reads the
-// pane's tmux server has seen a device with the right.
+// Only a paired device given the right counts for the note that the page answers.
+func TestAnswersDevice(t *testing.T) {
+	setupRulesEnv(t)
+	withTerminal(t, true)
+	if on, err := answersDevice(); on || err != nil {
+		t.Errorf("no device paired = %v, %v", on, err)
+	}
+	srv, dir, _ := answersServer(t, serve.Loopback)
+	pairDevice(t, srv, dir, "iPhone", "all")
+	if on, err := answersDevice(); on || err != nil {
+		t.Errorf("a device without the right = %v, %v", on, err)
+	}
+	if _, _, err := execute(t, "", "serve", "answers", "on", "iPhone ("+strings.TrimPrefix(srv.URL, "http://")+")"); err != nil {
+		t.Fatal(err)
+	}
+	if on, err := answersDevice(); !on || err != nil {
+		t.Errorf("a device with the right = %v, %v", on, err)
+	}
+}
+
+// The note says the page answers only for a request whose card has buttons, and only with a device that has the right.
 func TestOpenCodeOnPage(t *testing.T) {
 	setupRulesEnv(t)
 	withTerminal(t, true)
@@ -395,20 +414,10 @@ func TestOpenCodeOnPage(t *testing.T) {
 		t.Errorf("without a device = %v, %v", on, err)
 	}
 	srv, dir, _ := answersServer(t, serve.Loopback)
-	phone := pairDevice(t, srv, dir, "iPhone", "all")
+	pairDevice(t, srv, dir, "iPhone", "all")
 	if _, _, err := execute(t, "", "serve", "answers", "on", "iPhone ("+strings.TrimPrefix(srv.URL, "http://")+")"); err != nil {
 		t.Fatal(err)
 	}
-	servesPage(t, dir, srv, "/tmp/s")
-	if on, err := fx.onPage(ask); on || err != nil {
-		t.Errorf("a device the dev serve never saw = %v, %v", on, err)
-	}
-	sees(t, srv, phone)
-	servesPage(t, dir, srv, "/tmp/another")
-	if on, err := fx.onPage(ask); on || err != nil {
-		t.Errorf("a dev serve for another tmux server = %v, %v", on, err)
-	}
-	servesPage(t, dir, srv, "/tmp/s")
 	if on, err := fx.onPage(ask); !on || err != nil {
 		t.Errorf("a command with its tool call = %v, %v", on, err)
 	}

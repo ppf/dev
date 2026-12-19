@@ -362,20 +362,9 @@ func TestObserveDecisionHanded(t *testing.T) {
 	if want := plain + "; " + leaveToManager; got != want || len(holding) != 1 || !strings.HasSuffix(holding[0], leaveToManager) {
 		t.Errorf("handed = %q, holding %q; want %q", got, holding, want)
 	}
-	// One the user can answer on the page stays so in the reminder, whose Manager's copy says it
-	o.s.health("w").OnPage = true
-	notes := o.s.observe(o.now.Add(time.Second), map[string]bool{"w": true}, []sight{w})
-	if len(notes) != 1 || !notes[0].Handed || !notes[0].OnPage {
-		t.Fatalf("handed, on the page = %+v", notes)
-	}
-	copied := notes[0]
-	copied.Handed, copied.Of = false, "boss-a"
-	if got := copied.String(); !strings.Contains(got, onPage) || strings.Contains(got, "ask the user") {
-		t.Errorf("the Manager's reminder = %q, want it to say the page answers", got)
-	}
 	w.managed = false
-	if got, _ := o.round(time.Minute, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 4m, unanswered" || o.s.health("w").OnPage {
-		t.Errorf("Manager gone = %q, on the page %v; want the plain note", got, o.s.health("w").OnPage)
+	if got, _ := o.round(time.Minute, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 4m, unanswered" {
+		t.Errorf("Manager gone = %q; want the plain note", got)
 	}
 	w.managed = true
 	if got, holding := o.round(time.Minute, w); got != "" || len(holding) != 1 || strings.HasSuffix(holding[0], leaveToManager) {
@@ -490,10 +479,10 @@ func TestNoteHanded(t *testing.T) {
 			"w (boss-a's worker) needs a decision: Bash; ask the user, then send-keys only their pick to w yourself (its boss leaves it to you)"},
 		{"outside", func(n Note) Note { n.Outside, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveIt},
 		{"on the page", func(n Note) Note { n.OnPage = true; return n },
-			"w needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question too"},
+			"w needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question unless a stuck note says it's still not answered there"},
 		{"on the page, boss's", func(n Note) Note { n.OnPage, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveToManager},
 		{"on the page, manager's", func(n Note) Note { n.OnPage, n.Of = true, "boss-a"; return n },
-			"w (boss-a's worker) needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question too, and send-keys only a pick they give you to w yourself (its boss leaves it to you)"},
+			"w (boss-a's worker) needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question unless a stuck note says it's still not answered there, and send-keys only a pick they give you to w yourself (its boss leaves it to you)"},
 	} {
 		if got := tt.note(n).String(); got != tt.want {
 			t.Errorf("%s = %q, want %q", tt.name, got, tt.want)
@@ -1544,141 +1533,5 @@ func TestReviewLineKeepsQuestion(t *testing.T) {
 		if n, ok := FromHook("w", []byte(stop(last))); !ok || n.Kind != want {
 			t.Errorf("FromHook(%q) = %q, %v; want %q", last, n.Kind, ok, want)
 		}
-	}
-}
-
-// The Manager's reminder says the page answers only while the prompt still has its buttons there. Once it hasn't, also
-// after a reminder that said so, one more has the Manager ask the user, and none follows it.
-func TestRemindManagerOnPage(t *testing.T) {
-	orig := OnPageNow
-	t.Cleanup(func() { OnPageNow = orig })
-	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	sock := filepath.Join(t.TempDir(), "s")
-	box, err := Open(sock, "$1-100")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The Manager is at work: its notes wait in its inbox
-	c := tmux.NewFake(func(args []string) (string, error) {
-		joined := strings.Join(args, " ")
-		switch {
-		case args[0] == "display-message" && args[len(args)-1] == tmux.Format[workerView]():
-			return tmux.FormatRow(Manager, "", "", "", "", "", "1"), nil
-		case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
-			return tmux.FormatRow("$1", "100", Manager, "1", "", sock), nil
-		case args[0] == "display-message" && strings.Contains(joined, "#{pane_dead}"):
-			return "0\n", nil
-		case args[0] == "display-message" && strings.Contains(joined, "@dev_resume_at"):
-			return tmux.FormatRow("", "0", "", "", "", "", "", "", "", "1"), nil
-		case args[0] == "display-message" && strings.Contains(joined, "@agent_socket"):
-			return tmux.FormatRow("", ""), nil
-		case args[0] == "display-message" && strings.Contains(joined, "@agent_state"):
-			return tmux.FormatRow("working", "1", agent.Claude, "", "", "", "1700000000", ""), nil
-		case args[0] == "list-panes":
-			return tmux.FormatRow(Manager, "1", "%9", "/tmp", "t", agent.Claude, "working", agent.Claude, "", "", "", "$1", "", "1", "", "", "", "", "", "", "", "", "", "", "", "", ""), nil
-		}
-		return "", nil
-	})
-	clk := control.Clock{Now: func() time.Time { return time.Unix(1700000000, 0) }, Sleep: func(time.Duration) {}}
-	boss, mgr := Boss{Name: "boss-dev", socket: sock}, Boss{Name: Manager, Box: box, socket: sock}
-	panes := map[string]string{"w": "%1", "asked": "%2", "own": "%3", "new": "%4"}
-	var read []string
-	on, failing := true, error(nil)
-	OnPageNow = func(_ *tmux.Client, pane string) (bool, error) {
-		read = append(read, pane)
-		return on, failing
-	}
-	// remind is the Manager's new notes after a round holding w's stuck note, and the round's error
-	remind := func(holding ...Note) ([]Note, error) {
-		t.Helper()
-		err := remindManager(c, clk, boss, mgr, panes, holding)
-		bt, terr := box.Take()
-		if terr != nil {
-			t.Fatal(terr)
-		}
-		return bt.Notes, err
-	}
-	stuck := Note{Worker: "w", Kind: Stuck, Key: "stuck\x001\x00handed", Text: "waiting 3m", Handed: true, OnPage: true}
-	const page = "on the /manager page"
-
-	notes, err := remind(stuck,
-		Note{Worker: "asked", Kind: Stuck, Key: "k", Handed: true},
-		Note{Worker: "own", Kind: Stuck, Key: "k", OnPage: true},
-		Note{Worker: "new", Kind: Decision, Key: "k", Handed: true, OnPage: true})
-	if err != nil || len(notes) != 2 || !slices.Equal(read, []string{"%1"}) {
-		t.Fatalf("first round: %+v, %v, read %q", notes, err, read)
-	}
-	if n := notes[0]; n.Worker != "w" || !n.OnPage || n.Of != "boss-dev" || n.Handed || !strings.Contains(n.String(), page) {
-		t.Errorf("with its buttons: %+v, %q", n, n.String())
-	}
-	if n := notes[1]; n.Worker != "asked" || n.OnPage || strings.Contains(n.String(), page) {
-		t.Errorf("a prompt the Manager asked about: %+v", n)
-	}
-	if notes, err := remind(stuck); err != nil || len(notes) != 0 {
-		t.Errorf("still with its buttons: %+v, %v", notes, err)
-	}
-
-	on, read = false, nil
-	notes, err = remind(stuck)
-	if err != nil || len(notes) != 1 || notes[0].OnPage || notes[0].Of != "boss-dev" || strings.Contains(notes[0].String(), page) {
-		t.Fatalf("its buttons gone: %+v, %v", notes, err)
-	}
-	on = true
-	if notes, err := remind(stuck); err != nil || len(notes) != 0 || !slices.Equal(read, []string{"%1"}) {
-		t.Errorf("after the Manager was told to ask: %+v, %v, read %q", notes, err, read)
-	}
-
-	// A page that can't be read is no page
-	failing = errors.New("boom")
-	next := stuck
-	next.Key = "stuck\x002\x00handed"
-	notes, err = remind(next)
-	if err == nil || !strings.Contains(err.Error(), "boom") || len(notes) != 1 || notes[0].OnPage {
-		t.Errorf("an unread page: %+v, %v", notes, err)
-	}
-
-	// A pane closed since the round saw it has nobody to ask about
-	failing = errors.New("can't find pane: %1")
-	next.Key = "stuck\x004\x00handed"
-	if notes, err := remind(next); err != nil || len(notes) != 0 {
-		t.Errorf("a closed pane: %+v, %v", notes, err)
-	}
-
-	// The first note still waits in the Manager's inbox: with the buttons gone it is that note that changes, and no
-	// second one follows it
-	failing = nil
-	first := Note{Worker: "w", Kind: Decision, Text: "allow Bash: ls", Of: "boss-dev", OnPage: true}
-	next.Key = "stuck\x005\x00handed"
-	for _, on = range []bool{true, false} {
-		first.Key = Decision + "\x00" + strconv.FormatBool(on)
-		if added, err := box.Add(first, clk.Now()); !added || err != nil {
-			t.Fatal(added, err)
-		}
-		if err := remindManager(c, clk, boss, mgr, panes, []Note{next}); err != nil {
-			t.Fatal(err)
-		}
-		// The wait's own key stays its last: a hook that comes again for it queues no second note
-		if added, err := box.Add(first, clk.Now()); added || err != nil {
-			t.Errorf("the first note again, buttons %v: added %v, %v", on, added, err)
-		}
-		notes, err = remind(next)
-		if err != nil || len(notes) != 1 || notes[0].Kind != Decision || notes[0].OnPage != on || strings.Contains(notes[0].String(), page) != on {
-			t.Errorf("the first note still queued, buttons %v: %+v, %v", on, notes, err)
-		}
-	}
-	on = true
-	if notes, err := remind(next); err != nil || len(notes) != 0 {
-		t.Errorf("after the queued note said to ask: %+v, %v", notes, err)
-	}
-	// That holds for the one wait: the worker's next one is told of as any other
-	on, next.Key = false, "stuck\x006\x00handed"
-	if notes, err := remind(next); err != nil || len(notes) != 1 || notes[0].OnPage {
-		t.Errorf("the next wait: %+v, %v", notes, err)
-	}
-
-	OnPageNow = nil
-	next.Key = "stuck\x003\x00handed"
-	if notes, err := remind(next); err != nil || len(notes) != 1 || !notes[0].OnPage {
-		t.Errorf("nothing to read the page with: %+v, %v", notes, err)
 	}
 }

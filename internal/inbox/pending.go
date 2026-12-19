@@ -1352,6 +1352,7 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 			if !waits {
 				q := n
 				q.Box, q.Socket, q.Boss, q.SkipSession = "", "", "", ""
+				q.OnPage = false // the inbox that would have it asked later (pageFirst) isn't this one
 				fresh = append(fresh, q)
 			}
 			n.Box = here

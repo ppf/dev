@@ -126,7 +126,8 @@ type Note struct {
 	Of string `json:"of,omitempty"`
 	// DirectOnly marks a decision note for a Codex manager: point the user to dev goto or /manager, never answer or send-keys.
 	DirectOnly bool `json:"direct_only,omitempty"`
-	// OnPage marks a decision the user can answer on the /manager page (hookEvent.OnPage): no one relays it as a question.
+	// OnPage marks a decision the user can answer on the /manager page (hookEvent.OnPage): no one relays it as a question
+	// for PageWait, then Watch has it asked (pageFirst).
 	OnPage bool `json:"on_page,omitempty"`
 	// At is when it was queued (unix seconds; 0, as for a note queued before notes had one: due at once).
 	At int64 `json:"at,omitempty"`
@@ -172,7 +173,7 @@ const leaveToManager = "the manager asks the user: leave it to the manager"
 
 // onPage is what the line of a note the user can answer on the page says after its text, unless it is Outside, Handed
 // or DirectOnly.
-const onPage = "the user can answer it on the /manager page: don't ask it as a question too"
+const onPage = "the user can answer it on the /manager page: don't ask it as a question unless a stuck note says it's still not answered there"
 
 // String is the note's line: "<worker> <kind>: <text>", then leaveIt when Outside, leaveToManager when Handed, or
 // for the Manager's copy "<worker> (<boss>'s worker) <kind>: <text>; <what to do>"; a Message's is "message <text>",
@@ -692,9 +693,8 @@ type state struct {
 	Relayed []string `json:"relayed,omitempty"`
 	// Delivered tracks DeliveryIDs already accepted into this inbox so concurrent retries never duplicate a note.
 	Delivered []string `json:"delivered,omitempty"`
-	// OffPage is, by worker, the wait whose note here was told the page no longer answers (remindManager): no other
-	// note of that wait follows. Apart from Last, which stays the wait's own key for handOver's dedupe
-	OffPage map[string]string `json:"off_page,omitempty"`
+	// Watched is when Watch last went over the workers (unix seconds)
+	Watched int64 `json:"watched,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }
@@ -804,7 +804,7 @@ type health struct {
 	Full      bool   `json:"full,omitempty"`       // a high context note went out, until its use drops back
 	WaitEnd   int64  `json:"wait_end,omitempty"`   // when a planned wait it still worked through ended: its stuck clock starts there
 	Handed    string `json:"handed,omitempty"`     // the wait (@agent_since) whose decision went to the Manager (handOver)
-	OnPage    bool   `json:"on_page,omitempty"`    // Handed's decision is one the user can answer on the page (Note.OnPage)
+	Page      string `json:"page,omitempty"`       // the wait whose note said the user can answer it on the page (pageFirst)
 }
 
 // Box is one boss's inbox file; session is its tmux session key (<id>-<created>) when known.
@@ -1938,7 +1938,7 @@ func (b Box) unhand(worker string) error {
 	}
 	return b.update(func(s *state) error {
 		if h := s.Workers[worker]; h != nil {
-			h.Handed, h.OnPage = "", false
+			h.Handed = ""
 		}
 		return nil
 	})

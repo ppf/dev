@@ -626,9 +626,6 @@ func TestStep4_CodexManagerDialogDirectOnly(t *testing.T) {
 			if err != nil || !handed {
 				t.Fatalf("handOver = (%v, %v), want (true, nil)", handed, err)
 			}
-			if s, err := bossBox.locked(); err != nil || s.Workers["synth-w1"] == nil || !s.Workers["synth-w1"].OnPage {
-				t.Fatalf("handOver didn't keep that the page answers it: %v", err)
-			}
 			bt, err := mgr.Box.Take()
 			if err != nil || len(bt.Notes) != 1 {
 				t.Fatalf("mgr Take = (%+v, %v), want 1 note", bt.Notes, err)
@@ -651,7 +648,7 @@ func TestStep4_CodexManagerDialogDirectOnly(t *testing.T) {
 			}
 
 			// Stuck reminder via remindManager.
-			if err := remindManager(c, clk, boss, mgr, nil, []Note{{Worker: "synth-w1", Kind: Stuck, Handed: true, Text: "waiting 3m"}}); err != nil {
+			if err := remindManager(c, clk, boss, mgr, []Note{{Worker: "synth-w1", Kind: Stuck, Handed: true, Text: "waiting 3m"}}); err != nil {
 				t.Fatalf("remindManager: %v", err)
 			}
 			bt3, err := mgr.Box.Take()
