@@ -886,9 +886,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return nil
 				}
 			}
-			openErr := openProject(cmd, args[0], wt, true, mark, agentCmd, boss, start)
+			created, openErr := openProject(cmd, args[0], wt, true, missing != nil, mark, agentCmd, boss, start)
 			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
-			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil {
+			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil && (created || openErr == nil) {
 				// Before the wait and any later failure: the session runs from here
 				if missing != nil {
 					logStart(cmd, entry, sel, agentCmd, start)
@@ -1352,14 +1352,14 @@ func startFrom(cmd *cobra.Command, from, why, boss, agentCmd string, pick startP
 }
 
 // startTaken starts the session took closed again in its worktree, as the worker of the coordinator in pane, calling
-// opened once the session exists, also when a later step fails. Its to do items stay linked: a tmux worker's link is its session name.
+// opened once it made the session, also when a later step fails. Its to do items stay linked: a tmux worker's link is its session name.
 func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took control.TookOver, boss, agentCmd string, start agent.Start, timeout time.Duration, opened func()) (control.Agent, error) {
 	target := tmux.SessionTarget(took.Session)
 	if _, err := c.Run("has-session", "-t", target); err == nil {
 		return control.Agent{}, fmt.Errorf("a session %s was opened again meanwhile, not by this takeover", took.Session)
 	}
-	openErr := openProject(cmd, project, took.Name, true, marker(c, pane, boss), agentCmd, boss, start)
-	if _, gone := c.Run("has-session", "-t", target); gone == nil {
+	created, openErr := openProject(cmd, project, took.Name, true, true, marker(c, pane, boss), agentCmd, boss, start)
+	if _, gone := c.Run("has-session", "-t", target); gone == nil && created {
 		opened()
 	}
 	if openErr != nil {
