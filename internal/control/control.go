@@ -35,8 +35,10 @@ var (
 	errNoState = errors.New("agent has no hook state (Codex without its hooks): use read")
 	// errGone: the hook state stopped being trusted mid-wait, as the agent left its pane.
 	errGone = errors.New("agent's hook state is gone: did it exit? read the pane")
-	// errClearing: /clear ended the conversation, but the next one's start hook didn't record it in time.
+	// errClearing: /clear ended the conversation, but the next one's start hook didn't record it in time; the pane, still without a state, is then recorded with no session: idle once its screen shows the empty input box, else not ready (agent.Cleared).
 	errClearing = errors.New("/clear ran, but the new conversation's start hook isn't done")
+	// errNotReady: a pane agent.Cleared recorded doesn't show Claude's empty input box.
+	errNotReady = errors.New("agent is not ready: after /clear its screen shows no empty input box (still starting, a dialog or a draft); read it first")
 	// errNoAgentPane: the session exists but no agent registered in it (yet).
 	errNoAgentPane = errors.New("has no agent pane")
 )
@@ -546,6 +548,9 @@ func (s Status) checkPromptable() error {
 	if s.Trusted() != agent.Waiting || s.WaitingFor == agent.IdlePrompt {
 		return nil
 	}
+	if s.WaitingFor == agent.NotReady {
+		return errNotReady
+	}
 	if where := s.UserAnswers(); where != "" {
 		return fmt.Errorf("agent asks the user a question they answer themselves (%s): wait for it", where)
 	}
@@ -567,9 +572,10 @@ func ReadStatus(c *tmux.Client, pane string) (Status, error) {
 // against its screen first, as neither fires a hook when its permission prompt is declined or cancelled, or Esc
 // ends its turn (an agy question only after its PostToolUse). For a decision, its own input box back at the bottom (screen.ClaudeState, screen.AgyBox) means no dialog
 // is open; the state it shows, idle or working, is recorded and returned. A working pane showing its turn
-// interrupted (screen.ClaudeInterrupted, screen.AgyInterrupted) is recorded idle. So is a working Codex pane showing
-// its usage limit, or its input box once its rollout says the turn ended (agent.CodexTurnEnded): Codex runs no Stop
-// hook for a refusal, an error or Esc. A missing "Working" row proves nothing: Codex hides it mid-turn, a narrow pane wraps it.
+// interrupted (screen.ClaudeInterrupted, screen.AgyInterrupted) is recorded idle, as is a not ready one (agent.Cleared)
+// showing its empty input box. So is a working Codex pane showing its usage limit, or its input box once its rollout
+// says the turn ended (agent.CodexTurnEnded): Codex runs no Stop hook for a refusal, an error or Esc. A missing
+// "Working" row proves nothing: Codex hides it mid-turn, a narrow pane wraps it.
 func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 	st, err := ReadStatus(c, pane)
 	if err != nil {
@@ -619,11 +625,44 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 	if st.Trusted() == agent.Working {
 		return checkInterrupted(c, pane, st, false, screen.ClaudeInterrupted)
 	}
+	if st.Trusted() == agent.Waiting && st.WaitingFor == agent.NotReady {
+		ready, err := emptyBox(c, pane)
+		if err != nil || !ready {
+			return st, err
+		}
+		if err := agent.ClearedReady(c, pane); err != nil {
+			return st, err
+		}
+		return ReadStatus(c, pane)
+	}
 	// Only permission prompts and questions: no other dialog's screen is known to replace the input box
 	if st.Trusted() != agent.Waiting || st.WaitingFor != agent.PermissionPrompt {
 		return st, nil
 	}
 	return checkDialog(c, pane, st, screen.ClaudeState)
+}
+
+// emptyBox reports pane's screen showing Claude idle at its empty input box.
+func emptyBox(c *tmux.Client, pane string) (bool, error) {
+	capture, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
+	if err != nil {
+		return false, err
+	}
+	in, ok := screen.InputBox(capture)
+	return ok && in.Empty() && screen.ClaudeState(capture) == agent.Idle, nil
+}
+
+// checkClearedBox refuses a pane recorded idle from its screen after /clear (agent.ClearedReady) that shows no empty
+// input box any more: until a hook records its session, none would have reported a dialog.
+func checkClearedBox(c *tmux.Client, pane string, st Status) error {
+	if !agent.ClaudeCommand(st.Command) || st.Trusted() != agent.Idle || st.Session != "" || st.WaitingFor != agent.NotReady {
+		return nil
+	}
+	ready, err := emptyBox(c, pane)
+	if err == nil && !ready {
+		return errNotReady
+	}
+	return err
 }
 
 // agyQuestion reports an agy question (agent.AgyHook) recorded as pane's @agent_question, and the @agent_since of
@@ -775,6 +814,9 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 		return false, notSent{err}
 	}
 	if err := checkAgyBox(c, pane, st); err != nil {
+		return false, notSent{err}
+	}
+	if err := checkClearedBox(c, pane, st); err != nil {
 		return false, notSent{err}
 	}
 	if err := checkCodexBox(c, pane, st); err != nil {
@@ -1020,6 +1062,9 @@ func CheckPromptWaitReady(c *tmux.Client, pane string) error {
 	if err := checkAgyBox(c, pane, st); err != nil {
 		return err
 	}
+	if err := checkClearedBox(c, pane, st); err != nil {
+		return err
+	}
 	return checkCodexBox(c, pane, st)
 }
 
@@ -1045,6 +1090,9 @@ func promptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout tim
 		return before, notSent{err}
 	}
 	if err := checkAgyBox(c, pane, before); err != nil {
+		return before, notSent{err}
+	}
+	if err := checkClearedBox(c, pane, before); err != nil {
 		return before, notSent{err}
 	}
 	if err := checkCodexBox(c, pane, before); err != nil {
@@ -1120,6 +1168,14 @@ func promptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout tim
 		}
 		return false, nil
 	})
+	if st.Trusted() == "" && clearing(st) && (errors.Is(err, errClearing) || errors.Is(err, ErrTimeout)) {
+		// SessionEnd unset the pane's state: without one no dev agent command finds the pane until a hook lands
+		cerr := agent.Cleared(c, pane, before.Command)
+		if cerr == nil {
+			_, cerr = ReadChecked(c, pane)
+		}
+		err = errors.Join(err, cerr)
+	}
 	if errors.Is(err, ErrTimeout) && !taken {
 		err = unpicked{err}
 	}
