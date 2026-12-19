@@ -4237,7 +4237,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       const again = anew();
       again.rules[0].approved_sha256 = 'b'.repeat(64);
       await held(200, again, 'down');
-      check('a row of a later approval is not marked withdrawn by the earlier one', textOf(find(rows()[0], 'rl-state')) === 'Aktywna' && textOf(find(acts(), 'rl-said')).startsWith('Zgoda wycofana ') && !!button('Wycofaj zgodę'));
+      check('a row of a later approval is not marked withdrawn by the earlier one', textOf(find(rows()[0], 'rl-state')) === 'Aktywna' && textOf(find(acts(), 'rl-said')).startsWith('Dotyczy wcześniejszego tekstu tej reguły. Zgoda wycofana ') && !!button('Wycofaj zgodę'));
       await held(409, anew(), 'down');
       check('refused as changed while the list was read again: the row now on the page has no button', textOf(find(acts(), 'rl-note wait')).endsWith('niczego nie zapisałem.') && !button('Wycofaj zgodę'));
       await held(403, anew(), anew());
@@ -4246,6 +4246,100 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       check('withdrawn, and the rule is not on the list: said over it', notice().textContent === `Reguła nr 12 (shop): Zgoda wycofana ${recorded}, z tej strony. Nie ma jej teraz na tej liście.`);
 
       check('a withdrawal on its way is not offered again, however the rule is drawn anew', waits.length === 4 && waits.every(Boolean));
+
+      // An older request may answer last: what it came to is about the earlier text, and the newer one's result stays
+      const open0 = () => { if (rows()[0].children[1].hidden) rows()[0].children[0].on.click(); };
+      const sendHeld = () => {
+        let free;
+        ctx.withdrawHeld = new Promise(done => { free = done; });
+        button('Wycofaj zgodę').on.click();
+        const sent = button('Wycofaj').on.click();
+        ctx.withdrawHeld = null;
+        return async (answer, then) => { [ctx.withdraw, ctx.rules] = [answer, then]; free(); await sent; await settle(); };
+      };
+      const earlierText = 'Dotyczy wcześniejszego tekstu tej reguły. ';
+      const textB = anew();
+      textB.rules[0].approved_sha256 = 'b'.repeat(64);
+      for (const [name, then] of [['still active', textB], ['withdrawn', withdrawn]]) {
+        await show(active);
+        open0();
+        const answerA = sendHeld();
+        await show(textB);
+        open0();
+        ctx.withdraw = 'down';
+        ctx.rules = then;
+        button('Wycofaj zgodę').on.click();
+        await button('Wycofaj').on.click();
+        await settle();
+        await answerA(200, then);
+        check('the older request answers last: the newer one’s unknown end stays, the older one’s is said as the earlier text’s, the rule ' + name,
+          textOf(find(acts(), 'rl-note wait')).startsWith(unknown) && textOf(find(acts(), 'rl-said')) === `${earlierText}Zgoda wycofana ${recorded}, z tej strony.`);
+      }
+
+      await show(active);
+      open0();
+      const answerLate = sendHeld();
+      await show(textB);
+      await show(withdrawn);
+      await answerLate(200, withdrawn);
+      check('a later text seen on the list, then withdrawn elsewhere: the late answer is still the earlier text’s', textOf(find(acts(), 'rl-said')).startsWith(earlierText));
+
+      await show(active);
+      open0();
+      const firstA = sendHeld();
+      await show(textB);
+      open0();
+      const thenB = sendHeld();
+      await firstA(200, textB);
+      check('the older request answers while the newer one waits: its end is said beside the waiting line', textOf(find(acts(), 'rl-said')).startsWith(earlierText) && textOf(acts()).includes('Wysyłam wycofanie.') && !button('Wycofaj zgodę'));
+      await thenB(200, withdrawn);
+
+      await show(active);
+      open0();
+      const refusedA = sendHeld();
+      await show(textB);
+      await refusedA(400, textB);
+      check('a refusal for the earlier text leaves the button for the current one', textOf(find(acts(), 'rl-note hot')).startsWith(earlierText) && !!button('Wycofaj zgodę'));
+
+      // A result that was never drawn, or only in the hidden view, outlives the next reading of the list
+      const none = { rules: [rule(13, 'shop', 'waiting')], projects: ['shop'] };
+      const unseen = async reload => {
+        await show(active);
+        open0();
+        const fetch = ctx.fetch;
+        ctx.fetch = (p, opts) => p.startsWith('/v1/manager/rules') && !p.endsWith('/withdraw') ? new Promise(() => {}) : fetch(p, opts);
+        ctx.withdraw = 'down';
+        button('Wycofaj zgodę').on.click();
+        button('Wycofaj').on.click();
+        await settle();
+        ctx.fetch = fetch;
+        ctx.rules = none;
+        await reload();
+        await settle();
+        return notice().hidden === false && notice().textContent.startsWith('Reguła nr 12 (shop): ' + unknown);
+      };
+      const byFilter = () => { select().value = 'shop'; select().on.change(); };
+      check('a result not drawn yet survives opening the view again', await unseen(() => show(none)));
+      await show(none);
+      check('once seen, it goes with the next visit', notice().hidden === true);
+      check('a result not drawn yet survives the project filter', await unseen(byFilter));
+      byFilter();
+      await settle();
+      check('once seen, it goes with the next change of the filter', notice().hidden === true);
+      select().value = '';
+      select().on.change();
+      await settle();
+      check('closing the rule does not dismiss a result not drawn yet', await unseen(async () => { rows()[0].children[0].on.click(); await show(none); }));
+
+      await show(active);
+      open0();
+      const answerAway = sendHeld();
+      run(`setView('chat')`);
+      await answerAway(500, none);
+      await show(none);
+      check('a result that came while the chat was shown is said at the next visit', notice().textContent.startsWith('Reguła nr 12 (shop): ' + unknown));
+      await show(none);
+      check('and only at that one', notice().hidden === true);
 
       // Two at once: the later end does not take the earlier one's words away, closing the rule does
       const two = { rules: [...anew().rules, rule(13, 'shop', 'active', { ...day, approved_sha256: 'c'.repeat(64) })], projects: ['shop'] };
