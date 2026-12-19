@@ -7,7 +7,7 @@ import "strings"
 const (
 	workerHead = "[dev] Standing rules for a worker that a boss started. They replace older copies of themselves in your " +
 		"brief. Stronger than they are: the user's own rules, the project's rules, what the brief names as one of " +
-		"those, and what it marks \"instead of the standing rule\". \"The same error twice: stop\" in a brief does not " +
+		"those, and what it marks \"instead of the standing rule\". A brief's rule on a repeated error does not " +
 		"apply to network errors."
 
 	networkRetry = "A gh, git or curl call that fails on the network (DNS, timeout, connection refused) is retried 3 times, 10 " +
