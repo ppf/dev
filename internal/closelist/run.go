@@ -30,7 +30,7 @@ func (h history) sameRest(r observation, now time.Time) bool {
 	gap := now.Sub(h.At)
 	// Don't turn missed rounds (e.g. overnight sleep) into observations.
 	return gap >= 0 && gap < 2*Interval && (gap >= Interval || last.Confirmed) &&
-		last.Identity == r.Identity && last.Prompts == r.Prompts && last.IdleSince.Equal(r.IdleSince) && last.Verdict != failed
+		last.Identity == r.Identity && last.Prompts == r.Prompts && last.Sent == r.Sent && last.IdleSince.Equal(r.IdleSince) && last.Verdict != failed
 }
 
 // The switch: with off serve checks nothing, list (the default) only lists and tells, on also closes what would close.
@@ -194,6 +194,10 @@ type logLine struct {
 	Review       string `json:"review,omitempty"`
 	Results      string `json:"results,omitempty"`
 	Record       string `json:"record,omitempty"`
+	// The last prompt or notes dev gave it and the keys since (control.LastSent), to send again if it was lost
+	Sent string `json:"sent,omitempty"`
+	// What of it stays, and why: its worktree, its branch
+	Left string `json:"left,omitempty"`
 }
 
 func appendLog(path string, lines ...logLine) error {
@@ -227,13 +231,19 @@ const (
 var resumes = map[string]string{"Claude": "claude --resume ", "Codex": "codex resume ", "Agy": "agy --resume "}
 
 // close closes r, a row that would close, as dev agent close does for its boss (a boss: the manager), never --local
-// or --force. Every refusal is checked again on a fresh read of the server, before and after that close's own wait,
-// and the kill runs only in the rest that was checked (control.Rest). What a resume takes and a worker's last note
-// are in the log before the kill. A close the recheck refuses is logged with its reason and is no error; one the
-// kill's guard or the close itself refuses is logged with a fixed reason and returned.
+// or --force. Every refusal is checked again on a fresh read of the server, before and after that close's own wait, the
+// lists, the inboxes and the switch once more right before the kill, its inbox held, and the kill runs only in the rest
+// that was checked (control.Rest). What a resume takes, a worker's last note and what dev last sent it are in the log
+// before the kill. A close a check refuses is logged with its reason and is no error; one the kill's guard or the close
+// itself refuses is logged with a fixed reason and returned.
 func (r observation) close(c *tmux.Client, now time.Time, h history, log func(logLine) error) error {
 	a := r.agent
-	line := logLine{At: now, Result: r.Result, Agent: a.Label, Conversation: r.conversation, Path: a.Path, Note: a.Note, Review: r.review}
+	// A later send than r.rest's finds the kill refused: this is the last one there was
+	sent, err := control.LastSent(c, a.Pane)
+	if err != nil {
+		return err
+	}
+	line := logLine{At: now, Result: r.Result, Agent: a.Label, Conversation: r.conversation, Path: a.Path, Note: a.Note, Review: r.review, Sent: sent}
 	line.Verdict = closing
 	if cmd, ok := resumes[a.Label]; ok {
 		line.Resume = cmd + r.conversation
@@ -242,21 +252,40 @@ func (r observation) close(c *tmux.Client, now time.Time, h history, log func(lo
 		return err
 	}
 	var refusal error
+	checked := r
 	still := func() error {
-		_, refusal = recheck(c, now, h, r)
+		checked, refusal = recheck(c, now, h, r)
 		return refusal
 	}
+	unasked := control.Unasked{Rest: r.rest, Last: func(kill func() error) error {
+		return r.box.Hold(func() error {
+			if why := checked.again(); why != "" {
+				refusal = errors.New(why)
+			} else if m, err := mode(); err != nil {
+				refusal = errors.New("cannot read the switch")
+			} else if m != on {
+				refusal = errors.New("switched off")
+			}
+			if refusal != nil {
+				return refusal
+			}
+			return kill()
+		})
+	}}
 	var killed bool
-	var err error
 	if a.Boss {
-		line.Record, err = control.CloseBossRested(c, r.owner, a, r.rest, still)
+		line.Record, err = control.CloseBossRested(c, r.owner, a, unasked, still)
 		// Its record stays only when it is gone, also when a step after the kill failed
 		killed = line.Record != ""
 	} else {
 		var done control.Closed
-		done, err = control.CloseRested(c, r.owner, a, r.rest, still)
+		done, err = control.CloseRested(c, r.owner, a, unasked, still)
 		line.Results, line.Record, killed = done.Results, done.Record, done.Killed
 		if killed {
+			if err != nil {
+				// After the kill only the local git and dev's own files fail: no private URL
+				line.Left = err.Error()
+			}
 			// As dev agent close writes it
 			e := selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(true), Cost: a.CostUSD, PR: done.PR}
 			if rounds, notFixed, ok := selector.ReviewFields(r.review); ok && strings.HasPrefix(a.Note, inbox.Finished) {

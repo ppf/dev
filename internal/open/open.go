@@ -468,7 +468,10 @@ func (opts Options) createLayout(c *tmux.Client, session, path, agentCmd string,
 	shells = append(shells, right, run("split-window", "-t", right, "-v", "-c", path, "-PF", "#{pane_id}"))
 	for _, shell := range shells {
 		run("send-keys", "-t", shell, cd+"clear", "Enter")
+		run("set-option", "-p", "-t", shell, sidebar.OptMade, sidebar.MadeShell)
 	}
+	run("set-option", "-p", "-t", lazygit, sidebar.OptMade, "lazygit")
+	run("set-option", "-p", "-t", nvim, sidebar.OptMade, "nvim")
 	run("select-pane", "-t", nvim)
 
 	run("select-window", "-t", target+"1")

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
@@ -27,7 +28,7 @@ var now = time.Unix(1800000000, 0)
 type fields map[string]string
 
 func sessionFields(name, id, starter string) fields {
-	return fields{"socket_path": socket, "session_name": name, "session_id": "$" + id, "session_created": "1799980000", "session_attached": "0", "window_index": "1", "pane_id": "%" + id, "pane_current_command": "claude", "@agent_cmd": "claude", "@agent_state": "idle", "@agent_since": "1799989000", "@agent_prompts": "3", "@agent_prompt_at": "1799985000", "@agent_session": "c1", "@dev_started_by": starter, "@agent_background": "0", "pane_dead": "0", "capture": blank}
+	return fields{"socket_path": socket, "session_name": name, "session_id": "$" + id, "session_created": "1799980000", "session_attached": "0", "window_index": "1", "pane_id": "%" + id, "pane_current_command": "claude", "@agent_cmd": "claude", "@agent_state": "idle", "@agent_since": "1799989000", "@agent_prompts": "3", "@agent_prompt_at": "1799985000", "@agent_session": "c1", "@dev_started_by": starter, "@agent_background": "0", "pane_dead": "0", "capture": blank, "pane_pid": "4" + id, "layout": "0/zsh 1/4" + id + "/claude/0// "}
 }
 
 // Only read operations exist on this server. A kill, a state repair or a
@@ -67,6 +68,9 @@ func server(t *testing.T, rows ...fields) *tmux.Client {
 					return "", fmt.Errorf("no capture")
 				}
 				return row["capture"], nil
+			}
+			if strings.HasPrefix(format, "#{session_last_attached}/") {
+				return row["layout"] + "\n", nil
 			}
 			if key, ok := strings.CutPrefix(format, "#{"); ok && !strings.Contains(format, tmux.Sep) && target != "" {
 				return row[strings.TrimSuffix(key, "}")] + "\n", nil
@@ -250,6 +254,20 @@ func TestWorkerSafety(t *testing.T) {
 		{"no agent", "pane_current_command", "zsh", report, NoAgent},
 		{"bad created", "session_created", "x", failed, "creation time"},
 		{"foreign PR", "", "", failed, "verify linked PR"},
+		{"prompt in the tick's second", "@agent_prompt_at", "1799999940", report, "prompted after"},
+		{"prompt before the tick", "@agent_prompt_at", "1799999939", would, "finished"},
+		{"sent, not taken", control.OptSent, "1799989001000000000", refused, "not taken yet"},
+		{"sent, taken", control.OptSent, "1799988999000000000", later, "second check"},
+		{"damaged send", control.OptSent, "x", failed, "send time"},
+		{"dev's layout", "layout", "0/zsh 1/50/dev/1// 1/42/claude/0// 1/51/lazygit/0/lazygit/ 1/52/zsh/0/shell/ 2/53/nvim/0/nvim/ ", would, "finished"},
+		{"dev's layout, opened before", "layout", "1799981000/zsh 1/42/claude/0// 2/53/nvim/0/nvim/ ", refused, "opened before"},
+		{"a job in a shell", "layout", "0/zsh 1/42/claude/0// 1/52/node/0/shell/ ", refused, "a job"},
+		{"another window", "layout", "0/zsh 1/42/claude/0// 2/53/zsh/0// ", refused, "isn't dev's own"},
+		{"another pane", "layout", "0/zsh 1/42/claude/0// 1/53/less file/0/shell/ ", refused, "isn't dev's own"},
+		{"a worker's previews", "layout", "0/zsh 1/42/claude/0// 1/53/dev/0//previews ", refused, "isn't dev's own"},
+		{"no panes", "layout", "", failed, "its panes"},
+		{"item added during the GitHub calls", "", "", refused, "items changed"},
+		{"note during the GitHub calls", "", "", refused, "undelivered note"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := isolate(t)
@@ -343,6 +361,20 @@ func TestWorkerSafety(t *testing.T) {
 				t.Setenv("HEAD_PRS", `[{"number":2,"state":"open","base":{"repo":{"full_name":"example/project"}}}]`)
 			case "gh failure":
 				t.Setenv("GH_EXIT", "1")
+			case "item added during the GitHub calls", "note during the GitHub calls":
+				// The check's look at the server's folder comes with them, after the first look at the lists
+				reads, arrived := c, false
+				c = tmux.NewFake(func(args []string) (string, error) {
+					if args[len(args)-1] == "#{pid}" && !arrived {
+						arrived = true
+						if strings.HasPrefix(tt.name, "item") {
+							link(t, reads, "%1", "w", false, "")
+						} else if err := inbox.AddPendingNote(socket, "boss-test", inbox.Note{Worker: "w", Kind: inbox.Finished}); err != nil {
+							t.Error(err)
+						}
+					}
+					return reads.Run(args...)
+				})
 			}
 			r := check(t, c, "w", tt.verdict, tt.why)
 			if _, err := os.Stat(ghLog); tt.name == "two hours" && err == nil {
@@ -396,6 +428,9 @@ func TestWorkerSafety(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
+		git(t, wt, "checkout", "-q", "--detach")
+		check(t, c, "w", refused, "detached HEAD")
+		git(t, wt, "checkout", "-q", "test")
 		git(t, wt, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing"))
 		check(t, c, "w", failed, "origin")
 		git(t, wt, "remote", "remove", "origin")
@@ -426,6 +461,8 @@ func TestBossSafety(t *testing.T) {
 		{"damaged history", "", "", failed, "linked items"},
 		{"codex", "pane_current_command", "codex", would, "finished"},
 		{"codex shell", "pane_current_command", "codex", refused, "background task"},
+		{"its previews, opened before", "layout", "1799981000/zsh 1/42/claude/0//coordinator 1/53/dev/0//previews 1/54/dev/1// ", would, "finished"},
+		{"another window", "layout", "0/zsh 1/42/claude/0//coordinator 2/53/zsh/0// ", refused, "isn't dev's own"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := isolate(t)

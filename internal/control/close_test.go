@@ -401,12 +401,13 @@ func TestKillWorkerGuarded(t *testing.T) {
 // A rest that is no number makes no kill condition: its text would go into a tmux format as it is.
 func TestRestGuard(t *testing.T) {
 	a := Agent{Session: "w", Pane: "%2"}
-	rest := Rest{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3"}
+	const panes = "0/zsh 1/42/claude/0// "
+	rest := Rest{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Layout: panes}
 	g, err := rest.guard(a)
 	if err != nil || g.Pane != "%2" || g.Session != "$2" {
 		t.Fatalf("guard %+v, %v", g, err)
 	}
-	for _, want := range []string{"$2-1799980000}", "#{==:#{session_attached},0}", "#{==:#{@agent_prompts},3}", "#{==:#{@agent_since},1799989000}", "#{==:#{@dev_sent},}"} {
+	for _, want := range []string{"$2-1799980000}", "#{==:#{session_attached},0}", "#{==:#{@agent_prompts},3}", "#{==:#{@agent_since},1799989000}", "#{==:#{@dev_sent},}", "} }}," + panes + "}"} {
 		if !strings.Contains(g.If, want) {
 			t.Errorf("condition %q lacks %q", g.If, want)
 		}
@@ -417,12 +418,14 @@ func TestRestGuard(t *testing.T) {
 		t.Errorf("no prompt yet: %+v, %v", g, err)
 	}
 	for _, bad := range []Rest{
-		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3,1}"},
-		{ID: "$2", Created: "1799980000", Since: "", Prompts: "3"},
-		{ID: "$2", Created: "#{pane_id}", Since: "1799989000", Prompts: "3"},
-		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Sent: "x"},
-		{ID: "w", Created: "1799980000", Since: "1799989000", Prompts: "3"},
-		{ID: "2", Created: "1799980000", Since: "1799989000", Prompts: "3"},
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3,1}", Layout: panes},
+		{ID: "$2", Created: "1799980000", Since: "", Prompts: "3", Layout: panes},
+		{ID: "$2", Created: "#{pane_id}", Since: "1799989000", Prompts: "3", Layout: panes},
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Sent: "x", Layout: panes},
+		{ID: "w", Created: "1799980000", Since: "1799989000", Prompts: "3", Layout: panes},
+		{ID: "2", Created: "1799980000", Since: "1799989000", Prompts: "3", Layout: panes},
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3"},
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Layout: "0/zsh 1/42/a,b}/0// "},
 	} {
 		if g, err := bad.guard(a); err == nil || g != nil || !strings.Contains(err.Error(), "not closed") {
 			t.Errorf("%+v: guard %+v, %v", bad, g, err)
@@ -459,8 +462,15 @@ func TestUntouched(t *testing.T) {
 		{"tracked change", func(wt string) { write(filepath.Join(wt, "file"), "edited") }, "uncommitted changes"},
 		{"commit", func(wt string) { git(wt, "commit", "-qm", "late", "--allow-empty") }, "a commit"},
 		{"new file", func(wt string) { write(filepath.Join(wt, "late.txt"), "late") }, "untracked files"},
+		{"another branch", func(wt string) { git(wt, "checkout", "-q", "-b", "late") }, "left its branch"},
+		{"no branch", func(wt string) { git(wt, "checkout", "-q", "--detach") }, "left its branch"},
+		{"ignored result", func(wt string) {
+			write(filepath.Join(wt, ".git", "info", "exclude"), "RESULT.md\n")
+			write(filepath.Join(wt, "RESULT.md"), "late")
+		}, "RESULT.md that git ignores"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
 			wt := t.TempDir()
 			git(wt, "init", "-q", "-b", "main")
 			write(filepath.Join(wt, "file"), "first")
@@ -469,7 +479,7 @@ func TestUntouched(t *testing.T) {
 			write(filepath.Join(wt, "notes.txt"), "kept in the results")
 			head := git(wt, "rev-parse", "HEAD")
 			tt.change(wt)
-			err := untouched(wt, head, []string{"notes.txt"})
+			err := untouched(wt, "main", head, "w", []string{"notes.txt"})
 			if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("untouched = %v, want %q", err, tt.want)
 			}

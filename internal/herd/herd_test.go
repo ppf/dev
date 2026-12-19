@@ -415,7 +415,8 @@ func TestDialogKeys(t *testing.T) {
 	}
 	_, cmd := press(m, "2")
 	cmd()
-	if !slices.Equal(ran, []string{"send-keys -t %5 -l 2"}) {
+	// Marked first: a close by dev itself must see it before the worker's hook tells of it
+	if len(ran) != 2 || !strings.HasPrefix(ran[0], "set-option -p -t %5 "+control.OptSent+" ") || ran[1] != "send-keys -t %5 -l 2" {
 		t.Errorf("2 on the waiting worker ran %q", ran)
 	}
 }

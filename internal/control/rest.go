@@ -29,6 +29,54 @@ func RestInput(c *tmux.Client, a Agent) (string, error) {
 	return "", nil
 }
 
+// layoutFormat is everything open in the session of the pane it is read at: when a client was last attached, the name of
+// its shell, and each pane's window, process, command, whether it is the sidebar, and dev's marks (OptMade, OptBossPane).
+const layoutFormat = "#{session_last_attached}/#{b:default-shell} #{W:#{P:#{window_index}/#{pane_pid}/#{pane_current_command}/" +
+	"#{==:#{pane_id},#{@sidebar_pane}}/#{" + sidebar.OptMade + "}/#{" + sidebar.OptBossPane + "} }}"
+
+// RestPanes refuses a session with anything open beside a's pane that isn't surely dev's own with nothing in it: the
+// sidebar, a boss's previews, and the panes dev laid out (OptMade), still at what dev started in them, in a session no
+// client was ever attached to; whoever was may have left text in the editor or a job in a shell. layout is what it saw,
+// for the kill's guard (Rest).
+func RestPanes(c *tmux.Client, a Agent) (layout, why string, err error) {
+	pid, err := c.Run("display-message", "-p", "-t", a.Pane, "#{pane_pid}")
+	if err != nil {
+		return "", "", err
+	}
+	out, err := c.Run("display-message", "-p", "-t", a.Pane, layoutFormat)
+	if err != nil {
+		return "", "", err
+	}
+	// Whole, with its trailing space: the guard compares it as it is
+	layout = strings.TrimSuffix(out, "\n")
+	session, panes, _ := strings.Cut(layout, " ")
+	attached, shell, _ := strings.Cut(session, "/")
+	made, found := false, false
+	for p := range strings.FieldsSeq(panes) {
+		f := strings.Split(p, "/")
+		switch {
+		case len(f) != 6:
+			return layout, "a window or pane that isn't dev's own", nil
+		case f[1] == strings.TrimSpace(pid):
+			found = true
+		case f[3] == "1", a.Boss && f[5] == sidebar.RolePreviews:
+		case f[4] != "" && (f[2] == f[4] || f[2] == shell):
+			made = true
+		case f[4] != "":
+			return layout, "a job in one of its shells", nil
+		default:
+			return layout, "a window or pane that isn't dev's own", nil
+		}
+	}
+	switch {
+	case !found:
+		return "", "", errors.New("its panes don't list its agent's")
+	case made && attached != "" && attached != "0":
+		return layout, "opened before: its editor or shells may hold work", nil
+	}
+	return layout, "", nil
+}
+
 // RestTree checks a worker without taking any of Close's actions. Only
 // fixed reasons reach the log: command errors may contain private URLs.
 func RestTree(c *tmux.Client, a Agent, wt string) (string, error) {
@@ -57,6 +105,10 @@ func RestTree(c *tmux.Client, a Agent, wt string) (string, error) {
 	if err != nil {
 		return "", errors.New("cannot read branch")
 	}
+	if branch == "" {
+		// No branch would hold a commit made while it closes
+		return "detached HEAD", nil
+	}
 	_, err = worktree.OriginURL(wt)
 	if errors.Is(err, worktree.ErrNoOrigin) {
 		return "no origin to verify delivery", nil
@@ -68,14 +120,12 @@ func RestTree(c *tmux.Client, a Agent, wt string) (string, error) {
 	if err != nil {
 		return "", errors.New("cannot fetch or verify origin HEAD")
 	}
-	if branch != "" {
-		open, err := branchOpen(wt, branch)
-		if err != nil {
-			return "", errors.New("cannot check open PRs")
-		}
-		if open {
-			return "open PR", nil
-		}
+	open, err := branchOpen(wt, branch)
+	if err != nil {
+		return "", errors.New("cannot check open PRs")
+	}
+	if open {
+		return "open PR", nil
 	}
 	kind, changes, err := changesOf(wt, head)
 	// GitHub's 422 for a commit never pushed: no PR has it

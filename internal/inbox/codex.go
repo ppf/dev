@@ -197,7 +197,7 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 		}
 	}
 	// As send does before its batch goes
-	if err := control.MarkSent(c, a.Pane); err != nil {
+	if err := control.MarkSent(c, a.Pane, q.Text); err != nil {
 		return false, errors.Join(err, b.Box.unsendIf(same))
 	}
 	limit := 1

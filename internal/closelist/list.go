@@ -56,6 +56,7 @@ type observation struct {
 	Result
 	Identity  string
 	Prompts   string
+	Sent      string // when dev last gave it something (control.OptSent)
 	Confirmed bool
 	Told      []string // reasons already sent, each once
 	socket    string
@@ -71,6 +72,10 @@ type observation struct {
 	rest         control.Rest
 	conversation string
 	review       string
+	// The inbox a note about its work goes to (a boss: its own), held during the kill, and the last look under it, which
+	// says why it would not close any more, "" for nothing
+	box   inbox.Box
+	again func() string
 }
 
 type session struct {
@@ -214,7 +219,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 			return failed, "invalid idle time"
 		}
 		r.IdleSince = time.Unix(sec, 0)
-		r.Prompts = p.Prompts
+		r.Prompts, r.Sent = p.Prompts, p.Sent
 		r.Confirmed = s.previous.sameRest(*r, s.now)
 	}
 	var wt string
@@ -244,6 +249,20 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		return refused, "open prompt or decision"
 	case r.IdleSince.IsZero():
 		return refused, "no trusted hook state"
+	}
+	if p.Sent != "" {
+		sent, err := strconv.ParseInt(p.Sent, 10, 64)
+		if err != nil {
+			return failed, "invalid last send time"
+		}
+		// No hook told of it: a paste before its Enter, a queued prompt, keys. In the idle time's own second it can't be
+		// told apart, but is as old as the rest
+		if time.Unix(0, sent).Unix() > r.IdleSince.Unix() {
+			r.silent = true
+			return refused, "something sent to it not taken yet"
+		}
+	}
+	switch {
 	case a.Boss && v.Off == "off":
 		r.silent = true
 		return refused, "supervision switched off"
@@ -307,35 +326,8 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		r.silent = true
 		return refused, "last turn failed"
 	}
-	if why, err := parent.notes(v.Name); err != nil {
-		return failed, "cannot read supervising inbox"
-	} else if why != "" {
-		r.silent = true
-		return refused, why
-	}
-	if a.Boss {
-		if why, err := v.notes(""); err != nil {
-			return failed, "cannot read inbox"
-		} else if why != "" {
-			r.silent = true
-			return refused, why
-		}
-		own, err := todo.Snapshot(s.c, a.Pane, s.now)
-		if err != nil {
-			return failed, "cannot read own list"
-		}
-		if bossclear.OpenAsk(own) {
-			r.silent = true
-			return refused, "open ask"
-		}
-		thread, err := bossclear.OpenThread(s.c, a.Session, s.now)
-		if err != nil {
-			return failed, "cannot check open threads"
-		}
-		if thread != nil {
-			r.Detail, r.With, r.Awaits = thread.ID, thread.Messages[0].To, thread.Last().From == a.Session
-			return refused, "open thread"
-		}
+	if verdict, why := s.held(v, parent, a, r); why != "" {
+		return verdict, why
 	}
 	if !a.Boss && !linked {
 		return report, unlinked
@@ -349,7 +341,8 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 			return refused, "last prompt time unknown"
 		case err != nil:
 			return failed, "invalid last prompt time"
-		case at > ticked:
+		case at >= ticked:
+			// Both are whole seconds: in the same one the prompt may be the later
 			return report, reworked
 		}
 	}
@@ -362,8 +355,7 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		r.silent = true
 		return refused, stillOpen
 	}
-	slices.Sort(links)
-	for _, link := range slices.Compact(links) {
+	for _, link := range links {
 		if !strings.HasPrefix(link, "https://github.com/") {
 			return failed, "cannot verify linked PR"
 		}
@@ -394,21 +386,88 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		r.forgotten = !a.Boss
 		return refused, stillOpen
 	}
+	// The lists and inboxes again, which the pane shows nothing of: the calls since the first look take a while
+	again := func() (verdict, why string) {
+		list, err := todo.Verified(s.c, owner.Pane, s.now)
+		if err != nil {
+			return failed, "cannot read linked items"
+		}
+		if l, i, t, u := linkedItems(list, v.Name, start); l != linked || i != item || t != ticked || !slices.Equal(u, links) {
+			return refused, "its items changed during check"
+		}
+		return s.held(v, parent, a, r)
+	}
+	if verdict, why := again(); why != "" {
+		return verdict, why
+	}
 	// Without it the log of its close couldn't say how to go on with it
 	if r.conversation = cmp.Or(p.Session, p.Thread, p.Codex); r.conversation == "" {
 		r.silent = true
 		return refused, "conversation id unknown"
 	}
+	layout, why, err := control.RestPanes(s.c, a)
+	if err != nil {
+		return failed, "cannot read its panes"
+	}
+	if why != "" {
+		return refused, why
+	}
 	if !r.Confirmed {
 		return later, "need a second check of the same rest"
 	}
+	told := parent
+	if a.Boss {
+		told = v
+	}
+	if r.box, err = told.inbox(); err != nil {
+		return failed, "cannot read inbox"
+	}
 	r.agent, r.owner, r.review = a, owner.Pane, p.Review
-	r.rest = control.Rest{ID: v.ID, Created: v.Created, Since: p.Since, Prompts: p.Prompts, Sent: p.Sent}
+	r.again = func() string { _, why := again(); return why }
+	r.rest = control.Rest{ID: v.ID, Created: v.Created, Since: p.Since, Prompts: p.Prompts, Sent: p.Sent, Layout: layout}
 	return would, "idle and finished"
 }
 
+// held is what the inboxes, and a boss's own list and threads, have against closing v, "" for nothing.
+func (s scan) held(v, parent session, a control.Agent, r *observation) (verdict, why string) {
+	if why, err := parent.notes(v.Name); err != nil {
+		return failed, "cannot read supervising inbox"
+	} else if why != "" {
+		r.silent = true
+		return refused, why
+	}
+	if !a.Boss {
+		return "", ""
+	}
+	if why, err := v.notes(""); err != nil {
+		return failed, "cannot read inbox"
+	} else if why != "" {
+		r.silent = true
+		return refused, why
+	}
+	own, err := todo.Snapshot(s.c, a.Pane, s.now)
+	if err != nil {
+		return failed, "cannot read own list"
+	}
+	if bossclear.OpenAsk(own) {
+		r.silent = true
+		return refused, "open ask"
+	}
+	thread, err := bossclear.OpenThread(s.c, a.Session, s.now)
+	if err != nil {
+		return failed, "cannot check open threads"
+	}
+	if thread != nil {
+		r.Detail, r.With, r.Awaits = thread.ID, thread.Messages[0].To, thread.Last().From == a.Session
+		return refused, "open thread"
+	}
+	return "", ""
+}
+
+func (v session) inbox() (inbox.Box, error) { return inbox.Open(v.Socket, v.ID+"-"+v.Created) }
+
 func (v session) notes(worker string) (string, error) {
-	b, err := inbox.Open(v.Socket, v.ID+"-"+v.Created)
+	b, err := v.inbox()
 	if err != nil {
 		return "", err
 	}
@@ -445,5 +504,6 @@ func linkedItems(list todo.List, name string, start int64) (linked bool, open in
 			}
 		}
 	}
-	return linked, open, ticked, links
+	slices.Sort(links)
+	return linked, open, ticked, slices.Compact(links)
 }

@@ -61,6 +61,44 @@ func private(t *testing.T, name, dir, root string) (*tmux.Client, func(args ...s
 	return c, run
 }
 
+// attach attaches a client to session on the server of private(name) and returns what takes it off again.
+func attach(t *testing.T, name, session string, c *tmux.Client) (leave func()) {
+	t.Helper()
+	attached := func() string {
+		out, err := c.Run("display-message", "-p", "-t", tmux.SessionTarget(session), "#{session_attached}")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(out)
+	}
+	wait := func(want string) {
+		for end := time.Now().Add(10 * time.Second); attached() != want; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("%s: %s clients, want %s", session, attached(), want)
+			}
+		}
+	}
+	// A control client is one as any other
+	client := exec.Command("tmux", "-L", socketName(name), "-f", "/dev/null", "-C", "attach-session", "-t", tmux.SessionTarget(session))
+	client.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "TMUX") })
+	stdin, err := client.StdinPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := client.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wait("1")
+	return func() {
+		if attached() != "1" {
+			t.Errorf("%s: the user's client was taken off it", session)
+		}
+		_ = stdin.Close()
+		_ = client.Wait()
+		wait("0")
+	}
+}
+
 // rested marks session name's pane an agent at rest for an hour at at, with options over that.
 func rested(run func(args ...string) string, name string, at time.Time, options ...string) {
 	stamp := func(d time.Duration) string { return strconv.FormatInt(at.Add(d).Unix(), 10) }
@@ -92,11 +130,16 @@ func TestPrivateCloseList(t *testing.T) {
 		"typed":      nil,
 		"open":       nil,
 		"dirty":      nil,
+		"laid-out":   nil,
+		"opened":     nil,
+		"job":        nil,
+		"window":     nil,
 	}
 	want := map[string]string{"manager": "manager has its own rules", "manual": "started by hand", "boss-test": "has workers",
 		"boss-done": "idle and finished", "finished": "idle and finished", "waiting": "planned wait", "limited": "usage limit",
 		"background": "background task or monitor", "prompted": reworked, "unknown": "conversation id unknown",
-		"typed": "typed text", "open": "item #", "dirty": "uncommitted files"}
+		"typed": "typed text", "open": "item #", "dirty": "uncommitted files", "laid-out": "idle and finished",
+		"opened": "opened before", "job": "a job in one of its shells", "window": "a window or pane that isn't dev's own"}
 	// A worker's item needs its boss
 	for _, name := range append([]string{"manager", "boss-test", "boss-done", "manual"}, slices.Sorted(maps.Keys(workers))...) {
 		cwd, typed := root, ""
@@ -125,6 +168,21 @@ func TestPrivateCloseList(t *testing.T) {
 		}
 	}
 	write(t, filepath.Join(filepath.Dir(wt), "dirty", "new.go"), "uncommitted")
+	// As dev agent start lays a worker out: panes of its own beside the agent and in a second window
+	for name, made := range map[string]string{"laid-out": "sleep", "opened": "sleep", "job": sidebar.MadeShell, "window": ""} {
+		for _, add := range [][]string{{"split-window", "-d", "-t", name}, {"new-window", "-d", "-t", name}} {
+			pane := run(append(add, "-PF", "#{pane_id}", "exec sleep 300")...)
+			if made != "" {
+				run("set-option", "-p", "-t", pane, sidebar.OptMade, made)
+			}
+		}
+	}
+	attach(t, "list", "opened", c)()
+	if err := control.MarkSent(c, run("display-message", "-p", "-t", "finished", "#{pane_id}"), "last order"); err != nil {
+		t.Fatal(err)
+	}
+	// As old as its last prompt
+	run("set-option", "-p", "-t", "finished", control.OptSent, stamp(-2*time.Hour)+"000000000")
 	sessions := func() string { return strings.Join(strings.Fields(run("list-sessions", "-F", "#{session_name}")), " ") }
 	logged := func(verdict string) []string {
 		data, err := os.ReadFile(filepath.Join(dir, "close-list.jsonl"))
@@ -172,7 +230,7 @@ func TestPrivateCloseList(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	left := strings.Join(slices.DeleteFunc(strings.Fields(all), func(name string) bool { return name == "finished" || name == "boss-done" }), " ")
+	left := strings.Join(slices.DeleteFunc(strings.Fields(all), func(name string) bool { return name == "finished" || name == "boss-done" || name == "laid-out" }), " ")
 	if now := sessions(); now != left {
 		t.Errorf("sessions %s, want %s", now, left)
 	}
@@ -181,16 +239,19 @@ func TestPrivateCloseList(t *testing.T) {
 	for _, line := range closes {
 		t.Log("close log:", strings.ReplaceAll(line, filepath.Dir(dir), "<state>"))
 	}
-	if len(closes) != 2 || len(logged(closing)) != 2 || len(logged(notClosed)) != 0 ||
-		!strings.Contains(closes[0]+closes[1], `"resume":"claude --resume conversation-finished"`) ||
-		!strings.Contains(closes[0]+closes[1], `"resume":"claude --resume conversation-boss-done"`) {
+	if text := strings.Join(closes, "\n"); len(closes) != 3 || len(logged(closing)) != 3 || len(logged(notClosed)) != 0 ||
+		!strings.Contains(text, `"resume":"claude --resume conversation-finished"`) || !strings.Contains(text, `"sent":"last order"`) ||
+		!strings.Contains(text, `"resume":"claude --resume conversation-boss-done"`) || strings.Contains(text, `"left"`) {
 		t.Errorf("close log: %q, not closed: %q", closes, logged(notClosed))
 	}
 	if _, err := os.Stat(wt); !os.IsNotExist(err) {
 		t.Errorf("the closed worker's worktree: %v", err)
 	}
+	if left := git(t, filepath.Join(filepath.Dir(wt), "dirty"), "branch", "--list", "test", "laid-out"); left != "" {
+		t.Errorf("the closed workers' branches: %s", left)
+	}
 	records, bad, err := sidebar.Records()
-	if err != nil || bad != nil || len(records) != 2 {
+	if err != nil || bad != nil || len(records) != 3 {
 		t.Fatalf("archive records %+v, %v, %v", records, bad, err)
 	}
 	for _, r := range records {
@@ -247,9 +308,6 @@ func TestPrivateGuardRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	attached := func(session string) string {
-		return run("display-message", "-p", "-t", tmux.SessionTarget(session), "#{session_attached}")
-	}
 	var tried []string
 	for _, r := range rows {
 		if r.Verdict != would {
@@ -268,30 +326,18 @@ func TestPrivateGuardRefuses(t *testing.T) {
 				run("set-option", "-p", "-t", r.agent.Pane, control.OptSent, "1")
 				return func() { run("set-option", "-p", "-u", "-t", r.agent.Pane, control.OptSent) }
 			}},
-			{"the user", func() func() {
-				// A control client is one as any other
-				client := exec.Command("tmux", "-L", socketName("guard"), "-f", "/dev/null", "-C", "attach-session", "-t", tmux.SessionTarget(r.Session))
-				client.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "TMUX") })
-				stdin, err := client.StdinPipe()
-				if err != nil {
+			{"keys dev sends, which no hook counts", func() func() {
+				if err := control.SendText(c, r.agent.Pane, ""); err != nil {
 					t.Fatal(err)
 				}
-				if err := client.Start(); err != nil {
-					t.Fatal(err)
-				}
-				for end := time.Now().Add(10 * time.Second); attached(r.Session) != "1"; time.Sleep(50 * time.Millisecond) {
-					if time.Now().After(end) {
-						t.Fatal("no client attached")
-					}
-				}
-				return func() {
-					if attached(r.Session) != "1" {
-						t.Errorf("%s: the user's client was taken off it", r.Session)
-					}
-					_ = stdin.Close()
-					_ = client.Wait()
-				}
+				return func() { run("set-option", "-p", "-u", "-t", r.agent.Pane, control.OptSent) }
 			}},
+			{"a window", func() func() {
+				id := run("new-window", "-d", "-t", r.Session, "-PF", "#{window_id}", "exec sleep 300")
+				return func() { run("kill-window", "-t", id) }
+			}},
+			// Last: a client that was there once is seen too
+			{"the user", func() func() { return attach(t, "guard", r.Session, c) }},
 		} {
 			// The second check is the last one before the kill
 			checks, leave := 0, func() {}
@@ -302,10 +348,11 @@ func TestPrivateGuardRefuses(t *testing.T) {
 				return nil
 			}
 			var done control.Closed
+			unasked := control.Unasked{Rest: r.rest, Last: func(kill func() error) error { return kill() }}
 			if r.agent.Boss {
-				_, err = control.CloseBossRested(c, r.owner, r.agent, r.rest, last)
+				_, err = control.CloseBossRested(c, r.owner, r.agent, unasked, last)
 			} else {
-				done, err = control.CloseRested(c, r.owner, r.agent, r.rest, last)
+				done, err = control.CloseRested(c, r.owner, r.agent, unasked, last)
 			}
 			t.Log("guard:", r.Session, "|", arrival.name, "|", err)
 			if err == nil || !strings.Contains(err.Error(), "still there after kill-session") || done.Killed || done.Branch != "" || checks != 2 {
@@ -337,26 +384,145 @@ func TestPrivateGuardRefuses(t *testing.T) {
 	if start, unwritten, err := store.SessionStart(); err != nil || start == 0 || !unwritten {
 		t.Errorf("the boss's last-session file counts as written: start %d, unwritten %v, %v", start, unwritten, err)
 	}
+}
 
-	// A file somebody else writes after the last check: the worker closes, its worktree and branch stay
-	late := filepath.Join(wt, "late.txt")
-	for _, r := range rows {
-		if r.Session != "finished" {
-			continue
-		}
-		checks := 0
-		done, err := control.CloseRested(c, r.owner, r.agent, r.rest, func() error {
-			if checks++; checks == 2 {
-				write(t, late, "late")
-			}
-			return nil
-		})
-		t.Log("late file:", strings.ReplaceAll(fmt.Sprint(err), wt, "<worktree>"))
-		if err == nil || !done.Killed || done.Branch != "" || strings.Contains(sessions(), "finished") {
-			t.Errorf("closed %+v, sessions %s: %v", done, sessions(), err)
+// What comes after the last recheck stops the close while the lists, the inboxes and the switch still say so; what comes
+// after the kill costs the session, never work: the worktree and its branch stay as they were left, and the log says it.
+func TestPrivateLateArrivals(t *testing.T) {
+	dir := isolate(t)
+	wt := checkout(t)
+	root := t.TempDir()
+	c, run := private(t, "late", dir, root)
+	at := time.Now().Add(time.Minute)
+	socket := run("display-message", "-p", "#{socket_path}")
+	config := filepath.Join(dir, "config.toml")
+	tree := func(name string) string { return filepath.Join(filepath.Dir(wt), name) }
+	note := func(boss, worker string) {
+		if err := inbox.AddPendingNote(socket, boss, inbox.Note{Worker: worker, Kind: inbox.Finished, Text: "late"}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if text, err := os.ReadFile(late); err != nil || string(text) != "late" || git(t, wt, "rev-parse", "--abbrev-ref", "HEAD") != "test" {
-		t.Errorf("the late file or its branch is gone: %q, %v", text, err)
+	arrivals := []struct {
+		name   string
+		killed bool // it comes after the kill
+		arrive func()
+		want   string // the reason the close is refused for, or what is left
+		check  func() // of what must not be lost
+	}{
+		{"switch", false, func() { write(t, config, `auto_close = "list"`) }, "switched off", nil},
+		{"note", false, func() { note("boss-test", "note") }, "undelivered note", nil},
+		{"item", false, func() { addItem(t, c, "boss-test", "item", false, "", at) }, "its items changed during check", nil},
+		{"boss-done", false, func() { note("boss-done", "") }, "undelivered note", nil},
+		{"edit", true, func() { write(t, filepath.Join(tree("edit"), "file"), "late") }, "uncommitted changes", func() {
+			if text, err := os.ReadFile(filepath.Join(tree("edit"), "file")); err != nil || string(text) != "late" {
+				t.Errorf("the late edit: %q, %v", text, err)
+			}
+		}},
+		{"new", true, func() { write(t, filepath.Join(tree("new"), "late"), "late") }, "untracked files", func() {
+			if _, err := os.Stat(filepath.Join(tree("new"), "late")); err != nil {
+				t.Error(err)
+			}
+		}},
+		{"result", true, func() { write(t, filepath.Join(tree("result"), "RESULT.md"), "newer") }, "changed after it was copied", func() {
+			if text, err := os.ReadFile(filepath.Join(tree("result"), "RESULT.md")); err != nil || string(text) != "newer" {
+				t.Errorf("the later result: %q, %v", text, err)
+			}
+			if text, err := os.ReadFile(filepath.Join(dir, "results", "result", "RESULT.md")); err != nil || string(text) != "first" {
+				t.Errorf("the copied result: %q, %v", text, err)
+			}
+		}},
+		{"commit", true, func() { git(t, tree("commit"), "commit", "--allow-empty", "-m", "late") }, "got a commit", func() {
+			if got := git(t, root, "-C", wt, "log", "-1", "--format=%s", "commit"); got != "late" {
+				t.Errorf("the branch is at %q", got)
+			}
+		}},
+	}
+	names := []string{"manager", "boss-test"}
+	for _, a := range arrivals {
+		names = append(names, a.name)
+	}
+	for _, name := range names {
+		starter := "boss-test"
+		if strings.HasPrefix(name, "boss-") || name == "manager" {
+			starter = "manager"
+		}
+		if name != "manager" {
+			cwd := root
+			if starter == "boss-test" {
+				cwd = tree(name)
+				git(t, wt, "worktree", "add", "-b", name, cwd)
+			}
+			run("new-session", "-d", "-s", name, "-c", cwd, box(""))
+			run("set-option", "-t", name, "@dev_started_by", starter)
+		}
+		if starter == "manager" {
+			run("set-option", "-t", name, "@dev_herd", "1")
+		} else {
+			addItem(t, c, "boss-test", name, true, "", at)
+		}
+		rested(run, name, at)
+	}
+	write(t, filepath.Join(tree("result"), "RESULT.md"), "first")
+	for _, ts := range []time.Time{at, at.Add(Interval)} {
+		if err := Tick(c, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, err := read(filepath.Join(dir, "close-list.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	later := at.Add(2 * Interval)
+	rows, err := inspect(c, later, h, func(Result) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range arrivals {
+		i := slices.IndexFunc(rows, func(r observation) bool { return r.Session == a.name })
+		if rows[i].Verdict != would {
+			t.Errorf("%s: %+v", a.name, rows[i].Result)
+			continue
+		}
+		write(t, config, `auto_close = "on"`)
+		checks, tried, arrived := 0, false, false
+		late := tmux.NewFake(func(args []string) (string, error) {
+			if tried = tried || args[0] == "if-shell"; tried && args[0] == "has-session" && a.killed && !arrived {
+				arrived = true
+				a.arrive()
+			}
+			out, err := c.Run(args...)
+			// The last thing a recheck reads; the second one is the last before the kill
+			if strings.HasPrefix(args[len(args)-1], "#{session_last_attached}/") {
+				if checks++; checks == 2 && !a.killed {
+					arrived = true
+					a.arrive()
+				}
+			}
+			return out, err
+		})
+		var lines []logLine
+		if err := rows[i].close(late, later, h, func(l logLine) error { lines = append(lines, l); return nil }); (err != nil) != a.killed {
+			t.Errorf("%s: %v", a.name, err)
+		}
+		if len(lines) != 2 || !arrived || tried != a.killed {
+			t.Errorf("%s: arrived %v, kill tried %v, log %+v", a.name, arrived, tried, lines)
+			continue
+		}
+		_, err := c.Run("has-session", "-t", tmux.SessionTarget(a.name))
+		if !a.killed {
+			t.Log("late:", a.name, "| open |", lines[1].Reason)
+			if err != nil || lines[1].Verdict != notClosed || lines[1].Reason != a.want && lines[1].Reason != "refused: "+a.want {
+				t.Errorf("%s: %v, log %+v", a.name, err, lines[1])
+			}
+			continue
+		}
+		t.Log("late:", a.name, "| closed |", strings.ReplaceAll(strings.ReplaceAll(lines[1].Left, filepath.Dir(wt), "<worktrees>"), filepath.Dir(dir), "<state>"))
+		if err == nil || lines[1].Verdict != closed || !strings.Contains(lines[1].Left, a.want) || !strings.Contains(lines[1].Left, "remain") {
+			t.Errorf("%s: %v, log %+v", a.name, err, lines[1])
+		}
+		if got := git(t, tree(a.name), "rev-parse", "--abbrev-ref", "HEAD"); got != a.name {
+			t.Errorf("%s: its worktree is on %s", a.name, got)
+		}
+		a.check()
 	}
 }

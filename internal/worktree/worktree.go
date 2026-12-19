@@ -2,6 +2,7 @@
 package worktree
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -155,14 +156,16 @@ func Remove(c *tmux.Client, mainRoot, wtPath string) error {
 	return removed(exec.Command("git", "-C", mainRoot, "worktree", "remove", "--force", wtPath))
 }
 
-// RemoveLimited is Remove stopped after fetchLimit, for a close by dev serve, which holds the lock its copies share
-// meanwhile. Stopped, it may leave the worktree in part: a user's own close has no limit.
-func RemoveLimited(c *tmux.Client, mainRoot, wtPath string) error {
+// RemoveClean removes the worktree at wtPath as Remove does, but by git's own check and never forced: git refuses one
+// with a changed or untracked file (an ignored one goes with it). For a close nobody asked for, stopped after fetchLimit:
+// dev serve holds the lock its copies share meanwhile. Stopped, it may leave the worktree in part.
+func RemoveClean(c *tmux.Client, mainRoot, wtPath string) error {
 	if err := ServerOutside(c, wtPath); err != nil {
 		return err
 	}
 	start := time.Now()
-	remove, cancel := gitFor(fetchLimit, mainRoot, "worktree", "remove", "--force", wtPath)
+	// The user's status.showUntrackedFiles=no would hide an untracked file from git's check
+	remove, cancel := gitFor(fetchLimit, mainRoot, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", wtPath)
 	defer cancel()
 	err := removed(remove)
 	if err != nil && time.Since(start) >= fetchLimit {
@@ -352,6 +355,21 @@ func DeleteBranch(root, name string) error {
 	return err
 }
 
+// DeleteBranchAt deletes branch name in the repo at root only while it is at commit, checked by git in the same step, and
+// no worktree has it checked out.
+func DeleteBranchAt(root, name, commit string) error {
+	ref := "refs/heads/" + name
+	used, err := gitOutput(root, "for-each-ref", "--format=%(worktreepath)", ref)
+	if err != nil {
+		return err
+	}
+	if used != "" {
+		return fmt.Errorf("branch %s is checked out in %s", name, used)
+	}
+	_, err = gitOutput(root, "update-ref", "--no-deref", "-d", ref, commit)
+	return err
+}
+
 // Untracked lists wt's untracked files relative to wt, ignored ones left out; a nested repo is one
 // entry ending in /.
 func Untracked(wt string) ([]string, error) {
@@ -422,6 +440,48 @@ func Archive(wt, dir string, paths []string) error {
 		}
 	}
 	return nil
+}
+
+// MoveArchived moves paths, which Archive copied from wt to dir, out of wt over their copies, so what a writer does to one
+// at that moment is kept too. One that no longer is as its copy stays in wt, with those after it.
+func MoveArchived(wt, dir string, paths []string) error {
+	for _, p := range paths {
+		src, dst := filepath.Join(wt, p), filepath.Join(dir, p)
+		if same, err := sameFile(src, dst); err != nil || !same {
+			return cmp.Or(err, fmt.Errorf("%s changed after it was copied to %s", src, dir))
+		}
+		if err := os.Rename(src, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sameFile reports a and b being regular files of the same text, or symlinks to the same target.
+func sameFile(a, b string) (bool, error) {
+	var text [2]string
+	var kind [2]fs.FileMode
+	for i, p := range []string{a, b} {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return false, err
+		}
+		switch kind[i] = info.Mode().Type(); kind[i] {
+		case 0:
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return false, err
+			}
+			text[i] = string(data)
+		case fs.ModeSymlink:
+			if text[i], err = os.Readlink(p); err != nil {
+				return false, err
+			}
+		default:
+			return false, fmt.Errorf("%s is no file or symlink", p)
+		}
+	}
+	return kind[0] == kind[1] && text[0] == text[1], nil
 }
 
 func copyFile(src, dst string) error {
@@ -537,7 +597,7 @@ func gitCmd(dir string, args ...string) *exec.Cmd {
 // gitLimit is how long a git query may take: one that hangs (a stale lock, a dead mount) fails, not holds its caller.
 var gitLimit = time.Minute
 
-// fetchLimit is gitLimit for the slow ones: FetchDefault's fetch and RemoveLimited.
+// fetchLimit is gitLimit for the slow ones: FetchDefault's fetch and RemoveClean.
 var fetchLimit = 2 * time.Minute
 
 // gitQuery is git -C dir args, stopped after gitLimit.

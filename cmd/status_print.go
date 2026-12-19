@@ -67,6 +67,12 @@ var closeReasons = map[string]string{
 	"last prompt time unknown":                                 "nie wiadomo, kiedy dostał ostatnie polecenie",
 	"prompted after its last item was ticked":                  "dostał polecenie po odhaczeniu pozycji",
 	"conversation id unknown":                                  "nie wiadomo, jak wznowić jego rozmowę",
+	"something sent to it not taken yet":                       "nie odebrał jeszcze tego, co do niego wysłano",
+	"its items changed during check":                           "jego pozycje zmieniły się podczas sprawdzania",
+	"detached HEAD":                                            "jego worktree nie jest na żadnym branchu",
+	"a window or pane that isn't dev's own":                    "ma okno lub panel, którego nie otworzył dev",
+	"a job in one of its shells":                               "w jego terminalu coś działa",
+	"opened before: its editor or shells may hold work":        "był już otwierany, w jego edytorze lub terminalu może być praca",
 }
 
 // closeReason is closelist's reason in Polish, its own words when there are none.

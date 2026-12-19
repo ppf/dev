@@ -310,9 +310,9 @@ func (r *promptRig) client() *tmux.Client {
 			r.pasted = string(b)
 			return "", err
 		}
-		if args[0] == "set-option" && args[len(args)-2] == OptSent {
-			// Without its time
-			args = args[:len(args)-1]
+		if args[0] == "set-option" && args[4] == OptSent {
+			// Without its time and text
+			args = args[:5]
 		}
 		r.cmds = append(r.cmds, strings.Join(args, " "))
 		if args[0] == "paste-buffer" && r.pasteErr != nil {
@@ -720,7 +720,7 @@ func TestSendKeys(t *testing.T) {
 	if err := SendKeys(r.client(), "%1", []string{"Esc", "shift+tab", "1", ";", "é"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"send-keys -t %1 Escape", "send-keys -t %1 BTab", "send-keys -t %1 -l 1", `send-keys -t %1 -l \;`, "send-keys -t %1 -l é"}
+	want := []string{marked, "send-keys -t %1 Escape", "send-keys -t %1 BTab", "send-keys -t %1 -l 1", `send-keys -t %1 -l \;`, "send-keys -t %1 -l é"}
 	if !slices.Equal(r.cmds, want) {
 		t.Errorf("cmds = %q, want %q", r.cmds, want)
 	}
@@ -948,11 +948,52 @@ func TestSendText(t *testing.T) {
 		"done;":  `send-keys -t %1 -l -- done\;`,
 		"medium": "send-keys -t %1 -l -- medium",
 	} {
-		var got string
-		c := tmux.NewFake(func(args []string) (string, error) { got = strings.Join(args, " "); return "", nil })
-		if err := SendText(c, "%1", text); err != nil || got != want {
-			t.Errorf("SendText(%q) ran %q, %v; want %q", text, got, err, want)
+		r := &promptRig{}
+		if err := SendText(r.client(), "%1", text); err != nil || !slices.Equal(r.cmds, []string{marked, want}) {
+			t.Errorf("SendText(%q) ran %q, %v; want the mark, then %q", text, r.cmds, err, want)
 		}
+	}
+}
+
+// A pane keeps the last prompt dev gave its agent and the keys since, whatever their text and size; a new prompt drops them.
+func TestLastSent(t *testing.T) {
+	options := map[string]string{}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "display-message" {
+			return options[strings.Trim(args[len(args)-1], "#{}")] + "\n", nil
+		}
+		for cmd := range slices.Values(strings.Split(strings.Join(args, "\x00"), "\x00;\x00")) {
+			f := strings.Split(cmd, "\x00")
+			name, value := f[len(f)-2], f[len(f)-1]
+			if f[0] != "set-option" {
+				continue
+			}
+			if len(value) > 12000 {
+				t.Errorf("%d bytes of %s in one command", len(value), name)
+			}
+			if f[2] == "-a" {
+				value = options[name] + value
+			}
+			options[name] = value
+		}
+		return "", nil
+	})
+	long := strings.Repeat("zażółć; #{x}\n", 3000)
+	if err := MarkSent(c, "%1", long); err != nil {
+		t.Fatal(err)
+	}
+	mark := options[OptSent]
+	if err := errors.Join(SendText(c, "%1", "answer;"), SendKeys(c, "%1", []string{"down", "enter"})); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LastSent(c, "%1"); err != nil || got != long+"\nanswer;\ndown enter" || options[OptSent] == mark {
+		t.Errorf("LastSent = %d bytes, %v, marked %s after %s", len(got), err, options[OptSent], mark)
+	}
+	if err := MarkSent(c, "%1", "next"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := LastSent(c, "%1"); err != nil || got != "next" {
+		t.Errorf("LastSent = %q, %v", got, err)
 	}
 }
 

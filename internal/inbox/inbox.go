@@ -901,6 +901,16 @@ func lockPath(path string) (*os.File, error) {
 	return openbot.LockSnapshot(path)
 }
 
+// Hold runs fn with b locked: no note comes in or goes out meanwhile. fn may read b (RestNotes), not change it.
+func (b Box) Hold(fn func() error) error {
+	lock, err := b.lock()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	return fn()
+}
+
 // read loads the inbox file; a missing one is empty. Call it under lock.
 func (b Box) read() (state, error) {
 	var s state

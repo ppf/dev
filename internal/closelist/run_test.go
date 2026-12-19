@@ -133,7 +133,11 @@ func TestSwitch(t *testing.T) {
 // With the switch on, a worker that took a prompt after it was listed stays, also one dev pasted that its hook hasn't
 // counted yet: its close runs every refusal again, and the server here fails the test on any kill.
 func TestOnLeavesAnotherRest(t *testing.T) {
-	for option, value := range map[string]string{"@agent_prompts": "4", control.OptSent: "1799999999000000000"} {
+	for option, tt := range map[string]struct{ value, reason string }{
+		"@agent_prompts": {"4", "another rest"},
+		control.OptSent:  {"1799999999000000000", "refused: something sent to it not taken yet"},
+		"layout":         {"0/zsh 1/42/claude/0// 1/50/dev/1// ", "another rest"},
+	} {
 		t.Run(option, func(t *testing.T) {
 			isolate(t)
 			wt := checkout(t)
@@ -142,13 +146,13 @@ func TestOnLeavesAnotherRest(t *testing.T) {
 			c := server(t, boss, w)
 			link(t, c, "%1", "w", true, "")
 			r := check(t, c, "w", would, "finished")
-			w[option] = value
+			w[option] = tt.value
 			var lines []logLine
 			if err := r.close(c, now, seen("w"), func(l logLine) error { lines = append(lines, l); return nil }); err != nil {
 				t.Fatal(err)
 			}
 			if len(lines) != 2 || lines[0].Verdict != closing || lines[0].Resume != "claude --resume c1" || lines[0].Path != wt ||
-				lines[1].Verdict != notClosed || lines[1].Reason != "another rest" {
+				lines[1].Verdict != notClosed || lines[1].Reason != tt.reason {
 				t.Fatalf("log %+v", lines)
 			}
 			git(t, wt, "rev-parse", "HEAD")
@@ -264,6 +268,7 @@ func TestSameRest(t *testing.T) {
 		{"another session", func(o *observation) { o.Identity = "b" }, Interval, false},
 		{"another rest", func(o *observation) { o.IdleSince = o.IdleSince.Add(-time.Minute) }, Interval, false},
 		{"another prompt", func(o *observation) { o.Prompts = "2" }, Interval, false},
+		{"another send", func(o *observation) { o.Sent = "2" }, Interval, false},
 		{"failed check", func(o *observation) { o.Verdict = failed }, Interval, false},
 	} {
 		last := r

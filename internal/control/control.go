@@ -4,6 +4,7 @@ package control
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -908,15 +909,59 @@ func NotSent(err error) bool {
 	return errors.As(err, &n)
 }
 
-// OptSent is the pane option of when dev last gave the pane's agent a prompt or a batch of notes (unix nanoseconds),
-// set before it goes in. The agent's hook counts it only later: a close by dev itself kills only while this is
-// unchanged (Rest). Keys (SendKeys, SendText) leave no mark.
-const OptSent = "@dev_sent"
+// OptSent is the pane option of when dev last gave the pane's agent something to work on (a prompt, a batch of notes,
+// keys; unix nanoseconds), set before it goes in. The agent's hook counts it only later: a close by dev itself kills
+// only while this is unchanged (Rest). optSentText is what it was, for that close's log: the last prompt or batch and
+// the keys since, each in base64.
+const (
+	OptSent     = "@dev_sent"
+	optSentText = "@dev_sent_text"
+)
 
-// MarkSent sets OptSent on pane, for a sender that is about to hand its agent something to work on.
-func MarkSent(c *tmux.Client, pane string) error {
-	_, err := c.Run("set-option", "-p", "-t", pane, OptSent, strconv.FormatInt(time.Now().UnixNano(), 10))
-	return err
+// sentChunk is how much of optSentText goes into one tmux command, which tmux caps at 16 KB.
+const sentChunk = 12000
+
+// MarkSent marks pane (OptSent) for a sender that is about to hand its agent text, a prompt or a batch of notes.
+func MarkSent(c *tmux.Client, pane, text string) error { return markSent(c, pane, text, false) }
+
+// markSent is MarkSent, for keys adding text to what went before.
+func markSent(c *tmux.Client, pane, text string, keys bool) error {
+	first, rest := base64.StdEncoding.EncodeToString([]byte(text)), ""
+	set := []string{"set-option", "-p", "-t", pane, optSentText}
+	add := []string{"set-option", "-p", "-a", "-t", pane, optSentText}
+	if keys {
+		first, set = " "+first, add
+	}
+	if len(first) > sentChunk {
+		first, rest = first[:sentChunk], first[sentChunk:]
+	}
+	if _, err := c.Run(append(append([]string{"set-option", "-p", "-t", pane, OptSent, strconv.FormatInt(time.Now().UnixNano(), 10), ";"},
+		set...), first)...); err != nil {
+		return err
+	}
+	for chunk := range slices.Chunk([]byte(rest), sentChunk) {
+		if _, err := c.Run(append(slices.Clone(add), string(chunk))...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// LastSent is the last prompt or batch of notes dev gave pane's agent and the keys since, a line each; "" for none.
+func LastSent(c *tmux.Client, pane string) (string, error) {
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{"+optSentText+"}")
+	if err != nil {
+		return "", err
+	}
+	var sent []string
+	for field := range strings.FieldsSeq(out) {
+		text, err := base64.StdEncoding.DecodeString(field)
+		if err != nil {
+			return "", fmt.Errorf("%s of %s: %w", optSentText, pane, err)
+		}
+		sent = append(sent, string(text))
+	}
+	return strings.Join(sent, "\n"), nil
 }
 
 // paste pastes text into pane and presses Enter; an agy pane's (agy) only while its input box still shows.
@@ -947,7 +992,7 @@ func paste(c *tmux.Client, clk Clock, pane, text string, agy bool, guard func() 
 			return notSent{errors.Join(err, cleanup)}
 		}
 	}
-	if err := MarkSent(c, pane); err != nil {
+	if err := MarkSent(c, pane, text); err != nil {
 		_, cleanup := c.Run("delete-buffer", "-b", buffer)
 		return notSent{errors.Join(err, cleanup)}
 	}
@@ -1220,6 +1265,9 @@ func SendKeys(c *tmux.Client, pane string, keys []string) error {
 		}
 		args[i] = []string{"send-keys", "-t", pane, "-l", k}
 	}
+	if err := markSent(c, pane, strings.Join(keys, " "), true); err != nil {
+		return err
+	}
 	for _, a := range args {
 		if _, err := c.Run(a...); err != nil {
 			return err
@@ -1245,6 +1293,9 @@ func AfterEsc(c *tmux.Client, clk Clock, pane string) error {
 
 // SendText types text into pane literally, as one send-keys.
 func SendText(c *tmux.Client, pane, text string) error {
+	if err := markSent(c, pane, text, true); err != nil {
+		return err
+	}
 	if t, ok := strings.CutSuffix(text, ";"); ok {
 		// An argument's trailing ";" is tmux's command separator
 		text = t + `\;`
@@ -1265,7 +1316,7 @@ func openCodePrompt(c *tmux.Client, pane, text string) error {
 	if err != nil {
 		return notSent{err}
 	}
-	if err := MarkSent(c, pane); err != nil {
+	if err := MarkSent(c, pane, text); err != nil {
 		return notSent{err}
 	}
 	err = opencode.New(id).Prompt(id, text)
