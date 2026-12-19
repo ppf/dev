@@ -806,3 +806,44 @@ func TestLimitLowBoundary(t *testing.T) {
 	}
 	wantLimit(t, "11% left", cachedLimits(t, dir, later)["claude"].Week, LimitOK, 11, later)
 }
+
+func TestRecordClaudeLimitsActiveSession(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	fiveReset, weekReset := now.Add(2*time.Hour), now.Add(80*time.Hour)
+	record := func(at time.Time, id string, cost, five, week float64) {
+		t.Helper()
+		st := claudeStatus(five, fiveReset, week, weekReset)
+		st.SessionID, st.Cost, st.CostOK = id, cost, true
+		if err := RecordClaudeLimits(dir, st, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claude := func(at time.Time) PoolLimits { t.Helper(); return cachedLimits(t, dir, at)["claude"] }
+
+	// Active session s1 and idle session s2 both see initial 80% week use
+	record(now, "s1", 1.0, 40, 80)
+	record(now.Add(time.Minute), "s2", 0.5, 40, 80)
+	wantLimit(t, "initial week", claude(now).Week, LimitOK, 20, now)
+
+	// After a manual reset at the same ResetAt, an active turn (higher cost) lowers use
+	resetAt := now.Add(5 * time.Minute)
+	record(resetAt, "s1", 1.5, 5, 10)
+	wantLimit(t, "5h after manual reset", claude(resetAt).FiveHour, LimitOK, 95, resetAt)
+	wantLimit(t, "week after manual reset", claude(resetAt).Week, LimitOK, 90, resetAt)
+
+	// An idle session sending its frozen old figures does not overwrite the reset or refresh At
+	record(resetAt.Add(time.Minute), "s2", 0.5, 40, 80)
+	wantLimit(t, "5h after idle s2", claude(resetAt.Add(time.Minute)).FiveHour, LimitOK, 95, resetAt)
+	wantLimit(t, "week after idle s2", claude(resetAt.Add(time.Minute)).Week, LimitOK, 90, resetAt)
+
+	// Another active turn with unchanged UsedPct refreshes At so the window doesn't go stale after 30m
+	refreshed := resetAt.Add(35 * time.Minute)
+	record(refreshed, "s1", 2.0, 5, 10)
+	wantLimit(t, "week refreshed At", claude(refreshed).Week, LimitOK, 90, refreshed)
+	q := readClaudePool(dir, refreshed)
+	if !q.Known || !q.At.Equal(refreshed) {
+		t.Errorf("readClaudePool = %+v; want Known=true, At=%v", q, refreshed)
+	}
+}

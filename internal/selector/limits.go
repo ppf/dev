@@ -75,14 +75,24 @@ func ClaudeAccount() string {
 	return dir
 }
 
+type sessionStatus struct {
+	Cost     float64   `json:"cost,omitempty"`
+	CostOK   bool      `json:"cost_ok,omitempty"`
+	FiveUsed *float64  `json:"five_used,omitempty"`
+	WeekUsed *float64  `json:"week_used,omitempty"`
+	At       time.Time `json:"at"`
+}
+
 // accountWindows is one account's windows: each the newest, by its reset, any of its sessions gave.
 type accountWindows struct {
-	FiveHour *Window `json:"five_hour,omitempty"`
-	Week     *Window `json:"week,omitempty"`
+	FiveHour *Window                  `json:"five_hour,omitempty"`
+	Week     *Window                  `json:"week,omitempty"`
+	Sessions map[string]sessionStatus `json:"sessions,omitempty"`
 }
 
 // RecordClaudeLimits keeps the account's limits of a status line's st in stateDir. Every session gives its own last
-// figures, idle ones old ones: of the same reset the highest use counts, and a later reset replaces it.
+// figures, idle ones old ones: of the same reset the highest use counts unless an active session reports a reset or
+// refreshes the timestamp, and a later reset replaces it.
 func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
 	account, path := ClaudeAccount(), filepath.Join(stateDir, claudeLimitsFile)
 	merge := func() (map[string]accountWindows, bool, error) {
@@ -92,12 +102,14 @@ func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
 			return nil, false, err
 		}
 		w := all[account]
-		five, sevenDay := newerLimit(&w.FiveHour, st.FiveHour, fiveHours, now), newerLimit(&w.Week, st.SevenDay, week, now)
+		fiveActive, weekActive, idle, sessionChanged := recordSession(&w, st, now)
+		five := newerLimit(&w.FiveHour, st.FiveHour, fiveHours, now, fiveActive, idle)
+		sevenDay := newerLimit(&w.Week, st.SevenDay, week, now, weekActive, idle)
 		if all == nil {
 			all = map[string]accountWindows{}
 		}
 		all[account] = w
-		return all, five || sevenDay, nil
+		return all, five || sevenDay || sessionChanged, nil
 	}
 	// Most runs change nothing: no lock, no write
 	if _, changed, err := merge(); !changed {
@@ -126,16 +138,78 @@ func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
 	return writeState(path, all)
 }
 
+func recordSession(w *accountWindows, st agent.Status, now time.Time) (fiveActive, weekActive, idle, changed bool) {
+	if st.SessionID == "" || (!st.CostOK && st.FiveHour.ResetsAt == 0 && st.SevenDay.ResetsAt == 0) {
+		return false, false, false, false
+	}
+	prev, seen := w.Sessions[st.SessionID]
+	costUp := seen && st.CostOK && (!prev.CostOK || st.Cost > prev.Cost)
+	fiveChanged := seen && st.FiveHour.ResetsAt > 0 && prev.FiveUsed != nil && st.FiveHour.UsedPct != *prev.FiveUsed
+	weekChanged := seen && st.SevenDay.ResetsAt > 0 && prev.WeekUsed != nil && st.SevenDay.UsedPct != *prev.WeekUsed
+	fiveActive = costUp || fiveChanged
+	weekActive = costUp || weekChanged
+	idle = seen && !fiveActive && !weekActive
+
+	cur := sessionStatus{Cost: st.Cost, CostOK: st.CostOK, FiveUsed: prev.FiveUsed, WeekUsed: prev.WeekUsed, At: now}
+	if st.FiveHour.ResetsAt > 0 {
+		v := st.FiveHour.UsedPct
+		cur.FiveUsed = &v
+	}
+	if st.SevenDay.ResetsAt > 0 {
+		v := st.SevenDay.UsedPct
+		cur.WeekUsed = &v
+	}
+	if seen && sameSessionStatus(prev, cur) {
+		return fiveActive, weekActive, idle, false
+	}
+	if w.Sessions == nil {
+		w.Sessions = map[string]sessionStatus{}
+	}
+	cutoff := now.Add(-week)
+	for id, s := range w.Sessions {
+		if s.At.Before(cutoff) {
+			delete(w.Sessions, id)
+		}
+	}
+	w.Sessions[st.SessionID] = cur
+	return fiveActive, weekActive, idle, true
+}
+
+func sameSessionStatus(a, b sessionStatus) bool {
+	return a.CostOK == b.CostOK && a.Cost == b.Cost && sameFloatPtr(a.FiveUsed, b.FiveUsed) && sameFloatPtr(a.WeekUsed, b.WeekUsed)
+}
+
+func sameFloatPtr(a, b *float64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
 // newerLimit puts l, of a window this long, in *w when it says more, and reports that it did.
-func newerLimit(w **Window, l agent.RateLimit, length time.Duration, now time.Time) bool {
+func newerLimit(w **Window, l agent.RateLimit, length time.Duration, now time.Time, active, idle bool) bool {
 	reset := time.Unix(l.ResetsAt, 0)
 	// One past, or too far ahead to be true (it would never be replaced), says nothing
 	if l.ResetsAt == 0 || !reset.After(now) || reset.After(now.Add(length+time.Hour)) {
 		return false
 	}
-	left := 100 - l.UsedPct
-	if old := *w; old != nil && old.ResetAt != nil && (reset.Before(*old.ResetAt) || reset.Equal(*old.ResetAt) && left >= old.RemainingPct) {
+	if idle {
 		return false
+	}
+	left := 100 - l.UsedPct
+	if old := *w; old != nil && old.ResetAt != nil {
+		if reset.Before(*old.ResetAt) {
+			return false
+		}
+		if reset.Equal(*old.ResetAt) {
+			if active {
+				if !now.After(old.At) && left >= old.RemainingPct {
+					return false
+				}
+			} else if left >= old.RemainingPct {
+				return false
+			}
+		}
 	}
 	*w = &Window{RemainingPct: left, ResetAt: &reset, At: now, Source: SourceStatusline}
 	return true
