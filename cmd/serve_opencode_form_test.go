@@ -81,6 +81,12 @@ func TestOpenCodeFormNotWhole(t *testing.T) {
 			{"key":"q1","title":"Prod: db","description":"Restart?","type":"string","custom":true}]}`},
 		"two labels an emoji's selector apart": {`{"value":"Diff","label":"Diff","description":"Show diff"},{"value":"Code","label":"Code","description":"Show code"}`,
 			`{"value":"❤","label":"❤","description":"Show diff"},{"value":"❤\ufe0f","label":"❤\ufe0f","description":"Show code"}`},
+		"two labels an accent's form apart": {`{"value":"Diff","label":"Diff","description":"Show diff"},{"value":"Code","label":"Code","description":"Show code"}`,
+			`{"value":"Caf\u00e9","label":"Caf\u00e9","description":"Show diff"},{"value":"Cafe\u0301","label":"Cafe\u0301","description":"Show code"}`},
+		"two questions an accent's form apart": {styleForm[strings.Index(styleForm, `{"key":"q0"`):], `{"key":"q0","title":"Caf\u00e9","description":"Re\u0301start?","type":"string","custom":true},
+			{"key":"q1","title":"Cafe\u0301","description":"R\u00e9start?","type":"string","custom":true}]}`},
+		"two questions a header's space apart": {styleForm[strings.Index(styleForm, `{"key":"q0"`):], `{"key":"q0","title":"Prod ","description":"Restart?","type":"string","custom":true},
+			{"key":"q1","title":"","description":"Prod : Restart?","type":"string","custom":true}]}`},
 		"a title over the card's own":   {`"title":"Questions"`, `"title":"` + strings.Repeat("x", maxOpenCodeNote+1) + `"`},
 		"two fields of one key":         {`"key":"q1"`, `"key":"q0"`},
 		"a field without a key":         {`"key":"q1"`, `"key":""`},
@@ -121,6 +127,18 @@ func TestOpenCodeFormNotWhole(t *testing.T) {
 		if res, err := routeQuestionReply(p.d, nil)(req, testPhone, yes); (err == nil && res.Result != pageask.Gone) || len(p.replies) != 0 || p.formAnswered != "" {
 			t.Errorf("%s: reply = %+v, %v; sent %q, answered %q", name, res, err, p.replies, p.formAnswered)
 		}
+	}
+}
+
+// A label is compared as it looks, but its value goes to the server as the server has it.
+func TestOpenCodeFormValueAsIs(t *testing.T) {
+	var f opencode.Form
+	if err := json.Unmarshal([]byte(strings.Replace(styleForm, `"value":"Code","label":"Code"`, `"value":"Cafe\u0301 ","label":"Cafe\u0301 "`, 1)), &f); err != nil {
+		t.Fatal(err)
+	}
+	answer, err := formAnswer(f, []pageask.Pick{{Options: []int{1}}, {Options: []int{0}}})
+	if !formWhole(f) || err != nil || answer["q0"] != "Cafe\u0301 " {
+		t.Errorf("whole=%v, answer %q, %v", formWhole(f), answer, err)
 	}
 }
 

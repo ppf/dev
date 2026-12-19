@@ -23,6 +23,7 @@ import (
 	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
+	"golang.org/x/text/unicode/norm"
 )
 
 // formPrefix starts the ID of an OpenCode form: a reply to the questions of such a nonce goes to the worker's server,
@@ -136,9 +137,10 @@ func formWhole(f opencode.Form) bool {
 	if long(f.Title) {
 		return false
 	}
-	// What a reader takes text for: spaces run together, and an emoji's selector is hardly seen
-	look := func(text string) string {
-		return strings.ReplaceAll(strings.Join(strings.Fields(markUnseen(text)), " "), "\ufe0f", "")
+	// What a reader takes text the card shows for: spaces run together, an emoji's selector is hardly seen, and an accent
+	// looks the same in its letter or after it
+	look := func(marked string) string {
+		return norm.NFC.String(strings.ReplaceAll(strings.Join(strings.Fields(marked), " "), "\ufe0f", ""))
 	}
 	// Two questions the card shows alike (askTitle in manager.js) could be answered for one another
 	keys, asked := map[string]bool{}, map[string]bool{}
@@ -147,10 +149,12 @@ func formWhole(f opencode.Form) bool {
 			len(field.Options) == 0 && !field.Custom || long(field.Title, field.Description) {
 			return false
 		}
-		shown := look(field.Description)
+		shown := markUnseen(field.Description)
 		if field.Title != "" {
-			shown = look(field.Title) + ": " + shown
+			shown = markUnseen(field.Title) + ": " + shown
 		}
+		// A space before the colon is hardly seen
+		shown = strings.ReplaceAll(look(shown), " :", ":")
 		if asked[shown] {
 			return false
 		}
@@ -158,7 +162,7 @@ func formWhole(f opencode.Form) bool {
 		// Two labels the card shows alike are no choice
 		labels := map[string]bool{}
 		for _, o := range field.Options {
-			label := look(o.Label)
+			label := look(markUnseen(o.Label))
 			if label == "" || o.Value != o.Label || labels[label] || long(o.Label, o.Description) {
 				return false
 			}
