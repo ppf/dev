@@ -57,14 +57,19 @@ func (r *pageRig) watch(pane string, at time.Duration) {
 	}
 }
 
-// took is the lines of the notes taken from the inbox of the boss in pane.
-func (r *pageRig) took(pane string) []string {
+func (r *pageRig) box(pane string) Box {
 	r.t.Helper()
 	b, ok, err := Here(r.client, pane)
 	if !ok || err != nil {
 		r.t.Fatalf("no inbox in %s: %v", pane, err)
 	}
-	bt, err := b.Box.Take()
+	return b.Box
+}
+
+// took is the lines of the notes taken from the inbox of the boss in pane.
+func (r *pageRig) took(pane string) []string {
+	r.t.Helper()
+	bt, err := r.box(pane).Take()
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -139,6 +144,12 @@ func TestOnPageAnswered(t *testing.T) {
 	r.byID["%3"]["@agent_state"] = agent.Working
 	r.watch("%2", time.Second+PageWait)
 	r.want("answered", r.took("%1"))
+	// The next prompt, one the page doesn't have, waits its 3 minutes as any other
+	r.took("%2")
+	p := r.byID["%3"]
+	p["@agent_state"], p["@agent_since"] = agent.Waiting, r.ts(40*time.Second)
+	r.watch("%2", 40*time.Second+2*PageWait)
+	r.want("a later prompt", slices.Concat(r.took("%1"), r.took("%2")))
 
 	r = newPageRig(t, true)
 	r.watch("%2", 0)
@@ -169,6 +180,56 @@ func TestOnPageBossOwnPrompt(t *testing.T) {
 	r.want("at once", r.took("%1"), "boss-app needs a decision: Claude needs your permission; "+onPage)
 	r.watch("%1", time.Second+PageWait)
 	r.want("after PageWait", r.took("%1"), "boss-app stuck: still not answered on the /manager page after 30s: ask the user now")
+}
+
+// A tool run alongside the prompt ends, which records the worker at work, its prompt still open: it is asked all the same.
+// Once its screen shows no prompt, the wait is over.
+func TestOnPageParallelTool(t *testing.T) {
+	dialog := strings.Repeat("─", 40) + "\n Bash command\n\n   make clean\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+	r := newPageRig(t, true)
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.took("%1")
+	p := r.byID["%3"]
+	p["@agent_state"], p["@agent_waiting_for"], p["@agent_since"] = agent.Working, "", r.ts(10*time.Second)
+	// A round that saw the worker before its prompt was drawn doesn't end the wait
+	r.captures["%3"] = ""
+	r.watch("%2", 11*time.Second)
+	r.captures["%3"] = dialog
+	r.watch("%2", time.Second+PageWait)
+	r.want("the prompt still open", r.took("%1"), pageAskNote)
+
+	r.captures["%3"] = ""
+	r.watch("%2", time.Second+2*PageWait)
+	r.captures["%3"] = dialog
+	r.watch("%2", time.Second+3*PageWait)
+	r.want("another prompt, not yet recorded", r.took("%1"))
+	if s, err := r.box("%2").locked(); err != nil || s.Workers["app-w"].Page != "" {
+		t.Errorf("the answered wait is kept: %v", err)
+	}
+}
+
+// The ask leaves the pane's note, what the prompt asks, for the 3-minute notification.
+func TestOnPageKeepsPaneNote(t *testing.T) {
+	r := newPageRig(t, true)
+	calls := captureFallback(t, r.watchRig)
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.watch("%2", time.Second+PageWait)
+	r.watch("%2", time.Second+StuckDecision)
+	if len(*calls) != 1 || (*calls)[0].msg != "Unanswered (3m): Claude needs your permission" {
+		t.Errorf("notified %+v, want what the prompt asks", *calls)
+	}
+}
+
+// A worker of a coordinator outside tmux: that one's to ask, the page or not.
+func TestOnPageOutside(t *testing.T) {
+	r := newPageRig(t, false)
+	r.byID["%3"]["@dev_started_outside"] = "1"
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.watch("%2", time.Second+PageWait)
+	r.want("outside", r.took("%2"), "app-w needs a decision: Claude needs your permission; "+leaveIt)
 }
 
 // Only the boss's Watch has a page's prompt asked: without a round of late, no note leaves the prompt to the page.

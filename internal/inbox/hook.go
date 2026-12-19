@@ -793,8 +793,8 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	}
 	if n.OnPage {
 		n.OnPage = false
-		// Watch passes a teammate over
-		if ok && !mate {
+		// Watch passes a teammate over; a worker of a coordinator outside tmux is that one's to ask about
+		if ok && !mate && w.Outside == "" {
 			var err error
 			n.OnPage, err = b.Box.pageFirst(w.Session, w.Since, clk.Now())
 			askErr = errors.Join(askErr, err)

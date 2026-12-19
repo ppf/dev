@@ -11,8 +11,11 @@ import (
 
 // hookOnPage is an agent hook's input for the boss's note, with inbox.OnPageField set by dev alone: for a permission
 // prompt of Claude's (claude) with buttons on /manager (cardOnPage), and never as the input came. An input without the
-// field, where dev sets none, is returned as it is.
+// field, where dev sets none, or of another event is returned as it is.
 func hookOnPage(c *tmux.Client, pane string, hook agent.Hook, input []byte, claude bool) ([]byte, error) {
+	if hook.Event != "Notification" && hook.Event != "PermissionRequest" {
+		return input, nil // no decision's note reads the field
+	}
 	var fields map[string]json.RawMessage
 	if json.Unmarshal(input, &fields) != nil {
 		return input, nil // makes no note

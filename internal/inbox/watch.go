@@ -36,8 +36,8 @@ const (
 	// PageWait is how long a decision waits for the user's answer on the /manager page before someone asks them: with a
 	// round's delay (the previews' 15 s and its own time) well before Claude denies some prompts itself, 2 minutes old.
 	PageWait = 30 * time.Second
-	// watchedWithin is how long after a round Watch counts as running (pageFirst).
-	watchedWithin = time.Minute
+	// watchedWithin is how long after a round Watch counts as running (pageFirst): two of the previews' rounds, and some.
+	watchedWithin = 40 * time.Second
 	// StuckIdlePR is how long a worker sits idle before its open PR is checked for merge conflicts and CI.
 	StuckIdlePR = 15 * time.Minute
 	// AskAgain is when an unanswered question is first repeated, after it was asked; then at 2×, 4×, … AskAgain.
@@ -45,6 +45,9 @@ const (
 	// ContextFull is the share of its context window (percent) a worker's high context note starts at.
 	ContextFull = 80
 )
+
+// pageStuck starts the key of the stuck note of a wait the page had first, before the wait.
+const pageStuck = "page"
 
 // paneRow is one list-panes row for Watch and WorkerHook.
 type paneRow struct {
@@ -129,6 +132,7 @@ type sight struct {
 	trusted   string // agent.Trusted
 	screen    string // a hash of its screen.Snapshot, while it works
 	parked    bool   // working with Claude's input box back: its turn waits on background tasks
+	dialog    bool   // working by its record, with a dialog of Claude's on its screen
 	waiting   bool   // its planned wait holds: no stuck note while it rests or waits on background tasks, no asks repeat
 	waitEnd   int64  // its planned wait ended this round while it worked: its stuck clock starts there
 	managed   bool   // its boss runs under the live Manager, which a decision of its may be handed to
@@ -273,6 +277,14 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 		if w.waitEnd != 0 {
 			h.WaitEnd = w.waitEnd
 		}
+		if w.trusted == agent.Working && h.pageOver(h.Page, now) {
+			if w.dialog {
+				// A tool run alongside ended, which records the worker at work: the prompt the page had is still open
+				w.trusted, w.WaitingFor, w.Since = agent.Waiting, agent.PermissionPrompt, h.Page
+			} else {
+				h.Page = ""
+			}
+		}
 		stuck := func(text, key string, handed bool) {
 			n := Note{Worker: w.Session, Kind: Stuck, Text: text, Key: Stuck + "\x00" + key, Outside: w.Outside != "", Handed: handed}
 			if handed {
@@ -305,7 +317,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			// The user has it: notifyStuckDecisions reminds them, not the boss
 		case agent.Deciding(w.trusted, w.WaitingFor):
 			held := now.Sub(since)
-			if held < StuckDecision && !h.pageOver(w.Since, held) {
+			if held < StuckDecision && !h.pageOver(w.Since, now) {
 				break
 			}
 			// Handed to the Manager, still there: it asks; else the boss relays it, and keeps it
@@ -321,7 +333,7 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 			if !handed {
 				text += ": ask the user now"
 			}
-			stuck(text, "page"+w.Since, handed)
+			stuck(text, pageStuck+w.Since, handed)
 		case resting(w.trusted, w.WaitingFor) && !w.waiting:
 			kind, text, _ := strings.Cut(w.Note, ": ")
 			text, _ = sidebar.Unanswered(text)
@@ -359,9 +371,9 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 	return holding
 }
 
-// pageOver reports the wait since, held so long, as one the page had first (pageFirst) and no longer has.
-func (h *health) pageOver(since string, held time.Duration) bool {
-	return h != nil && h.Page == since && held >= PageWait
+// pageOver reports the wait since as one the page had first (pageFirst), PageWait old by now.
+func (h *health) pageOver(since string, now time.Time) bool {
+	return h != nil && h.Page != "" && h.Page == since && now.Sub(time.Unix(unix(since), 0)) >= PageWait
 }
 
 // observePR records worker's PR check for its idle stretch since (once conclusive) and queues its note: a
@@ -582,12 +594,13 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			}
 			w.screen = fmt.Sprintf("%x", sha256.Sum256([]byte(screen.Snapshot(shot))))
 			w.parked = agent.ClaudeCommand(r.Command) && screen.ClaudeState(shot) == agent.Idle
+			w.dialog = agent.ClaudeCommand(r.Command) && screen.ClaudeDialog(shot) != ""
 			if r.PID != "" {
 				w.activeCmd = hasActiveLongCommand(procs(), r.PID)
 			}
 		case unix(r.Since) == 0:
 			// No stretch to time
-		case agent.Deciding(w.trusted, r.WaitingFor) && (held >= StuckDecision || known[r.Session].pageOver(r.Since, held) || agent.AgyCommand(r.Command)):
+		case agent.Deciding(w.trusted, r.WaitingFor) && (held >= StuckDecision || known[r.Session].pageOver(r.Since, now) || agent.AgyCommand(r.Command)):
 			// A dialog answered No or Esc fired no hook: it isn't unanswered (agy's checked every round, not only once stuck)
 			st, err := control.ReadChecked(c, r.Pane)
 			if err != nil && strings.Contains(err.Error(), "can't find pane") {
@@ -647,6 +660,9 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 		panes[w.Session] = w.Pane
 	}
 	for _, n := range holding {
+		if strings.HasPrefix(n.Key, Stuck+"\x00"+pageStuck) {
+			continue // the pane keeps what the prompt asks, for notifyStuckDecisions
+		}
 		if err := setNote(c, panes[n.Worker], n.Summary()); err != nil && !strings.Contains(err.Error(), "can't find pane") {
 			errs = append(errs, err)
 		}
