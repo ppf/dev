@@ -27,6 +27,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/auto"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
@@ -188,7 +189,7 @@ refused as well.`, serve.DefaultPort),
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
 	cmd.MarkFlagsMutuallyExclusive("test", "install")
 	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
-	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeQuestionsCmd(), newServePushCmd(), newServeRatesCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
+	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeQuestionsCmd(), newServePushCmd(), newServeRatesCmd(), newServeAutoModeCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
 	return cmd
 }
 
@@ -421,6 +422,12 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	pushGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
 	}
+	autoEnableGuard := func(next http.Handler) http.Handler {
+		return serve.SameOrigin(auth.AutoModeEnableGuard()(next))
+	}
+	autoDisableGuard := func(next http.Handler) http.Handler {
+		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
+	}
 	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
 	questions := dialogs.onPage(dir, auth)
 	questionsRun := questions.run
@@ -432,63 +439,70 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	stateWithLimitFn := managerStateWithLimitAndDrainerFn(tmux.New(), listsFn, dialogsFn, drainer)
 	clearing := newManagerClear(tmux.New())
 	return serve.Config{
-		Version:               selfreload.Version(),
-		Now:                   time.Now,
-		Lists:                 listsFn,
-		ManagerRuns:           func() bool { return running(tmux.New(), sidebar.Manager) },
-		Groups:                sidebar.ProjectGroups,
-		Answer:                pageAnswer,
-		HasManagerScope:       func(r *http.Request) bool { return auth.HasScope(r, serve.ScopeManager, false) },
-		ManagerAnswer:         pageManagerAnswer,
-		Done:                  pageDone(stderr),
-		Start:                 pageStart(stderr),
-		Unstart:               pageUnstart(stderr),
-		Doing:                 pageDoing(stderr),
-		Reopen:                pageReopen(stderr),
-		ReopenNote:            pageReopenNote(stderr),
-		Overrule:              pageOverrule(stderr),
-		Schedule:              pageSchedule(stderr),
-		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
-		ManagerStateWithLimit: stateWithLimitFn,
-		ManagerFeed:           managerFeedFn(tmux.New()),
-		ManagerDialogs:        dialogsFn,
-		MayAnswerDialogs:      auth.MayAnswer,
-		MayRate:               auth.MayRate,
-		ManagerDialogReply:    dialogs.reply,
-		ScrubHome:             screenHomeScrubber(),
-		ManagerSend:           drainer.Send,
-		ManagerQueueRemove:    drainer.Remove,
-		ManagerQueueClear:     drainer.Clear,
-		ManagerDrainer:        drainer.Run,
-		ManagerTranscribe:     serve.NewTranscriber(serve.TranscribeConfig{}),
-		ManagerStopHandoff:    pageManagerStopHandoff,
-		ManagerRateHandoff:    pageManagerRateHandoff,
-		ManagerDecisions:      managerDecisionsFn(tmux.New()),
-		ManagerRateDecision:   pageManagerRateDecision,
-		ManagerSetPolicy:      pageManagerSetPolicy,
-		ManagerLimits:         (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
-		ManagerRules:          managerRules,
-		ManagerWithdrawRule:   managerWithdrawRule,
-		ManagerClear:          func() error { return clearing.start(0) },
-		ClearCheck:            clearing.check,
-		ClearPick:             clearing.pick,
-		Guard:                 guard,
-		ManagerGuard:          mgrGuard,
-		DialogsGuard:          dialogsGuard,
-		AnswersGuard:          answersGuard,
-		QuestionsGuard:        questionsGuard,
-		MayAnswerQuestions:    auth.MayAnswerQuestions,
-		QuestionReply:         routeQuestionReply(dialogs, questions),
-		QuestionsOff:          func() (bool, error) { return pageask.Off(dir) },
-		ApprovalsOff:          func() (bool, error) { return pageask.OffApprovals(dir) },
-		QuestionsSwitch:       questions.flip,
-		QuestionsRun:          questionsRun,
-		PushGuard:             pushGuard,
-		PushDir:               dir,
-		ManagerSendGuard:      mgrGuard,
-		ManagerRateGuard:      rateGuard,
-		Pair:                  http.HandlerFunc(auth.Pair),
-		Page:                  web.Handler(),
+		Version:                selfreload.Version(),
+		Now:                    time.Now,
+		Lists:                  listsFn,
+		ManagerRuns:            func() bool { return running(tmux.New(), sidebar.Manager) },
+		Groups:                 sidebar.ProjectGroups,
+		Answer:                 pageAnswer,
+		HasManagerScope:        func(r *http.Request) bool { return auth.HasScope(r, serve.ScopeManager, false) },
+		ManagerAnswer:          pageManagerAnswer,
+		Done:                   pageDone(stderr),
+		Start:                  pageStart(stderr),
+		Unstart:                pageUnstart(stderr),
+		Doing:                  pageDoing(stderr),
+		Reopen:                 pageReopen(stderr),
+		ReopenNote:             pageReopenNote(stderr),
+		Overrule:               pageOverrule(stderr),
+		Schedule:               pageSchedule(stderr),
+		ManagerState:           func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
+		ManagerStateWithLimit:  stateWithLimitFn,
+		ManagerFeed:            managerFeedFn(tmux.New()),
+		ManagerDialogs:         dialogsFn,
+		MayAnswerDialogs:       auth.MayAnswer,
+		MayRate:                auth.MayRate,
+		ManagerDialogReply:     dialogs.reply,
+		ScrubHome:              screenHomeScrubber(),
+		ManagerSend:            drainer.Send,
+		ManagerQueueRemove:     drainer.Remove,
+		ManagerQueueClear:      drainer.Clear,
+		ManagerDrainer:         drainer.Run,
+		ManagerTranscribe:      serve.NewTranscriber(serve.TranscribeConfig{}),
+		ManagerStopHandoff:     pageManagerStopHandoff,
+		ManagerRateHandoff:     pageManagerRateHandoff,
+		ManagerDecisions:       managerDecisionsFn(tmux.New()),
+		ManagerRateDecision:    pageManagerRateDecision,
+		ManagerSetPolicy:       pageManagerSetPolicy,
+		ManagerLimits:          (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
+		ManagerRules:           managerRules,
+		ManagerWithdrawRule:    managerWithdrawRule,
+		ManagerClear:           func() error { return clearing.start(0) },
+		ClearCheck:             clearing.check,
+		ClearPick:              clearing.pick,
+		Guard:                  guard,
+		ManagerGuard:           mgrGuard,
+		DialogsGuard:           dialogsGuard,
+		AnswersGuard:           answersGuard,
+		QuestionsGuard:         questionsGuard,
+		MayAnswerQuestions:     auth.MayAnswerQuestions,
+		QuestionReply:          routeQuestionReply(dialogs, questions),
+		QuestionsOff:           func() (bool, error) { return pageask.Off(dir) },
+		ApprovalsOff:           func() (bool, error) { return pageask.OffApprovals(dir) },
+		QuestionsSwitch:        questions.flip,
+		QuestionsRun:           questionsRun,
+		PushGuard:              pushGuard,
+		PushDir:                dir,
+		ManagerSendGuard:       mgrGuard,
+		ManagerRateGuard:       rateGuard,
+		ManagerAutoMode:        pageAutoModeStatus,
+		ManagerAutoModeAudit:   pageAutoModeAudit,
+		ManagerAutoModeEnable:  pageAutoModeEnable,
+		ManagerAutoModeDisable: pageAutoModeDisable,
+		MayEnableAutoMode:      auth.MayEnableAutoMode,
+		AutoModeEnableGuard:    autoEnableGuard,
+		AutoModeDisableGuard:   autoDisableGuard,
+		Pair:                   http.HandlerFunc(auth.Pair),
+		Page:                   web.Handler(),
 	}
 }
 
@@ -727,6 +741,14 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 			}
 		}
 		st.Queue, st.QueueWaitReason = managerQueueState(c, drainer)
+		var autoStamp string
+		if amStore, amErr := auto.Open(); amErr == nil {
+			autoStamp = amStore.Stamp()
+			if amSt, serr := amStore.Status(time.Now()); serr == nil {
+				st.AutoMode = &amSt
+				st.AutoModeVersion = autoStamp
+			}
+		}
 		sessions := managerSessions(c)
 		st.DialogsVersion = serve.DialogsVersion(dlgs, derr)
 		st.DecisionsVersion = serve.StreamVersionWithDecisions("-", decisionStamps)
@@ -734,7 +756,8 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.Bosses, st.State, st.Context, st.Clear) + st.DialogsVersion
 		withHandoffs := serve.StreamVersionWithHandoffs(baseVer, st.RecentHandoffs, st.HandOnPolicy)
 		withDecisions := serve.StreamVersionWithDecisions(withHandoffs, decisionStamps)
-		st.StreamVersion = serve.StreamVersionWithQueue(withDecisions, st.Queue, st.QueueWaitReason)
+		withQueue := serve.StreamVersionWithQueue(withDecisions, st.Queue, st.QueueWaitReason)
+		st.StreamVersion = serve.StreamVersionWithAutoMode(withQueue, autoStamp)
 		return st, nil
 	}
 }

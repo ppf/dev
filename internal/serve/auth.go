@@ -71,6 +71,8 @@ const (
 	// ScopeQuestions is the right to answer Claude's own questions, which ScopeAnswers has too. No pairing grants it, not
 	// even --scope all: the user gives it to a paired device (SetQuestions), a browser on a Mac too.
 	ScopeQuestions = "questions"
+	// ScopeAutoMode is the right to enable Auto Mode from the /manager UI off-Mac. No pairing grants it: SetAutoMode gives it.
+	ScopeAutoMode = "auto_mode"
 )
 
 // AllScopes lists every pairing scope in order.
@@ -447,6 +449,8 @@ type PairedDeviceInfo struct {
 	Rates   bool
 	// Questions: it may answer Claude's own questions, by its own right or with Answers
 	Questions bool
+	// AutoMode: it may enable Auto Mode from /manager off-Mac
+	AutoMode bool
 }
 
 func Devices(dir string) ([]PairedDeviceInfo, error) {
@@ -462,6 +466,7 @@ func Devices(dir string) ([]PairedDeviceInfo, error) {
 			Answers:   slices.Contains(s.Scopes, ScopeAnswers),
 			Rates:     slices.Contains(s.Scopes, ScopeRates),
 			Questions: sessionHasScope(s, ScopeQuestions),
+			AutoMode:  slices.Contains(s.Scopes, ScopeAutoMode),
 		})
 	}
 	return out, nil
@@ -469,6 +474,11 @@ func Devices(dir string) ([]PairedDeviceInfo, error) {
 
 // onMac is how the page names a browser on a Mac (deviceName in device.js).
 var onMac = regexp.MustCompile(`(?i)\bon mac\b`)
+
+// IsMacDevice reports whether a paired device label identifies a browser running on a Mac.
+func IsMacDevice(device string) bool {
+	return onMac.MatchString(device)
+}
 
 // SetAnswers gives the paired device, named in full, the right to answer permission prompts, or takes it away. It
 // isn't given to a browser on a Mac by its name, a guard against a slip only (the browser picks the name), nor to a
@@ -567,6 +577,39 @@ func SetQuestions(dir, device string, on bool) error {
 		return errors.New("it doesn't see /manager with its questions: pair it again with dev serve pair --scope all, then give it the right")
 	default:
 		s.Scopes = append(s.Scopes, ScopeQuestions)
+	}
+	return writeFile(dir, sessionFile, sessions)
+}
+
+// SetAutoMode gives the paired off-Mac device the right to enable Auto Mode from /manager, or takes it away.
+// Refused for browsers on a Mac (like SetAnswers) and for devices without ScopeManager.
+func SetAutoMode(dir, device string, on bool) error {
+	unlock, err := lock(dir)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	sessions, err := readSessions(dir)
+	if err != nil {
+		return err
+	}
+	i := slices.IndexFunc(sessions, func(s session) bool { return s.Device == device })
+	if i < 0 {
+		return fmt.Errorf("no paired device named %q: dev serve auto-mode lists them", device)
+	}
+	s := &sessions[i]
+	has := slices.Contains(s.Scopes, ScopeAutoMode)
+	switch {
+	case on == has:
+		return nil
+	case !on:
+		s.Scopes = slices.DeleteFunc(s.Scopes, func(v string) bool { return v == ScopeAutoMode })
+	case onMac.MatchString(device):
+		return errors.New("refused: its name says it is a browser on a Mac")
+	case !sessionHasScope(*s, ScopeManager):
+		return errors.New("it doesn't see /manager: pair it again with dev serve pair --scope manager or --scope all, then give it the right")
+	default:
+		s.Scopes = append(s.Scopes, ScopeAutoMode)
 	}
 	return writeFile(dir, sessionFile, sessions)
 }
@@ -681,6 +724,10 @@ func (a *Auth) sessionGuard(scope string, allowLAN, cookieOnly bool) func(http.H
 				writeError(w, http.StatusForbidden, "this device has no right to rate or overrule decisions: dev serve rates in a terminal gives it")
 				return
 			}
+			if scope == ScopeAutoMode && !sessionHasScope(sess, scope) {
+				writeError(w, http.StatusForbidden, "this device has no right to enable Auto Mode: dev serve auto-mode in a terminal gives it")
+				return
+			}
 			if scope != "" && !sessionHasScope(sess, scope) {
 				flags := "--scope " + scope
 				if scope != ScopeManager {
@@ -738,6 +785,42 @@ func (a *Auth) anyMay(scope string) (bool, error) {
 // MayRate reports whether ManagerRateGuard's session guard would let r through: a browser's cookie, not a bearer token.
 func (a *Auth) MayRate(r *http.Request) bool {
 	return strings.TrimSpace(r.Header.Get("Authorization")) == "" && a.HasScope(r, ScopeRates, false)
+}
+
+// MayEnableAutoMode reports whether r may enable Auto Mode from the UI (off-Mac browser cookie with ScopeAutoMode, never loopback/LAN/Bearer).
+func (a *Auth) MayEnableAutoMode(r *http.Request) bool {
+	if a.BindKind == Loopback || a.BindKind == LAN {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
+		return false
+	}
+	sess, ok, err := a.pairedCookieSession(r)
+	if err != nil || !ok {
+		return false
+	}
+	return sessionHasScope(sess, ScopeAutoMode) && !onMac.MatchString(sess.Device)
+}
+
+// AutoModeEnableGuard enforces off-Mac browser-cookie authentication (never loopback, LAN, Bearer, or Mac device) with ScopeAutoMode.
+func (a *Auth) AutoModeEnableGuard() func(http.Handler) http.Handler {
+	base := a.BrowserSessionWithScope(ScopeAutoMode, false)
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if a.BindKind == Loopback || a.BindKind == LAN {
+				writeError(w, http.StatusForbidden, "enabling Auto Mode from the UI is only allowed off-Mac over tailnet")
+				return
+			}
+			base(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				dev := pairedDevice(r)
+				if dev == nil || dev.Test || onMac.MatchString(dev.Label) {
+					writeError(w, http.StatusForbidden, "enabling Auto Mode from the UI is refused on a Mac browser")
+					return
+				}
+				next.ServeHTTP(w, r)
+			})).ServeHTTP(w, r)
+		})
+	}
 }
 
 func sessionHasScope(s session, scope string) bool {
@@ -881,7 +964,9 @@ func (a *Auth) Pair(w http.ResponseWriter, r *http.Request) {
 		a.fail(w, err)
 		return
 	}
-	scopes := slices.DeleteFunc(slices.Clone(p.Scopes), func(s string) bool { return s == ScopeAnswers || s == ScopeRates || s == ScopeQuestions })
+	scopes := slices.DeleteFunc(slices.Clone(p.Scopes), func(s string) bool {
+		return s == ScopeAnswers || s == ScopeRates || s == ScopeQuestions || s == ScopeAutoMode
+	})
 	if a.BindKind == LAN {
 		scopes = []string{ScopeBoard}
 	} else if len(scopes) == 0 {

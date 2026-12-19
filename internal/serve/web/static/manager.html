@@ -80,6 +80,12 @@
           <div class="decisions-filters" role="tablist" aria-label="Filtr skrzynki decyzji">
             <button id="decisions-filter-unrated" class="decisions-filter-btn is-active" type="button" role="tab" aria-selected="true">Do oceny</button>
             <button id="decisions-filter-all" class="decisions-filter-btn" type="button" role="tab" aria-selected="false">Historia</button>
+            <button id="decisions-filter-auto" class="decisions-filter-btn" type="button" role="tab" aria-selected="false">Auto audyt</button>
+          </div>
+          <div id="auto-audit-filters" class="auto-audit-filters" role="group" aria-label="Filtr audytu Auto Mode" hidden>
+            <button id="auto-audit-all" class="btn small subtle is-active" type="button">Wszystkie</button>
+            <button id="auto-audit-decided" class="btn small subtle" type="button">Podjęte</button>
+            <button id="auto-audit-stopped" class="btn small subtle" type="button">Zatrzymane</button>
           </div>
           <div id="decisions-policy" class="decisions-policy" hidden></div>
           <p id="decisions-hidden" class="banner warn" role="status" hidden></p>
@@ -104,6 +110,10 @@
 
   <div id="main-col" class="main-col">
     <div id="test-banner" class="test-banner" role="status" hidden>TEST SERVER — isolated test data, no pairing</div>
+    <div id="auto-mode-banner" class="auto-mode-banner" role="status" hidden>
+      <span id="auto-mode-banner-text"></span>
+      <button id="auto-mode-off-btn" class="btn small" type="button">Wyłącz</button>
+    </div>
     <header class="crumb-bar">
       <div class="crumb-left">
         <button id="sidebar-open" class="sb-toggle" type="button" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="false">☰</button>
@@ -258,6 +268,15 @@
       <div id="push-row" class="ask-switch" hidden>
         <span id="push-text" role="status"></span>
         <button id="push-btn" class="btn small" type="button">Włącz powiadomienia</button>
+      </div>
+      <div id="auto-mode-enable-row" class="ask-switch" hidden>
+        <span id="auto-mode-enable-text" role="status">Auto Mode</span>
+        <select id="auto-mode-duration" class="auto-mode-duration" aria-label="Czas Auto Mode">
+          <option value="30m">30 min</option>
+          <option value="1h" selected>1 godz.</option>
+          <option value="2h">2 godz.</option>
+        </select>
+        <button id="auto-mode-on-btn" class="btn small" type="button">Włącz Auto Mode</button>
       </div>
     </div>
   </aside>

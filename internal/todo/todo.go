@@ -2136,6 +2136,7 @@ const (
 	ViaManager     = "manager"
 	ViaBot         = "bot" // through OpenBot (RelayBot)
 	ViaOpenBotChat = "openbot_chat"
+	ViaAuto        = "auto" // Auto Mode bot decision
 )
 
 // ChatUnverifiedLabelPL is the provenance mark attached to every batch rating recorded via OpenBot chat.
@@ -2160,6 +2161,8 @@ func (a Answered) Error() string {
 		}
 	case ViaBot:
 		where = "via OpenBot"
+	case ViaAuto:
+		where = "via Auto Mode"
 	}
 	msg := fmt.Sprintf("item %d is answered already: the user answered %q %s", a.Item.ID, a.Item.Answer, where)
 	if d := a.Item.Decided; d != nil {

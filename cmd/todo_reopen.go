@@ -99,6 +99,7 @@ func reopenItemDetailed(c *tmux.Client, name string, id int, text, via string, d
 		})
 	var note string
 	if err == nil || errors.As(err, new(todo.StillDone)) {
+		resetAutoModeOnUserIntervention(name, id)
 		note = handleReopenedHandOn(c, warn, orig, revStatus, revErr)
 		withdrawAnswerItem(c, warn, name, orig)
 		// Started meanwhile, it may have the answer already: it is told, not the manager

@@ -117,6 +117,10 @@ func botCommandTree(t *testing.T, marker string) {
 		"dev bot decisions propose": "",
 		"dev bot decisions apply":   "",
 		"dev bot decisions status":  "",
+		"dev bot auto":              "",
+		"dev bot auto pending":      "",
+		"dev bot auto decide":       "",
+		"dev bot auto escalate":     "",
 	}
 	got := map[string]string{}
 	var walk func(*cobra.Command)

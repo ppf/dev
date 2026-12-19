@@ -133,6 +133,7 @@ func CheckDecisionReason(r DecisionReason, whyFlag string, ruleNum int, needType
 const (
 	DecidedManager = "manager" // the manager settled a boss's ask (Settle)
 	DecidedBoss    = "boss"    // the list's boss settled it itself (Decide)
+	DecidedBot     = "bot"     // an Auto Mode bot settled an open ask (AutoDecide)
 )
 
 // NotObvious is a replace's Obvious that removes the mark (dev todo ask --replaces <n> --obvious -).
@@ -141,15 +142,16 @@ const NotObvious = "-"
 // Decided is an ask settled for the user with its recommended option: by whom (DecidedManager or DecidedBoss), the
 // option picked and the others it was picked over (as stored), why it was obvious or easy, and when, unix seconds.
 type Decided struct {
-	By       string       `json:"by"`
-	Pick     string       `json:"pick"`
-	Over     []string     `json:"over,omitempty"`
-	Why      string       `json:"why"`
-	Knew     string       `json:"knew,omitempty"`
-	Basis    string       `json:"basis,omitempty"`
-	Unless   string       `json:"unless,omitempty"`
-	BasisRef *DecisionRef `json:"basis_ref,omitempty"`
-	At       int64        `json:"at"`
+	By        string       `json:"by"`
+	DecidedBy string       `json:"decided_by,omitempty"`
+	Pick      string       `json:"pick"`
+	Over      []string     `json:"over,omitempty"`
+	Why       string       `json:"why"`
+	Knew      string       `json:"knew,omitempty"`
+	Basis     string       `json:"basis,omitempty"`
+	Unless    string       `json:"unless,omitempty"`
+	BasisRef  *DecisionRef `json:"basis_ref,omitempty"`
+	At        int64        `json:"at"`
 	// Unmarked: the manager settled an ask its boss hadn't marked obvious; false for a boss's decision and for older manager decisions (all marked)
 	Unmarked bool `json:"unmarked,omitempty"`
 	// Agent, Model: what the decider ran on, for its journal row, also one written later
@@ -163,6 +165,8 @@ func (d Decided) kind() string {
 	switch {
 	case d.By == DecidedBoss:
 		return TallyBoss
+	case d.By == DecidedBot:
+		return TallyAuto
 	case d.Unmarked:
 		return TallyManagerUnmarked
 	}

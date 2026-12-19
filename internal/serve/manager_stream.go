@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ppf/dev/internal/auto"
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/inbox"
@@ -399,6 +400,19 @@ type ManagerState struct {
 	ApprovalsOff bool `json:"approvals_off,omitempty"`
 	// MayRate: the requesting device may rate decisions/handoffs and overrule decisions.
 	MayRate bool `json:"may_rate,omitempty"`
+	// AutoMode is the current Auto Mode status (fail-closed when expired).
+	AutoMode *auto.Status `json:"auto_mode,omitempty"`
+	// MayEnableAutoMode: the requesting off-Mac device may enable Auto Mode from the UI.
+	MayEnableAutoMode bool `json:"may_enable_auto_mode,omitempty"`
+	// AutoModeVersion changes whenever auto-mode state or audit files change.
+	AutoModeVersion string `json:"auto_mode_version,omitempty"`
+}
+
+// AutoModeAuditResponse is returned by GET /v1/manager/auto-mode/audit.
+type AutoModeAuditResponse struct {
+	Entries []auto.AuditEntry `json:"entries"`
+	Total   int               `json:"total"`
+	Filter  string            `json:"filter"`
 }
 
 // ClearCheck is why the manager can't be cleared now, none when it can, and its context share.
@@ -708,6 +722,15 @@ func StreamVersionWithDecisions(base string, stamps []DecisionJournalStamp) stri
 		_, _ = fmt.Fprintf(h, "j:%s:%d:%d:%v|", s.Project, s.Size, s.ModTimeNano, s.BossRunning)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
+}
+
+// StreamVersionWithAutoMode folds the Auto Mode state/audit stamp into base StreamVersion.
+func StreamVersionWithAutoMode(base, stamp string) string {
+	if stamp == "" {
+		return base
+	}
+	sum := sha256.Sum256([]byte(base + "|am:" + stamp))
+	return hex.EncodeToString(sum[:8])
 }
 
 // DialogsVersion is a hash of the whole prompts list and whether it was read in full.

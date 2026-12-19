@@ -185,6 +185,7 @@ type askSnapshot struct {
 type decisionData struct {
 	Pick       string       `json:"pick"`
 	Reason     *string      `json:"reason"`
+	DecidedBy  string       `json:"decided_by,omitempty"`
 	OnBehalfOf string       `json:"on_behalf_of,omitempty"`
 	Knew       *string      `json:"knew,omitempty"`
 	Basis      *string      `json:"basis,omitempty"`
@@ -1178,6 +1179,8 @@ func (c *journalCapture) settle(it *Item, obvious string, baseline bool) {
 		if strings.HasPrefix(it.DoneBy, "boss-") {
 			actor = "boss:" + it.DoneBy
 		}
+	} else if d.By == DecidedBot {
+		actor, via, kind = "bot", ViaAuto, "settle"
 	} else if c.s.boss == sidebar.Manager {
 		actor, via, kind = sidebar.Manager, "cli", "decide"
 	} else if baseline && it.Via == "" {
@@ -1191,6 +1194,7 @@ func (c *journalCapture) settle(it *Item, obvious string, baseline bool) {
 	ref.Decision = c.add("settle", actor, via, *it, at, decisionData{
 		Pick:       journalPick(*it, it.Answer),
 		Reason:     optionalText(d.Why),
+		DecidedBy:  d.DecidedBy,
 		OnBehalfOf: behalfOfUser,
 		Knew:       optionalText(d.Knew),
 		Basis:      optionalText(d.Basis),

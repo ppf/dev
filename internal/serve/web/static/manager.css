@@ -126,6 +126,38 @@ code, pre { font-family: var(--f-mono); }
   padding: 6px 16px;
   border-bottom: 1px solid rgba(0, 0, 0, .14);
 }
+.auto-mode-banner {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--wait-wash);
+  color: var(--wait);
+  font-size: 12.5px;
+  font-weight: 700;
+  padding: 6px 16px;
+  border-bottom: 1px solid var(--edge);
+}
+.auto-audit-filters {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.auto-audit-filters .btn.is-active {
+  background: var(--act-wash);
+  color: var(--act);
+  border-color: var(--act);
+}
+.auto-mode-duration {
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  border: 1px solid var(--edge-strong);
+  background: var(--surface);
+  color: var(--ink);
+}
 .sb-head-actions { display: flex; align-items: center; gap: 6px; }
 
 .sb-body {
@@ -1047,6 +1079,7 @@ body.lb-open, body.drawer-open {
 .tag.act { background: var(--act-wash); color: var(--act); }
 .tag.wait { background: var(--wait-wash); color: var(--wait); }
 .tag.ok { background: var(--ok-wash); color: var(--ok); }
+.tag.auto { background: var(--act-wash); color: var(--act); font-weight: 700; }
 
 /* Readable full-command box for permission prompts (#656 step 2a) */
 .cmd-block {

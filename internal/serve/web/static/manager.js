@@ -103,7 +103,13 @@ const ui = {
   disagreePickDrafts: {},
   overruleOpen: new Set(),
   overruleDrafts: {},
-  decisionsFilter: 'unrated', // 'unrated' | 'all'
+  decisionsFilter: 'unrated', // 'unrated' | 'all' | 'auto'
+  autoAuditFilter: 'all', // 'all' | 'decided' | 'stopped'
+  autoAudit: [],
+  autoAuditTotal: 0,
+  autoAuditSeq: 0,
+  autoModeKey: null,
+  autoModeBusy: false,
   decisionsError: '',
   decisions: [],
   decisionsTotal: 0,
@@ -408,10 +414,86 @@ function renderHeader() {
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();
   renderQueue();
+  renderAutoMode();
   renderDecisionsInbox();
   byId('pair-toggle').hidden = ui.paired;
   byId('pair-card').hidden = ui.paired && !(ui.dialogsDenied && ui.pairOpen);
   renderSidebarNav(qs);
+}
+
+function formatAutoUntilHHMM(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+}
+
+function renderAutoMode() {
+  const st = ui.managerState;
+  const am = st?.auto_mode || null;
+  const active = !!(ui.paired && am && am.active);
+  const banner = byId('auto-mode-banner');
+  const bannerText = byId('auto-mode-banner-text');
+  const offBtn = byId('auto-mode-off-btn');
+  if (banner) {
+    banner.hidden = !active;
+    if (active && bannerText) {
+      const hhmm = formatAutoUntilHHMM(am.until);
+      const parts = [hhmm ? `Auto Mode (do ${hhmm})` : 'Auto Mode'];
+      if (am.bot_id) parts.push(am.bot_id);
+      if (am.consecutive > 0) parts.push(`${am.consecutive} kolejnych`);
+      bannerText.textContent = parts.join(' · ');
+    }
+    if (offBtn) offBtn.disabled = !!ui.autoModeBusy;
+  }
+  const enableRow = byId('auto-mode-enable-row');
+  const onBtn = byId('auto-mode-on-btn');
+  if (enableRow) {
+    enableRow.hidden = !(ui.paired && !active && !!st?.may_enable_auto_mode);
+    if (onBtn) onBtn.disabled = !!ui.autoModeBusy;
+  }
+}
+
+async function disableAutoMode() {
+  if (ui.autoModeBusy) return;
+  ui.autoModeBusy = true;
+  renderAutoMode();
+  try {
+    const res = await api('POST', '/v1/manager/auto-mode/off', {});
+    if (res.ok && res.data && ui.managerState) {
+      ui.managerState.auto_mode = res.data;
+    } else if (!res.ok) {
+      setSendBanner(res.data?.error || 'Nie udało się wyłączyć Auto Mode.');
+    }
+  } catch {
+    setSendBanner('Brak odpowiedzi z Maca podczas wyłączania Auto Mode.');
+  } finally {
+    ui.autoModeBusy = false;
+    renderAutoMode();
+    refreshManager();
+  }
+}
+
+async function enableAutoMode() {
+  if (ui.autoModeBusy) return;
+  ui.autoModeBusy = true;
+  renderAutoMode();
+  try {
+    const sel = byId('auto-mode-duration');
+    const duration = sel?.value || '1h';
+    const res = await api('POST', '/v1/manager/auto-mode/on', { duration });
+    if (res.ok && res.data && ui.managerState) {
+      ui.managerState.auto_mode = res.data;
+    } else if (!res.ok) {
+      setSendBanner(res.data?.error || 'Nie udało się włączyć Auto Mode.');
+    }
+  } catch {
+    setSendBanner('Brak odpowiedzi z Maca podczas włączania Auto Mode.');
+  } finally {
+    ui.autoModeBusy = false;
+    renderAutoMode();
+    refreshManager();
+  }
 }
 
 function limitClock(iso) {
@@ -1935,7 +2017,16 @@ function setDecisionsBanner(msg) {
 }
 
 function setDecisionsFilter(next) {
-  ui.decisionsFilter = next === 'all' ? 'all' : 'unrated';
+  ui.decisionsFilter = next === 'all' ? 'all' : next === 'auto' ? 'auto' : 'unrated';
+  if (ui.decisionsFilter === 'auto') {
+    fetchAutoAudit().then(renderDecisionsInbox);
+  }
+  renderDecisionsInbox();
+}
+
+function setAutoAuditFilter(next) {
+  ui.autoAuditFilter = next === 'decided' ? 'decided' : next === 'stopped' ? 'stopped' : 'all';
+  fetchAutoAudit().then(renderDecisionsInbox);
   renderDecisionsInbox();
 }
 
@@ -2004,6 +2095,7 @@ function collectDecisionInboxItems() {
       options: Array.isArray(d?.options) ? d.options : [],
       pick: String(d?.pick || ''),
       who: String(d?.who || ''),
+      decidedBy: String(d?.decided_by || ''),
       via: String(d?.via || ''),
       agent: String(d?.agent || ''),
       model: String(d?.model || ''),
@@ -2092,7 +2184,7 @@ function isRateable(item) {
 
 // missingReasonFields names the reason fields a settled decision lacks; none for an answer or a row written later from the list.
 function missingReasonFields(item) {
-  if (item.recordKind === 'answer' || item.oldEntry) return [];
+  if (item.recordKind === 'answer' || item.oldEntry || item.via === 'auto') return [];
   return [
     !item.knew && 'co było wiadomo',
     !item.why && 'dlaczego ta opcja',
@@ -2655,6 +2747,8 @@ function renderDecisionRecordRow(item) {
     ? el('div', { class: 'decision-rating-note' }, savedWhyNotParts.join(' · '))
     : null;
 
+  const isAuto = item.via === 'auto';
+  const autoBadgeText = item.decidedBy ? `AUTO (${item.decidedBy})` : 'AUTO';
   const muted = !!item.overrule || (!unverified && (verdict === 'agree' || verdict === 'disagree')) || !rateable;
   return el('article', {
     class: 'decision-row decision-row-r2' + (muted ? ' is-muted' : '') + (expanded ? ' is-expanded' : ''),
@@ -2662,6 +2756,7 @@ function renderDecisionRecordRow(item) {
   },
     el('div', { class: 'decision-head' },
       el('span', { class: 'tag' }, `${item.project}:${item.seq}`),
+      isAuto && el('span', { class: 'tag auto', 'data-auto-badge': '1' }, autoBadgeText),
       item.decisionType && el('span', { class: 'tag' }, item.decisionType),
       item.relayed && el('span', { class: 'tag' }, 'Przekazana przez managera'),
       missing.length > 0 && el('span', { class: 'tag wait' }, 'Niepełny powód'),
@@ -2684,6 +2779,29 @@ function renderDecisionInboxRow(item) {
   return item.kind === 'decision' ? renderDecisionRecordRow(item) : renderDecisionHandoffRow(item);
 }
 
+function renderAutoAuditRow(entry) {
+  const decided = entry.outcome === 'decided';
+  const escalated = entry.outcome === 'escalated';
+  const outcomeTag = decided
+    ? el('span', { class: 'tag ok' }, 'Podjęta')
+    : el('span', { class: escalated ? 'tag wait' : 'tag hot' }, escalated ? 'Eskalowana' : 'Zatrzymana');
+  const botBadge = entry.bot_id ? `AUTO (${entry.bot_id})` : 'AUTO';
+  const target = [entry.project, entry.item_id ? `#${entry.item_id}` : '', entry.rev ? `rev ${entry.rev}` : ''].filter(Boolean).join(' ');
+  const detail = decided
+    ? [entry.action, entry.pick ? `Wybrano: ${entry.pick}` : '', entry.reason].filter(Boolean).join(' · ')
+    : [entry.gate_code, entry.reason].filter(Boolean).join(' · ');
+  const atUnix = parseDecisionUnix(entry.at);
+  return el('article', { class: 'decision-row decision-row-r2', 'data-auto-audit': entry.outcome || '' },
+    el('div', { class: 'decision-head' },
+      el('span', { class: 'tag auto' }, botBadge),
+      outcomeTag,
+      target && el('span', { class: 'tag' }, target)
+    ),
+    detail && el('div', { class: 'decision-context' }, detail),
+    atUnix > 0 && el('div', { class: 'decision-meta' }, formatTime(atUnix))
+  );
+}
+
 function renderDecisionsInbox() {
   const panel = byId('decisions-inbox');
   const list = byId('decisions-inbox-list');
@@ -2694,6 +2812,8 @@ function renderDecisionsInbox() {
   const chip = byId('decisions-inbox-chip');
   const fUnrated = byId('decisions-filter-unrated');
   const fAll = byId('decisions-filter-all');
+  const fAuto = byId('decisions-filter-auto');
+  const autoFilters = byId('auto-audit-filters');
   if (!panel || !list) return;
 
   const st = ui.managerState;
@@ -2701,7 +2821,8 @@ function renderDecisionsInbox() {
   const items = collectDecisionInboxItems();
   const defaultItems = items.filter(isDefaultDecisionItem);
   const hiddenJournals = ui.hiddenJournals || [];
-  const show = ui.paired && (items.length > 0 || policy != null || hiddenJournals.length > 0);
+  const hasAuto = (ui.autoAudit || []).length > 0 || !!st?.auto_mode?.active || ui.decisionsFilter === 'auto';
+  const show = ui.paired && (items.length > 0 || policy != null || hiddenJournals.length > 0 || hasAuto);
 
   panel.hidden = !show;
   const hiddenEl = byId('decisions-hidden');
@@ -2739,19 +2860,47 @@ function renderDecisionsInbox() {
   }
 
   const isAll = ui.decisionsFilter === 'all';
+  const isAutoTab = ui.decisionsFilter === 'auto';
   const handoffTotal = Math.max((st?.recent_handoffs || []).length, Number(st?.recent_handoffs_total) || 0);
   const decisionTotal = Math.max((ui.decisions || []).length, Number(ui.decisionsTotal) || 0);
   const totalCount = Math.max(items.length, handoffTotal + decisionTotal);
   const hasMoreHistory = !!st?.handoffs_has_more || !!ui.decisionsHasMore || totalCount > items.length;
   if (fUnrated) {
-    fUnrated.classList.toggle('is-active', !isAll);
-    fUnrated.setAttribute('aria-selected', String(!isAll));
+    fUnrated.classList.toggle('is-active', !isAll && !isAutoTab);
+    fUnrated.setAttribute('aria-selected', String(!isAll && !isAutoTab));
     fUnrated.textContent = defaultItems.length > 0 ? `Do oceny (${defaultItems.length})` : 'Do oceny';
   }
   if (fAll) {
     fAll.classList.toggle('is-active', isAll);
     fAll.setAttribute('aria-selected', String(isAll));
     fAll.textContent = totalCount > 0 ? `Historia (${totalCount})` : 'Historia';
+  }
+  if (fAuto) {
+    fAuto.classList.toggle('is-active', isAutoTab);
+    fAuto.setAttribute('aria-selected', String(isAutoTab));
+    const autoCount = Math.max((ui.autoAudit || []).length, Number(ui.autoAuditTotal) || 0);
+    fAuto.textContent = autoCount > 0 ? `Auto audyt (${autoCount})` : 'Auto audyt';
+  }
+  if (autoFilters) {
+    autoFilters.hidden = !isAutoTab;
+    byId('auto-audit-all')?.classList.toggle('is-active', ui.autoAuditFilter === 'all');
+    byId('auto-audit-decided')?.classList.toggle('is-active', ui.autoAuditFilter === 'decided');
+    byId('auto-audit-stopped')?.classList.toggle('is-active', ui.autoAuditFilter === 'stopped');
+  }
+  if (isAutoTab) {
+    const entries = (ui.autoAudit || []).filter(e => {
+      if (ui.autoAuditFilter === 'decided') return e.outcome === 'decided';
+      if (ui.autoAuditFilter === 'stopped') return e.outcome === 'stopped' || e.outcome === 'escalated';
+      return true;
+    });
+    list.replaceChildren(...entries.map(renderAutoAuditRow));
+    if (emptyEl) {
+      emptyEl.hidden = entries.length > 0;
+      emptyEl.textContent = entries.length > 0 ? '' : 'Brak wpisów w audycie Auto Mode dla tego filtra.';
+    }
+    if (showAllBtn) showAllBtn.hidden = true;
+    setDecisionsBanner(ui.decisionsError);
+    return;
   }
 
   let focusKey = null;
@@ -3546,6 +3695,23 @@ async function fetchDecisions() {
   return false;
 }
 
+async function fetchAutoAudit() {
+  const seq = ++ui.autoAuditSeq;
+  const path = `/v1/manager/auto-mode/audit?filter=${encodeURIComponent(ui.autoAuditFilter || 'all')}&limit=100`;
+  try {
+    const res = await api('GET', path);
+    if (seq !== ui.autoAuditSeq) return false;
+    if (res.ok && res.data && Array.isArray(res.data.entries)) {
+      ui.autoAudit = res.data.entries;
+      ui.autoAuditTotal = Number(res.data.total) || res.data.entries.length;
+      return true;
+    }
+  } catch {
+    // Keep last loaded auto audit on transient error.
+  }
+  return false;
+}
+
 function refreshAll(resetFeed = false) {
   return queueRefresh(true, resetFeed);
 }
@@ -3587,9 +3753,13 @@ async function runRefresh(full, resetFeed) {
       const st = ui.managerState || {};
       const dialogsKey = `${st.dialogs_version}${st.answers_prompts}${st.answers_questions}`;
       const decisionsKey = `${st.decisions_version}${st.may_rate}`;
+      const autoModeKey = `${st.auto_mode_version || ''}`;
       const reads = [fetchMessages(resetFeed)];
       if (full || dialogsKey !== ui.dialogsKey) reads.push(fetchDialogs().then(ok => { ui.dialogsKey = ok ? dialogsKey : null; }));
       if (full || decisionsKey !== ui.decisionsKey || overruleEnded()) reads.push(fetchDecisions().then(ok => { ui.decisionsKey = ok ? decisionsKey : null; }));
+      if (ui.decisionsFilter === 'auto' || (autoModeKey && (full || autoModeKey !== ui.autoModeKey))) {
+        reads.push(fetchAutoAudit().then(ok => { ui.autoModeKey = ok ? autoModeKey : null; }));
+      }
       if (full) reads.push(fetchBoard()); // after the prompts: a 401 on it drops them too
       else if (ui.boardFailed) reads.push(boardOnTick()); // a failed read has no tick of its own to retry it
       await Promise.all(reads);
@@ -5017,6 +5187,12 @@ byId('scrim')?.addEventListener('touchmove', ev => {
 }, { passive: false });
 byId('decisions-filter-unrated').addEventListener('click', () => setDecisionsFilter('unrated'));
 byId('decisions-filter-all').addEventListener('click', () => setDecisionsFilter('all'));
+byId('decisions-filter-auto')?.addEventListener('click', () => setDecisionsFilter('auto'));
+byId('auto-audit-all')?.addEventListener('click', () => setAutoAuditFilter('all'));
+byId('auto-audit-decided')?.addEventListener('click', () => setAutoAuditFilter('decided'));
+byId('auto-audit-stopped')?.addEventListener('click', () => setAutoAuditFilter('stopped'));
+byId('auto-mode-off-btn')?.addEventListener('click', disableAutoMode);
+byId('auto-mode-on-btn')?.addEventListener('click', enableAutoMode);
 byId('decisions-show-all').addEventListener('click', () => {
   if (ui.decisionsFilter === 'all') loadMoreHandoffs();
   else setDecisionsFilter('all');

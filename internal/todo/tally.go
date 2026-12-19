@@ -30,6 +30,7 @@ const (
 	TallyBotClosed       = "bot-closed"       // a bot ticked an item (dev bot todo done); Origin is the bot, Reason why
 	TallyBotRemoved      = "bot-removed"      // Set or Clear dropped an open bot item
 	TallyBotStarted      = "bot-started"      // a bot started an existing item (dev bot todo start); Origin is the starting bot
+	TallyAuto            = "auto"             // an Auto Mode bot settled an open ask
 )
 
 // Event is one line of the tally log: when (unix seconds), whose list, the item's number and text hash, what happened

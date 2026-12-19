@@ -95,6 +95,7 @@ type DecisionRecord struct {
 	Options        []DecisionOption  `json:"options,omitempty"`
 	Pick           string            `json:"pick"`
 	Who            string            `json:"who"`
+	DecidedBy      string            `json:"decided_by,omitempty"`
 	OnBehalfOf     string            `json:"on_behalf_of,omitempty"`
 	Via            string            `json:"via,omitempty"`
 	Agent          string            `json:"agent,omitempty"`
@@ -516,6 +517,7 @@ func BuildDecisionRecords(events []openbot.Event, opts DecisionReadOptions, now 
 					Options:    convertOptions(d.Snapshot.Options),
 					Pick:       d.Pick,
 					Who:        ev.Actor,
+					DecidedBy:  d.DecidedBy,
 					OnBehalfOf: cmp.Or(d.OnBehalfOf, behalfOfUser),
 					Via:        ev.Via,
 					Agent:      d.Agent,
