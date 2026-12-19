@@ -326,9 +326,7 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			// Those the stream gave so far first, a turn's last text among them; then those missed meanwhile, or a turn
 			// of a session the TUI came back to. Those the stream gives again after change nothing (Bridge.Handle)
 			sync := func() {
-				for len(events) > 0 {
-					logf(b.Handle(<-events, time.Now()))
-				}
+				handleQueued(b, events, logf)
 				behind, err := resync(api, b)
 				logf(err)
 				again = back.next(behind)
@@ -356,9 +354,7 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 				case <-ctx.Done():
 					return nil
 				case <-gone:
-					for len(events) > 0 {
-						logf(b.Handle(<-events, time.Now()))
-					}
+					handleQueued(b, events, logf)
 					logf(fx.Failed("OpenCode's server ended: close the worker and start it again", ""))
 					return nil
 				case e := <-follow:
@@ -368,11 +364,24 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 						// Its TUI exited
 						return nil
 					}
-					logf(b.Tick(now))
+					tickBridge(b, follow, now, logf)
 				}
 			}
 		},
 	}
+}
+
+// handleQueued gives b the events the stream gave so far.
+func handleQueued(b *opencode.Bridge, events <-chan opencode.Event, logf func(error)) {
+	for len(events) > 0 {
+		logf(b.Handle(<-events, time.Now()))
+	}
+}
+
+// tickBridge ticks b at now, after the queued events: the server's next turn may be among them.
+func tickBridge(b *opencode.Bridge, events <-chan opencode.Event, now time.Time, logf func(error)) {
+	handleQueued(b, events, logf)
+	logf(b.Tick(now))
 }
 
 // openCodeEffects records an OpenCode worker's state on its pane and tells its boss and the user, as the hooks of
@@ -404,6 +413,8 @@ func resync(api *opencode.Client, b *opencode.Bridge) (behind bool, err error) {
 	if err != nil {
 		return true, err
 	}
+	// What starts after the question isn't in the answer, and the reads after it may take long
+	asked := time.Now()
 	running, err := api.Active()
 	if err != nil {
 		return true, err
@@ -421,7 +432,7 @@ func resync(api *opencode.Client, b *opencode.Bridge) (behind bool, err error) {
 			forms = append(forms, f)
 		}
 	}
-	return err != nil, errors.Join(err, b.Resync(kids, running, pending, forms, time.Now()))
+	return err != nil, errors.Join(err, b.Resync(kids, running, pending, forms, asked))
 }
 
 // ready gives the worker its start text (standing rules, shared memory) as an instruction entry, as OpenCode runs no
