@@ -362,17 +362,23 @@ func agyOptions(plain []string) (first, last int, ok bool) {
 	if last < 0 {
 		return 0, 0, false
 	}
-	hasCursor := false
+	shellDeny := strings.HasSuffix(plain[last], ". No, cancel")
+	hasCursor, crossedBlank := false, false
 	for i := last; i >= 0 && i >= last-agyDialogLines; i-- {
 		l := plain[i]
-		if l == "" || isRule(l) {
+		if isRule(l) || (l == "" && !shellDeny) {
 			break
+		}
+		if l == "" {
+			crossedBlank = true
+			continue
 		}
 		if isAgyOption(l) {
 			if strings.HasPrefix(l, "> ") {
 				hasCursor = true
 			}
-			if strings.HasPrefix(strings.TrimPrefix(l, "> "), "1.") {
+			trimmed := strings.TrimPrefix(l, "> ")
+			if trimmed == "1. Yes, run command" || (!crossedBlank && strings.HasPrefix(trimmed, "1.")) {
 				return i, last, hasCursor
 			}
 			continue

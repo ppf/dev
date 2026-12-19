@@ -170,3 +170,47 @@ func TestHookOnPageOthers(t *testing.T) {
 		}
 	}
 }
+
+func TestAgyOnPage(t *testing.T) {
+	shellCap := agyGolden(t, "agy-1.6-shell-prompt")
+	// Without an answers device: false even for an answerable shell prompt.
+	setupRulesEnv(t)
+	withTerminal(t, true)
+	p := newAgyPromptPane(t, shellCap, agyQuestionFrom(shellCap))
+	if on, err := cardOnPage(p.d.c, "%9"); on || err != nil {
+		t.Errorf("without device = %v, %v; want false, nil", on, err)
+	}
+	// With an answers device: true for answerable shell prompts, false for read-only/unproven ones.
+	answersPhone(t)
+	if on, err := cardOnPage(p.d.c, "%9"); !on || err != nil {
+		t.Errorf("answerable agy shell prompt = %v, %v; want true, nil", on, err)
+	}
+	for _, tt := range []struct {
+		name    string
+		capture string
+		edit    func(p *promptPane)
+	}{
+		{"multi-line cut (3c)", agyGolden(t, "agy-1.6-multi-line"), nil},
+		{"amend open (5a)", agyGolden(t, "agy-1.6-amend-tab"), nil},
+		{"write outside (1b)", agyGolden(t, "agy-1.6-write-outside"), nil},
+		{"read outside (1c)", agyGolden(t, "agy-1.6-read-outside"), nil},
+		{"edit outside (4b)", agyGolden(t, "agy-1.6-edit-outside"), nil},
+		{"edit inside (4e)", agyGolden(t, "agy-1.6-edit-inside"), nil},
+		{"unseen char", strings.ReplaceAll(shellCap, "echo one", "echo\u200b one"), nil},
+		{"scrolled back", shellCap, func(p *promptPane) { p.inMode = 1 }},
+		{"synchronized panes", shellCap, func(p *promptPane) { p.synced = true }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			setupRulesEnv(t)
+			withTerminal(t, true)
+			ap := newAgyPromptPane(t, tt.capture, agyQuestionFrom(tt.capture))
+			answersPhone(t)
+			if tt.edit != nil {
+				tt.edit(ap)
+			}
+			if on, err := cardOnPage(ap.d.c, "%9"); on || err != nil {
+				t.Errorf("cardOnPage = %v, %v; want false, nil", on, err)
+			}
+		})
+	}
+}

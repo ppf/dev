@@ -2389,6 +2389,20 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await showPrompt([{ ...prompt, read_only: true, head: undefined, body: 'Review your answers\n → Green' }]);
   check('a dialog without buttons: what its screen says, named so', textOf(findByTag(dlgBox, 'pre')) === 'Review your answers\n → Green' && textOf(dlgBox).includes('Z ekranu'));
 
+  // Read-only Antigravity card with non-contiguous options (1 and 4) keeps terminal numbers via <li value="N"> so "No, cancel" is never numbered 2.
+  const agyRO = { ...prompt, agent: 'Antigravity', read_only: true, no_right: true, options: [{ num: 1, label: 'Yes, run command' }, { num: 4, label: 'No, cancel' }] };
+  await showPrompt([agyRO]);
+  const roOl = findByTag(dlgBox, 'ol');
+  check('read-only card keeps terminal option numbers on <li>',
+    roOl?.className === 'dialog-ro-opts' && roOl.children.length === 2 &&
+    roOl.children[0].getAttribute('value') === '1' && textOf(roOl.children[0]) === 'Yes, run command' &&
+    roOl.children[1].getAttribute('value') === '4' && textOf(roOl.children[1]) === 'No, cancel');
+  await showPrompt([{ ...agyRO, held: true, no_right: false }]);
+  const heldRoOl = findByTag(dlgBox, 'ol');
+  check('held read-only card keeps terminal option numbers on <li>',
+    heldRoOl?.className === 'dialog-ro-opts' && heldRoOl.children.length === 2 &&
+    heldRoOl.children[0].getAttribute('value') === '1' && heldRoOl.children[1].getAttribute('value') === '4');
+
   // A Codex approval held on the page: the terminal shows no prompt, so the card itself hands it over
   const approval = { session: 'w-codex', agent: 'Codex', tool: 'Bash', nonce: 'turn-1-ab', key: 'dg', command_sha256: 'c0ffee', held: true, read_only: false, goto_cmd: 'dev goto w-codex',
     head: 'Clean the build', body: 'rm -rf build', cwd: '/w/x', note: 'Runs outside the sandbox', options: [{ num: 1, label: 'Allow once' }, { num: 2, label: 'Deny' }] };
