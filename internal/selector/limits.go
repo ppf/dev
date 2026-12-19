@@ -25,7 +25,8 @@ const (
 type Window struct {
 	RemainingPct float64    `json:"remaining_pct"`
 	ResetAt      *time.Time `json:"reset_at,omitempty"` // nil: the window isn't running
-	At           time.Time  `json:"at"`                 // when it was read; Claude's: when it last changed
+	At           time.Time  `json:"at"`                 // when it was read; Claude's: when it last changed or was refreshed
+	ChangedAt    time.Time  `json:"changed_at,omitempty"`
 	Source       string     `json:"source"`
 	Disabled     bool       `json:"disabled,omitempty"` // agy's word for a window it gives no figure of
 }
@@ -53,7 +54,14 @@ func (q PoolQuota) stamped(at time.Time) PoolQuota {
 // showing is q with the windows of from, the one a hit limit q names by its reset at 0.
 func (q PoolQuota) showing(from PoolQuota) PoolQuota {
 	out := func(w *Window) *Window {
-		if w == nil || !q.hit() || q.ResetUnknown || w.ResetAt == nil || !q.At.After(w.At) || q.ResetAt.Sub(*w.ResetAt).Abs() > time.Minute {
+		if w == nil || !q.hit() || q.ResetUnknown || w.ResetAt == nil || q.ResetAt.Sub(*w.ResetAt).Abs() > time.Minute {
+			return w
+		}
+		changedAt := w.At
+		if !w.ChangedAt.IsZero() {
+			changedAt = w.ChangedAt
+		}
+		if !q.At.After(changedAt) {
 			return w
 		}
 		return &Window{ResetAt: w.ResetAt, At: q.At, Source: q.Source}
@@ -76,11 +84,20 @@ func ClaudeAccount() string {
 }
 
 type sessionStatus struct {
-	Cost     float64   `json:"cost,omitempty"`
-	CostOK   bool      `json:"cost_ok,omitempty"`
-	FiveUsed *float64  `json:"five_used,omitempty"`
-	WeekUsed *float64  `json:"week_used,omitempty"`
-	At       time.Time `json:"at"`
+	Cost         float64   `json:"cost,omitempty"`
+	CostOK       bool      `json:"cost_ok,omitempty"`
+	FiveUsed     *float64  `json:"five_used,omitempty"`
+	FiveResetsAt int64     `json:"five_resets_at,omitempty"`
+	WeekUsed     *float64  `json:"week_used,omitempty"`
+	WeekResetsAt int64     `json:"week_resets_at,omitempty"`
+	At           time.Time `json:"at"`
+}
+
+type windowSignal struct {
+	known   bool // st.SessionID != ""
+	seen    bool // session was already in w.Sessions
+	active  bool // costUp || windowChanged
+	dropped bool // same ResetsAt and UsedPct < prev
 }
 
 // accountWindows is one account's windows: each the newest, by its reset, any of its sessions gave.
@@ -91,8 +108,8 @@ type accountWindows struct {
 }
 
 // RecordClaudeLimits keeps the account's limits of a status line's st in stateDir. Every session gives its own last
-// figures, idle ones old ones: of the same reset the highest use counts unless an active session reports a reset or
-// refreshes the timestamp, and a later reset replaces it.
+// figures, idle ones old ones: of the same reset the highest use counts unless an active session reports a drop in its
+// own use or refreshes the timestamp, and a later reset replaces it.
 func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
 	account, path := ClaudeAccount(), filepath.Join(stateDir, claudeLimitsFile)
 	merge := func() (map[string]accountWindows, bool, error) {
@@ -102,9 +119,9 @@ func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
 			return nil, false, err
 		}
 		w := all[account]
-		fiveActive, weekActive, idle, sessionChanged := recordSession(&w, st, now)
-		five := newerLimit(&w.FiveHour, st.FiveHour, fiveHours, now, fiveActive, idle)
-		sevenDay := newerLimit(&w.Week, st.SevenDay, week, now, weekActive, idle)
+		fiveSig, weekSig, sessionChanged := recordSession(&w, st, now)
+		five := newerLimit(&w.FiveHour, st.FiveHour, fiveHours, now, fiveSig)
+		sevenDay := newerLimit(&w.Week, st.SevenDay, week, now, weekSig)
 		if all == nil {
 			all = map[string]accountWindows{}
 		}
@@ -138,29 +155,41 @@ func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
 	return writeState(path, all)
 }
 
-func recordSession(w *accountWindows, st agent.Status, now time.Time) (fiveActive, weekActive, idle, changed bool) {
+func recordSession(w *accountWindows, st agent.Status, now time.Time) (fiveSig, weekSig windowSignal, changed bool) {
 	if st.SessionID == "" || (!st.CostOK && st.FiveHour.ResetsAt == 0 && st.SevenDay.ResetsAt == 0) {
-		return false, false, false, false
+		return windowSignal{}, windowSignal{}, false
 	}
 	prev, seen := w.Sessions[st.SessionID]
 	costUp := seen && st.CostOK && (!prev.CostOK || st.Cost > prev.Cost)
-	fiveChanged := seen && st.FiveHour.ResetsAt > 0 && prev.FiveUsed != nil && st.FiveHour.UsedPct != *prev.FiveUsed
-	weekChanged := seen && st.SevenDay.ResetsAt > 0 && prev.WeekUsed != nil && st.SevenDay.UsedPct != *prev.WeekUsed
-	fiveActive = costUp || fiveChanged
-	weekActive = costUp || weekChanged
-	idle = seen && !fiveActive && !weekActive
+	fiveChanged := seen && st.FiveHour.ResetsAt > 0 && (prev.FiveUsed == nil || st.FiveHour.UsedPct != *prev.FiveUsed || st.FiveHour.ResetsAt != prev.FiveResetsAt)
+	weekChanged := seen && st.SevenDay.ResetsAt > 0 && (prev.WeekUsed == nil || st.SevenDay.UsedPct != *prev.WeekUsed || st.SevenDay.ResetsAt != prev.WeekResetsAt)
+	fiveDropped := seen && st.FiveHour.ResetsAt > 0 && prev.FiveUsed != nil && st.FiveHour.ResetsAt == prev.FiveResetsAt && st.FiveHour.UsedPct < *prev.FiveUsed
+	weekDropped := seen && st.SevenDay.ResetsAt > 0 && prev.WeekUsed != nil && st.SevenDay.ResetsAt == prev.WeekResetsAt && st.SevenDay.UsedPct < *prev.WeekUsed
 
-	cur := sessionStatus{Cost: st.Cost, CostOK: st.CostOK, FiveUsed: prev.FiveUsed, WeekUsed: prev.WeekUsed, At: now}
+	fiveSig = windowSignal{known: true, seen: seen, active: costUp || fiveChanged, dropped: fiveDropped}
+	weekSig = windowSignal{known: true, seen: seen, active: costUp || weekChanged, dropped: weekDropped}
+
+	cur := sessionStatus{
+		Cost:         st.Cost,
+		CostOK:       st.CostOK,
+		FiveUsed:     prev.FiveUsed,
+		FiveResetsAt: prev.FiveResetsAt,
+		WeekUsed:     prev.WeekUsed,
+		WeekResetsAt: prev.WeekResetsAt,
+		At:           now,
+	}
 	if st.FiveHour.ResetsAt > 0 {
 		v := st.FiveHour.UsedPct
 		cur.FiveUsed = &v
+		cur.FiveResetsAt = st.FiveHour.ResetsAt
 	}
 	if st.SevenDay.ResetsAt > 0 {
 		v := st.SevenDay.UsedPct
 		cur.WeekUsed = &v
+		cur.WeekResetsAt = st.SevenDay.ResetsAt
 	}
 	if seen && sameSessionStatus(prev, cur) {
-		return fiveActive, weekActive, idle, false
+		return fiveSig, weekSig, false
 	}
 	if w.Sessions == nil {
 		w.Sessions = map[string]sessionStatus{}
@@ -172,11 +201,13 @@ func recordSession(w *accountWindows, st agent.Status, now time.Time) (fiveActiv
 		}
 	}
 	w.Sessions[st.SessionID] = cur
-	return fiveActive, weekActive, idle, true
+	return fiveSig, weekSig, true
 }
 
 func sameSessionStatus(a, b sessionStatus) bool {
-	return a.CostOK == b.CostOK && a.Cost == b.Cost && sameFloatPtr(a.FiveUsed, b.FiveUsed) && sameFloatPtr(a.WeekUsed, b.WeekUsed)
+	return a.CostOK == b.CostOK && a.Cost == b.Cost &&
+		a.FiveResetsAt == b.FiveResetsAt && a.WeekResetsAt == b.WeekResetsAt &&
+		sameFloatPtr(a.FiveUsed, b.FiveUsed) && sameFloatPtr(a.WeekUsed, b.WeekUsed)
 }
 
 func sameFloatPtr(a, b *float64) bool {
@@ -187,31 +218,40 @@ func sameFloatPtr(a, b *float64) bool {
 }
 
 // newerLimit puts l, of a window this long, in *w when it says more, and reports that it did.
-func newerLimit(w **Window, l agent.RateLimit, length time.Duration, now time.Time, active, idle bool) bool {
+func newerLimit(w **Window, l agent.RateLimit, length time.Duration, now time.Time, sig windowSignal) bool {
 	reset := time.Unix(l.ResetsAt, 0)
 	// One past, or too far ahead to be true (it would never be replaced), says nothing
 	if l.ResetsAt == 0 || !reset.After(now) || reset.After(now.Add(length+time.Hour)) {
 		return false
 	}
-	if idle {
-		return false
-	}
 	left := 100 - l.UsedPct
+	var changedAt time.Time
 	if old := *w; old != nil && old.ResetAt != nil {
 		if reset.Before(*old.ResetAt) {
 			return false
 		}
 		if reset.Equal(*old.ResetAt) {
-			if active {
-				if !now.After(old.At) && left >= old.RemainingPct {
+			if sig.known && (!sig.seen || !sig.active) {
+				return false
+			}
+			switch {
+			case left < old.RemainingPct:
+			case left > old.RemainingPct:
+				if !sig.dropped {
 					return false
 				}
-			} else if left >= old.RemainingPct {
-				return false
+			default:
+				if !sig.active || !now.After(old.At) {
+					return false
+				}
+				changedAt = old.ChangedAt
+				if changedAt.IsZero() {
+					changedAt = old.At
+				}
 			}
 		}
 	}
-	*w = &Window{RemainingPct: left, ResetAt: &reset, At: now, Source: SourceStatusline}
+	*w = &Window{RemainingPct: left, ResetAt: &reset, At: now, ChangedAt: changedAt, Source: SourceStatusline}
 	return true
 }
 

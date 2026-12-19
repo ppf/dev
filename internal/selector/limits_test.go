@@ -846,4 +846,133 @@ func TestRecordClaudeLimitsActiveSession(t *testing.T) {
 	if !q.Known || !q.At.Equal(refreshed) {
 		t.Errorf("readClaudePool = %+v; want Known=true, At=%v", q, refreshed)
 	}
+
+	// Unseen session after manual reset does not revert it
+	record(refreshed.Add(time.Minute), "s3-unseen", 0.5, 40, 80)
+	wantLimit(t, "5h after unseen s3", claude(refreshed.Add(time.Minute)).FiveHour, LimitOK, 95, refreshed)
+	wantLimit(t, "week after unseen s3", claude(refreshed.Add(time.Minute)).Week, LimitOK, 90, refreshed)
+
+	// Stale reading from a second active session (costUp, lower UsedPct) does not overwrite higher usage
+	record(refreshed.Add(2*time.Minute), "s3-unseen", 0.8, 30, 30)
+	wantLimit(t, "week raised by s3", claude(refreshed.Add(2*time.Minute)).Week, LimitOK, 70, refreshed.Add(2*time.Minute))
+	record(refreshed.Add(3*time.Minute), "s1", 2.5, 5, 10)
+	wantLimit(t, "week not lowered by stale active s1", claude(refreshed.Add(3*time.Minute)).Week, LimitOK, 70, refreshed.Add(2*time.Minute))
+
+	// Activity solely from UsedPct change (without cost increase) updates and can drop on reset
+	record(refreshed.Add(4*time.Minute), "s1", 2.5, 35, 10)
+	wantLimit(t, "5h raised without cost increase", claude(refreshed.Add(4*time.Minute)).FiveHour, LimitOK, 65, refreshed.Add(4*time.Minute))
+	record(refreshed.Add(5*time.Minute), "s3-unseen", 0.8, 30, 5)
+	wantLimit(t, "week lowered on reset without cost increase", claude(refreshed.Add(5*time.Minute)).Week, LimitOK, 95, refreshed.Add(5*time.Minute))
+
+	// Cost restarting from a lower value records the new baseline and becomes active on the next increase
+	record(refreshed.Add(6*time.Minute), "s1", 0.1, 35, 5)
+	laterCost := refreshed.Add(40 * time.Minute)
+	record(laterCost, "s1", 0.3, 35, 5)
+	wantLimit(t, "5h refreshed after cost restart", claude(laterCost).FiveHour, LimitOK, 65, laterCost)
+}
+
+func TestRecordClaudeLimitsEdgeCases(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+
+	t.Run("nil to value at unchanged cost", func(t *testing.T) {
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		fiveReset, weekReset := now.Add(2*time.Hour), now.Add(80*time.Hour)
+
+		// First report has cost only, no rate limits
+		if err := RecordClaudeLimits(dir, agent.Status{SessionID: "s1", Cost: 0.5, CostOK: true}, now); err != nil {
+			t.Fatal(err)
+		}
+		// Second report at the exact same cost brings rate limits for the first time
+		st := claudeStatus(15, fiveReset, 20, weekReset)
+		st.SessionID, st.Cost, st.CostOK = "s1", 0.5, true
+		if err := RecordClaudeLimits(dir, st, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		l := cachedLimits(t, dir, now.Add(time.Minute))["claude"]
+		wantLimit(t, "5h nil->value", l.FiveHour, LimitOK, 85, now.Add(time.Minute))
+		wantLimit(t, "week nil->value", l.Week, LimitOK, 80, now.Add(time.Minute))
+	})
+
+	t.Run("new ResetsAt at unchanged cost and pct", func(t *testing.T) {
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		fiveReset1 := now.Add(2 * time.Hour)
+		st := claudeStatus(0, fiveReset1, 0, time.Time{})
+		st.SessionID, st.Cost, st.CostOK = "s1", 1.0, true
+		if err := RecordClaudeLimits(dir, st, now); err != nil {
+			t.Fatal(err)
+		}
+
+		later := now.Add(3 * time.Hour)
+		fiveReset2 := later.Add(5 * time.Hour)
+		st2 := claudeStatus(0, fiveReset2, 0, time.Time{})
+		st2.SessionID, st2.Cost, st2.CostOK = "s1", 1.0, true
+		if err := RecordClaudeLimits(dir, st2, later); err != nil {
+			t.Fatal(err)
+		}
+		l := cachedLimits(t, dir, later)["claude"].FiveHour
+		wantLimit(t, "5h new reset", l, LimitOK, 100, later)
+		if l.ResetAt == nil || !l.ResetAt.Equal(fiveReset2) {
+			t.Errorf("ResetAt = %v, want %v", l.ResetAt, fiveReset2)
+		}
+	})
+
+	t.Run("At refresh does not hide rate_limit hit", func(t *testing.T) {
+		state := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", state)
+		dir := filepath.Join(state, "dev")
+		now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		fiveReset := now.Add(2 * time.Hour)
+
+		st := claudeStatus(95, fiveReset, 0, time.Time{})
+		st.SessionID, st.Cost, st.CostOK = "s1", 1.0, true
+		if err := RecordClaudeLimits(dir, st, now); err != nil {
+			t.Fatal(err)
+		}
+		hitAt := now.Add(time.Minute)
+		resetMin := fiveReset.Truncate(time.Minute)
+		if err := Log(Entry{Event: "rate_limit", Session: "w", Agent: "claude", Time: hitAt, ResetAt: &resetMin}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Active turn with unchanged UsedPct refreshes At after the hit
+		st.Cost = 1.5
+		if err := RecordClaudeLimits(dir, st, now.Add(2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		l := cachedLimits(t, dir, now.Add(2*time.Minute))["claude"]
+		wantLimit(t, "5h hit still shown", l.FiveHour, LimitOut, 0, hitAt)
+		if !l.Out {
+			t.Errorf("expected pool to remain out after unchanged UsedPct refresh, got %+v", l)
+		}
+	})
+
+	t.Run("one-week session pruning", func(t *testing.T) {
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		st1 := claudeStatus(10, now.Add(2*time.Hour), 0, time.Time{})
+		st1.SessionID, st1.Cost, st1.CostOK = "old-session", 1.0, true
+		if err := RecordClaudeLimits(dir, st1, now); err != nil {
+			t.Fatal(err)
+		}
+
+		afterWeek := now.Add(8 * 24 * time.Hour)
+		st2 := claudeStatus(20, afterWeek.Add(2*time.Hour), 0, time.Time{})
+		st2.SessionID, st2.Cost, st2.CostOK = "new-session", 0.5, true
+		if err := RecordClaudeLimits(dir, st2, afterWeek); err != nil {
+			t.Fatal(err)
+		}
+
+		all, err := readClaudeLimits(filepath.Join(dir, claudeLimitsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := all[""].Sessions["old-session"]; exists {
+			t.Errorf("old-session should have been pruned after 1 week: %+v", all[""].Sessions)
+		}
+		if _, exists := all[""].Sessions["new-session"]; !exists {
+			t.Errorf("new-session should be present: %+v", all[""].Sessions)
+		}
+	})
 }
