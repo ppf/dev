@@ -83,6 +83,7 @@ func overruleItem(c *tmux.Client, stderr io.Writer, name string, id int, questio
 	} else if err != nil {
 		return it, err
 	}
+	resetAutoModeOnUserIntervention(stderr, name, id)
 	note := inbox.AnswerOverruled(it.ID, it.Text, it.Answer, todo.Split(was.Pick).Label, was.By)
 	note.AnswerRev = inbox.AnswerRev(it)
 	check := func() (bool, error) { return s.AnswerCurrent(it, time.Now()) }

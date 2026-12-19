@@ -35,12 +35,14 @@ type RelayReceipt struct {
 	Item         Item
 }
 
-// RelayNote is a committed relay its boss wasn't told of yet. Box is the inbox a delivery chose, "" before one did.
+// RelayNote is a committed relay, or an Auto Mode decision of bot Auto, its boss wasn't told of yet. Box is the inbox a delivery chose, "" before one did.
 type RelayNote struct {
 	Item   int    `json:"item"`
 	Text   string `json:"text"`
 	Answer string `json:"answer"`
 	Quote  string `json:"quote"`
+	Auto   string `json:"auto,omitempty"`
+	Commit string `json:"commit,omitempty"` // with Auto: AutoDecision.Commit
 	Box    string `json:"box,omitempty"`
 }
 
@@ -54,7 +56,14 @@ func askRevision(key string, rev uint64) string { return key + "/" + strconv.For
 
 // addRelay keeps note with its answer's row, staged in the same write.
 func (b *journalState) addRelay(note RelayNote) {
-	i := slices.IndexFunc(b.Pending, func(e openbot.Event) bool { return e.Type == "answer" && e.Item == note.Item })
+	kind := "answer"
+	if note.Auto != "" {
+		kind = "settle"
+	}
+	i := len(b.Pending) - 1
+	for b.Pending[i].Type != kind || b.Pending[i].Item != note.Item {
+		i--
+	}
 	b.Relays = maps.Clone(b.Relays)
 	if b.Relays == nil {
 		b.Relays = map[string]relay{}

@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/ppf/dev/internal/auto"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
@@ -129,6 +130,14 @@ type Config struct {
 	// POST /v1/manager/rules/withdraw
 	// (paired browser cookie session with ScopeRates); defaults to ManagerSendGuard when nil.
 	ManagerRateGuard func(http.Handler) http.Handler
+	// Auto Mode endpoints & guards. AutoModeEnableGuard fails closed when nil (off-Mac browser cookie with ScopeAutoMode only).
+	ManagerAutoMode        func() (auto.Status, error)
+	ManagerAutoModeAudit   func(filter string, limit int) (AutoModeAuditResponse, error)
+	ManagerAutoModeEnable  func(duration time.Duration, botID string, device *openbot.Device) (auto.Status, error)
+	ManagerAutoModeDisable func(device *openbot.Device) (auto.Status, error)
+	MayEnableAutoMode      func(*http.Request) bool
+	AutoModeEnableGuard    func(http.Handler) http.Handler
+	AutoModeDisableGuard   func(http.Handler) http.Handler
 	// Pair answers POST /v1/pair, which needs no X-Dev-Page (the code guards it): Auth.Pair. Required.
 	Pair http.Handler
 	// Page answers "/" and the paths below it the routes above don't take; nil answers a placeholder line at "/".
@@ -187,6 +196,18 @@ func Handler(cfg Config) http.Handler {
 			})
 		}
 	}
+	autoEnableGuard := cfg.AutoModeEnableGuard
+	if autoEnableGuard == nil { // fail closed: never fall back to mgrGuard
+		autoEnableGuard = func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeError(w, http.StatusForbidden, "this server does not allow enabling Auto Mode from the UI")
+			})
+		}
+	}
+	autoDisableGuard := cfg.AutoModeDisableGuard
+	if autoDisableGuard == nil {
+		autoDisableGuard = sendGuard
+	}
 
 	mux.Handle("GET /v1/board", cfg.Guard(http.HandlerFunc(cfg.board)))
 	mux.Handle("GET /v1/events", cfg.Guard(cfg.events()))
@@ -219,6 +240,10 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/manager/handoffs/policy", sendGuard(fromPage(http.HandlerFunc(cfg.managerSetPolicy))))
 	mux.Handle("GET /v1/manager/clear", sendGuard(http.HandlerFunc(cfg.clearCheck)))
 	mux.Handle("POST /v1/manager/clear", sendGuard(fromPage(http.HandlerFunc(cfg.managerClear))))
+	mux.Handle("GET /v1/manager/auto-mode", mgrGuard(http.HandlerFunc(cfg.managerAutoMode)))
+	mux.Handle("GET /v1/manager/auto-mode/audit", mgrGuard(http.HandlerFunc(cfg.managerAutoModeAudit)))
+	mux.Handle("POST /v1/manager/auto-mode/on", autoEnableGuard(fromPage(http.HandlerFunc(cfg.managerAutoModeOn))))
+	mux.Handle("POST /v1/manager/auto-mode/off", autoDisableGuard(fromPage(http.HandlerFunc(cfg.managerAutoModeOff))))
 	mux.Handle("POST /v1/answer", cfg.Guard(fromPage(http.HandlerFunc(cfg.answer))))
 	mux.Handle("POST /v1/done", cfg.Guard(fromPage(http.HandlerFunc(cfg.done))))
 	mux.Handle("POST /v1/start", cfg.Guard(fromPage(http.HandlerFunc(cfg.start))))
@@ -228,7 +253,7 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/overrule", rateGuard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/manager/questions/reply", "/v1/manager/questions/switch", "/v1/manager/push/subscribe", "/v1/manager/push/unsubscribe", "/v1/done", "/v1/start", "/v1/unstart", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/manager/questions/reply", "/v1/manager/questions/switch", "/v1/manager/push/subscribe", "/v1/manager/push/unsubscribe", "/v1/manager/auto-mode/on", "/v1/manager/auto-mode/off", "/v1/done", "/v1/start", "/v1/unstart", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -591,6 +616,7 @@ func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
 	st.AnswersPrompts = cfg.mayAnswer(r)
 	st.MayRate = cfg.mayRate(r)
 	st.AnswersQuestions = cfg.mayAnswerQuestions(r)
+	st.MayEnableAutoMode = cfg.mayEnableAutoMode(r)
 	if cfg.QuestionsOff != nil {
 		if st.QuestionsOff, err = cfg.QuestionsOff(); err != nil {
 			log.Printf("dev serve: the questions' switch: %v", err)
@@ -737,6 +763,98 @@ func (cfg Config) questionsSwitch(w http.ResponseWriter, r *http.Request) {
 
 func (cfg Config) mayRate(r *http.Request) bool {
 	return cfg.MayRate != nil && cfg.MayRate(r)
+}
+
+func (cfg Config) mayEnableAutoMode(r *http.Request) bool {
+	return cfg.MayEnableAutoMode != nil && cfg.MayEnableAutoMode(r)
+}
+
+func (cfg Config) managerAutoMode(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerAutoMode == nil {
+		writeError(w, http.StatusNotImplemented, "auto mode is not configured")
+		return
+	}
+	st, err := cfg.ManagerAutoMode()
+	if err != nil {
+		log.Printf("dev serve: auto mode status: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read auto mode status")
+		return
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, struct {
+		auto.Status
+		MayEnable bool `json:"may_enable"`
+	}{st, cfg.mayEnableAutoMode(r)})
+}
+
+func (cfg Config) managerAutoModeAudit(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerAutoModeAudit == nil {
+		writeJSON(w, http.StatusOK, AutoModeAuditResponse{Entries: []auto.AuditEntry{}, Filter: "all"})
+		return
+	}
+	filter := strings.TrimSpace(r.URL.Query().Get("filter"))
+	if filter == "" {
+		filter = "all"
+	}
+	limit := 100
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		if strings.EqualFold(raw, "all") || raw == "0" {
+			limit = 0
+		} else if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	resp, err := cfg.ManagerAutoModeAudit(filter, limit)
+	if err != nil {
+		log.Printf("dev serve: auto mode audit: %v", err)
+		writeError(w, http.StatusInternalServerError, "could not read auto mode audit")
+		return
+	}
+	if resp.Entries == nil {
+		resp.Entries = []auto.AuditEntry{}
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (cfg Config) managerAutoModeOn(w http.ResponseWriter, r *http.Request) {
+	device := pairedDevice(r)
+	if device == nil || device.Test || IsMacDevice(device.Label) || cfg.ManagerAutoModeEnable == nil {
+		writeError(w, http.StatusForbidden, "enabling Auto Mode from the UI requires a paired off-Mac device with auto-mode rights")
+		return
+	}
+	var req struct {
+		Duration string `json:"duration"`
+		BotID    string `json:"bot_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, `send {"duration":"1h","bot_id":"..."}`)
+		return
+	}
+	dur, err := time.ParseDuration(strings.TrimSpace(req.Duration))
+	if err != nil || dur <= 0 {
+		writeError(w, http.StatusBadRequest, "duration must be a positive Go duration (e.g. 30m, 1h)")
+		return
+	}
+	st, err := cfg.ManagerAutoModeEnable(dur, strings.TrimSpace(req.BotID), device)
+	if err != nil {
+		act(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (cfg Config) managerAutoModeOff(w http.ResponseWriter, r *http.Request) {
+	if cfg.ManagerAutoModeDisable == nil {
+		writeError(w, http.StatusNotImplemented, "auto mode is not configured")
+		return
+	}
+	st, err := cfg.ManagerAutoModeDisable(pairedDevice(r))
+	if err != nil {
+		act(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 func (cfg Config) managerDialogReply(w http.ResponseWriter, r *http.Request) {

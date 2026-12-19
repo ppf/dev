@@ -397,6 +397,7 @@ func (s Store) reopen(id int, text string, answered *Item, then func(p *Item, or
 			it.Waived = now.Unix()
 		}
 		// Reopened, the user answers it: no one settles it again
+		it.Action = ""
 		it.Result, it.DoneBy, it.Obvious, it.Decided, it.ClosedBy = "", "", "", nil, nil
 		it.Origin = orig.Origin.clone()
 		if it.Until != 0 && now.Unix() >= it.Until {

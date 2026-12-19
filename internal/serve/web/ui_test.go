@@ -331,3 +331,77 @@ for (const badURL of ['https:foo', 'http:bar', 'javascript:alert(1)', '//example
 `
 	runJS(t, script)
 }
+
+func TestManagerAutoModeUI(t *testing.T) {
+	raw, err := static.ReadFile("static/manager.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(raw)
+	fns := extractFunction(t, src, "function pad2(n)") +
+		extractFunction(t, src, "function formatAutoUntilHHMM(iso)") +
+		extractFunction(t, src, "function renderAutoMode()") +
+		extractFunction(t, src, "function missingReasonFields(item)") +
+		extractFunction(t, src, "function renderAutoAuditRow(entry)")
+
+	script := `
+const els = {
+  'auto-mode-banner': { hidden: true },
+  'auto-mode-banner-text': { textContent: '' },
+  'auto-mode-off-btn': { disabled: false },
+  'auto-mode-enable-row': { hidden: true },
+  'auto-mode-on-btn': { disabled: false },
+};
+const byId = id => els[id] || null;
+const el = (tag, attrs, ...children) => ({ tag, attrs, children: children.flat(Infinity).filter(Boolean) });
+const parseDecisionUnix = s => (s ? Math.floor(Date.parse(s) / 1000) : 0);
+const formatTime = () => '10:00';
+const ui = {
+  paired: true,
+  autoModeBusy: false,
+  autoModeTimer: null,
+  managerState: {
+    auto_mode: { enabled: true, active: true, until: new Date(Date.now() + 3600000).toISOString(), bot_id: 'bot-1', consecutive: 2 },
+    may_enable_auto_mode: false,
+  },
+};
+` + fns + `
+const assert = (cond, msg) => { if (!cond) console.error('FAIL:', msg); };
+
+// 1. Active banner shows "Auto Mode (do HH:MM)" + bot id; enable row hidden when active; expiry timer armed.
+renderAutoMode();
+assert(els['auto-mode-banner'].hidden === false, 'active banner should be visible');
+assert(/^Auto Mode \(do \d{2}:\d{2}\)/.test(els['auto-mode-banner-text'].textContent), 'banner text should match Auto Mode (do HH:MM): ' + els['auto-mode-banner-text'].textContent);
+assert(els['auto-mode-banner-text'].textContent.includes('bot-1'), 'banner text should include bot_id');
+assert(els['auto-mode-enable-row'].hidden === true, 'enable row must stay hidden while active');
+assert(ui.autoModeTimer !== null, 'expiry timer should be armed while active');
+
+// 1b. Past until hides active banner even if server snapshot still had active=true.
+ui.managerState.auto_mode = { enabled: true, active: true, until: new Date(Date.now() - 1000).toISOString(), bot_id: 'bot-1', consecutive: 1 };
+renderAutoMode();
+assert(els['auto-mode-banner'].hidden === true, 'expired banner must be hidden immediately');
+assert(ui.autoModeTimer === null, 'expiry timer must be cleared when expired');
+
+// 2. Inactive + may_enable_auto_mode=false (Mac) hides both banner and enable row.
+ui.managerState.auto_mode = { enabled: false, active: false };
+renderAutoMode();
+assert(els['auto-mode-banner'].hidden === true, 'inactive banner should be hidden');
+assert(els['auto-mode-enable-row'].hidden === true, 'enable row must be hidden on Mac');
+
+// 3. Inactive + may_enable_auto_mode=true (off-Mac phone) shows enable row.
+ui.managerState.may_enable_auto_mode = true;
+renderAutoMode();
+assert(els['auto-mode-enable-row'].hidden === false, 'enable row should be visible for allowed off-Mac device');
+
+// 4. Auto decisions have no missing reason fields warning.
+assert(missingReasonFields({ recordKind: 'decision', via: 'auto', why: 'CI green' }).length === 0, 'auto decision should not report missing reason fields');
+
+// 5. Audit rows distinguish decided vs stopped.
+const textOf = n => typeof n === 'string' ? n : (n?.children || []).map(textOf).join(' ');
+const decRow = renderAutoAuditRow({ outcome: 'decided', project: 'alpha', item_id: 1, rev: 2, bot_id: 'bot-1', action: 'work_order', pick: 'Merge', reason: 'CI green', at: '2026-12-19T10:00:00Z' });
+assert(textOf(decRow).includes('AUTO (bot-1)') && textOf(decRow).includes('Podjęta') && textOf(decRow).includes('CI green'), 'decided audit row: ' + textOf(decRow));
+const stopRow = renderAutoAuditRow({ outcome: 'stopped', project: 'alpha', item_id: 2, rev: 1, bot_id: 'bot-1', gate_code: 'hand_on', reason: 'hand-on blocked', at: '2026-12-19T10:01:00Z' });
+assert(textOf(stopRow).includes('Zatrzymana') && textOf(stopRow).includes('hand_on'), 'stopped audit row: ' + textOf(stopRow));
+`
+	runJS(t, script)
+}

@@ -23,6 +23,31 @@ import (
 // DefaultCheckMinutes is the channel poll interval when a project omits check_minutes.
 const DefaultCheckMinutes = 30
 
+// DefaultAutoModeMaxConsecutive is the default consecutive Auto Mode decisions cap when max_consecutive is omitted.
+const DefaultAutoModeMaxConsecutive = 5
+
+// The actions a boss names on its ask (dev todo ask --action) and a project allows in [project.auto_mode].allow_actions.
+const (
+	AutoModeActionWorkOrder     = "work_order"
+	AutoModeActionMergeGreenPR  = "merge_green_pr"
+	AutoModeActionRelease       = "release"
+	AutoModeActionMailSelfOnly  = "mail_self_only"
+	AutoModeActionMailAnalysis  = "mail_analysis"
+	AutoModeActionDiagramUpdate = "diagram_update"
+	AutoModeActionDraftPrepare  = "draft_prepare"
+)
+
+// KnownAutoModeActions is the closed list of valid allow_actions values.
+var KnownAutoModeActions = []string{
+	AutoModeActionWorkOrder,
+	AutoModeActionMergeGreenPR,
+	AutoModeActionRelease,
+	AutoModeActionMailSelfOnly,
+	AutoModeActionMailAnalysis,
+	AutoModeActionDiagramUpdate,
+	AutoModeActionDraftPrepare,
+}
+
 // Default Codex concurrency caps when [selector] doesn't override them; 0 disables a cap.
 const (
 	DefaultMaxCodexWorkers = 3
@@ -87,6 +112,31 @@ type Project struct {
 	CheckMinutes *int `toml:"check_minutes,omitempty"`
 	// Channels lists [[project.channel]] entries configured for this project.
 	Channels []Channel `toml:"channel,omitempty"`
+	// AutoMode holds optional [project.auto_mode] settings (off by default).
+	AutoMode *AutoModeConfig `toml:"auto_mode,omitempty"`
+}
+
+// AutoModeConfig holds optional [project.auto_mode] settings in projects.toml.
+type AutoModeConfig struct {
+	Enabled        bool     `toml:"enabled,omitempty"`
+	Todo           bool     `toml:"todo,omitempty"`
+	Permission     bool     `toml:"permission,omitempty"`
+	AllowActions   []string `toml:"allow_actions,omitempty"`
+	SelfEmails     []string `toml:"self_emails,omitempty"`
+	MaxConsecutive int      `toml:"max_consecutive,omitempty"`
+}
+
+// EffectiveMaxConsecutive returns the configured max_consecutive or DefaultAutoModeMaxConsecutive when unset.
+func (a AutoModeConfig) EffectiveMaxConsecutive() int {
+	if a.MaxConsecutive <= 0 {
+		return DefaultAutoModeMaxConsecutive
+	}
+	return a.MaxConsecutive
+}
+
+// AutoModeEnabled reports whether [project.auto_mode] is enabled for p.
+func (p Project) AutoModeEnabled() bool {
+	return p.AutoMode != nil && p.AutoMode.Enabled
 }
 
 // Channel is one [[project.channel]] entry in projects.toml.
@@ -564,6 +614,9 @@ func decodeProjects(path string, data []byte, reserved []string) (bool, []Projec
 		if len(k) >= 3 && k[0] == "project" && k[1] == "channel" {
 			return false, nil, fmt.Errorf("config: %s: unknown [[project.channel]] key %s", path, strings.Join(k, "."))
 		}
+		if len(k) >= 3 && k[0] == "project" && k[1] == "auto_mode" {
+			return false, nil, fmt.Errorf("config: %s: unknown [project.auto_mode] key %s", path, strings.Join(k, "."))
+		}
 	}
 	if len(f.Project) == 0 {
 		return f.BotTodoStartEnabled, nil, nil
@@ -594,6 +647,9 @@ func decodeProjects(path string, data []byte, reserved []string) (bool, []Projec
 		if p.Bot != nil && *p.Bot && !valid {
 			return false, nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or remove bot = true", path, p.Name)
 		}
+		if p.AutoModeEnabled() && !valid {
+			return false, nil, fmt.Errorf("config: %s: project %q: OpenBot can't take this name: rename it or disable auto_mode", path, p.Name)
+		}
 		if p.BotTodoStart && p.Name != "dev" {
 			return false, nil, fmt.Errorf("config: %s: project %q: bot_todo_start is only allowed on project \"dev\"", path, p.Name)
 		}
@@ -608,6 +664,9 @@ func decodeProjects(path string, data []byte, reserved []string) (bool, []Projec
 		if err := validateProjectChannels(p); err != nil {
 			return false, nil, fmt.Errorf("config: %s: %w", path, err)
 		}
+		if err := validateProjectAutoMode(p); err != nil {
+			return false, nil, fmt.Errorf("config: %s: %w", path, err)
+		}
 		projects = append(projects, p)
 	}
 	if err := checkBotNames(projects); err != nil {
@@ -617,7 +676,7 @@ func decodeProjects(path string, data []byte, reserved []string) (bool, []Projec
 }
 
 func (p Project) botOpen() bool {
-	return p.BotEnabled() || p.BotTodo || p.BotTodoDone || p.BotTodoHistory || p.BotTodoStart || p.BotDecisionRatings
+	return p.BotEnabled() || p.BotTodo || p.BotTodoDone || p.BotTodoHistory || p.BotTodoStart || p.BotDecisionRatings || p.AutoModeEnabled()
 }
 
 // checkBotNames rejects names that collide by case or journal directory when bot access is on for either.
@@ -630,9 +689,52 @@ func checkBotNames(projects []Project) error {
 			if strings.EqualFold(p.Name, q.Name) {
 				return fmt.Errorf("projects %q and %q differ only by case, and bot access is on", q.Name, p.Name)
 			}
-			if (p.BotEnabled() || q.BotEnabled() || p.BotTodoStart || q.BotTodoStart) && openbot.SameProjectDir(p.Name, q.Name) {
+			if (p.BotEnabled() || q.BotEnabled() || p.BotTodoStart || q.BotTodoStart || p.AutoModeEnabled() || q.AutoModeEnabled()) && openbot.SameProjectDir(p.Name, q.Name) {
 				return fmt.Errorf("projects %q and %q share the same journal directory, and OpenBot is on", q.Name, p.Name)
 			}
+		}
+	}
+	return nil
+}
+
+func validateProjectAutoMode(p Project) error {
+	if p.AutoMode == nil {
+		return nil
+	}
+	am := p.AutoMode
+	if am.MaxConsecutive < 0 {
+		return fmt.Errorf("project %q auto_mode.max_consecutive %d cannot be negative", p.Name, am.MaxConsecutive)
+	}
+	for _, a := range am.AllowActions {
+		if strings.TrimSpace(a) == "" {
+			return fmt.Errorf("project %q auto_mode.allow_actions entry cannot be empty", p.Name)
+		}
+		if strings.ContainsFunc(a, unicode.IsSpace) {
+			return fmt.Errorf("project %q auto_mode.allow_actions entry %q cannot contain whitespace", p.Name, a)
+		}
+		if err := checkChannelText(p.Name, "", "auto_mode.allow_actions", a, false); err != nil {
+			return err
+		}
+		if a == "todo_answer" {
+			return fmt.Errorf("project %q auto_mode.allow_actions: todo_answer is gone, name each action: %s", p.Name, strings.Join(KnownAutoModeActions, ", "))
+		}
+		if !slices.Contains(KnownAutoModeActions, a) {
+			return fmt.Errorf("project %q auto_mode.allow_actions: unknown action %q, want %s", p.Name, a, strings.Join(KnownAutoModeActions, ", "))
+		}
+	}
+	for _, e := range am.SelfEmails {
+		if strings.TrimSpace(e) == "" {
+			return fmt.Errorf("project %q auto_mode.self_emails entry cannot be empty", p.Name)
+		}
+		if strings.ContainsFunc(e, unicode.IsSpace) {
+			return fmt.Errorf("project %q auto_mode.self_emails entry %q cannot contain whitespace", p.Name, e)
+		}
+		if err := checkChannelText(p.Name, "", "auto_mode.self_emails", e, false); err != nil {
+			return err
+		}
+		local, domain, ok := strings.Cut(e, "@")
+		if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+			return fmt.Errorf("project %q auto_mode.self_emails entry %q must be an email address", p.Name, e)
 		}
 	}
 	return nil

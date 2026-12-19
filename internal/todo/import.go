@@ -619,6 +619,8 @@ func buildImportedEvent(boss, project string, it Item, superseded bool) (openbot
 			if strings.HasPrefix(it.DoneBy, "boss-") {
 				actor = "boss:" + it.DoneBy
 			}
+		} else if d.By == DecidedBot {
+			actor, via, kind = "bot", ViaAuto, "settle"
 		} else if boss == sidebar.Manager {
 			actor, via, kind = sidebar.Manager, "cli", "decide"
 		} else if it.Via == "" {
@@ -631,6 +633,7 @@ func buildImportedEvent(boss, project string, it Item, superseded bool) (openbot
 		raw, err := json.Marshal(decisionData{
 			Pick:       journalPick(it, cmp.Or(it.Answer, d.Pick)),
 			Reason:     optionalText(d.Why),
+			DecidedBy:  d.DecidedBy,
 			OnBehalfOf: behalfOfUser,
 			Agent:      d.Agent,
 			Model:      d.Model,

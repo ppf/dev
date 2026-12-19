@@ -62,6 +62,7 @@ func answerTick(c *tmux.Client, name string, id int, question, answer, reason, v
 	if err != nil {
 		return a, errors.Join(err, undo(), revokeHandOn(c, a.item))
 	}
+	resetAutoModeOnUserIntervention(os.Stderr, name, id)
 	return a, nil
 }
 
@@ -692,6 +693,7 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 	if commitErr != nil {
 		return errors.Join(commitErr, undo())
 	}
+	resetAutoModeOnUserIntervention(stderr, name, id)
 	a.item = it
 
 	// Record handoff idempotently (recoverable even if this fails, because Item.ChatDelivery was persisted atomically).

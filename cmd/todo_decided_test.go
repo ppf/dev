@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -8,6 +9,32 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
+
+func TestAskActionFlag(t *testing.T) {
+	todoEnv(t)
+	t.Setenv("CLAUDECODE", "1")
+	ask := []string{"todo", "ask", "Start the parser?", "--option", "Start (Recommended)", "--option", "Wait", "--details", "x"}
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--type", "work_order", "--action", "todo_answer"}, "one of work_order, merge_green_pr"},
+		{[]string{"--action", "work_order"}, "--action needs --type"},
+		{[]string{"--type", "money", "--action", "work_order"}, "always the user's"},
+		{[]string{"--type", "draft", "--action", "work_order"}, "takes only --action draft_prepare"},
+		{[]string{"--type", "work_order", "--action", "-"}, "only with --replaces"},
+		{[]string{"--type", "work_order", "--action", "work_order", "--decided", "easy", "--knew", "a", "--basis", "b", "--unless", "c"}, "--action is for an open ask"},
+		{[]string{"--type", "work_order", "--action", "work_order", "--boss", "boss-other"}, "own boss"},
+	} {
+		if _, _, err := execute(t, "", append(slices.Clone(ask), tc.args...)...); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%v: %v, want %q", tc.args, err, tc.want)
+		}
+	}
+	run(t, "", append(slices.Clone(ask), "--type", "work_order", "--action", "work_order")...)
+	if got := run(t, "", "todo", "--json"); !strings.Contains(got, `"action":"work_order"`) && !strings.Contains(got, `"action": "work_order"`) {
+		t.Errorf("list = %s, want the action", got)
+	}
+}
 
 // --recommended is the manager settling a marked ask: refused without --via manager, with an answer, without
 // --question, for the manager's own list, and outside the manager's coordinator pane, before any list is read.

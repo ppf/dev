@@ -92,7 +92,7 @@ func newRootCmdWith(skipManagerProfileCheck bool) *cobra.Command {
 	}
 	root.AddCommand(newCallCmd(), newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
-		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newOpenCodeRunCmd(), newOpenCodeBridgeCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newRulesCmd(), newChannelsCmd(), newRoutinesCmd(), newManagerCmd(), newOversightCmd(), newStatusCmd())
+		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newOpenCodeRunCmd(), newOpenCodeBridgeCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newAutoCmd(), newRulesCmd(), newChannelsCmd(), newRoutinesCmd(), newManagerCmd(), newOversightCmd(), newStatusCmd())
 	return root
 }
 

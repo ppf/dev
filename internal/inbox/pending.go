@@ -65,9 +65,10 @@ func pendingPairHash(socket, boss string) string {
 }
 
 var (
-	tmuxBoxSuffix       = regexp.MustCompile(`^_[0-9]+-[0-9]+\.json$`)
-	tmuxBoxSessionRe    = regexp.MustCompile(`^_([0-9]+)-([0-9]+)\.json$`)
-	settledRuleSuffixRe = regexp.MustCompile(` \(rule #\d+\)$`)
+	tmuxBoxSuffix          = regexp.MustCompile(`^_[0-9]+-[0-9]+\.json$`)
+	tmuxBoxSessionRe       = regexp.MustCompile(`^_([0-9]+)-([0-9]+)\.json$`)
+	settledRuleSuffixRe    = regexp.MustCompile(` \(rule #\d+\)$`)
+	autoSettledBotSuffixRe = regexp.MustCompile(` \(bot: [^)]+\)$`)
 )
 
 func boxSessionInstance(boxName, socket string) (created, id int64, ok bool) {
@@ -159,6 +160,7 @@ func noteTailForItem(noteText string, id int, question string) (string, bool) {
 		strings.HasPrefix(rest, " via "+Manager+" (") ||
 		strings.HasPrefix(rest, " via OpenBot (") ||
 		strings.HasPrefix(rest, " settled by the "+Manager+" with your recommended option: ") ||
+		strings.HasPrefix(rest, " settled by Auto Mode with your recommended option: ") ||
 		strings.HasPrefix(rest, " overruled by the user (") {
 		return rest, true
 	}
@@ -196,6 +198,11 @@ func noteMatchesItem(noteText string, it todo.Item) bool {
 	case strings.HasPrefix(rest, " settled by the "+Manager+" with your recommended option: "):
 		ans := rest[len(" settled by the "+Manager+" with your recommended option: "):]
 		ans = settledRuleSuffixRe.ReplaceAllString(ans, "")
+		return ans == it.Answer
+	case strings.HasPrefix(rest, " settled by Auto Mode with your recommended option: "):
+		ans := rest[len(" settled by Auto Mode with your recommended option: "):]
+		ans, _, _ = strings.Cut(ans, autoSettledCommit)
+		ans = autoSettledBotSuffixRe.ReplaceAllString(ans, "")
 		return ans == it.Answer
 	case strings.HasPrefix(rest, " via "+Manager+" ("):
 		return strings.HasSuffix(rest, `"): `+it.Answer)

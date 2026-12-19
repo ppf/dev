@@ -815,18 +815,51 @@ func AnswerSettledByRule(id int, text, answer string, ruleID int) Note {
 	return n
 }
 
+// AnswerAutoSettled is Answer settled by Auto Mode with the boss's recommended option; commit, if any, is the only one it
+// holds for.
+func AnswerAutoSettled(id int, text, answer, botID, commit string) Note {
+	n := Answer(id, text, answer)
+	n.Text = autoSettledPrefix(id, text) + answer
+	if botID = strings.TrimSpace(botID); botID != "" {
+		n.Text += fmt.Sprintf(" (bot: %s)", botID)
+	}
+	if commit != "" {
+		n.Text += autoSettledCommit + commit
+	}
+	return n
+}
+
+// autoSettledCommit goes before the commit AnswerAutoSettled holds for: its checks were green.
+const autoSettledCommit = " · only for this commit (gh pr merge --match-head-commit): "
+
 // settledPrefix starts AnswerSettled's text for item id, text.
 func settledPrefix(id int, text string) string {
 	return fmt.Sprintf(`#%d "%s" settled by the %s with your recommended option: `, id, text, Manager)
 }
 
-// AnswerOverruled is Answer the user gave in place of was, which by (todo.DecidedManager, or todo.DecidedBoss: the boss
-// itself) decided for them.
+// autoSettledPrefix starts AnswerAutoSettled's text for item id, text.
+func autoSettledPrefix(id int, text string) string {
+	return fmt.Sprintf(`#%d "%s" settled by Auto Mode with your recommended option: `, id, text)
+}
+
+func isSettledNote(id int, text string) func(Note) bool {
+	p1 := settledPrefix(id, text)
+	p2 := autoSettledPrefix(id, text)
+	return func(n Note) bool {
+		return n.Kind == Answered && (strings.HasPrefix(n.Text, p1) || strings.HasPrefix(n.Text, p2))
+	}
+}
+
+// AnswerOverruled is Answer the user gave in place of was, which by (todo.DecidedManager, todo.DecidedBoss,
+// or todo.DecidedBot) decided for them.
 func AnswerOverruled(id int, text, answer, was, by string) Note {
 	n := Answer(id, text, answer)
 	who := "the " + Manager + " had settled it with"
-	if by == todo.DecidedBoss {
+	switch by {
+	case todo.DecidedBoss:
 		who = "you had decided"
+	case todo.DecidedBot:
+		who = "Auto Mode had settled it with"
 	}
 	n.Text = fmt.Sprintf(`#%d "%s" overruled by the user (%s %s): %s`, id, text, who, was, answer)
 	return n
@@ -856,15 +889,10 @@ func (b Box) WithdrawAnswerItem(it todo.Item) error {
 	})
 }
 
-// withdrawSettled drops the newest AnswerSettled note of item id, text: an older one with both (numbers restart)
-// is another item's.
+// withdrawSettled drops the newest AnswerSettled or AnswerAutoSettled note of item id, text:
+// an older one with both (numbers restart) is another item's.
 func (s *state) withdrawSettled(id int, text string) {
-	s.withdrawAnswer(settledPrefix(id, text))
-}
-
-// withdrawAnswer drops the newest Answered note matching prefix still in Notes, Held, or InFlight.
-func (s *state) withdrawAnswer(prefix string) {
-	s.withdrawAnswerMatch(func(n Note) bool { return n.Kind == Answered && strings.HasPrefix(n.Text, prefix) })
+	s.withdrawAnswerMatch(isSettledNote(id, text))
 }
 
 // withdrawAnswerMatch drops the newest Answered note matching match still in Notes, Held, or InFlight.
@@ -888,16 +916,6 @@ func (s *state) withdrawAnswerMatch(match func(Note) bool) {
 	}
 }
 
-// newestAnswer is the index of the last Answered note whose text starts with prefix, -1 for none.
-func newestAnswer(notes []Note, prefix string) int {
-	for i, n := range slices.Backward(notes) {
-		if n.Kind == Answered && strings.HasPrefix(n.Text, prefix) {
-			return i
-		}
-	}
-	return -1
-}
-
 // SendOverruled is Send of n, the user's overrule of item id, text, queued in the same write that withdraws the
 // newest AnswerSettled note of it still queued: the boss never gets the settle without the overrule.
 func (b Boss) SendOverruled(c *tmux.Client, clk control.Clock, n Note, id int, text string) (queued bool, err error) {
@@ -915,7 +933,7 @@ func (b Boss) SendOverruledIf(c *tmux.Client, clk control.Clock, n Note, id int,
 		}
 		var settled string
 		_, unread, err = b.keepChecked(clk.Now(), check, func(all []Note) []Note {
-			if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
+			if i := newestMatchingAnswer(all, isSettledNote(id, text)); i >= 0 {
 				settled = all[i].Key
 				all = slices.Delete(all, i, i+1)
 			}
@@ -950,7 +968,7 @@ func (b Boss) overruleClosed(n Note, id int, text string, check func() (bool, er
 	var settled Note
 	p := b.pendingPath()
 	return changePendingChecked(p, check, func(all []Note) []Note {
-		if i := newestAnswer(all, settledPrefix(id, text)); i >= 0 {
+		if i := newestMatchingAnswer(all, isSettledNote(id, text)); i >= 0 {
 			settled = all[i]
 			all = slices.Delete(all, i, i+1)
 		}
