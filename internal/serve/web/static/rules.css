@@ -73,6 +73,8 @@
 .rl-acts .ro-line { margin: 0 0 8px; max-width: 68ch; font-size: var(--rl-s); }
 .rl-acts .btn { font-size: var(--rl-s); }
 .rl-acts .goto-code { font-size: var(--rl-xs); }
+.rl-acts .rl-note:last-child { margin-bottom: 0; }
+.rl-said { margin: 0 0 10px; font-size: var(--rl-s); color: var(--ink2); }
 
 .rl-empty { padding: 44px 8px; border-top: 1px solid var(--edge); }
 .rl-empty p { margin: 0; max-width: 60ch; }
