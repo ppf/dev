@@ -1441,7 +1441,7 @@ function dialogTerminal(d) {
     : d.no_right ? 'Stąd nie odpowiesz. Zrób to na urządzeniu, które ma to prawo, albo w terminalu:'
     : 'Na to odpowiesz tylko w terminalu:';
   return [
-    d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', null, o.label + (o.desc ? ' · ' + o.desc : '')))),
+    d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', o.num > 0 ? { value: String(o.num) } : null, o.label + (o.desc ? ' · ' + o.desc : '')))),
     el('p', { class: 'ro-line' }, why),
     el('div', { class: 'ro-cmd' },
       el('code', { class: 'goto-code' }, d.goto_cmd),
@@ -1456,7 +1456,7 @@ function heldTerminal(d) {
 
 // heldReadOnly is the end of a card that waits on the page and has no buttons here: the terminal shows no prompt yet.
 function heldReadOnly(d) {
-  const opts = d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', null, o.label)));
+  const opts = d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', o.num > 0 ? { value: String(o.num) } : null, o.label)));
   if (d.answered) return [opts, el('p', { class: 'ro-line' }, `Wysłane, ale ${d.agent} jeszcze nie potwierdził. Sprawdź w terminalu.`)];
   if (!d.no_right) return [opts, el('p', { class: 'ro-line' }, 'Na to nie odpowiesz ze strony. Oddaj to do terminala i odpowiedz tam.'), heldTerminal(d)];
   return [opts,

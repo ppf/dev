@@ -279,12 +279,12 @@ func TestAgyPermission(t *testing.T) {
 			return "", nil
 		})
 		q, recorded, err := AgyPermission(c, "%1", "50", "7", "55", "Bash", `echo "$HOME" \ x`, "Run this command?")
-		if err != nil || recorded != (claim == "agy-dialog-100000000000") || q.Ask() != `allow Bash: echo "$HOME" \ x` {
+		if err != nil || recorded != (claim == "agy-dialog-100000000000") || q.Nonce != "agy-dialog-100000000000" || q.Ask() != `allow Bash: echo "$HOME" \ x` {
 			t.Errorf("claim %s: AgyPermission = %+v, %v, %v", claim, q, recorded, err)
 		}
 		want := []string{"if-shell", "-F", "-t", "%1", "#{&&:#{==:#{@agent_state},working},#{&&:#{==:#{@agent_since},50},#{&&:#{==:#{@agent_prompts},7},#{==:#{@agent_active},55}}}}",
 			"set-option -p -t %1 @agent_state waiting ; set-option -p -t %1 @agent_since 100 ; set-option -p -t %1 @agent_waiting_for permission_prompt ; " +
-				`set-option -p -t %1 @agent_question "{\"tool\":\"Bash\",\"command\":\"echo \\\"\$HOME\\\" \\\\ x\",\"description\":\"Run this command?\"}" ; ` +
+				`set-option -p -t %1 @agent_question "{\"tool\":\"Bash\",\"nonce\":\"agy-dialog-100000000000\",\"command\":\"echo \\\"\$HOME\\\" \\\\ x\",\"description\":\"Run this command?\"}" ; ` +
 				"set-option -p -t %1 @agent_agy_claim agy-dialog-100000000000"}
 		if len(calls) != 2 || !slices.Equal(calls[0], want) {
 			t.Errorf("calls = %q, want first: %q", calls, want)

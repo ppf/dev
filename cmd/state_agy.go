@@ -159,7 +159,9 @@ func newAgyDialogCmd() *cobra.Command {
 				}
 				capture, err := c.Run("capture-pane", "-p", "-t", pane)
 				if err == nil {
-					recorded, err = inbox.AgyPermission(c, clk, pane, st, capture)
+					recorded, err = inbox.AgyPermissionOnPage(c, clk, pane, st, capture, func() (bool, error) {
+						return cardOnPage(c, pane)
+					})
 				}
 				if err != nil && !recorded {
 					return logged(err)

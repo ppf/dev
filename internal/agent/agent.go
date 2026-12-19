@@ -901,7 +901,10 @@ func AgyPermission(c *tmux.Client, pane, since, prompts, active, tool, what, tit
 		fallbackTool = "dialog"
 	}
 	truncated := len([]rune(what)) > maxDetail || len([]rune(title)) > maxDetail
-	q = Question{Tool: cmp.Or(tool, fallbackTool), Truncated: truncated, Description: cut(title)}
+	// The question in the same tmux command as the state, and optClaim marking this write: two checks
+	// reading the same prompt in one second (agy-dialog, the boss inbox) record and report it once
+	mark := "agy-dialog-" + strconv.FormatInt(now().UnixNano(), 10)
+	q = Question{Tool: cmp.Or(tool, fallbackTool), Nonce: mark, Truncated: truncated, Description: cut(title)}
 	if what != "" && (strings.Contains(strings.ToLower(title), "file") || tool == "File access") {
 		q.File = cut(what)
 	} else {
@@ -911,9 +914,6 @@ func AgyPermission(c *tmux.Client, pane, since, prompts, active, tool, what, tit
 	if err != nil {
 		return q, false, err
 	}
-	// The question in the same tmux command as the state, and optClaim marking this write: two checks
-	// reading the same prompt in one second (agy-dialog, the boss inbox) record and report it once
-	mark := "agy-dialog-" + strconv.FormatInt(now().UnixNano(), 10)
 	cond := "#{&&:#{==:#{@agent_state}," + Working + "},#{&&:#{==:#{@agent_since}," + since + "},#{&&:#{==:#{@agent_prompts}," + prompts +
 		"},#{==:#{" + OptActive + "}," + active + "}}}}"
 	set := strings.Join([]string{
@@ -1652,6 +1652,7 @@ const OptContext = "@agent_context"
 // Status is what a Claude status line's stdin says of its session: cost.total_cost_usd and
 // context_window.used_percentage, each ok=false when missing, malformed or negative; and of its account: rate_limits.
 type Status struct {
+	SessionID string
 	Cost      float64
 	CostOK    bool
 	Context   int
@@ -1679,7 +1680,13 @@ func ParseStatus(input []byte) Status {
 			Used *float64 `json:"used_percentage"`
 		} `json:"context_window"`
 	}
+	var session struct {
+		ID string `json:"session_id"`
+	}
 	var st Status
+	if json.Unmarshal(input, &session) == nil {
+		st.SessionID = session.ID
+	}
 	if json.Unmarshal(input, &cost) == nil && cost.Cost.USD != nil && *cost.Cost.USD >= 0 {
 		st.Cost, st.CostOK = *cost.Cost.USD, true
 	}

@@ -1,6 +1,7 @@
 package inbox
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -351,6 +352,182 @@ func TestAgyPermissionIgnoresAutoRunSafetyCheckProse(t *testing.T) {
 	if err != nil || recorded || called {
 		t.Errorf("AgyPermission(prose) = %v, %v (tmux called=%v); want false, nil, false", recorded, err, called)
 	}
+}
+
+func TestAgyPermissionOnPage(t *testing.T) {
+	shellPrompt := strings.Join([]string{
+		"● Bash(echo one) (ctrl+o to expand)",
+		"",
+		"Command",
+		strings.Repeat("─", 40),
+		"",
+		"Requesting permission for:",
+		"   echo one",
+		"",
+		"Run this command?",
+		"> 1. Yes, run command",
+		"  2. No, cancel",
+		"",
+		"  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+		"esc to cancel   accept-edits · Gemini Neon · low",
+	}, "\n") + "\n"
+	boom := errors.New("onPage boom")
+
+	for _, tt := range []struct {
+		name       string
+		call       bool
+		onPage     func(called *bool) func() (bool, error)
+		wantPage   bool
+		wantCalled bool
+		wantErr    error
+	}{
+		{
+			name: "on page",
+			onPage: func(called *bool) func() (bool, error) {
+				return func() (bool, error) { *called = true; return true, nil }
+			},
+			wantPage:   true,
+			wantCalled: true,
+		},
+		{
+			name: "not on page",
+			onPage: func(called *bool) func() (bool, error) {
+				return func() (bool, error) { *called = true; return false, nil }
+			},
+			wantPage:   false,
+			wantCalled: true,
+		},
+		{
+			name:       "nil callback",
+			onPage:     func(*bool) func() (bool, error) { return nil },
+			wantPage:   false,
+			wantCalled: false,
+		},
+		{
+			name: "onPage error still sends note without on-page",
+			onPage: func(called *bool) func() (bool, error) {
+				return func() (bool, error) { *called = true; return false, boom }
+			},
+			wantPage:   false,
+			wantCalled: true,
+			wantErr:    boom,
+		},
+		{
+			name: "private call skips onPage",
+			call: true,
+			onPage: func(called *bool) func() (bool, error) {
+				return func() (bool, error) { *called = true; return true, nil }
+			},
+			wantPage:   false,
+			wantCalled: false,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			r := newPageRig(t, false)
+			r.watch("%2", 0)
+			w := r.byID["%3"]
+			w["pane_current_command"], w["@agent_cmd"], w["@agent_since"], w["@agent_prompts"], w["@agent_active"], w["@dev_notify"] = "agy", "agy", r.ts(0), "1", r.ts(0), "off"
+			if tt.call {
+				w["@dev_call"] = "1"
+			}
+			var claim string
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "if-shell":
+					setCmd := args[len(args)-1]
+					if _, after, ok := strings.Cut(setCmd, "@agent_agy_claim "); ok {
+						claim = strings.Fields(after)[0]
+					}
+					w["@agent_state"], w["@agent_waiting_for"], w["@agent_since"] = "waiting", "permission_prompt", r.ts(time.Second)
+					return "", nil
+				case "display-message":
+					if args[len(args)-1] == "#{@agent_agy_claim}" {
+						return claim + "\n", nil
+					}
+				}
+				return r.client.Run(args...)
+			})
+			called := false
+			st := control.Status{Since: r.ts(0), Prompts: "1", Active: r.ts(0)}
+			recorded, err := AgyPermissionOnPage(c, r.clock(time.Second), "%3", st, shellPrompt, tt.onPage(&called))
+			if !recorded {
+				t.Fatalf("AgyPermissionOnPage = false, %v; want true", err)
+			}
+			if tt.wantErr != nil {
+				if !errors.Is(err, tt.wantErr) {
+					t.Errorf("err = %v, want %v", err, tt.wantErr)
+				}
+			} else if err != nil {
+				t.Errorf("unexpected err = %v", err)
+			}
+			if called != tt.wantCalled {
+				t.Errorf("onPage called = %v, want %v", called, tt.wantCalled)
+			}
+			bt, err := r.box("%2").Take()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := bt.String()
+			if !strings.Contains(got, "needs a decision:") {
+				t.Fatalf("boss inbox missing decision note: %q", got)
+			}
+			wantSub := "the user can answer it on the /manager page"
+			if strings.Contains(got, wantSub) != tt.wantPage {
+				t.Errorf("boss inbox = %q, want on-page=%v", got, tt.wantPage)
+			}
+		})
+	}
+
+	// AgyCardOnPage hook wires Watch/AgyPermission to on-page marking without importing cmd.
+	t.Run("Watch uses AgyCardOnPage hook", func(t *testing.T) {
+		t.Setenv("XDG_STATE_HOME", t.TempDir())
+		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+		prev := AgyCardOnPage
+		t.Cleanup(func() { AgyCardOnPage = prev })
+		var gotPane string
+		AgyCardOnPage = func(_ *tmux.Client, pane string) (bool, error) {
+			gotPane = pane
+			return true, nil
+		}
+		r := newPageRig(t, false)
+		r.watch("%2", 0)
+		w := r.byID["%3"]
+		w["pane_current_command"], w["@agent_cmd"], w["@agent_since"], w["@agent_prompts"], w["@agent_active"], w["@dev_notify"] = "agy", "agy", r.ts(0), "1", r.ts(0), "off"
+		var claim string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "capture-pane":
+				return shellPrompt, nil
+			case "if-shell":
+				setCmd := args[len(args)-1]
+				if _, after, ok := strings.Cut(setCmd, "@agent_agy_claim "); ok {
+					claim = strings.Fields(after)[0]
+				}
+				w["@agent_state"], w["@agent_waiting_for"], w["@agent_since"] = "waiting", "permission_prompt", r.ts(time.Second)
+				return "", nil
+			case "display-message":
+				if args[len(args)-1] == "#{@agent_agy_claim}" {
+					return claim + "\n", nil
+				}
+			}
+			return r.client.Run(args...)
+		})
+		if err := Watch(c, r.clock(time.Second), "%2"); err != nil {
+			t.Fatalf("Watch: %v", err)
+		}
+		if gotPane != "%3" {
+			t.Errorf("AgyCardOnPage pane = %q, want %%3", gotPane)
+		}
+		bt, err := r.box("%2").Take()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := bt.String(); !strings.Contains(got, "the user can answer it on the /manager page") {
+			t.Errorf("boss inbox = %q, want on-page note", got)
+		}
+	})
 }
 
 func TestWatchAgyAutoRunSafetyCheckNotifiesImmediately(t *testing.T) {
