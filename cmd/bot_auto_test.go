@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -9,10 +10,25 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/auto"
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
+func setFakeClosedBossTmux(t *testing.T) {
+	t.Helper()
+	orig := todoTmux
+	todoTmux = func() *tmux.Client {
+		return tmux.NewFake(func(args []string) (string, error) {
+			return "", errors.New("can't find session")
+		})
+	}
+	t.Cleanup(func() { todoTmux = orig })
+}
+
 func TestBotAutoPendingDecideEscalateAndAudit(t *testing.T) {
+	setFakeClosedBossTmux(t)
 	socket, _ := setupBotDecisionsCLI(t, `
 [[project]]
 name = "alpha"
@@ -20,7 +36,7 @@ path = "/tmp/alpha"
 [project.auto_mode]
 enabled = true
 todo = true
-allow_actions = ["todo_answer", "mail_self_only"]
+allow_actions = ["todo_answer", "merge_green_pr", "mail_self_only"]
 self_emails = ["me@example.com"]
 max_consecutive = 5
 
@@ -61,7 +77,7 @@ path = "/tmp/restricted-proj"
 	}
 	_, err = alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
 		Text:    "Sneaky\u202equestion?",
-		Options: []string{"Yes", "No"},
+		Options: []string{"Yes (Recommended)", "No"},
 		Type:    "local_check",
 	}, now.Add(3*time.Second))
 	if err != nil {
@@ -69,9 +85,26 @@ path = "/tmp/restricted-proj"
 	}
 	idEsc, err := alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
 		Text:    "Uncertain question?",
-		Options: []string{"Option A", "Option B"},
+		Options: []string{"Option A (Recommended)", "Option B"},
 		Type:    "other",
 	}, now.Add(4*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Restricted type (draft) and card without recommended option must be filtered out.
+	_, err = alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
+		Text:    "Send draft reply?",
+		Options: []string{"Send (Recommended)", "Edit"},
+		Type:    "draft",
+	}, now.Add(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
+		Text:    "No recommendation here?",
+		Options: []string{"Option A", "Option B"},
+		Type:    "local_check",
+	}, now.Add(6*time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +167,14 @@ path = "/tmp/restricted-proj"
 	if normItem.ItemID == 0 || escItem.ItemID == 0 {
 		t.Fatalf("missing expected items in %+v", pend.Items)
 	}
+	if normItem.Action != auto.ActionMergeGreenPR || escItem.Action != auto.ActionTodoAnswer {
+		t.Fatalf("unexpected pending actions: norm=%q esc=%q", normItem.Action, escItem.Action)
+	}
+
+	// Escalate without --bot when bot_id pin is set must be refused.
+	if _, _, err := runRootCLI("", "bot", "auto", "escalate", "alpha", "5", "--rev", "1", "--reason", "missing bot"); err == nil {
+		t.Fatal("escalate without --bot when pinned should fail")
+	}
 
 	// Escalate idEsc -> disappears from pending.
 	out, _, err = runRootCLI("", "bot", "auto", "escalate", "alpha", "5", "--rev", "1", "--bot", "bot-1", "--reason", "needs human judgment")
@@ -152,15 +193,21 @@ path = "/tmp/restricted-proj"
 		t.Fatalf("pending after escalate = %+v, want only item %d", pend.Items, idNormal)
 	}
 
+	// Decide on PR merge card with wrong action (todo_answer) must be refused.
+	if _, _, err := runRootCLI("", "bot", "auto", "decide", "alpha", "1",
+		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "wrong-act-1", "--bot", "bot-1", "--action", "todo_answer"); err == nil {
+		t.Fatal("todo_answer on PR merge card should be refused")
+	}
+
 	// Decide on idNormal with invalid request-id -> exit 2.
 	if _, _, err := runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "bad id!", "--bot", "bot-1"); err == nil {
+		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "bad id!", "--bot", "bot-1", "--action", "merge_green_pr"); err == nil {
 		t.Fatal("invalid request-id should fail")
 	}
 
-	// Decide on idNormal succeeds and writes events.jsonl with via=auto, actor=bot, decided_by=bot-1, reason.
+	// Decide on idNormal succeeds with action=merge_green_pr and writes events.jsonl + Auto Mode boss note.
 	out, _, err = runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "auto-req-1", "--bot", "bot-1")
+		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "auto-req-1", "--bot", "bot-1", "--action", "merge_green_pr")
 	if err != nil {
 		t.Fatalf("bot auto decide: %v (%s)", err, out)
 	}
@@ -169,17 +216,34 @@ path = "/tmp/restricted-proj"
 		Idempotent  bool   `json:"idempotent"`
 		DecisionSeq uint64 `json:"decision_seq"`
 		Pick        string `json:"pick"`
+		Delivery    string `json:"delivery"`
 	}
 	if err := json.Unmarshal([]byte(out), &decResp); err != nil {
 		t.Fatalf("unmarshal decide: %v (%s)", err, out)
 	}
-	if !decResp.OK || decResp.Idempotent || decResp.DecisionSeq == 0 || decResp.Pick != "Merge" {
+	if !decResp.OK || decResp.Idempotent || decResp.DecisionSeq == 0 || decResp.Pick != "Merge" || decResp.Delivery != "pending" {
 		t.Fatalf("decide response = %+v", decResp)
+	}
+
+	// Verify boss pending note uses dedicated Auto Mode wording, NOT manager settle wording.
+	pendPath, err := inbox.PendingPath(socket, "boss-alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendRaw, err := os.ReadFile(pendPath)
+	if err != nil {
+		t.Fatalf("read boss pending notes: %v", err)
+	}
+	if !strings.Contains(string(pendRaw), "settled by Auto Mode with your recommended option: Merge (bot: bot-1)") {
+		t.Fatalf("boss pending note missing Auto Mode wording: %s", string(pendRaw))
+	}
+	if strings.Contains(string(pendRaw), "settled by the manager") {
+		t.Fatalf("boss pending note wrongly claimed manager settle: %s", string(pendRaw))
 	}
 
 	// Idempotent retry returns same decision_seq with idempotent=true.
 	out, _, err = runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "auto-req-1", "--bot", "bot-1")
+		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "auto-req-1", "--bot", "bot-1", "--action", "merge_green_pr")
 	if err != nil {
 		t.Fatalf("idempotent decide: %v (%s)", err, out)
 	}
@@ -188,6 +252,7 @@ path = "/tmp/restricted-proj"
 		Idempotent  bool   `json:"idempotent"`
 		DecisionSeq uint64 `json:"decision_seq"`
 		Pick        string `json:"pick"`
+		Delivery    string `json:"delivery"`
 	}{}
 	if err := json.Unmarshal([]byte(out), &decResp); err != nil {
 		t.Fatal(err)
@@ -215,5 +280,131 @@ path = "/tmp/restricted-proj"
 	}
 	if strings.Contains(string(auditBytes), "RESTRICTED_SECRET_CARD_999") {
 		t.Fatalf("audit log leaked restricted card content: %s", string(auditBytes))
+	}
+}
+
+func TestBotAutoPendingCollectsPerProjectErrors(t *testing.T) {
+	setFakeClosedBossTmux(t)
+	socket, _ := setupBotDecisionsCLI(t, `
+[[project]]
+name = "broken"
+path = "/tmp/broken"
+[project.auto_mode]
+enabled = true
+todo = true
+allow_actions = ["todo_answer"]
+
+[[project]]
+name = "healthy"
+path = "/tmp/healthy"
+[project.auto_mode]
+enabled = true
+todo = true
+allow_actions = ["todo_answer"]
+`)
+	// Corrupt broken project's todo file.
+	brokenListPath := os.Getenv("XDG_STATE_HOME") + "/dev/todo/" + config.ServerKey(socket) + "-boss-broken.json"
+	if err := os.MkdirAll(os.Getenv("XDG_STATE_HOME")+"/dev/todo", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brokenListPath, []byte("{corrupt-json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Seed one valid card in healthy project.
+	healthyStore, err := todo.BotStore("healthy", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := healthyStore.WithJournalActor("boss:boss-healthy", "cli").Add(todo.Item{
+		Text:    "Run lint?",
+		Options: []string{"Run (Recommended)", "Skip"},
+		Type:    "local_check",
+	}, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	autoStore, err := auto.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := autoStore.Enable(time.Hour, "bot-1", "terminal", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(agent.OpenBotMarkerEnv, "1")
+
+	out, _, err := runRootCLI("", "bot", "auto", "pending", "--bot", "bot-1")
+	if err != nil {
+		t.Fatalf("pending with one broken project should still succeed: %v (%s)", err, out)
+	}
+	var pend struct {
+		Active bool               `json:"active"`
+		Items  []botAutoPendItem  `json:"items"`
+		Errors []botAutoPendError `json:"errors"`
+	}
+	if err := json.Unmarshal([]byte(out), &pend); err != nil {
+		t.Fatalf("unmarshal: %v (%s)", err, out)
+	}
+	if len(pend.Items) != 1 || pend.Items[0].Project != "healthy" {
+		t.Fatalf("expected healthy item, got %+v", pend.Items)
+	}
+	if len(pend.Errors) != 1 || pend.Errors[0].Project != "broken" {
+		t.Fatalf("expected broken project error, got %+v", pend.Errors)
+	}
+}
+
+func TestBotAutoDecideSurfacesBossDeliveryFailure(t *testing.T) {
+	setFakeClosedBossTmux(t)
+	socket, _ := setupBotDecisionsCLI(t, `
+[[project]]
+name = "alpha"
+path = "/tmp/alpha"
+[project.auto_mode]
+enabled = true
+todo = true
+allow_actions = ["todo_answer"]
+`)
+	alphaStore, err := todo.BotStore("alpha", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
+		Text:    "Run lint?",
+		Options: []string{"Run (Recommended)", "Skip"},
+		Type:    "local_check",
+	}, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	autoStore, err := auto.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := autoStore.Enable(time.Hour, "bot-1", "terminal", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	// Sabotage boss pending path by placing a directory there so AddPendingNoteIf fails.
+	pendPath, err := inbox.PendingPath(socket, "boss-alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(pendPath, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(agent.OpenBotMarkerEnv, "1")
+
+	out, _, err := runRootCLI("", "bot", "auto", "decide", "alpha", "1",
+		"--rev", "1", "--pick", "Run", "--reason", "clean", "--request-id", "deliv-fail-1", "--bot", "bot-1")
+	if err == nil {
+		t.Fatalf("expected non-zero exit on boss delivery failure, got out=%s", out)
+	}
+	var resp struct {
+		OK            bool   `json:"ok"`
+		Committed     bool   `json:"committed"`
+		Delivery      string `json:"delivery"`
+		DeliveryError string `json:"delivery_error"`
+	}
+	if uerr := json.Unmarshal([]byte(out), &resp); uerr != nil {
+		t.Fatalf("unmarshal response: %v (%s)", uerr, out)
+	}
+	if resp.OK || !resp.Committed || resp.Delivery != "failed" || resp.DeliveryError == "" {
+		t.Fatalf("unexpected delivery failure response: %+v", resp)
 	}
 }

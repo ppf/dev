@@ -32,8 +32,14 @@ type botAutoPendItem struct {
 	Link         string        `json:"link,omitempty"`
 	Type         string        `json:"type,omitempty"`
 	Obvious      string        `json:"obvious,omitempty"`
+	Action       string        `json:"action"`
 	AllowActions []string      `json:"allow_actions"`
 	SelfEmails   []string      `json:"self_emails,omitempty"`
+}
+
+type botAutoPendError struct {
+	Project string `json:"project"`
+	Error   string `json:"error"`
 }
 
 func newBotAutoCmd() *cobra.Command {
@@ -77,7 +83,6 @@ func newBotAutoPendingCmd() *cobra.Command {
 }
 
 func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID string) error {
-	now := time.Now()
 	store, err := auto.Open()
 	if err != nil {
 		return botFailure(cmd, 1, err)
@@ -86,6 +91,7 @@ func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID 
 	if err != nil {
 		return botFailure(cmd, 1, err)
 	}
+	now := time.Now()
 	if err := auto.CheckStateActive(st, botID, now); err != nil {
 		var ge auto.GateError
 		code := ""
@@ -149,18 +155,31 @@ func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID 
 	}
 
 	out := make([]botAutoPendItem, 0)
+	var projErrors []botAutoPendError
 	for _, p := range targets {
 		listStore, err := botList(c, p.Name, socket, false)
 		if err != nil {
-			return botReadFailure(cmd, err)
+			if filterProject != "" {
+				return botReadFailure(cmd, err)
+			}
+			projErrors = append(projErrors, botAutoPendError{Project: p.Name, Error: err.Error()})
+			continue
 		}
-		rawItems, err := listStore.OpenAskItems(now)
+		rawItems, err := listStore.OpenAskItems(time.Now())
 		if err != nil {
-			return botFailure(cmd, 1, err)
+			if filterProject != "" {
+				return botFailure(cmd, 1, err)
+			}
+			projErrors = append(projErrors, botAutoPendError{Project: p.Name, Error: err.Error()})
+			continue
 		}
-		passed, err := store.FilterPending(p, botID, rawItems, now)
+		passed, err := store.FilterPending(p, botID, rawItems, time.Time{})
 		if err != nil {
-			return botFailure(cmd, 1, err)
+			if filterProject != "" {
+				return botFailure(cmd, 1, err)
+			}
+			projErrors = append(projErrors, botAutoPendError{Project: p.Name, Error: err.Error()})
+			continue
 		}
 		for _, it := range passed {
 			choices := make([]todo.Choice, 0, len(it.Options))
@@ -180,6 +199,7 @@ func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID 
 				Link:         it.Link,
 				Type:         it.Type,
 				Obvious:      it.Obvious,
+				Action:       auto.RequiredCardAction(it),
 				AllowActions: p.AutoMode.AllowActions,
 				SelfEmails:   p.AutoMode.SelfEmails,
 			})
@@ -187,11 +207,12 @@ func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID 
 	}
 
 	return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-		Active bool              `json:"active"`
-		Until  time.Time         `json:"until"`
-		BotID  string            `json:"bot_id,omitempty"`
-		Items  []botAutoPendItem `json:"items"`
-	}{true, st.Until, st.BotID, out})
+		Active bool               `json:"active"`
+		Until  time.Time          `json:"until"`
+		BotID  string             `json:"bot_id,omitempty"`
+		Items  []botAutoPendItem  `json:"items"`
+		Errors []botAutoPendError `json:"errors,omitempty"`
+	}{true, st.Until, st.BotID, out, projErrors})
 }
 
 func newBotAutoDecideCmd() *cobra.Command {
@@ -275,7 +296,6 @@ func newBotAutoDecideCmd() *cobra.Command {
 }
 
 func runBotAutoDecide(cmd *cobra.Command, c *tmux.Client, project string, req auto.DecideRequest) error {
-	now := time.Now()
 	store, err := auto.Open()
 	if err != nil {
 		return botFailure(cmd, 1, err)
@@ -302,8 +322,8 @@ func runBotAutoDecide(cmd *cobra.Command, c *tmux.Client, project string, req au
 			Reason:    req.Reason,
 			DecidedBy: decider,
 			CheckItem: checkItem,
-		}, now)
-	}, now)
+		}, time.Time{})
+	}, time.Time{})
 	if err != nil {
 		if errors.Is(err, auto.ErrRequestIDConflict) {
 			return botFailureCode(cmd, 3, botErrRequestIDConflict, err)
@@ -322,26 +342,31 @@ func runBotAutoDecide(cmd *cobra.Command, c *tmux.Client, project string, req au
 	}
 
 	delivery := "none"
+	var deliveryErr error
 	if !res.Idempotent && res.Item.ID != 0 {
-		delivery = deliverAutoDecisionToBoss(c, socket, listStore, res.Item)
+		delivery, deliveryErr = deliverAutoDecisionToBoss(c, socket, listStore, res.Item, res.Receipt.BotID)
 	}
 
-	return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
-		OK          bool   `json:"ok"`
-		Idempotent  bool   `json:"idempotent,omitempty"`
-		Project     string `json:"project"`
-		ItemID      int    `json:"item_id"`
-		AskKey      string `json:"ask_key,omitempty"`
-		Rev         uint64 `json:"rev"`
-		Pick        string `json:"pick"`
-		Reason      string `json:"reason"`
-		BotID       string `json:"bot_id"`
-		Action      string `json:"action"`
-		DecisionSeq uint64 `json:"decision_seq"`
-		RequestID   string `json:"request_id"`
-		Delivery    string `json:"delivery"`
+	resp := struct {
+		OK            bool   `json:"ok"`
+		Committed     bool   `json:"committed,omitempty"`
+		Idempotent    bool   `json:"idempotent,omitempty"`
+		Project       string `json:"project"`
+		ItemID        int    `json:"item_id"`
+		AskKey        string `json:"ask_key,omitempty"`
+		Rev           uint64 `json:"rev"`
+		Pick          string `json:"pick"`
+		Reason        string `json:"reason"`
+		BotID         string `json:"bot_id"`
+		Action        string `json:"action"`
+		DecisionSeq   uint64 `json:"decision_seq"`
+		RequestID     string `json:"request_id"`
+		Delivery      string `json:"delivery"`
+		DeliveryError string `json:"delivery_error,omitempty"`
+		Error         string `json:"error,omitempty"`
 	}{
-		OK:          true,
+		OK:          delivery != "failed",
+		Committed:   true,
 		Idempotent:  res.Idempotent,
 		Project:     res.Receipt.Project,
 		ItemID:      res.Receipt.ItemID,
@@ -354,30 +379,52 @@ func runBotAutoDecide(cmd *cobra.Command, c *tmux.Client, project string, req au
 		DecisionSeq: res.Receipt.DecisionSeq,
 		RequestID:   res.Receipt.RequestID,
 		Delivery:    delivery,
-	})
+	}
+	if deliveryErr != nil {
+		resp.DeliveryError = deliveryErr.Error()
+		if delivery == "failed" {
+			resp.Error = deliveryErr.Error()
+		} else {
+			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev bot auto: #%d %s for %s: %v\n", res.Receipt.ItemID, delivery, listStore.Boss(), deliveryErr)
+		}
+	}
+	if err := json.NewEncoder(cmd.OutOrStdout()).Encode(resp); err != nil {
+		return err
+	}
+	if delivery == "failed" {
+		return botExit{1, deliveryErr}
+	}
+	return nil
 }
 
-func deliverAutoDecisionToBoss(c *tmux.Client, socket string, listStore todo.Store, it todo.Item) string {
-	note := inbox.AnswerSettled(it.ID, it.Text, it.Answer)
+func deliverAutoDecisionToBoss(c *tmux.Client, socket string, listStore todo.Store, it todo.Item, botID string) (string, error) {
+	note := inbox.AnswerAutoSettled(it.ID, it.Text, it.Answer, botID)
 	note.AnswerRev = inbox.AnswerRev(it)
 	check := func() (bool, error) { return listStore.AnswerCurrent(it, time.Now()) }
 	b, closed, err := relayBoss(c, listStore.Boss())
 	if err != nil {
-		return "failed"
+		return "failed", err
 	}
 	if !closed {
 		fate, perr := b.PlaceIf(c, control.RealClock, note, check)
-		if perr == nil && fate.Queued {
-			return "queued"
+		if !fate.Queued {
+			if perr == nil {
+				perr = errors.New("decision note was not queued to boss")
+			}
+			return "failed", perr
 		}
-		return "pending"
-	}
-	if socket != "" {
-		if err := inbox.AddPendingNoteIf(socket, listStore.Boss(), note, check); err == nil {
-			return "pending"
+		if fate.Waits == inbox.KeptForNext {
+			return "pending", perr
 		}
+		return "queued", perr
 	}
-	return "none"
+	if socket == "" {
+		return "failed", errors.New("tmux socket unavailable to queue pending boss note")
+	}
+	if err := inbox.AddPendingNoteIf(socket, listStore.Boss(), note, check); err != nil {
+		return "failed", err
+	}
+	return "pending", nil
 }
 
 func newBotAutoEscalateCmd() *cobra.Command {
@@ -430,7 +477,7 @@ func newBotAutoEscalateCmd() *cobra.Command {
 				BotID:  strings.TrimSpace(botID),
 				Reason: reason,
 			}
-			if err := store.Escalate(p, req, time.Now()); err != nil {
+			if err := store.Escalate(p, req, time.Time{}); err != nil {
 				var ge auto.GateError
 				if errors.As(err, &ge) {
 					return botFailureCode(cmd, 3, ge.Code, err)

@@ -254,9 +254,11 @@ type Count struct {
 	BossSettled     int `json:"boss_settled"`
 	ManagerMarked   int `json:"manager_marked"`
 	ManagerUnmarked int `json:"manager_unmarked"`
+	AutoSettled     int `json:"auto_settled,omitempty"`
 	OverruledBoss   int `json:"overruled_boss"`
 	OverruledMarked int `json:"overruled_manager_marked"`
 	OverruledUnmark int `json:"overruled_manager_unmarked"`
+	OverruledAuto   int `json:"overruled_auto,omitempty"`
 	Open            int `json:"open"`
 }
 
@@ -265,9 +267,11 @@ func (c *Count) add(o Count) {
 	c.BossSettled += o.BossSettled
 	c.ManagerMarked += o.ManagerMarked
 	c.ManagerUnmarked += o.ManagerUnmarked
+	c.AutoSettled += o.AutoSettled
 	c.OverruledBoss += o.OverruledBoss
 	c.OverruledMarked += o.OverruledMarked
 	c.OverruledUnmark += o.OverruledUnmark
+	c.OverruledAuto += o.OverruledAuto
 	c.Open += o.Open
 }
 
@@ -299,6 +303,8 @@ func Tally(events []Event, open map[string]int, since int64) (rows []ListCount, 
 			row(e.Boss).ManagerMarked++
 		case TallyManagerUnmarked:
 			row(e.Boss).ManagerUnmarked++
+		case TallyAuto:
+			row(e.Boss).AutoSettled++
 		case TallyOverruled:
 			switch e.Of {
 			case TallyBoss:
@@ -307,6 +313,8 @@ func Tally(events []Event, open map[string]int, since int64) (rows []ListCount, 
 				row(e.Boss).OverruledMarked++
 			case TallyManagerUnmarked:
 				row(e.Boss).OverruledUnmark++
+			case TallyAuto:
+				row(e.Boss).OverruledAuto++
 			}
 		}
 	}

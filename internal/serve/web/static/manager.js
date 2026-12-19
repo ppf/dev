@@ -110,6 +110,7 @@ const ui = {
   autoAuditSeq: 0,
   autoModeKey: null,
   autoModeBusy: false,
+  autoModeTimer: null,
   decisionsError: '',
   decisions: [],
   decisionsTotal: 0,
@@ -429,9 +430,15 @@ function formatAutoUntilHHMM(iso) {
 }
 
 function renderAutoMode() {
+  if (ui.autoModeTimer) {
+    clearTimeout(ui.autoModeTimer);
+    ui.autoModeTimer = null;
+  }
   const st = ui.managerState;
   const am = st?.auto_mode || null;
-  const active = !!(ui.paired && am && am.active);
+  const untilMs = am?.until ? Date.parse(am.until) : NaN;
+  const expired = Number.isFinite(untilMs) && Date.now() >= untilMs;
+  const active = !!(ui.paired && am && am.active && !expired);
   const banner = byId('auto-mode-banner');
   const bannerText = byId('auto-mode-banner-text');
   const offBtn = byId('auto-mode-off-btn');
@@ -451,6 +458,14 @@ function renderAutoMode() {
   if (enableRow) {
     enableRow.hidden = !(ui.paired && !active && !!st?.may_enable_auto_mode);
     if (onBtn) onBtn.disabled = !!ui.autoModeBusy;
+  }
+  if (active && Number.isFinite(untilMs)) {
+    const delay = Math.min(Math.max(0, untilMs - Date.now()) + 250, 2147483647);
+    ui.autoModeTimer = setTimeout(() => {
+      ui.autoModeTimer = null;
+      renderAutoMode();
+      if (ui.paired && typeof refreshManager === 'function') refreshManager();
+    }, delay);
   }
 }
 

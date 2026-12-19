@@ -144,3 +144,134 @@ func TestAutoDecideWritesJournalAndDecisionRecord(t *testing.T) {
 		t.Fatalf("expected Auto Mode decision to be rateable and overrulable, got rateable=%v overrulable=%v", r.Rateable(), r.Overrulable)
 	}
 }
+
+func TestAutoDecideEnforcesPickTypeAndRecommendedConstraints(t *testing.T) {
+	s, now := setupAutoTodoEnv(t, "alpha")
+
+	addAndRev := func(it Item) (int, string, uint64) {
+		t.Helper()
+		id, err := s.WithJournalActor("boss:boss-alpha", "cli").Add(it, now)
+		if err != nil {
+			t.Fatalf("Add(%q): %v", it.Text, err)
+		}
+		items, err := s.OpenAskItems(now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, open := range items {
+			if open.ID == id {
+				return id, ItemAskKey(open), ItemRev(open)
+			}
+		}
+		t.Fatalf("item %d not in OpenAskItems", id)
+		return 0, "", 0
+	}
+
+	// 1. Free-text pick (not matching any option) must be rejected.
+	id, key, rev := addAndRev(Item{
+		Text:    "Run checks?",
+		Options: []string{"Run (Recommended)", "Skip"},
+		Type:    "local_check",
+	})
+	if _, err := s.AutoDecide(AutoDecision{
+		ItemID: id, AskKey: key, Rev: rev,
+		Pick: "Do something completely arbitrary", Reason: "trying free text", DecidedBy: "bot-1",
+	}, now.Add(time.Second)); !errors.As(err, new(Refused)) {
+		t.Fatalf("unmatched free-text pick err = %v, want Refused", err)
+	}
+
+	// 2. Picking a non-recommended option must be rejected.
+	if _, err := s.AutoDecide(AutoDecision{
+		ItemID: id, AskKey: key, Rev: rev,
+		Pick: "Skip", Reason: "non-recommended", DecidedBy: "bot-1",
+	}, now.Add(time.Second)); !errors.As(err, new(Refused)) {
+		t.Fatalf("non-recommended pick err = %v, want Refused", err)
+	}
+
+	// 3. Restricted types (draft, people, taste) and untyped cards must be rejected.
+	for _, kind := range []string{"draft", "people", "taste", ""} {
+		rid, rkey, rrev := addAndRev(Item{
+			Text:    "Restricted " + kind + "?",
+			Options: []string{"Yes (Recommended)", "No"},
+			Type:    kind,
+		})
+		if _, err := s.AutoDecide(AutoDecision{
+			ItemID: rid, AskKey: rkey, Rev: rrev,
+			Pick: "Yes", Reason: "should refuse", DecidedBy: "bot-1",
+		}, now.Add(time.Second)); !errors.As(err, new(Refused)) {
+			t.Fatalf("type %q err = %v, want Refused", kind, err)
+		}
+	}
+
+	// 4. Cards with 0 or 2 recommended options or 1 unmarked option must be rejected.
+	for _, tc := range []struct {
+		name string
+		opts []string
+	}{
+		{"no recommended", []string{"Yes", "No"}},
+		{"two recommended", []string{"Yes (Recommended)", "No (Recommended)"}},
+		{"single unmarked option", []string{"Only (Recommended)"}},
+	} {
+		oid, okey, orev := addAndRev(Item{
+			Text:    "Options " + tc.name + "?",
+			Options: tc.opts,
+			Type:    "local_check",
+		})
+		if _, err := s.AutoDecide(AutoDecision{
+			ItemID: oid, AskKey: okey, Rev: orev,
+			Pick: "1", Reason: "should refuse", DecidedBy: "bot-1",
+		}, now.Add(time.Second)); !errors.As(err, new(Refused)) {
+			t.Fatalf("%s err = %v, want Refused", tc.name, err)
+		}
+	}
+}
+
+func TestTallyAutoAndImportDecidedBot(t *testing.T) {
+	s, now := setupAutoTodoEnv(t, "alpha")
+	id, err := s.WithJournalActor("boss:boss-alpha", "cli").Add(Item{
+		Text:    "Run lint?",
+		Options: []string{"Run (Recommended)", "Skip"},
+		Type:    "local_check",
+	}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := s.OpenAskItems(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := s.AutoDecide(AutoDecision{
+		ItemID: id, AskKey: ItemAskKey(items[0]), Rev: ItemRev(items[0]),
+		Pick: "Run", Reason: "clean", DecidedBy: "bot-1",
+	}, now.Add(time.Second))
+	if err != nil {
+		t.Fatalf("AutoDecide: %v", err)
+	}
+	if _, _, err := s.Overrule(id, "Run lint?", "Skip", "", now.Add(2*time.Second)); err != nil {
+		t.Fatalf("Overrule: %v", err)
+	}
+	events, err := ReadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, total := Tally(events, nil, now.Add(-time.Hour).Unix())
+	if total.AutoSettled != 1 || total.OverruledAuto != 1 {
+		t.Fatalf("Tally total = %+v, want AutoSettled=1 OverruledAuto=1", total)
+	}
+
+	// buildImportedEvent preserves bot actor, auto via, and DecidedBy.
+	ev, err := buildImportedEvent("boss-alpha", "alpha", res.Item, false)
+	if err != nil {
+		t.Fatalf("buildImportedEvent: %v", err)
+	}
+	if ev.Actor != "bot" || ev.Via != ViaAuto || ev.Type != "settle" {
+		t.Fatalf("imported event = actor:%q via:%q type:%q, want bot/auto/settle", ev.Actor, ev.Via, ev.Type)
+	}
+	var data decisionData
+	if err := json.Unmarshal(ev.Data, &data); err != nil {
+		t.Fatal(err)
+	}
+	if data.DecidedBy != "bot-1" {
+		t.Fatalf("imported data.DecidedBy = %q, want bot-1", data.DecidedBy)
+	}
+}

@@ -1036,6 +1036,32 @@ func TestWithdrawSettled(t *testing.T) {
 	if got, _ := rb.Take(); len(got.Notes) != 0 {
 		t.Errorf("WithdrawSettled left rule-settled note: %+v", got.Notes)
 	}
+
+	// Auto Mode settled note uses its own wording, matches pending withdrawal, and overrules clearly.
+	an := AnswerAutoSettled(9, "Run checks?", "Run", "bot-1")
+	if want := `#9 "Run checks?" settled by Auto Mode with your recommended option: Run (bot: bot-1)`; an.Text != want {
+		t.Errorf("AnswerAutoSettled = %q, want %q", an.Text, want)
+	}
+	itAuto := todo.Item{ID: 9, Text: "Run checks?", Done: 100, Answer: "Run"}
+	if !noteMatchesItem(an.Text, itAuto) {
+		t.Errorf("noteMatchesItem(%q) = false, want true", an.Text)
+	}
+	if !noteMatchesItem(AnswerAutoSettled(9, "Run checks?", "Run", "").Text, itAuto) {
+		t.Errorf("noteMatchesItem without botID = false, want true")
+	}
+	ab := testBox(t)
+	if _, err := ab.Add(an, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ab.WithdrawSettled(9, "Run checks?"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := ab.Take(); len(got.Notes) != 0 {
+		t.Errorf("WithdrawSettled left Auto Mode settled note: %+v", got.Notes)
+	}
+	if ov := AnswerOverruled(9, "Run checks?", "Skip", "Run", todo.DecidedBot); !strings.Contains(ov.Text, "(Auto Mode had settled it with Run): Skip") {
+		t.Errorf("AnswerOverruled(DecidedBot) = %q", ov.Text)
+	}
 }
 
 func TestSpillFinished(t *testing.T) {

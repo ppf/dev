@@ -45,11 +45,69 @@ func (s Store) AuditPath() string {
 	return filepath.Join(s.dir, "auto-mode-audit.jsonl")
 }
 
-// RecordStopped appends a gate-stopped audit record without any card content.
+// stoppedAuditKey deduplicates repeated gate-stop audit records so polling does not spam the audit log or bump StreamVersion.
+type stoppedAuditKey struct {
+	Project  string
+	ItemID   int
+	Rev      uint64
+	GateCode string
+}
+
+// RecordStopped appends a gate-stopped audit record without any card content (at most once per project/item_id/rev/code).
 func (s Store) RecordStopped(e AuditEntry) error {
 	return s.locked(func() error {
-		return s.appendAuditLocked(sanitizeStoppedEntry(e))
+		return s.appendStoppedOnceLocked(e, nil)
 	})
+}
+
+func (s Store) readStoppedKeysLocked() map[stoppedAuditKey]bool {
+	seen := make(map[stoppedAuditKey]bool)
+	f, err := os.Open(s.AuditPath())
+	if err != nil {
+		return seen
+	}
+	defer func() { _ = f.Close() }()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" {
+			continue
+		}
+		var e AuditEntry
+		if json.Unmarshal([]byte(line), &e) != nil || e.Outcome != AuditOutcomeStopped {
+			continue
+		}
+		seen[stoppedAuditKey{e.Project, e.ItemID, e.Rev, e.GateCode}] = true
+	}
+	return seen
+}
+
+func (s Store) appendStoppedOnceLocked(e AuditEntry, seen map[stoppedAuditKey]bool) error {
+	e = sanitizeStoppedEntry(e)
+	if seen == nil {
+		seen = s.readStoppedKeysLocked()
+	}
+	key := stoppedAuditKey{e.Project, e.ItemID, e.Rev, e.GateCode}
+	if seen[key] {
+		return nil
+	}
+	if err := s.appendAuditLocked(e); err != nil {
+		return err
+	}
+	seen[key] = true
+	return nil
+}
+
+func (s Store) checkAuditWritableLocked() error {
+	if err := os.MkdirAll(s.dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(s.AuditPath(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 func sanitizeStoppedEntry(e AuditEntry) AuditEntry {

@@ -744,7 +744,8 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 		var autoStamp string
 		if amStore, amErr := auto.Open(); amErr == nil {
 			autoStamp = amStore.Stamp()
-			if amSt, serr := amStore.Status(time.Now()); serr == nil {
+			if amSt, serr := amStore.Status(time.Time{}); serr == nil {
+				autoStamp = fmt.Sprintf("%s|%v|%d", autoStamp, amSt.Active, amSt.Until.Unix())
 				st.AutoMode = &amSt
 				st.AutoModeVersion = autoStamp
 			}

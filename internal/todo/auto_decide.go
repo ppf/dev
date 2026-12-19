@@ -90,6 +90,10 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 
 	var res AutoDecisionResult
 	err := s.locked(func() error {
+		ts := now
+		if ts.IsZero() {
+			ts = time.Now()
+		}
 		f, err := s.read()
 		if err != nil {
 			return err
@@ -97,7 +101,7 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 		if err := s.refuseMoved(f); err != nil {
 			return err
 		}
-		f.prune(now, s.boss)
+		f.prune(ts, s.boss)
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == in.ItemID })
 		if i < 0 {
 			return Refused{fmt.Errorf("no open item %d", in.ItemID)}
@@ -118,6 +122,16 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 				return err
 			}
 		}
+		switch {
+		case IsBossRestrictedType(p.Type):
+			return Refused{fmt.Errorf("item %d has --type %s: cannot be settled by Auto Mode; leave it to the user", in.ItemID, p.Type)}
+		case p.Type == "":
+			return Refused{fmt.Errorf("item %d has no --type: cannot settle without a technical --type; leave it to the user", in.ItemID)}
+		case recommended(p.Options) != 1:
+			return Refused{fmt.Errorf("item %d has no one recommended option: the user answers it", in.ItemID)}
+		case p.Obvious == "" && len(p.Options) < 2:
+			return Refused{fmt.Errorf("item %d has one option, none to overrule it with: the user answers it", in.ItemID)}
+		}
 		if err := p.droppedPick(in.Pick); err != nil {
 			return Refused{err}
 		}
@@ -125,19 +139,31 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 		if err != nil {
 			return Refused{err}
 		}
-		pickedRaw := answer
+		recIdx := slices.IndexFunc(p.Options, func(o string) bool { return Split(o).Recommended })
+		recAnswer := answerOf(p.Options, p.Options[recIdx])
+		matchedIdx := -1
+		for idx, o := range p.Options {
+			if strings.EqualFold(answerOf(p.Options, o), answer) {
+				matchedIdx = idx
+				break
+			}
+		}
+		if matchedIdx < 0 {
+			return Refused{fmt.Errorf("item %d has no option matching %q", in.ItemID, in.Pick)}
+		}
+		if matchedIdx != recIdx {
+			return Refused{fmt.Errorf("item %d's recommended option is %q, not %q", in.ItemID, recAnswer, answer)}
+		}
+		pickedRaw := p.Options[recIdx]
 		var over []string
-		matched := false
-		for _, o := range p.Options {
-			if !matched && (strings.EqualFold(Split(o).Label, answer) || answerOf(p.Options, o) == answer) {
-				pickedRaw = o
-				matched = true
-			} else {
+		for idx, o := range p.Options {
+			if idx != recIdx {
 				over = append(over, o)
 			}
 		}
-		p.tick(now.Unix(), DecidedBot)
-		p.Answer = answer
+		marked := p.Obvious != ""
+		p.tick(ts.Unix(), DecidedBot)
+		p.Answer = recAnswer
 		p.Via = ViaAuto
 		p.Earlier = nil
 		p.Obvious = ""
@@ -147,36 +173,39 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 			Pick:      pickedRaw,
 			Over:      over,
 			Why:       reason,
-			At:        now.Unix(),
-			Unmarked:  true,
+			At:        ts.Unix(),
+			Unmarked:  !marked,
 			Agent:     "bot",
 		}
-		f.note(s, *p, TallyAuto, "", now)
+		f.note(s, *p, TallyAuto, "", ts)
 		if p.Origin != nil {
-			f.note(s, *p, TallyBotDone, "", now)
+			f.note(s, *p, TallyBotDone, "", ts)
 		}
 		f.requireJournal = true
-		f.Updated = now.Unix()
-		f.journalTime = now
+		f.Updated = ts.Unix()
+		f.journalTime = ts
 		if err := s.write(f); err != nil {
 			return err
 		}
-		committed, err := s.read()
-		if err != nil {
-			return err
-		}
-		for _, it := range committed.Items {
-			if it.ID == p.ID && it.Done == p.Done && it.Answer == p.Answer {
-				res.Item = it
-				if it.OpenBot != nil {
-					res.Seq = it.OpenBot.Decision
-					res.AskKey = it.OpenBot.Key
-					res.Rev = it.OpenBot.Rev
+		if committed, err := s.read(); err == nil {
+			for _, it := range committed.Items {
+				if it.ID == p.ID && it.Done == p.Done && it.Answer == p.Answer {
+					res.Item = it
+					if it.OpenBot != nil {
+						res.Seq = it.OpenBot.Decision
+						res.AskKey = it.OpenBot.Key
+						res.Rev = it.OpenBot.Rev
+					}
+					return nil
 				}
-				return nil
 			}
 		}
 		res.Item = *p
+		res.AskKey = ItemAskKey(*p)
+		res.Rev = ItemRev(*p)
+		if p.OpenBot != nil {
+			res.Seq = p.OpenBot.Decision
+		}
 		return nil
 	})
 	return res, err

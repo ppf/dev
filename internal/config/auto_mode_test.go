@@ -131,6 +131,18 @@ allow_actions = ["todo answer"]
 			wantErr: "allow_actions",
 		},
 		{
+			name: "unknown allow_actions entry",
+			toml: `
+[[project]]
+name = "alpha"
+path = "/tmp/alpha"
+[project.auto_mode]
+enabled = true
+allow_actions = ["delete_prod"]
+`,
+			wantErr: "unknown action",
+		},
+		{
 			name: "invalid self_email without at sign",
 			toml: `
 [[project]]

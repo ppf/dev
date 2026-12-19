@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -99,5 +101,24 @@ allow_actions = ["todo_answer"]
 	}
 	if st.Active {
 		t.Fatalf("expired status should have active=false: %+v", st)
+	}
+}
+
+func TestResetAutoModeOnUserInterventionReportsErrors(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	store, err := auto.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(os.Getenv("XDG_STATE_HOME")+"/dev", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(store.StatePath(), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warn bytes.Buffer
+	resetAutoModeOnUserIntervention(&warn, "boss-alpha", 1)
+	if !strings.Contains(warn.String(), "fuse reset failed") {
+		t.Fatalf("expected warning on fuse reset error, got %q", warn.String())
 	}
 }
