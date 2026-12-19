@@ -33,6 +33,11 @@ const (
 	StuckWorking = 25 * time.Minute
 	// StuckDecision is how long a decision waits unanswered.
 	StuckDecision = notify.AnswerLimit
+	// PageWait is how long a decision waits for the user's answer on the /manager page before someone asks them: with a
+	// round's delay (the previews' 15 s and its own time) well before Claude denies some prompts itself, 2 minutes old.
+	PageWait = 30 * time.Second
+	// watchedWithin is how long after a round Watch counts as running (pageFirst): two of the previews' rounds, and some.
+	watchedWithin = 40 * time.Second
 	// StuckIdlePR is how long a worker sits idle before its open PR is checked for merge conflicts and CI.
 	StuckIdlePR = 15 * time.Minute
 	// AskAgain is when an unanswered question is first repeated, after it was asked; then at 2×, 4×, … AskAgain.
@@ -40,6 +45,9 @@ const (
 	// ContextFull is the share of its context window (percent) a worker's high context note starts at.
 	ContextFull = 80
 )
+
+// pageStuck starts the key of the stuck note of a wait the page had first, before the wait.
+const pageStuck = "page"
 
 // paneRow is one list-panes row for Watch and WorkerHook.
 type paneRow struct {
@@ -124,11 +132,13 @@ type sight struct {
 	trusted   string // agent.Trusted
 	screen    string // a hash of its screen.Snapshot, while it works
 	parked    bool   // working with Claude's input box back: its turn waits on background tasks
-	waiting   bool   // its planned wait holds: no stuck note while it rests or waits on background tasks, no asks repeat
-	waitEnd   int64  // its planned wait ended this round while it worked: its stuck clock starts there
-	managed   bool   // its boss runs under the live Manager, which a decision of its may be handed to
-	activeCmd bool   // an active gh run watch, gh pr checks, or go test child runs under the pane
-	stuckFrom int64  // set by observe: its last progress, when it works and is stuck
+	page      string // a wait the page had first (health.Page) its state no longer tells of; prompt: no input box on its screen
+	prompt    bool
+	waiting   bool  // its planned wait holds: no stuck note while it rests or waits on background tasks, no asks repeat
+	waitEnd   int64 // its planned wait ended this round while it worked: its stuck clock starts there
+	managed   bool  // its boss runs under the live Manager, which a decision of its may be handed to
+	activeCmd bool  // an active gh run watch, gh pr checks, or go test child runs under the pane
+	stuckFrom int64 // set by observe: its last progress, when it works and is stuck
 }
 
 // paneProcesses lists every process as "pid ppid stat args" lines; tests replace it.
@@ -244,17 +254,21 @@ func hasWorkflows(dir string) bool {
 	}
 }
 
-// observe updates the workers' health with one round's sights and queues their notes: stuck (no progress
-// while working, an unanswered decision), a repeat of an unanswered question, high context. live is the
-// sessions of the boss's workers; others' health goes. It returns the notes holding this round, for the
-// panes (OptNote): a stuck note each round it holds, so its minutes stay current, though queued once. A worker
-// that is itself a boss queues only the notes up reports. It sets stuckFrom in sights.
-func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []Note {
-	for name := range s.Workers {
-		if !live[name] {
+// prune drops the health of workers gone: in known, read before the panes were listed, not in live, the sessions
+// listed, and unchanged since. One changed may be of a worker started after the listing, its prompt open.
+func (s *state) prune(known map[string]*health, live map[string]bool) {
+	for name, was := range known {
+		if h := s.Workers[name]; !live[name] && h != nil && *h == *was {
 			delete(s.Workers, name)
 		}
 	}
+}
+
+// observe updates the workers' health with one round's sights and queues their notes: stuck (no progress
+// while working, an unanswered decision), a repeat of an unanswered question, high context. It returns the notes
+// holding this round, for the panes (OptNote): a stuck note each round it holds, so its minutes stay current, though
+// queued once. A worker that is itself a boss queues only the notes up reports. It sets stuckFrom in sights.
+func (s *state) observe(now time.Time, sights []sight) []Note {
 	var holding []Note
 	for i, w := range sights {
 		queue := func(n Note) {
@@ -268,8 +282,19 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 		if w.waitEnd != 0 {
 			h.WaitEnd = w.waitEnd
 		}
+		if w.page != "" && w.page == h.Page {
+			if w.prompt {
+				// A tool run alongside ended, which records the worker at work, its prompt still open
+				w.trusted, w.WaitingFor, w.Since = agent.Waiting, agent.PermissionPrompt, h.Page
+			} else {
+				if h.Handed == h.Page {
+					h.Handed = ""
+				}
+				h.Page = ""
+			}
+		}
 		stuck := func(text, key string, handed bool) {
-			n := Note{Worker: w.Session, Kind: Stuck, Text: text, Key: Stuck + "\x00" + key, Outside: w.Outside != "", Handed: handed, OnPage: handed && h.OnPage}
+			n := Note{Worker: w.Session, Kind: Stuck, Text: text, Key: Stuck + "\x00" + key, Outside: w.Outside != "", Handed: handed}
 			if handed {
 				// The Manager gone later, the boss gets the plain note
 				n.Key += "\x00handed"
@@ -299,13 +324,24 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 		case agent.Deciding(w.trusted, w.WaitingFor) && agent.UserAnswers(w.Answers, w.Question) != "":
 			// The user has it: notifyStuckDecisions reminds them, not the boss
 		case agent.Deciding(w.trusted, w.WaitingFor):
-			if held := now.Sub(since); held >= StuckDecision {
-				// Handed to the Manager, still there: it asks; else the boss relays it, and keeps it
-				if !w.managed && h.Handed == w.Since {
-					h.Handed, h.OnPage = "", false
-				}
-				stuck("waiting on a decision for "+Span(held)+", unanswered", w.trusted+w.Since, w.managed && h.Handed == w.Since)
+			held := now.Sub(since)
+			if held < StuckDecision && !h.pageOver(w.Since, now) {
+				break
 			}
+			// Handed to the Manager, still there: it asks; else the boss relays it, and keeps it
+			if !w.managed && h.Handed == w.Since {
+				h.Handed = ""
+			}
+			handed := w.managed && h.Handed == w.Since
+			if held >= StuckDecision {
+				stuck("waiting on a decision for "+Span(held)+", unanswered", w.trusted+w.Since, handed)
+				break
+			}
+			text := fmt.Sprintf("still not answered on the /manager page after %ds", int(held.Seconds()))
+			if !handed {
+				text += ": ask the user now"
+			}
+			stuck(text, pageStuck+w.Since, handed)
 		case resting(w.trusted, w.WaitingFor) && !w.waiting:
 			kind, text, _ := strings.Cut(w.Note, ": ")
 			text, _ = sidebar.Unanswered(text)
@@ -341,6 +377,11 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 		}
 	}
 	return holding
+}
+
+// pageOver reports the wait since as one the page had first (pageFirst), PageWait old by now.
+func (h *health) pageOver(since string, now time.Time) bool {
+	return h != nil && h.Page != "" && h.Page == since && now.Sub(time.Unix(unix(since), 0)) >= PageWait
 }
 
 // observePR records worker's PR check for its idle stretch since (once conclusive) and queues its note: a
@@ -416,11 +457,11 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 		return errors.Join(retryErr, err)
 	}
 	id := strings.TrimSpace(out)
-	rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
+	known, err := b.Box.workers() // before the panes, for prune
 	if err != nil {
 		return errors.Join(retryErr, err)
 	}
-	known, err := b.Box.workers()
+	rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
 	if err != nil {
 		return errors.Join(retryErr, err)
 	}
@@ -429,6 +470,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	live := map[string]bool{}
 	var sights []sight
 	var due []paneRow // idle workers whose PR to check
+	dropPage := map[string]string{}
 	m, managed, err := managerOver(c, b)
 	errs := []error{retryErr, err}
 	// Codex and agy run no hook before their first prompt
@@ -514,15 +556,33 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 				w.waitEnd = wt.Until.Unix()
 			}
 		}
-		held := now.Sub(time.Unix(unix(r.Since), 0))
-		switch {
-		case w.trusted == agent.Working:
-			shot, err := c.Run("capture-pane", "-p", "-t", r.Pane)
+		var shot string
+		var captured bool
+		if h := known[r.Session]; h != nil && h.Page != "" && agent.ClaudeCommand(r.Command) && !agent.Deciding(w.trusted, r.WaitingFor) {
+			// After known: the prompt of a wait read there was drawn before this look
+			var err error
+			shot, err = c.Run("capture-pane", "-p", "-t", r.Pane)
 			if err != nil && strings.Contains(err.Error(), "can't find pane") {
 				continue
 			}
 			if err != nil {
 				return err
+			}
+			captured = true
+			w.page, w.prompt = h.Page, screen.ClaudeState(shot) == ""
+		}
+		held := now.Sub(time.Unix(unix(r.Since), 0))
+		switch {
+		case w.trusted == agent.Working:
+			if !captured {
+				var err error
+				shot, err = c.Run("capture-pane", "-p", "-t", r.Pane)
+				if err != nil && strings.Contains(err.Error(), "can't find pane") {
+					continue
+				}
+				if err != nil {
+					return err
+				}
 			}
 			if (agent.ClaudeCommand(r.Command) && screen.ClaudeInterrupted(shot)) || (agent.AgyCommand(r.Command) && screen.AgyInterrupted(shot)) {
 				// Esc (for agy also a declined permission prompt) ended its turn, which fired no hook: the check
@@ -566,7 +626,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			}
 		case unix(r.Since) == 0:
 			// No stretch to time
-		case agent.Deciding(w.trusted, r.WaitingFor) && (held >= StuckDecision || agent.AgyCommand(r.Command)):
+		case agent.Deciding(w.trusted, r.WaitingFor) && (held >= StuckDecision || known[r.Session].pageOver(r.Since, now) || agent.AgyCommand(r.Command)):
 			// A dialog answered No or Esc fired no hook: it isn't unanswered (agy's checked every round, not only once stuck)
 			st, err := control.ReadChecked(c, r.Pane)
 			if err != nil && strings.Contains(err.Error(), "can't find pane") {
@@ -576,6 +636,9 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 				return err
 			}
 			if !agent.Deciding(st.Trusted(), st.WaitingFor) || st.Since != r.Since {
+				if h := known[r.Session]; h != nil && h.Page == r.Since {
+					dropPage[r.Session] = r.Since
+				}
 				continue
 			}
 		case resting(w.trusted, r.WaitingFor):
@@ -616,7 +679,16 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	var holding []Note
 	if err := b.Box.update(func(s *state) error {
-		holding = s.observe(now, live, sights)
+		s.prune(known, live)
+		for session, since := range dropPage {
+			if h := s.Workers[session]; h != nil && h.Page == since {
+				if h.Handed == since {
+					h.Handed = ""
+				}
+				h.Page = ""
+			}
+		}
+		holding, s.Watched, s.Watcher = s.observe(now, sights), now.Unix(), os.Getpid()
 		return nil
 	}); err != nil {
 		return err
@@ -626,6 +698,9 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 		panes[w.Session] = w.Pane
 	}
 	for _, n := range holding {
+		if strings.HasPrefix(n.Key, Stuck+"\x00"+pageStuck) {
+			continue // the pane keeps what the prompt asks, for notifyStuckDecisions
+		}
 		if err := setNote(c, panes[n.Worker], n.Summary()); err != nil && !strings.Contains(err.Error(), "can't find pane") {
 			errs = append(errs, err)
 		}
@@ -958,8 +1033,8 @@ func checkPRs(c *tmux.Client, clk control.Clock, b Boss, due []paneRow) error {
 }
 
 // remindManager queues in the Manager's inbox, once each, the stuck notes of decisions handed to it (handOver) that
-// still wait, and delivers them: it may have lost the first note to a /clear. Not while that first note still waits
-// there: the Manager would get the one dialog twice.
+// still wait, and delivers them: the page didn't get the answer (PageWait), or the Manager may have lost the first note to
+// a /clear. Not while a note that has it ask still waits there: the Manager would get the one dialog twice.
 func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note) error {
 	directOnly := coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex
 	queued := false
@@ -970,7 +1045,7 @@ func remindManager(c *tmux.Client, clk control.Clock, b, m Boss, holding []Note)
 		n.Handed, n.Of, n.DirectOnly = false, b.Name, directOnly
 		var added bool
 		if err := m.Box.update(func(s *state) error {
-			if !slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Worker == n.Worker && q.Of != "" }) {
+			if !slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Worker == n.Worker && q.Of != "" && !q.OnPage }) {
 				added = s.add(n, clk.Now())
 			}
 			return nil

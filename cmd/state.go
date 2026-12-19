@@ -295,6 +295,10 @@ func newStateCmd() *cobra.Command {
 			if agy && hook.Event == "SessionStart" {
 				return nil
 			}
+			// Before CallNotification, which makes a call pane's input anew, without the field
+			if input, err = hookOnPage(c, pane, hook, input, claude); err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: on the page: "+err.Error())
+			}
 			input, err = inbox.CallNotification(c, pane, hook, input)
 			if err != nil {
 				return err
