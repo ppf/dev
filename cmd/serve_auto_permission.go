@@ -26,10 +26,7 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-const (
-	autoPermSocket = "auto-mode.sock"
-	autoPermLock   = "auto-mode-rpc.lock"
-)
+const autoPermSocket = "auto-mode.sock"
 
 type botAutoPendingPermission struct {
 	Kind          string                    `json:"kind"`
@@ -62,12 +59,13 @@ type autoPermPendingReq struct {
 }
 
 type autoPermPendingResp struct {
-	Active        bool                       `json:"active"`
-	Until         time.Time                  `json:"until,omitempty"`
-	BotID         string                     `json:"bot_id,omitempty"`
-	StoppedCode   string                     `json:"stopped_code,omitempty"`
-	StoppedReason string                     `json:"stopped_reason,omitempty"`
-	Permissions   []botAutoPendingPermission `json:"permissions"`
+	Active           bool                       `json:"active"`
+	Until            time.Time                  `json:"until,omitempty"`
+	BotID            string                     `json:"bot_id,omitempty"`
+	StoppedCode      string                     `json:"stopped_code,omitempty"`
+	StoppedReason    string                     `json:"stopped_reason,omitempty"`
+	Permissions      []botAutoPendingPermission `json:"permissions"`
+	PermissionsError string                     `json:"permissions_error,omitempty"`
 }
 
 type autoPermDecideReq struct {
@@ -101,6 +99,7 @@ type autoPermDecideResp struct {
 	Action     string `json:"action"`
 	RequestID  string `json:"request_id"`
 	Result     string `json:"result"`
+	Error      string `json:"error,omitempty"`
 }
 
 type autoPermEscalateReq struct {
@@ -162,7 +161,25 @@ func (s *autoPermService) run(ctx context.Context, actions *atomic.Int64) {
 		log.Printf("dev serve: auto-mode socket dir: %v", err)
 		return
 	}
-	lockFile, err := os.OpenFile(filepath.Join(s.dir, autoPermLock), os.O_CREATE|os.O_RDWR, 0o600)
+	if s.questions != nil {
+		for {
+			ownCtx, release, ok := s.questions.waitOwnership(ctx)
+			if !ok {
+				return
+			}
+			serveCtx, cancelServe := context.WithCancel(ctx)
+			stopAfter := context.AfterFunc(ownCtx, cancelServe)
+			s.serveSocket(serveCtx, actions)
+			stopAfter()
+			cancelServe()
+			release()
+			if ctx.Err() != nil {
+				return
+			}
+		}
+	}
+	// Standalone mode (no pageQuestions broker): share questions.lock directly so two dev serves never split ownership.
+	lockFile, err := os.OpenFile(filepath.Join(s.dir, pageask.LockFile), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		log.Printf("dev serve: auto-mode lock: %v", err)
 		return
@@ -183,6 +200,10 @@ func (s *autoPermService) run(ctx context.Context, actions *atomic.Int64) {
 		case <-time.After(time.Second):
 		}
 	}
+	s.serveSocket(ctx, actions)
+}
+
+func (s *autoPermService) serveSocket(ctx context.Context, actions *atomic.Int64) {
 	sockPath := filepath.Join(s.dir, autoPermSocket)
 	if err := os.Remove(sockPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		log.Printf("dev serve: remove stale auto-mode socket: %v", err)
@@ -212,15 +233,21 @@ func (s *autoPermService) run(ctx context.Context, actions *atomic.Int64) {
 	if s.onReady != nil {
 		s.onReady()
 	}
+	srvCtx, cancelSrv := context.WithCancel(ctx)
+	defer cancelSrv()
+	shutDone := make(chan struct{})
 	go func() {
-		<-ctx.Done()
-		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer close(shutDone)
+		<-srvCtx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), shutdownWait)
 		defer cancel()
 		_ = srv.Shutdown(shutCtx)
 	}()
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Printf("dev serve: auto-mode socket serve: %v", err)
 	}
+	cancelSrv()
+	<-shutDone
 }
 
 func (s *autoPermService) handler(actions *atomic.Int64) http.Handler {
@@ -382,6 +409,10 @@ func (s *autoPermService) pending(req autoPermPendingReq) (autoPermPendingResp, 
 	if lerr != nil && len(live) == 0 {
 		return autoPermPendingResp{}, &autoPermRPCError{Exit: 1, Message: lerr.Error()}
 	}
+	permErr := ""
+	if lerr != nil {
+		permErr = lerr.Error()
+	}
 
 	byProject := map[string][]auto.PermissionDialog{}
 	for _, d := range live {
@@ -403,10 +434,11 @@ func (s *autoPermService) pending(req autoPermPendingReq) (autoPermPendingResp, 
 		}
 	}
 	return autoPermPendingResp{
-		Active:      true,
-		Until:       st.Until,
-		BotID:       st.BotID,
-		Permissions: out,
+		Active:           true,
+		Until:            st.Until,
+		BotID:            st.BotID,
+		Permissions:      out,
+		PermissionsError: permErr,
 	}, nil
 }
 
@@ -434,6 +466,7 @@ func (s *autoPermService) decide(req autoPermDecideReq) (autoPermDecideResp, *au
 		RequestID:     req.RequestID,
 	}
 
+	store = store.WithClock(s.now).WithProjectLoader(s.loadProject)
 	res, err := store.DecidePermission(p, permReq, func(botID string, checkActive func() error) (auto.PermissionExecResult, error) {
 		return s.executeThroughServe(p, permReq, botID, checkActive)
 	}, now)
@@ -472,6 +505,7 @@ func (s *autoPermService) decide(req autoPermDecideReq) (autoPermDecideResp, *au
 		Action:     res.Receipt.Action,
 		RequestID:  res.Receipt.RequestID,
 		Result:     res.Receipt.Result,
+		Error:      res.Receipt.Error,
 	}, nil
 }
 
@@ -581,7 +615,7 @@ func (s *autoPermService) executeThroughServe(p config.Project, req auto.Permiss
 	if liveGateErr != nil {
 		return auto.PermissionExecResult{Committed: false, Tool: liveTool, Action: liveAction}, liveGateErr
 	}
-	committed := replyRes.Result == serve.ReplySent || replyRes.Result == serve.ReplyOpen || replyRes.Result == pageask.Unknown
+	committed := replyRes.Result == serve.ReplySent || replyRes.Result == pageask.Sent || replyRes.Result == serve.ReplyOpen || replyRes.Result == pageask.Unknown
 	if replyErr != nil {
 		return auto.PermissionExecResult{
 			Committed:     committed,

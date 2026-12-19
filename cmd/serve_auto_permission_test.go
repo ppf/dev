@@ -3,6 +3,9 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,9 +15,12 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/auto"
+	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 func setupShortAutoPermEnv(t *testing.T, projectsTOML string) (stateDir, serveDir string) {
@@ -704,5 +710,589 @@ permission = true
 	}
 	if len(pane.keys) != 0 || pane.answered != "" {
 		t.Fatalf("key was sent despite mid-flight disable! keys=%v answered=%q", pane.keys, pane.answered)
+	}
+}
+
+func TestAutoModeV2InFlightProjectPermissionDisabledBeforeSendKeys(t *testing.T) {
+	q := agent.QuestionDetail{
+		Event:         "PermissionRequest",
+		Tool:          "Bash",
+		Nonce:         "n-toctou-proj",
+		Command:       "mkdir -p build/out && touch build/out/x.txt",
+		CommandSHA256: sha("mkdir -p build/out && touch build/out/x.txt"),
+		OpenedAt:      time.Now().Unix(),
+	}
+	pane := newPromptPane(t, "claude-permission-bash", q)
+	_, serveDir := setupShortAutoPermEnv(t, `
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+[project.auto_mode]
+enabled = true
+permission = true
+`)
+	pane.ask(t, q)
+	pane.log = filepath.Join(serveDir, answersLog)
+	pane.d.log = pane.log
+
+	enableAutoModeForTest(t, "bot-1", time.Hour)
+	startAutoPermRPC(t, pane.d, nil, serveDir)
+
+	out, _, err := runRootCLI("", "bot", "auto", "pending", "--kind", "permission", "--bot", "bot-1")
+	if err != nil {
+		t.Fatalf("pending: %v (%s)", err, out)
+	}
+	var pend struct {
+		Permissions []botAutoPendingPermission `json:"permissions"`
+	}
+	_ = json.Unmarshal([]byte(out), &pend)
+	if len(pend.Permissions) != 1 {
+		t.Fatalf("pending = %s", out)
+	}
+	dlg := pend.Permissions[0]
+
+	// Flip permission = false in projects.toml right before send-keys!
+	cfgPath := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "dev", "projects.toml")
+	origClient := pane.d.c
+	var flipped atomic.Bool
+	pane.d.c = tmux.NewFake(func(args []string) (string, error) {
+		res, runErr := origClient.Run(args...)
+		for _, a := range args {
+			if a == "capture-pane" && flipped.CompareAndSwap(false, true) {
+				_ = os.WriteFile(cfgPath, []byte(`
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+[project.auto_mode]
+enabled = true
+permission = false
+`), 0o600)
+			}
+		}
+		return res, runErr
+	})
+
+	errOut, _, err := runRootCLI("", "bot", "auto", "decide",
+		"--project", "dev", "--session", "w", "--nonce", dlg.Nonce, "--key", dlg.Key,
+		"--command-sha256", dlg.CommandSHA256, "--decision", "allow_once",
+		"--reason", "proj flag race", "--request-id", "toctou-proj-1", "--bot", "bot-1")
+	if err == nil || !strings.Contains(errOut, `"permission_disabled"`) {
+		t.Fatalf("in-flight project disable = err:%v out:%s, want permission_disabled", err, errOut)
+	}
+	if len(pane.keys) != 0 || pane.answered != "" {
+		t.Fatalf("key was sent despite project permission=false! keys=%v answered=%q", pane.keys, pane.answered)
+	}
+}
+
+func TestAutoModeV2PendingKindAllReturnsTodoCardsOnPermissionErrors(t *testing.T) {
+	socket, _ := setupBotDecisionsCLI(t, `
+[[project]]
+name = "alpha"
+path = "/tmp/alpha"
+[project.auto_mode]
+enabled = true
+todo = true
+permission = true
+allow_actions = ["todo_answer"]
+`)
+	// Ensure short serve dir inside /tmp for unix socket tests.
+	shortRoot, err := os.MkdirTemp("/tmp", "deva")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(shortRoot) })
+	stateDir := filepath.Join(shortRoot, "st")
+	serveDir := filepath.Join(stateDir, "dev", "serve")
+	if err := os.MkdirAll(serveDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	t.Setenv(agent.OpenBotMarkerEnv, "1")
+
+	alphaStore, err := todo.BotStore("alpha", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
+		Text:    "Merge PR #99?",
+		Options: []string{"Merge", "Hold"},
+		Type:    "local_check",
+	}, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	enableAutoModeForTest(t, "bot-1", time.Hour)
+
+	type pendResp struct {
+		Active           bool                       `json:"active"`
+		Items            []botAutoPendItem          `json:"items"`
+		Permissions      []botAutoPendingPermission `json:"permissions"`
+		PermissionsError string                     `json:"permissions_error"`
+	}
+
+	// 1. dev serve not running: --kind all still returns todo cards + permissions_error.
+	out, _, err := runRootCLI("", "bot", "auto", "pending", "--kind", "all", "--bot", "bot-1")
+	if err != nil {
+		t.Fatalf("kind all without serve: %v (%s)", err, out)
+	}
+	var r pendResp
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Active || len(r.Items) != 1 || r.PermissionsError == "" {
+		t.Fatalf("kind all without serve = %+v, want 1 item + permissions_error", r)
+	}
+
+	// 2. dev serve running but dialogs.list fails completely (RPC error): --kind all STILL returns todo cards + permissions_error.
+	failTmux := tmux.NewFake(func(args []string) (string, error) {
+		return "", errors.New("tmux list-panes boom")
+	})
+	dFail := newDialogs(failTmux, filepath.Join(serveDir, answersLog))
+	startAutoPermRPC(t, dFail, nil, serveDir)
+
+	out, _, err = runRootCLI("", "bot", "auto", "pending", "--kind", "all", "--bot", "bot-1")
+	if err != nil {
+		t.Fatalf("kind all with rpc error: %v (%s)", err, out)
+	}
+	r = pendResp{}
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatal(err)
+	}
+	if !r.Active || len(r.Items) != 1 || !strings.Contains(r.PermissionsError, "tmux list-panes boom") {
+		t.Fatalf("kind all with rpc error = %+v, want 1 item + boom permissions_error", r)
+	}
+
+	// 3. Partial dialogs.list error (live dialog + held broker error): permissions_error is NOT hidden!
+	q := agent.QuestionDetail{
+		Event:         "PermissionRequest",
+		Tool:          "Bash",
+		Nonce:         "n-partial-1",
+		Command:       "mkdir -p build/out && touch build/out/x.txt",
+		CommandSHA256: sha("mkdir -p build/out && touch build/out/x.txt"),
+		OpenedAt:      time.Now().Unix(),
+	}
+	pane := newPromptPane(t, "claude-permission-bash", q)
+	// Restore XDG_STATE_HOME to our enabled auto-mode stateDir and re-write question detail there.
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	origClient := pane.d.c
+	pane.d.c = tmux.NewFake(func(args []string) (string, error) {
+		out, err := origClient.Run(args...)
+		return strings.ReplaceAll(out, tmux.Sep+"dev"+tmux.Sep, tmux.Sep+"alpha"+tmux.Sep), err
+	})
+	pane.ask(t, q)
+	pane.d.held = func() ([]pageask.Held, error) {
+		return nil, errors.New("partial held read error")
+	}
+	svc := newAutoPermService(pane.d, nil, serveDir)
+	resp, rpcErr := svc.pending(autoPermPendingReq{BotID: "bot-1"})
+	if rpcErr != nil {
+		t.Fatalf("partial pending rpcErr = %+v", rpcErr)
+	}
+	if len(resp.Permissions) != 1 || !strings.Contains(resp.PermissionsError, "partial held read error") {
+		t.Fatalf("partial pending = %+v, want 1 permission + partial error", resp)
+	}
+}
+
+func TestAutoModeV2TwoDevServesShareQuestionsLockOwnership(t *testing.T) {
+	_, serveDir := setupShortAutoPermEnv(t, `
+[[project]]
+name = "alpha"
+path = "/tmp/alpha"
+[project.auto_mode]
+enabled = true
+permission = true
+`)
+	fakeTmux := tmux.NewFake(func(args []string) (string, error) {
+		format := args[len(args)-1]
+		vals := map[string]string{
+			"#{session_name}":         "asker",
+			"#{session_id}":           "$1",
+			"#{pane_id}":              "%1",
+			"#{@project}":             "alpha",
+			"#{@agent_question}":      "",
+			"#{socket_path}":          "",
+			"#{pane_current_command}": "claude",
+			"#{@dev_started_by}":      "boss-alpha",
+			"#{pane_in_mode}":         "0",
+			"#{pane_synchronized}":    "0",
+		}
+		var cols []string
+		for _, f := range strings.Split(strings.TrimSuffix(format, tmux.Sep), tmux.Sep) {
+			cols = append(cols, vals[f])
+		}
+		return tmux.FormatRow(cols...), nil
+	})
+	allowTrue := func() (bool, error) { return true, nil }
+
+	// Instance 1 (owner)
+	d1 := newDialogs(fakeTmux, filepath.Join(serveDir, answersLog))
+	p1 := newPageQuestions(fakeTmux, serveDir, d1.log, allowTrue, allowTrue)
+	d1.held, d1.approvals = p1.list, p1.replyApprovalChecked
+	p1.broker.Known = func(_, pane string) bool { return pane == "%1" }
+	p1Running := make(chan struct{})
+	p1.broker.OnRun = func() { p1.ours.Store(true); close(p1Running) }
+
+	// Instance 2 (standby)
+	d2 := newDialogs(fakeTmux, filepath.Join(serveDir, answersLog))
+	p2 := newPageQuestions(fakeTmux, serveDir, d2.log, allowTrue, allowTrue)
+	d2.held, d2.approvals = p2.list, p2.replyApprovalChecked
+	p2.broker.Known = func(_, pane string) bool { return pane == "%1" }
+	p2Running := make(chan struct{})
+	p2.broker.OnRun = func() { p2.ours.Store(true); close(p2Running) }
+
+	ctx1, stop1 := context.WithCancel(context.Background())
+	ctx2, stop2 := context.WithCancel(context.Background())
+	defer stop2()
+
+	svc1Ready := make(chan struct{}, 1)
+	svc1 := newAutoPermService(d1, p1, serveDir)
+	svc1.onReady = func() {
+		select {
+		case svc1Ready <- struct{}{}:
+		default:
+		}
+	}
+	svc2Ready := make(chan struct{}, 1)
+	svc2 := newAutoPermService(d2, p2, serveDir)
+	svc2.onReady = func() {
+		select {
+		case svc2Ready <- struct{}{}:
+		default:
+		}
+	}
+
+	// Start standby svc2 BEFORE owner starts, to verify standby cannot steal auto-mode.sock without questions.lock!
+	var actions1, actions2 atomic.Int64
+	p1Done, svc1Done := make(chan struct{}), make(chan struct{})
+	p2Done, svc2Done := make(chan struct{}), make(chan struct{})
+	go func() { defer close(svc2Done); svc2.run(ctx2, &actions2) }()
+	go func() { defer close(p1Done); p1.run(ctx1) }()
+	<-p1Running
+	go func() { defer close(p2Done); p2.run(ctx2) }()
+	go func() { defer close(svc1Done); svc1.run(ctx1, &actions1) }()
+	t.Cleanup(func() {
+		stop1()
+		stop2()
+		<-p1Done
+		<-svc1Done
+		<-p2Done
+		<-svc2Done
+	})
+
+	select {
+	case <-svc1Ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("owner svc1 did not become ready")
+	}
+	// Standby svc2 MUST NOT become ready while p1 owns questions.lock.
+	select {
+	case <-svc2Ready:
+		t.Fatal("standby svc2 served auto-mode.sock while p1 held questions.lock")
+	case <-time.After(150 * time.Millisecond):
+	}
+	if !p1.ours.Load() || p2.ours.Load() {
+		t.Fatalf("ownership mismatch: p1.ours=%v p2.ours=%v", p1.ours.Load(), p2.ours.Load())
+	}
+
+	// Answering a question held by p1 succeeds via auto-mode.sock (no split-brain).
+	enableAutoModeForTest(t, "bot-owner", time.Hour)
+	qOut := holdQuestion(t, p1, "toolu_owner_1")
+	out, _, err := runRootCLI("", "bot", "auto", "pending", "--kind", "permission", "--bot", "bot-owner")
+	if err != nil {
+		t.Fatalf("pending on owner: %v (%s)", err, out)
+	}
+	var pend struct {
+		Permissions []botAutoPendingPermission `json:"permissions"`
+	}
+	_ = json.Unmarshal([]byte(out), &pend)
+	if len(pend.Permissions) != 1 {
+		t.Fatalf("pending = %s", out)
+	}
+	qDlg := pend.Permissions[0]
+	out, _, err = runRootCLI("", "bot", "auto", "decide", "--kind", "question",
+		"--project", "alpha", "--session", "asker", "--nonce", qDlg.Nonce, "--key", qDlg.Key,
+		"--picks", `[{"options":[0]}]`, "--reason", "owner answers", "--request-id", "owner-q-1", "--bot", "bot-owner")
+	if err != nil {
+		t.Fatalf("decide on owner: %v (%s)", err, out)
+	}
+	if got := <-qOut; !strings.Contains(got, `"Teal"`) {
+		t.Fatalf("hook output = %q", got)
+	}
+
+	// Stop owner 1 -> standby 2 acquires questions.lock AND takes over auto-mode.sock cleanly!
+	stop1()
+	<-p1Done
+	<-svc1Done
+	select {
+	case <-p2Running:
+	case <-time.After(5 * time.Second):
+		t.Fatal("standby p2 did not take over questions.lock")
+	}
+	select {
+	case <-svc2Ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("standby svc2 did not take over auto-mode.sock")
+	}
+	if !p2.ours.Load() {
+		t.Fatal("p2.ours should be true after takeover")
+	}
+}
+
+func TestAutoModeV2OpenCodeFormBlocksPermissionRelay(t *testing.T) {
+	relayForm := strings.Replace(styleForm, "Which output style?", "Permission: dev, worker w wants to run rm -rf /tmp/x?", 1)
+	p := newFormPane(t, "["+relayForm+"]")
+	origServicePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "opencode", "ses_root.json")
+	svcBytes, err := os.ReadFile(origServicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir, serveDir := setupShortAutoPermEnv(t, `
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+[project.auto_mode]
+enabled = true
+permission = true
+`)
+	newSvcPath := filepath.Join(stateDir, "dev", "opencode", "ses_root.json")
+	if err := os.MkdirAll(filepath.Dir(newSvcPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newSvcPath, svcBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p.log = filepath.Join(serveDir, answersLog)
+	p.d.log = p.log
+
+	enableAutoModeForTest(t, "bot-relay", time.Hour)
+	startAutoPermRPC(t, p.d, nil, serveDir)
+
+	// 1. Pending filters out the Permission: relaying OpenCode form.
+	out, _, err := runRootCLI("", "bot", "auto", "pending", "--kind", "permission", "--bot", "bot-relay")
+	if err != nil {
+		t.Fatalf("pending: %v (%s)", err, out)
+	}
+	var pend struct {
+		Permissions []botAutoPendingPermission `json:"permissions"`
+	}
+	_ = json.Unmarshal([]byte(out), &pend)
+	if len(pend.Permissions) != 0 {
+		t.Fatalf("permission-relaying OpenCode form must be hidden from pending: %+v", pend.Permissions)
+	}
+
+	// 2. Direct decide attempt against the form's real key is refused with read_only and sends nothing.
+	shown := p.shown(t)
+	errOut, _, err := runRootCLI("", "bot", "auto", "decide", "--kind", "question",
+		"--project", "dev", "--session", "w", "--nonce", shown.Nonce, "--key", shown.Key,
+		"--picks", `[{"options":[0]},{"options":[0]}]`,
+		"--reason", "try relay", "--request-id", "relay-form-1", "--bot", "bot-relay")
+	if err == nil || !strings.Contains(errOut, `"read_only"`) {
+		t.Fatalf("decide on permission-relaying form = err:%v out:%s, want read_only", err, errOut)
+	}
+	if p.formAnswered != "" || len(p.replies) != 0 {
+		t.Fatalf("relaying form was answered! formAnswered=%q replies=%v", p.formAnswered, p.replies)
+	}
+}
+
+func TestPageQuestionsReplyCheckedMissingQuestionReturnsGone(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, answersLog)
+	p := newPageQuestions(tmux.NewFake(nil), dir, logPath, func() (bool, error) { return true, nil }, func() (bool, error) { return true, nil })
+	p.ours.Store(true)
+
+	checkCalled := false
+	res, err := p.replyChecked(serve.QuestionReply{
+		Session: "w",
+		Nonce:   "missing-nonce",
+		Key:     "missing-key",
+		Picks:   []pageask.Pick{{Options: []int{0}}},
+	}, &openbot.Device{ID: "auto:bot-1", Label: "AUTO (bot-1)"}, func() bool { return true }, func(serve.LiveDialog) error {
+		checkCalled = true
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if res.Result != pageask.Gone {
+		t.Fatalf("result = %q, want %q", res.Result, pageask.Gone)
+	}
+	if checkCalled {
+		t.Fatal("check should not be called when question is missing")
+	}
+}
+
+func TestServeShutdownWaitsForAutoModeRun(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	started := make(chan struct{})
+	release := make(chan struct{})
+	autoExited := atomic.Bool{}
+
+	cfg := serveConfigWith(io.Discard, t.TempDir(), serve.Loopback, tmux.NewFake(nil))
+	cfg.TestMode = true
+	cfg.ManagerDrainer = nil
+	cfg.QuestionsRun = nil
+	cfg.AutoModeRun = func(ctx context.Context, _ *atomic.Int64) {
+		close(started)
+		<-ctx.Done()
+		<-release
+		autoExited.Store(true)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	var actions atomic.Int64
+	done := make(chan error, 1)
+	go func() {
+		_, _, lerr := listenAndServe(ctx, func() {}, ln, cfg, &actions, nil, nil)
+		done <- lerr
+	}()
+	<-started
+	cancel()
+
+	// listenAndServe must wait while AutoModeRun is draining active work.
+	select {
+	case lerr := <-done:
+		t.Fatalf("listenAndServe returned before AutoModeRun finished (err=%v)", lerr)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	select {
+	case lerr := <-done:
+		if lerr != nil {
+			t.Fatalf("listenAndServe err = %v", lerr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("listenAndServe did not return after AutoModeRun finished")
+	}
+	if !autoExited.Load() {
+		t.Fatal("AutoModeRun did not finish before listenAndServe returned")
+	}
+}
+
+func TestServeConfigWrappersResetAutoModeOnUserReply(t *testing.T) {
+	// 1. ManagerDialogReply wrapper resets consecutive + clears dialog escalation on ReplySent, not on ReplyGone.
+	q := agent.QuestionDetail{
+		Event:         "PermissionRequest",
+		Tool:          "Bash",
+		Nonce:         "n-wrap-1",
+		Command:       "mkdir -p build/out && touch build/out/x.txt",
+		CommandSHA256: sha("mkdir -p build/out && touch build/out/x.txt"),
+		OpenedAt:      time.Now().Unix(),
+	}
+	pane := newPromptPane(t, "claude-permission-bash", q)
+	_, serveDir := setupShortAutoPermEnv(t, `
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+[project.auto_mode]
+enabled = true
+permission = true
+`)
+	pane.ask(t, q)
+	autoStore := enableAutoModeForTest(t, "bot-1", time.Hour)
+
+	proj := config.Project{
+		Name: "dev", Path: "/tmp/dev",
+		AutoMode: &config.AutoModeConfig{Enabled: true, Permission: true, MaxConsecutive: 5},
+	}
+	// Burn 1 consecutive slot and add an escalation for n-wrap-1.
+	if _, err := autoStore.DecidePermission(proj, auto.PermissionDecideRequest{
+		Kind: auto.KindPermission, Session: "w", Nonce: "n-prior", Key: "k-prior",
+		Decision: auto.DecisionAllowOnce, Reason: "ok", BotID: "bot-1", RequestID: "wrap-prior-1",
+	}, func(string, func() error) (auto.PermissionExecResult, error) {
+		return auto.PermissionExecResult{Committed: true, Result: "sent", Tool: "Bash", Option: 1, Pick: "Yes", Action: auto.ActionPermissionAllowOnce}, nil
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := autoStore.EscalatePermission(proj, auto.PermissionEscalateRequest{
+		Kind: auto.KindPermission, Session: "w", Nonce: q.Nonce, Key: "k-any", BotID: "bot-1", Reason: "manual check",
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := serveConfigWith(io.Discard, serveDir, serve.Loopback, pane.d.c)
+	dlgs, err := cfg.ManagerDialogs()
+	if err != nil || len(dlgs) != 1 {
+		t.Fatalf("ManagerDialogs = %+v, err=%v", dlgs, err)
+	}
+	human := &openbot.Device{ID: "phone-1", Label: "Phone"}
+	yes := func() bool { return true }
+
+	// Changed reply must NOT reset consecutive or escalation.
+	resChanged, err := cfg.ManagerDialogReply(serve.DialogReply{
+		Session: "w", Nonce: "nonexistent", Key: "bad", Option: 1,
+	}, human, yes)
+	if err != nil || resChanged.Result != serve.ReplyChanged {
+		t.Fatalf("changed reply = %+v, err=%v", resChanged, err)
+	}
+	st, _ := autoStore.Status(time.Now())
+	if st.Consecutive != 1 || st.EscalatedCount != 1 {
+		t.Fatalf("after gone reply status = %+v, want consecutive=1 escalated=1", st)
+	}
+
+	// Real manual reply via serveConfig wrapper -> resets consecutive to 0 and clears escalation!
+	resSent, err := cfg.ManagerDialogReply(serve.DialogReply{
+		Session: "w", Nonce: dlgs[0].Nonce, Key: dlgs[0].Key, CommandSHA256: dlgs[0].CommandSHA256, Option: 1,
+	}, human, yes)
+	if err != nil || resSent.Result != serve.ReplySent {
+		t.Fatalf("manual dialog reply = %+v, err=%v", resSent, err)
+	}
+	st, _ = autoStore.Status(time.Now())
+	if st.Consecutive != 0 || st.EscalatedCount != 0 {
+		t.Fatalf("after manual dialog reply status = %+v, want consecutive=0 escalated=0", st)
+	}
+
+	// 2. QuestionReply wrapper resets consecutive + clears dialog escalation on OpenCode form reply.
+	fp := newFormPane(t, "["+styleForm+"]")
+	origServicePath := filepath.Join(os.Getenv("XDG_STATE_HOME"), "dev", "opencode", "ses_root.json")
+	svcBytes, err := os.ReadFile(origServicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateDir2, serveDir2 := setupShortAutoPermEnv(t, `
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+[project.auto_mode]
+enabled = true
+permission = true
+`)
+	newSvcPath := filepath.Join(stateDir2, "dev", "opencode", "ses_root.json")
+	if err := os.MkdirAll(filepath.Dir(newSvcPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newSvcPath, svcBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	autoStore2 := enableAutoModeForTest(t, "bot-1", time.Hour)
+	if _, err := autoStore2.DecidePermission(proj, auto.PermissionDecideRequest{
+		Kind: auto.KindPermission, Session: "w", Nonce: "n-prior-2", Key: "k-prior-2",
+		Decision: auto.DecisionAllowOnce, Reason: "ok", BotID: "bot-1", RequestID: "wrap-prior-2",
+	}, func(string, func() error) (auto.PermissionExecResult, error) {
+		return auto.PermissionExecResult{Committed: true, Result: "sent", Tool: "Bash", Option: 1, Pick: "Yes", Action: auto.ActionPermissionAllowOnce}, nil
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := autoStore2.EscalatePermission(proj, auto.PermissionEscalateRequest{
+		Kind: auto.KindQuestion, Session: "w", Nonce: "frm_1", Key: "k-any", BotID: "bot-1", Reason: "manual check",
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg2 := serveConfigWith(io.Discard, serveDir2, serve.Loopback, fp.d.c)
+	shown := fp.shown(t)
+	qRes, err := cfg2.QuestionReply(serve.QuestionReply{
+		Session: "w", Nonce: shown.Nonce, Key: shown.Key,
+		Picks: []pageask.Pick{{Options: []int{0}}, {Options: []int{0}}},
+	}, human, yes)
+	if err != nil || qRes.Result != pageask.Sent {
+		t.Fatalf("manual question reply = %+v, err=%v", qRes, err)
+	}
+	st2, _ := autoStore2.Status(time.Now())
+	if st2.Consecutive != 0 || st2.EscalatedCount != 0 {
+		t.Fatalf("after manual question reply status = %+v, want consecutive=0 escalated=0", st2)
 	}
 }

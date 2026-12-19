@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -285,6 +286,16 @@ func CheckPermissionDialog(d PermissionDialog) error {
 	if err := CheckInvisible(fields...); err != nil {
 		return err
 	}
+	if len(d.Questions) > 0 {
+		if inbox.RelaysPermission(d.Title, d.Head) {
+			return GateError{Code: GateReadOnly, Message: "permission-relaying question requires manual user approval"}
+		}
+		for _, q := range d.Questions {
+			if inbox.RelaysPermission(q.Question, q.Header) {
+				return GateError{Code: GateReadOnly, Message: "permission-relaying question requires manual user approval"}
+			}
+		}
+	}
 	if len(d.Questions) == 0 && len(AllowedPermissionOptions(d)) == 0 {
 		return GateError{Code: GatePermanentOption, Message: "dialog has no one-time allow_once or deny option"}
 	}
@@ -319,7 +330,7 @@ func CheckPermissionDecisionGate(st State, p config.Project, req PermissionDecid
 	if st.Consecutive >= p.AutoMode.EffectiveMaxConsecutive() {
 		return GateError{Code: GateMaxConsecutive, Message: fmt.Sprintf("max_consecutive limit (%d) reached; waiting for manual user answer", p.AutoMode.EffectiveMaxConsecutive())}
 	}
-	if st.IsDialogEscalated(p.Name, req.Session, req.Nonce, req.Key) {
+	if st.IsDialogEscalated(p.Name, req.Nonce, req.Key) {
 		return GateError{Code: GateEscalated, Message: "dialog was already escalated"}
 	}
 	fields := []string{
@@ -365,28 +376,67 @@ func normalizePermKind(req PermissionDecideRequest) string {
 	return KindPermission
 }
 
+var (
+	pendingStopMu    sync.Mutex
+	pendingStopCache = map[string]map[string]string{} // statePath+"\x00"+project -> dialogKey -> gateSig
+)
+
+func pendingDialogKey(d PermissionDialog) string {
+	if d.Nonce != "" && d.Key != "" {
+		return d.Nonce + "\x00" + d.Key
+	}
+	return d.Session + "\x00" + d.Nonce + "\x00" + d.Key
+}
+
+func permGateStopSig(err error) string {
+	var ge GateError
+	if errors.As(err, &ge) && ge.Code != "" {
+		return ge.Code
+	}
+	return err.Error()
+}
+
 // FilterPendingPermissions filters live dialogs/questions through the escalation list and deterministic permission gate,
-// logging gate-stopped entries to auto-mode-audit.jsonl without any dialog content.
+// logging gate-stopped entries to auto-mode-audit.jsonl only when a dialog's gate outcome changes (without dialog content).
 func (s Store) FilterPendingPermissions(p config.Project, botID string, dialogs []PermissionDialog, now time.Time) ([]PermissionDialog, error) {
 	if now.IsZero() {
-		now = time.Now()
+		now = s.currentTime()
 	}
 	var allowed []PermissionDialog
+	cacheKey := s.StatePath() + "\x00" + p.Name
+	liveStops := make(map[string]string, len(dialogs))
 	err := s.locked(func() error {
 		st, err := s.readLocked()
 		if err != nil {
 			return err
 		}
+		pendingStopMu.Lock()
+		prev := pendingStopCache[cacheKey]
+		pendingStopMu.Unlock()
+
 		for _, d := range dialogs {
-			if st.IsDialogEscalated(p.Name, d.Session, d.Nonce, d.Key) {
+			if st.IsDialogEscalated(p.Name, d.Nonce, d.Key) {
 				continue
 			}
 			if gerr := CheckPendingPermissionGate(st, p, botID, d, now); gerr != nil {
-				s.logPermGateStopLocked(p.Name, d.Kind(), d.Session, d.Nonce, d.Key, d.Tool, d.CommandSHA256, botID, "", "", "pending", gerr, now)
+				dk := pendingDialogKey(d)
+				sig := permGateStopSig(gerr)
+				liveStops[dk] = sig
+				if prev[dk] != sig {
+					s.logPermGateStopLocked(p.Name, d.Kind(), d.Session, d.Nonce, d.Key, d.Tool, d.CommandSHA256, botID, "", "", "pending", gerr, now)
+				}
 				continue
 			}
 			allowed = append(allowed, d)
 		}
+
+		pendingStopMu.Lock()
+		if len(liveStops) == 0 {
+			delete(pendingStopCache, cacheKey)
+		} else {
+			pendingStopCache[cacheKey] = liveStops
+		}
+		pendingStopMu.Unlock()
 		return nil
 	})
 	return allowed, err
@@ -431,7 +481,7 @@ func (s Store) EscalatePermission(p config.Project, req PermissionEscalateReques
 			s.logPermGateStopLocked(p.Name, kind, req.Session, req.Nonce, req.Key, req.Tool, req.CommandSHA256, req.BotID, "", "", "escalate", err, now)
 			return err
 		}
-		if st.IsDialogEscalated(p.Name, req.Session, req.Nonce, req.Key) {
+		if st.IsDialogEscalated(p.Name, req.Nonce, req.Key) {
 			return nil
 		}
 		st.DialogEscalations = append(st.DialogEscalations, DialogEscalation{
@@ -481,7 +531,7 @@ func (s Store) lockRequest(requestID string) func() {
 // CheckActive verifies global Auto Mode state right now (safe to call from inside dev serve execution callbacks).
 func (s Store) CheckActive(botID string, now time.Time) error {
 	if now.IsZero() {
-		now = time.Now()
+		now = s.currentTime()
 	}
 	st, err := s.Read()
 	if err != nil {
@@ -514,18 +564,19 @@ func (s Store) DecidePermission(
 		return PermissionDecideResult{}, errors.New("reason is required")
 	}
 	if now.IsZero() {
-		now = time.Now()
+		now = s.currentTime()
 	}
 
 	unlockReq := s.lockRequest(req.RequestID)
 	defer unlockReq()
 
 	var (
-		replayed      bool
-		replayRes     PermissionDecideResult
-		resolvedBotID string
-		fp            string
-		reservedEpoch uint64
+		replayed                bool
+		replayRes               PermissionDecideResult
+		resolvedBotID           string
+		fp                      string
+		reservedEpoch           uint64
+		reservedActivationEpoch uint64
 	)
 
 	// Phase 1: check idempotency, check gate, and atomically reserve a shared consecutive slot.
@@ -556,6 +607,7 @@ func (s Store) DecidePermission(
 		}
 		st.Consecutive++
 		reservedEpoch = st.Epoch
+		reservedActivationEpoch = st.ActivationEpoch
 		st.UpdatedAt = now.UTC()
 		return s.writeLocked(st)
 	}); err != nil {
@@ -567,41 +619,37 @@ func (s Store) DecidePermission(
 
 	// Phase 2: execute via dev serve's single execution path with live TOCTOU active check.
 	checkActive := func() error {
-		checkNow := now
-		// Use fresh wall clock when caller passed current time, or preserve deterministic clock if in past/future test.
-		if time.Since(now) >= 0 && time.Since(now) < time.Minute {
-			checkNow = time.Now()
-		}
-		return s.CheckActive(resolvedBotID, checkNow)
-	}
-	execRes, execErr := execute(resolvedBotID, checkActive)
-
-	// Phase 3: commit receipt + audit on success, or rollback consecutive slot if nothing was sent.
-	var out PermissionDecideResult
-	err := s.locked(func() error {
-		st, err := s.readLocked()
+		checkNow := s.currentTime()
+		st, err := s.Read()
 		if err != nil {
 			return err
 		}
-		if !execRes.Committed {
-			if st.Epoch == reservedEpoch && st.Consecutive > 0 {
-				st.Consecutive--
-				st.UpdatedAt = now.UTC()
-				_ = s.writeLocked(st)
-			}
-			if execErr != nil {
-				var ge GateError
-				if errors.As(execErr, &ge) {
-					s.logPermGateStopLocked(p.Name, req.Kind, req.Session, req.Nonce, req.Key, execRes.Tool, req.CommandSHA256, resolvedBotID, execRes.Action, req.RequestID, "decide", execErr, now)
+		if err := CheckStateActive(st, resolvedBotID, checkNow); err != nil {
+			return err
+		}
+		if st.ActivationEpoch != reservedActivationEpoch {
+			return GateError{Code: GateDisabled, Message: "auto mode was toggled while decision was in flight"}
+		}
+		if st.IsDialogEscalated(p.Name, req.Nonce, req.Key) {
+			return GateError{Code: GateEscalated, Message: "dialog was already escalated"}
+		}
+		freshProj := p
+		if s.loadProject != nil {
+			var perr error
+			freshProj, perr = s.loadProject(p.Name)
+			if perr != nil {
+				if errors.Is(perr, todo.ErrUnknownBotProject) {
+					return GateError{Code: GateProjectDisabled, Message: perr.Error()}
 				}
+				return perr
 			}
-			return execErr
 		}
-		if execErr != nil {
-			// Action may have been delivered; keep consecutive slot burned (fail-closed).
-			return execErr
-		}
-		action := execRes.Action
+		return CheckProjectPermission(freshProj)
+	}
+	execRes, execErr := execute(resolvedBotID, checkActive)
+
+	resolveCommittedMeta := func() (action, cmdSHA, outcome, result, errMsg string) {
+		action = execRes.Action
 		if action == "" {
 			if req.Kind == KindQuestion {
 				action = ActionQuestionAnswer
@@ -611,10 +659,69 @@ func (s Store) DecidePermission(
 				action = ActionPermissionAllowOnce
 			}
 		}
-		cmdSHA := execRes.CommandSHA256
+		cmdSHA = execRes.CommandSHA256
 		if cmdSHA == "" {
 			cmdSHA = req.CommandSHA256
 		}
+		outcome = AuditOutcomeDecided
+		result = execRes.Result
+		if execErr != nil {
+			outcome = AuditOutcomeDeliveredUnconfirmed
+			errMsg = safeReason(execErr.Error())
+			if result == "" {
+				result = AuditOutcomeDeliveredUnconfirmed
+			}
+		}
+		return action, cmdSHA, outcome, result, errMsg
+	}
+
+	// Phase 3: commit receipt + audit on any committed delivery (even if unconfirmed), or rollback slot if nothing was sent.
+	var out PermissionDecideResult
+	err := s.locked(func() error {
+		commitNow := s.currentTime()
+		st, err := s.readLocked()
+		if err != nil {
+			if execRes.Committed {
+				action, cmdSHA, outcome, _, _ := resolveCommittedMeta()
+				combinedErr := errors.Join(execErr, err)
+				_ = s.appendAuditLocked(AuditEntry{
+					At:            commitNow,
+					Outcome:       outcome,
+					Kind:          req.Kind,
+					Project:       p.Name,
+					Session:       req.Session,
+					Nonce:         req.Nonce,
+					Key:           req.Key,
+					Tool:          execRes.Tool,
+					CommandSHA256: cmdSHA,
+					BotID:         resolvedBotID,
+					Action:        action,
+					Reason:        safeReason(req.Reason),
+					Error:         safeReason(combinedErr.Error()),
+					Pick:          safeReason(execRes.Pick),
+					RequestID:     req.RequestID,
+					Source:        "decide",
+				})
+				return combinedErr
+			}
+			return err
+		}
+		if !execRes.Committed {
+			if st.Epoch == reservedEpoch && st.Consecutive > 0 {
+				st.Consecutive--
+				st.UpdatedAt = commitNow.UTC()
+				_ = s.writeLocked(st)
+			}
+			if execErr != nil {
+				var ge GateError
+				if errors.As(execErr, &ge) {
+					s.logPermGateStopLocked(p.Name, req.Kind, req.Session, req.Nonce, req.Key, execRes.Tool, req.CommandSHA256, resolvedBotID, execRes.Action, req.RequestID, "decide", execErr, commitNow)
+				}
+			}
+			return execErr
+		}
+
+		action, cmdSHA, outcome, result, errMsg := resolveCommittedMeta()
 		rec := Receipt{
 			RequestID:   req.RequestID,
 			Fingerprint: fp,
@@ -629,20 +736,27 @@ func (s Store) DecidePermission(
 			Reason:      safeReason(req.Reason),
 			BotID:       resolvedBotID,
 			Action:      action,
-			Result:      execRes.Result,
-			At:          now.UTC(),
+			Result:      result,
+			Error:       errMsg,
+			At:          commitNow.UTC(),
 		}
 		if st.Requests == nil {
 			st.Requests = make(map[string]Receipt)
 		}
 		st.Requests[req.RequestID] = rec
-		st.UpdatedAt = now.UTC()
-		if err := s.writeLocked(st); err != nil {
-			return err
+		st.UpdatedAt = commitNow.UTC()
+		writeErr := s.writeLocked(st)
+		auditErrMsg := errMsg
+		if writeErr != nil {
+			if execErr != nil {
+				auditErrMsg = safeReason(errors.Join(execErr, writeErr).Error())
+			} else {
+				auditErrMsg = safeReason(writeErr.Error())
+			}
 		}
 		_ = s.appendAuditLocked(AuditEntry{
-			At:            now,
-			Outcome:       AuditOutcomeDecided,
+			At:            commitNow,
+			Outcome:       outcome,
 			Kind:          req.Kind,
 			Project:       p.Name,
 			Session:       req.Session,
@@ -653,10 +767,17 @@ func (s Store) DecidePermission(
 			BotID:         resolvedBotID,
 			Action:        action,
 			Reason:        safeReason(req.Reason),
+			Error:         auditErrMsg,
 			Pick:          safeReason(execRes.Pick),
 			RequestID:     req.RequestID,
 			Source:        "decide",
 		})
+		if execErr != nil {
+			return errors.Join(execErr, writeErr)
+		}
+		if writeErr != nil {
+			return writeErr
+		}
 		out = PermissionDecideResult{Receipt: rec}
 		return nil
 	})

@@ -14,6 +14,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -34,6 +35,10 @@ type pageQuestions struct {
 	dir, log string
 	broker   pageask.Broker
 	ours     atomic.Bool // this dev serve holds them, not another one on dir
+	ownMu    sync.Mutex
+	ownCtx   context.Context // non-nil while this broker holds questions.lock
+	ownSig   chan struct{}   // closed and replaced on ownership change
+	ownWG    sync.WaitGroup  // broker waits for dependents (e.g. Auto Mode socket) before releasing questions.lock
 	// sessions is the names of the sessions pane of the tmux server of socket is in now; none once it is gone
 	sessions func(socket, pane string) ([]string, error)
 	// paneInfo is the dialogPane rows matching (socket, pane); used by checked Auto Mode replies.
@@ -43,7 +48,7 @@ type pageQuestions struct {
 // newPageQuestions holds questions while allowed says a device may answer them, approvals while allowedApprovals does.
 func newPageQuestions(c *tmux.Client, dir, log string, allowed, allowedApprovals func() (bool, error)) *pageQuestions {
 	p := &pageQuestions{dir: dir, log: log}
-	p.broker = pageask.Broker{Dir: dir, Allowed: allowed, AllowedApprovals: allowedApprovals, OnRun: func() { p.ours.Store(true) }, Known: func(socket, pane string) bool {
+	p.broker = pageask.Broker{Dir: dir, Allowed: allowed, AllowedApprovals: allowedApprovals, OnRun: func() { p.ours.Store(true) }, OnServe: p.holdOwnership, Known: func(socket, pane string) bool {
 		row, err := tmux.Display[struct {
 			Pane   string `tmux:"pane_id"`
 			Socket string `tmux:"socket_path"`
@@ -86,6 +91,53 @@ func (d *dialogs) onPage(dir string, auth *serve.Auth) *pageQuestions {
 	p := newPageQuestions(d.c, dir, d.log, auth.AnyMayAnswerQuestions, auth.AnyMayAnswer)
 	d.held, d.approvals = p.list, p.replyApprovalChecked
 	return p
+}
+
+func (p *pageQuestions) notifyOwnershipLocked() {
+	if p.ownSig != nil {
+		close(p.ownSig)
+		p.ownSig = nil
+	}
+}
+
+func (p *pageQuestions) holdOwnership(ownCtx context.Context) {
+	p.ownMu.Lock()
+	p.ownCtx = ownCtx
+	p.notifyOwnershipLocked()
+	p.ownMu.Unlock()
+
+	<-ownCtx.Done()
+
+	p.ownMu.Lock()
+	p.ownCtx = nil
+	p.notifyOwnershipLocked()
+	p.ownMu.Unlock()
+	p.ownWG.Wait()
+}
+
+// waitOwnership blocks until this pageQuestions owns questions.lock (or ctx ends).
+// Callers must invoke release once they finish cleaning up their owned resources.
+func (p *pageQuestions) waitOwnership(ctx context.Context) (context.Context, func(), bool) {
+	for {
+		p.ownMu.Lock()
+		if p.ownCtx != nil && p.ownCtx.Err() == nil {
+			ownCtx := p.ownCtx
+			p.ownWG.Add(1)
+			p.ownMu.Unlock()
+			return ownCtx, p.ownWG.Done, true
+		}
+		if p.ownSig == nil {
+			p.ownSig = make(chan struct{})
+		}
+		ch := p.ownSig
+		p.ownMu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return nil, nil, false
+		case <-ch:
+		}
+	}
 }
 
 // run holds questions until ctx ends. Where it can't, they open in the terminal.
@@ -237,22 +289,25 @@ func (p *pageQuestions) replyChecked(req serve.QuestionReply, device *openbot.De
 		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("nothing was sent: an approval is answered with the right to answer permission prompts")}
 	}
 	if check != nil {
-		if h, ok := p.heldQuestion(req.Nonce); ok {
-			if h.Digest != req.Key {
-				res.Result = pageask.Changed
-				return res, nil
-			}
-			r, matched, perr := p.matchPane(h.Socket, h.Pane, req.Session)
-			if perr != nil {
-				return res, nothingSent("can't read the panes", perr)
-			}
-			if !matched {
-				res.Result = pageask.Changed
-				return res, nil
-			}
-			if cerr := check(heldDialog(h, r)); cerr != nil {
-				return res, cerr
-			}
+		h, ok := p.heldQuestion(req.Nonce)
+		if !ok {
+			res.Result = pageask.Gone
+			return res, nil
+		}
+		if h.Digest != req.Key {
+			res.Result = pageask.Changed
+			return res, nil
+		}
+		r, matched, perr := p.matchPane(h.Socket, h.Pane, req.Session)
+		if perr != nil {
+			return res, nothingSent("can't read the panes", perr)
+		}
+		if !matched {
+			res.Result = pageask.Changed
+			return res, nil
+		}
+		if cerr := check(heldDialog(h, r)); cerr != nil {
+			return res, cerr
 		}
 	}
 	switch {

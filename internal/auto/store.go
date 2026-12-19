@@ -66,6 +66,7 @@ type Receipt struct {
 	Action      string    `json:"action"`
 	DecisionSeq uint64    `json:"decision_seq,omitempty"`
 	Result      string    `json:"result,omitempty"`
+	Error       string    `json:"error,omitempty"`
 	At          time.Time `json:"at"`
 }
 
@@ -78,6 +79,7 @@ type State struct {
 	UpdatedAt         time.Time          `json:"updated_at"`
 	Consecutive       int                `json:"consecutive"`
 	Epoch             uint64             `json:"epoch,omitempty"`
+	ActivationEpoch   uint64             `json:"activation_epoch,omitempty"`
 	Escalations       []Escalation       `json:"escalations,omitempty"`
 	DialogEscalations []DialogEscalation `json:"dialog_escalations,omitempty"`
 	Requests          map[string]Receipt `json:"requests,omitempty"`
@@ -102,10 +104,10 @@ func (st State) IsEscalated(project string, itemID int, askKey string, rev uint6
 	return false
 }
 
-// IsDialogEscalated reports whether (project, session, nonce, key) is on the persistent dialog escalation list.
-func (st State) IsDialogEscalated(project, session, nonce, key string) bool {
+// IsDialogEscalated reports whether (project, nonce, key) is on the persistent dialog escalation list.
+func (st State) IsDialogEscalated(project, nonce, key string) bool {
 	for _, e := range st.DialogEscalations {
-		if e.Project == project && e.Session == session && e.Nonce == nonce && e.Key == key {
+		if e.Project == project && e.Nonce == nonce && e.Key == key {
 			return true
 		}
 	}
@@ -155,7 +157,28 @@ type EscalateRequest struct {
 
 // Store manages $XDG_STATE_HOME/dev/auto-mode.json and auto-mode-audit.jsonl under flock.
 type Store struct {
-	dir string
+	dir         string
+	now         func() time.Time
+	loadProject func(string) (config.Project, error)
+}
+
+// WithClock returns a copy of s that uses now for live time checks (defaults to time.Now when nil).
+func (s Store) WithClock(now func() time.Time) Store {
+	s.now = now
+	return s
+}
+
+// WithProjectLoader returns a copy of s that reloads project config via fn during in-flight permission checks.
+func (s Store) WithProjectLoader(fn func(string) (config.Project, error)) Store {
+	s.loadProject = fn
+	return s
+}
+
+func (s Store) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // Open returns the Store rooted at $XDG_STATE_HOME/dev.
@@ -284,6 +307,7 @@ func (s Store) Enable(duration time.Duration, botID, enabledBy string, now time.
 		cur.UpdatedAt = now.UTC()
 		cur.Consecutive = 0
 		cur.Epoch++
+		cur.ActivationEpoch++
 		if err := s.writeLocked(cur); err != nil {
 			return err
 		}
@@ -308,6 +332,7 @@ func (s Store) Disable(by string, now time.Time) (State, error) {
 		cur.Until = time.Time{}
 		cur.Consecutive = 0
 		cur.Epoch++
+		cur.ActivationEpoch++
 		cur.UpdatedAt = now.UTC()
 		if err := s.writeLocked(cur); err != nil {
 			return err
@@ -368,10 +393,13 @@ func (s Store) RecordUserDialogIntervention(session, nonce string, now time.Time
 		}
 		changed := cur.Consecutive != 0
 		cur.Consecutive = 0
-		if session != "" && len(cur.DialogEscalations) > 0 {
+		if (session != "" || nonce != "") && len(cur.DialogEscalations) > 0 {
 			before := len(cur.DialogEscalations)
 			cur.DialogEscalations = slices.DeleteFunc(cur.DialogEscalations, func(e DialogEscalation) bool {
-				return e.Session == session && (nonce == "" || e.Nonce == nonce)
+				if nonce != "" {
+					return e.Nonce == nonce
+				}
+				return session != "" && e.Session == session
 			})
 			if len(cur.DialogEscalations) != before {
 				changed = true

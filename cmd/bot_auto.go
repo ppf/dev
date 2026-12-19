@@ -230,27 +230,50 @@ func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID,
 	if wantPerm && (hasPermTarget || kind == "permission") {
 		dir, err := authDir()
 		if err != nil {
-			return botFailure(cmd, 1, err)
-		}
-		resp, err := callAutoPermRPC[autoPermPendingReq, autoPermPendingResp](dir, "/pending", autoPermPendingReq{
-			Project: filterProject,
-			BotID:   botID,
-		})
-		if err != nil {
-			var rpcErr autoPermRPCError
-			if errors.As(err, &rpcErr) {
-				return botFailureCode(cmd, rpcErr.Exit, rpcErr.Code, rpcErr)
-			}
-			if autoPermNoServe(err) {
-				if kind == "permission" {
-					return botFailure(cmd, 1, errors.New("dev serve is not running: permission auto mode requires dev serve"))
-				}
-				permErrMsg = "dev serve is not running"
-			} else {
+			if kind == "permission" {
 				return botFailure(cmd, 1, err)
 			}
-		} else if resp.Permissions != nil {
-			perms = resp.Permissions
+			permErrMsg = err.Error()
+		} else {
+			resp, err := callAutoPermRPC[autoPermPendingReq, autoPermPendingResp](dir, "/pending", autoPermPendingReq{
+				Project: filterProject,
+				BotID:   botID,
+			})
+			if err != nil {
+				if kind == "permission" {
+					var rpcErr autoPermRPCError
+					if errors.As(err, &rpcErr) {
+						return botFailureCode(cmd, rpcErr.Exit, rpcErr.Code, rpcErr)
+					}
+					if autoPermNoServe(err) {
+						return botFailure(cmd, 1, errors.New("dev serve is not running: permission auto mode requires dev serve"))
+					}
+					return botFailure(cmd, 1, err)
+				}
+				if autoPermNoServe(err) {
+					permErrMsg = "dev serve is not running"
+				} else {
+					permErrMsg = err.Error()
+				}
+			} else {
+				if resp.Permissions != nil {
+					perms = resp.Permissions
+				}
+				if resp.PermissionsError != "" {
+					permErrMsg = resp.PermissionsError
+				} else if !resp.Active && resp.StoppedReason != "" {
+					if kind == "permission" {
+						return json.NewEncoder(cmd.OutOrStdout()).Encode(struct {
+							Active        bool                       `json:"active"`
+							StoppedCode   string                     `json:"stopped_code,omitempty"`
+							StoppedReason string                     `json:"stopped_reason,omitempty"`
+							Items         []botAutoPendItem          `json:"items"`
+							Permissions   []botAutoPendingPermission `json:"permissions"`
+						}{false, resp.StoppedCode, resp.StoppedReason, []botAutoPendItem{}, []botAutoPendingPermission{}})
+					}
+					permErrMsg = resp.StoppedReason
+				}
+			}
 		}
 	}
 

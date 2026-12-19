@@ -22,7 +22,9 @@ import (
 const (
 	socketFile = "questions.sock"
 	lockFile   = "questions.lock"
-	offFile    = "questions.off"
+	// LockFile is the flock name shared by the questions broker and the Auto Mode permission RPC socket.
+	LockFile = lockFile
+	offFile  = "questions.off"
 	// approvalsOffFile is offFile for the approvals: a device with the right to questions alone turns only those off.
 	approvalsOffFile = "approvals.off"
 	// maxLine caps a message: a longer question opens in the terminal.
@@ -113,6 +115,8 @@ type Broker struct {
 	Known func(socket, pane string) bool
 	// OnRun runs once Run holds the questions, no other dev serve.
 	OnRun func()
+	// OnServe, if set, runs while Run holds questions.lock; Run waits for it to finish before releasing questions.lock.
+	OnServe func(ctx context.Context)
 
 	mu    sync.Mutex
 	since time.Time // when Run began to hold
@@ -180,6 +184,9 @@ func (b *Broker) Run(ctx context.Context) error {
 	var running sync.WaitGroup
 	defer running.Wait()
 	defer cancel()
+	if b.OnServe != nil {
+		running.Go(func() { b.OnServe(ctx) })
+	}
 	running.Go(func() {
 		<-ctx.Done()
 		_ = ln.Close() // removes the socket too

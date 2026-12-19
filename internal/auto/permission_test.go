@@ -321,8 +321,9 @@ func TestPermissionEscalationPersistsUntilDialogChangesOrUserIntervention(t *tes
 }
 
 func TestPermissionDecideIdempotencySharedFuseAndRollback(t *testing.T) {
-	st := OpenDir(t.TempDir())
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	clk := now
+	st := OpenDir(t.TempDir()).WithClock(func() time.Time { return clk })
 	proj := testPermProject("alpha", true, true, 2)
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
@@ -432,8 +433,8 @@ func TestPermissionDecideIdempotencySharedFuseAndRollback(t *testing.T) {
 }
 
 func TestPermissionConsecutiveFuseAtomicUnderRace(t *testing.T) {
-	st := OpenDir(t.TempDir())
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	st := OpenDir(t.TempDir()).WithClock(func() time.Time { return now })
 	proj := testPermProject("alpha", true, true, 5)
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
@@ -482,8 +483,8 @@ func TestPermissionConsecutiveFuseAtomicUnderRace(t *testing.T) {
 }
 
 func TestPermissionTOCTOUDisableBeforeExecute(t *testing.T) {
-	st := OpenDir(t.TempDir())
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	st := OpenDir(t.TempDir()).WithClock(func() time.Time { return now })
 	proj := testPermProject("alpha", true, false, 5)
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
@@ -568,5 +569,382 @@ func TestPermissionAuditLogNoRestrictedContent(t *testing.T) {
 	}
 	if strings.Contains(string(raw), "TOP_SECRET_CMD_PASSWORD_999") || strings.Contains(string(raw), "TOP_SECRET_TITLE_888") {
 		t.Fatalf("audit log leaked restricted dialog text: %s", string(raw))
+	}
+}
+
+func TestPermissionDeliveredUnconfirmedPersistsReceiptAuditAndIdempotency(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	st := OpenDir(t.TempDir()).WithClock(func() time.Time { return now })
+	proj := testPermProject("alpha", true, false, 5)
+	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
+		t.Fatal(err)
+	}
+
+	req := PermissionDecideRequest{
+		Kind:      KindPermission,
+		Session:   "w1",
+		Nonce:     "n-unconf",
+		Key:       "k-unconf",
+		Decision:  DecisionAllowOnce,
+		Reason:    "allow test run",
+		BotID:     "bot-1",
+		RequestID: "unconf-1",
+	}
+	awaitErr := errors.New("pane read timed out after key")
+	_, err := st.DecidePermission(proj, req, func(_ string, checkActive func() error) (PermissionExecResult, error) {
+		if err := checkActive(); err != nil {
+			return PermissionExecResult{}, err
+		}
+		return PermissionExecResult{
+			Committed: true,
+			Result:    "sent",
+			Tool:      "Bash",
+			Option:    1,
+			Pick:      "Yes",
+			Action:    ActionPermissionAllowOnce,
+		}, awaitErr
+	}, now)
+	if !errors.Is(err, awaitErr) {
+		t.Fatalf("err = %v, want %v", err, awaitErr)
+	}
+
+	// Consecutive slot stayed burned.
+	status, err := st.Status(now)
+	if err != nil || status.Consecutive != 1 {
+		t.Fatalf("status = %+v, err=%v; want consecutive=1", status, err)
+	}
+
+	// Audit entry recorded outcome=delivered_unconfirmed with error.
+	entries, _, err := st.ReadAudit("all", 10)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("audit = %+v, err=%v; want 1 entry", entries, err)
+	}
+	if entries[0].Outcome != AuditOutcomeDeliveredUnconfirmed || !strings.Contains(entries[0].Error, "pane read timed out") || entries[0].RequestID != "unconf-1" {
+		t.Fatalf("audit entry = %+v, want delivered_unconfirmed with error", entries[0])
+	}
+
+	// Retry with same --request-id replays saved receipt without re-executing!
+	replay, err := st.DecidePermission(proj, req, func(string, func() error) (PermissionExecResult, error) {
+		t.Fatal("retry with same request-id must not re-execute after delivered_unconfirmed")
+		return PermissionExecResult{}, nil
+	}, now.Add(time.Second))
+	if err != nil || !replay.Idempotent || replay.Receipt.RequestID != "unconf-1" || !strings.Contains(replay.Receipt.Error, "pane read timed out") {
+		t.Fatalf("replay = %+v, err=%v", replay, err)
+	}
+
+	// Retry with same --request-id and different decision returns ErrRequestIDConflict.
+	conflictReq := req
+	conflictReq.Decision = DecisionDeny
+	if _, err := st.DecidePermission(proj, conflictReq, func(string, func() error) (PermissionExecResult, error) {
+		t.Fatal("conflict must not execute")
+		return PermissionExecResult{}, nil
+	}, now.Add(2*time.Second)); !errors.Is(err, ErrRequestIDConflict) {
+		t.Fatalf("conflict err = %v, want ErrRequestIDConflict", err)
+	}
+}
+
+func TestPermissionCommittedStillWritesAuditWhenStateWriteFails(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	st := OpenDir(dir).WithClock(func() time.Time { return now })
+	proj := testPermProject("alpha", true, false, 5)
+	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
+		t.Fatal(err)
+	}
+
+	req := PermissionDecideRequest{
+		Kind:      KindPermission,
+		Session:   "w1",
+		Nonce:     "n-werr",
+		Key:       "k-werr",
+		Decision:  DecisionAllowOnce,
+		Reason:    "allow test run",
+		BotID:     "bot-1",
+		RequestID: "werr-1",
+	}
+	_, err := st.DecidePermission(proj, req, func(_ string, checkActive func() error) (PermissionExecResult, error) {
+		if err := checkActive(); err != nil {
+			return PermissionExecResult{}, err
+		}
+		// Break state persistence after send by replacing auto-mode.json with a non-empty directory.
+		if err := os.Remove(st.StatePath()); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(st.StatePath(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(st.StatePath(), "keep"), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return PermissionExecResult{Committed: true, Result: "sent", Tool: "Bash", Option: 1, Pick: "Yes", Action: ActionPermissionAllowOnce}, nil
+	}, now)
+	if err == nil {
+		t.Fatal("expected error when state persistence fails after commit")
+	}
+	entries, _, aerr := st.ReadAudit("all", 10)
+	if aerr != nil || len(entries) != 1 || entries[0].RequestID != "werr-1" || entries[0].Error == "" {
+		t.Fatalf("audit after write failure = %+v, err=%v; want 1 entry with error", entries, aerr)
+	}
+}
+
+func TestPermissionTOCTOUExpireAfterMoreThanOneMinute(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	clk := now
+	st := OpenDir(t.TempDir()).WithClock(func() time.Time { return clk })
+	proj := testPermProject("alpha", true, false, 5)
+	if _, err := st.Enable(2*time.Minute, "bot-1", "terminal", now); err != nil {
+		t.Fatal(err)
+	}
+
+	sent := false
+	_, err := st.DecidePermission(proj, PermissionDecideRequest{
+		Kind: KindPermission, Session: "w1", Nonce: "n-ttl", Key: "k-ttl", Decision: DecisionAllowOnce,
+		Reason: "safe", BotID: "bot-1", RequestID: "toctou-ttl-long",
+	}, func(_ string, checkActive func() error) (PermissionExecResult, error) {
+		// Advance injected clock > 1 minute past start and past TTL.
+		clk = now.Add(3 * time.Minute)
+		if err := checkActive(); err != nil {
+			return PermissionExecResult{Committed: false}, err
+		}
+		sent = true
+		return PermissionExecResult{Committed: true, Result: "sent"}, nil
+	}, now)
+	if sent {
+		t.Fatal("action must NOT execute after TTL expired >1m later")
+	}
+	if gateCode(err) != GateExpired {
+		t.Fatalf("err = %v, want %s", err, GateExpired)
+	}
+	status, _ := st.Status(clk)
+	if status.Consecutive != 0 {
+		t.Fatalf("consecutive = %d, want 0", status.Consecutive)
+	}
+}
+
+func TestPermissionTOCTOUEscalationOffOnAndProjectFlagMidFlight(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+
+	t.Run("escalated mid-flight blocks send", func(t *testing.T) {
+		st := OpenDir(t.TempDir()).WithClock(func() time.Time { return now })
+		proj := testPermProject("alpha", true, false, 5)
+		if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
+			t.Fatal(err)
+		}
+		sent := false
+		_, err := st.DecidePermission(proj, PermissionDecideRequest{
+			Kind: KindPermission, Session: "w1", Nonce: "n1", Key: "k1", Decision: DecisionAllowOnce,
+			Reason: "safe", BotID: "bot-1", RequestID: "mid-esc-1",
+		}, func(_ string, checkActive func() error) (PermissionExecResult, error) {
+			if err := st.EscalatePermission(proj, PermissionEscalateRequest{
+				Session: "w1-renamed", Nonce: "n1", Key: "k1", BotID: "bot-1", Reason: "escalated in race",
+			}, now); err != nil {
+				t.Fatalf("EscalatePermission: %v", err)
+			}
+			if err := checkActive(); err != nil {
+				return PermissionExecResult{Committed: false}, err
+			}
+			sent = true
+			return PermissionExecResult{Committed: true, Result: "sent"}, nil
+		}, now)
+		if sent || gateCode(err) != GateEscalated {
+			t.Fatalf("sent=%v err=%v, want false & %s", sent, err, GateEscalated)
+		}
+		status, _ := st.Status(now)
+		if status.Consecutive != 0 {
+			t.Fatalf("consecutive = %d, want 0", status.Consecutive)
+		}
+	})
+
+	t.Run("off then on mid-flight blocks send", func(t *testing.T) {
+		st := OpenDir(t.TempDir()).WithClock(func() time.Time { return now })
+		proj := testPermProject("alpha", true, false, 5)
+		if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
+			t.Fatal(err)
+		}
+		sent := false
+		_, err := st.DecidePermission(proj, PermissionDecideRequest{
+			Kind: KindPermission, Session: "w1", Nonce: "n2", Key: "k2", Decision: DecisionAllowOnce,
+			Reason: "safe", BotID: "bot-1", RequestID: "mid-offon-1",
+		}, func(_ string, checkActive func() error) (PermissionExecResult, error) {
+			if _, err := st.Disable("terminal", now.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.Enable(time.Hour, "bot-1", "terminal", now.Add(2*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkActive(); err != nil {
+				return PermissionExecResult{Committed: false}, err
+			}
+			sent = true
+			return PermissionExecResult{Committed: true, Result: "sent"}, nil
+		}, now)
+		if sent || gateCode(err) != GateDisabled {
+			t.Fatalf("sent=%v err=%v, want false & %s", sent, err, GateDisabled)
+		}
+	})
+
+	t.Run("unrelated user intervention mid-flight does not abort send", func(t *testing.T) {
+		st := OpenDir(t.TempDir()).WithClock(func() time.Time { return now })
+		proj := testPermProject("alpha", true, false, 5)
+		if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
+			t.Fatal(err)
+		}
+		sent := false
+		res, err := st.DecidePermission(proj, PermissionDecideRequest{
+			Kind: KindPermission, Session: "w1", Nonce: "n3", Key: "k3", Decision: DecisionAllowOnce,
+			Reason: "safe", BotID: "bot-1", RequestID: "mid-user-1",
+		}, func(_ string, checkActive func() error) (PermissionExecResult, error) {
+			if err := st.RecordUserDialogIntervention("other-sess", "other-nonce", now.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkActive(); err != nil {
+				return PermissionExecResult{Committed: false}, err
+			}
+			sent = true
+			return PermissionExecResult{Committed: true, Result: "sent", Tool: "Bash", Option: 1, Pick: "Yes", Action: ActionPermissionAllowOnce}, nil
+		}, now)
+		if err != nil || !sent || res.Receipt.RequestID != "mid-user-1" {
+			t.Fatalf("sent=%v res=%+v err=%v, want committed", sent, res, err)
+		}
+	})
+
+	t.Run("project permission flag disabled mid-flight blocks send", func(t *testing.T) {
+		projEnabled := testPermProject("alpha", true, false, 5)
+		currentProj := projEnabled
+		st := OpenDir(t.TempDir()).
+			WithClock(func() time.Time { return now }).
+			WithProjectLoader(func(name string) (config.Project, error) { return currentProj, nil })
+		if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
+			t.Fatal(err)
+		}
+		sent := false
+		_, err := st.DecidePermission(projEnabled, PermissionDecideRequest{
+			Kind: KindPermission, Session: "w1", Nonce: "n4", Key: "k4", Decision: DecisionAllowOnce,
+			Reason: "safe", BotID: "bot-1", RequestID: "mid-proj-1",
+		}, func(_ string, checkActive func() error) (PermissionExecResult, error) {
+			currentProj = testPermProject("alpha", false, false, 5)
+			if err := checkActive(); err != nil {
+				return PermissionExecResult{Committed: false}, err
+			}
+			sent = true
+			return PermissionExecResult{Committed: true, Result: "sent"}, nil
+		}, now)
+		if sent || gateCode(err) != GatePermissionDisabled {
+			t.Fatalf("sent=%v err=%v, want false & %s", sent, err, GatePermissionDisabled)
+		}
+		status, _ := st.Status(now)
+		if status.Consecutive != 0 {
+			t.Fatalf("consecutive = %d, want 0", status.Consecutive)
+		}
+	})
+}
+
+func TestPermissionEscalationMatchesAcrossSessionRename(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	st := OpenDir(t.TempDir()).WithClock(func() time.Time { return now })
+	proj := testPermProject("alpha", true, false, 5)
+	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.EscalatePermission(proj, PermissionEscalateRequest{
+		Kind: KindPermission, Session: "w1", Nonce: "n1", Key: "k1", BotID: "bot-1", Reason: "needs human",
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+	renamedDlg := testPermDialog("alpha", "w1-renamed", "n1", "k1")
+	kept, err := st.FilterPendingPermissions(proj, "bot-1", []PermissionDialog{renamedDlg}, now)
+	if err != nil || len(kept) != 0 {
+		t.Fatalf("renamed dialog should remain escalated: kept=%+v err=%v", kept, err)
+	}
+	_, err = st.DecidePermission(proj, PermissionDecideRequest{
+		Kind: KindPermission, Session: "w1-renamed", Nonce: "n1", Key: "k1", Decision: DecisionAllowOnce,
+		Reason: "retry", BotID: "bot-1", RequestID: "ren-dec-1",
+	}, func(string, func() error) (PermissionExecResult, error) {
+		t.Fatal("must not execute escalated dialog after session rename")
+		return PermissionExecResult{}, nil
+	}, now)
+	if gateCode(err) != GateEscalated {
+		t.Fatalf("err = %v, want %s", err, GateEscalated)
+	}
+	if err := st.RecordUserDialogIntervention("w1-renamed", "n1", now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	kept, err = st.FilterPendingPermissions(proj, "bot-1", []PermissionDialog{renamedDlg}, now.Add(time.Second))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("after user intervention with renamed session: kept=%+v err=%v", kept, err)
+	}
+}
+
+func TestPermissionDialogBlocksRelaysPermissionQuestions(t *testing.T) {
+	cases := []struct {
+		name string
+		mod  func(*PermissionDialog)
+		want bool
+	}{
+		{"question prefix", func(d *PermissionDialog) { d.Questions[0].Question = "Permission: dev, run rm -rf?" }, true},
+		{"question markdown prefix", func(d *PermissionDialog) { d.Questions[0].Question = "**Permission: dev, run?**" }, true},
+		{"header permission", func(d *PermissionDialog) { d.Questions[0].Header = "Permission" }, true},
+		{"form head permission", func(d *PermissionDialog) { d.Head = "Permission: dev" }, true},
+		{"clean question", func(d *PermissionDialog) {}, false},
+	}
+	for _, tc := range cases {
+		dlg := testQuestionDialog("alpha", "w1", "frm_1", "k1")
+		tc.mod(&dlg)
+		err := CheckPermissionDialog(dlg)
+		if tc.want && gateCode(err) != GateReadOnly {
+			t.Errorf("%s: got %v, want %s", tc.name, err, GateReadOnly)
+		}
+		if !tc.want && err != nil {
+			t.Errorf("%s: unexpected err %v", tc.name, err)
+		}
+	}
+}
+
+func TestFilterPendingPermissionsDeduplicatesStoppedAuditEntries(t *testing.T) {
+	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
+	st := OpenDir(t.TempDir()).WithClock(func() time.Time { return now })
+	proj := testPermProject("alpha", true, false, 1)
+	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
+		t.Fatal(err)
+	}
+
+	roDlg := testPermDialog("alpha", "w1", "n-ro", "k-ro")
+	roDlg.ReadOnly = true
+
+	// 3 identical polls -> only 1 stopped audit entry.
+	for i := range 3 {
+		if _, err := st.FilterPendingPermissions(proj, "bot-1", []PermissionDialog{roDlg}, now.Add(time.Duration(i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, _, err := st.ReadAudit("stopped", 20)
+	if err != nil || len(entries) != 1 || entries[0].GateCode != GateReadOnly {
+		t.Fatalf("after 3 identical polls: entries=%+v err=%v, want 1 read_only", entries, err)
+	}
+
+	// Gate outcome changes (e.g. project permission turned off) -> logs 2nd entry once.
+	projOff := testPermProject("alpha", false, false, 1)
+	for i := range 2 {
+		if _, err := st.FilterPendingPermissions(projOff, "bot-1", []PermissionDialog{roDlg}, now.Add(time.Duration(10+i)*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	entries, _, err = st.ReadAudit("stopped", 20)
+	if err != nil || len(entries) != 2 || entries[0].GateCode != GatePermissionDisabled {
+		t.Fatalf("after outcome change: entries=%+v err=%v, want 2 entries", entries, err)
+	}
+
+	// Dialog passes -> clears cache -> fails again -> logs 3rd entry.
+	okDlg := testPermDialog("alpha", "w1", "n-ro", "k-ro")
+	kept, err := st.FilterPendingPermissions(proj, "bot-1", []PermissionDialog{okDlg}, now.Add(20*time.Second))
+	if err != nil || len(kept) != 1 {
+		t.Fatalf("expected okDlg to pass: kept=%+v err=%v", kept, err)
+	}
+	if _, err := st.FilterPendingPermissions(proj, "bot-1", []PermissionDialog{roDlg}, now.Add(21*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	entries, _, err = st.ReadAudit("stopped", 20)
+	if err != nil || len(entries) != 3 {
+		t.Fatalf("after pass+re-fail: entries=%d, want 3", len(entries))
 	}
 }

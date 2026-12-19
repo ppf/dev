@@ -16,9 +16,10 @@ import (
 
 // Audit outcome values written to $XDG_STATE_HOME/dev/auto-mode-audit.jsonl.
 const (
-	AuditOutcomeDecided   = "decided"
-	AuditOutcomeStopped   = "stopped"
-	AuditOutcomeEscalated = "escalated"
+	AuditOutcomeDecided              = "decided"
+	AuditOutcomeDeliveredUnconfirmed = "delivered_unconfirmed"
+	AuditOutcomeStopped              = "stopped"
+	AuditOutcomeEscalated            = "escalated"
 )
 
 // AuditEntry is one JSONL record in $XDG_STATE_HOME/dev/auto-mode-audit.jsonl.
@@ -40,6 +41,7 @@ type AuditEntry struct {
 	Action        string    `json:"action,omitempty"`
 	GateCode      string    `json:"gate_code,omitempty"`
 	Reason        string    `json:"reason,omitempty"`
+	Error         string    `json:"error,omitempty"`
 	Pick          string    `json:"pick,omitempty"`
 	DecisionSeq   uint64    `json:"decision_seq,omitempty"`
 	RequestID     string    `json:"request_id,omitempty"`
@@ -159,7 +161,7 @@ func matchesAuditFilter(outcome, filter string) bool {
 	case "", "all":
 		return true
 	case "decided":
-		return outcome == AuditOutcomeDecided
+		return outcome == AuditOutcomeDecided || outcome == AuditOutcomeDeliveredUnconfirmed
 	case "stopped":
 		return outcome == AuditOutcomeStopped || outcome == AuditOutcomeEscalated
 	case "escalated":

@@ -8,8 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
@@ -18,6 +20,14 @@ import (
 
 // PermissionRelay starts a question relaying a permission prompt or dialog, as the dev-agents skill says.
 const PermissionRelay = "Permission: "
+
+// RelaysPermission reports whether a question or header relays a permission prompt (PermissionRelay).
+func RelaysPermission(question, header string) bool {
+	prefix := strings.ToLower(strings.TrimSpace(PermissionRelay))
+	noLetter := func(r rune) bool { return !unicode.IsLetter(r) }
+	return strings.HasPrefix(strings.ToLower(strings.TrimLeftFunc(question, noLetter)), prefix) ||
+		slices.Index(strings.FieldsFunc(strings.ToLower(header), noLetter), strings.TrimSuffix(prefix, ":")) == 0
+}
 
 // Dialogs counts the manager's own question dialogs (AskUserQuestion) and the questions in them by kind.
 type Dialogs struct {

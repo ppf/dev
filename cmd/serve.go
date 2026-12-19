@@ -397,6 +397,10 @@ func bind(addr string) (netip.AddrPort, serve.Kind, error) {
 // serveConfig reads the board from dev todo --all --json's code on the default tmux server, for paired devices on every
 // bind. On loopback another origin's request is refused too: a cookie's SameSite doesn't tell this Mac's ports apart.
 func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
+	return serveConfigWith(stderr, dir, kind, tmux.New())
+}
+
+func serveConfigWith(stderr io.Writer, dir string, kind serve.Kind, c *tmux.Client) serve.Config {
 	auth := &serve.Auth{Dir: dir, BindKind: kind, Now: time.Now}
 	guard := auth.SessionWithScope(serve.ScopeBoard, true)
 	if kind == serve.Loopback {
@@ -415,7 +419,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	answersGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeAnswers, false)(next))
 	}
-	listsFn := boardLists(tmux.New(), &unrepeated{w: stderr, now: time.Now}, time.Now)
+	listsFn := boardLists(c, &unrepeated{w: stderr, now: time.Now}, time.Now)
 	questionsGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeQuestions, false)(next))
 	}
@@ -428,7 +432,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	autoDisableGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
 	}
-	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
+	dialogs := newDialogs(c, filepath.Join(dir, answersLog))
 	questions := dialogs.onPage(dir, auth)
 	questionsRun := questions.run
 	autoPerm := newAutoPermService(dialogs, questions, dir)
@@ -453,14 +457,14 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		return res, err
 	}
 	dialogsFn := dialogs.list
-	drainer := newManagerDrainer(tmux.New())
-	stateWithLimitFn := managerStateWithLimitAndDrainerFn(tmux.New(), listsFn, dialogsFn, drainer)
-	clearing := newManagerClear(tmux.New())
+	drainer := newManagerDrainer(c)
+	stateWithLimitFn := managerStateWithLimitAndDrainerFn(c, listsFn, dialogsFn, drainer)
+	clearing := newManagerClear(c)
 	return serve.Config{
 		Version:                selfreload.Version(),
 		Now:                    time.Now,
 		Lists:                  listsFn,
-		ManagerRuns:            func() bool { return running(tmux.New(), sidebar.Manager) },
+		ManagerRuns:            func() bool { return running(c, sidebar.Manager) },
 		Groups:                 sidebar.ProjectGroups,
 		Answer:                 pageAnswer,
 		HasManagerScope:        func(r *http.Request) bool { return auth.HasScope(r, serve.ScopeManager, false) },
@@ -1334,11 +1338,21 @@ func listenAndServe(ctx context.Context, stop func(), ln net.Listener, cfg serve
 			cfg.ManagerDrainer(base, actions)
 		}()
 	}
+	var questionsDone chan struct{}
 	if cfg.QuestionsRun != nil {
-		go cfg.QuestionsRun(base)
+		questionsDone = make(chan struct{})
+		go func() {
+			defer close(questionsDone)
+			cfg.QuestionsRun(base)
+		}()
 	}
+	var autoModeDone chan struct{}
 	if cfg.AutoModeRun != nil {
-		go cfg.AutoModeRun(base, actions)
+		autoModeDone = make(chan struct{})
+		go func() {
+			defer close(autoModeDone)
+			cfg.AutoModeRun(base, actions)
+		}()
 	}
 	h := serve.Handler(cfg)
 	counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1384,6 +1398,21 @@ wait:
 	if drainerDone != nil {
 		select {
 		case <-drainerDone:
+		case <-shut.Done():
+		}
+	}
+	if autoModeDone != nil {
+		select {
+		case <-autoModeDone:
+		case <-shut.Done():
+			if err == nil {
+				err = shut.Err()
+			}
+		}
+	}
+	if questionsDone != nil {
+		select {
+		case <-questionsDone:
 		case <-shut.Done():
 		}
 	}
