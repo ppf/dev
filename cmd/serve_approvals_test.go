@@ -82,6 +82,11 @@ func TestHeldApprovalCard(t *testing.T) {
 	if goesOn := with(func(a *pageask.Approval) { a.Command = "echo \\\n  a  b\tc" }); card(goesOn, false).ReadOnly || !approvalOnPage(goesOn) {
 		t.Error("a command that goes on over a line, with nothing after the backslash, has no buttons")
 	}
+	if nbsp := with(func(a *pageask.Approval) { a.Reason = "Why\u00a0this" }); !approvalOnPage(nbsp) {
+		t.Error("a no-break space in the reason stops the hook from holding")
+	} else if d := card(nbsp, false); d.ReadOnly || d.Unseen || d.Head != "Why\u00a0this" {
+		t.Errorf("a no-break space in the reason: %+v", d)
+	}
 	if d := card(with(func(a *pageask.Approval) { a.Command = "echo \u2714\ufe0f" }), false); !d.ReadOnly {
 		t.Errorf("an emoji's selector, which the hook doesn't hold: %+v", d)
 	}
@@ -393,14 +398,10 @@ func TestApprovalsSwitch(t *testing.T) {
 func TestApprovalSessions(t *testing.T) {
 	rows := [][3]string{{"one", "%1", "/s"}, {"linked", "%1", "/s"}, {"two", "%2", "/s"}}
 	var fails error
-	p := newPageQuestions(tmux.NewFake(func(args []string) (string, error) {
+	p := newPageQuestions(tmux.NewFake(func([]string) (string, error) {
 		var out string
 		for _, r := range rows {
-			fields := strings.Split(strings.TrimSuffix(args[len(args)-1], tmux.Sep), tmux.Sep)
-			for i, f := range fields {
-				fields[i] = map[string]string{"#{session_name}": r[0], "#{pane_id}": r[1], "#{socket_path}": r[2], "#{pane_in_mode}": "0"}[f]
-			}
-			out += tmux.FormatRow(fields...)
+			out += tmux.FormatRow(r[0], r[1], r[2])
 		}
 		return out, fails
 	}), "", "", nil, nil)

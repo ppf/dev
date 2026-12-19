@@ -49,7 +49,11 @@ func newPageQuestions(c *tmux.Client, dir, log string, allowed, allowedApprovals
 		return err == nil && row.Pane == pane && row.Socket == socket
 	}}
 	p.sessions = func(socket, pane string) (names []string, err error) {
-		rows, err := tmux.Query[dialogPane](c, "list-panes", "-a")
+		rows, err := tmux.Query[struct {
+			Session string `tmux:"session_name"`
+			Pane    string `tmux:"pane_id"`
+			Socket  string `tmux:"socket_path"`
+		}](c, "list-panes", "-a")
 		for _, r := range rows {
 			if r.Pane == pane && r.Socket == socket {
 				names = append(names, r.Session)
@@ -132,8 +136,9 @@ func heldDialog(h pageask.Held, r dialogPane) serve.LiveDialog {
 		sum := sha256.Sum256([]byte(a.Command))
 		body, _ := clip(a.Command, maxOpenCodeBody)
 		d.Agent, d.Tool, d.Held, d.CommandSHA256 = "Codex", a.Tool, true, hex.EncodeToString(sum[:])
-		d.Head, d.Body, d.Cwd = markUnseen(a.Reason), markCommand(body), markCommand(a.Cwd)
-		d.Unseen = d.Head != a.Reason || d.Body != body || d.Cwd != a.Cwd
+		head, unseenReason := herd.MarkUnseen(a.Reason)
+		d.Head, d.Body, d.Cwd = head, markCommand(body), markCommand(a.Cwd)
+		d.Unseen = unseenReason || d.Body != body || d.Cwd != a.Cwd
 		// Buttons only for what the hook itself would ask the page
 		d.ReadOnly = d.ReadOnly || !approvalOnPage(*a)
 		if a.Sandbox == "require_escalated" {
