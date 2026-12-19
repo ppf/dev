@@ -86,6 +86,9 @@ type Config struct {
 	// ManagerRules is the decision rules as dev rules lists and dev rules show prints them, of project and of all
 	// projects, or every rule when project is empty.
 	ManagerRules func(project string) (ManagerRulesResponse, error)
+	// ManagerWithdrawRule withdraws the approval of scope's rule number, in digits, as dev rules withdraw does, if it is still the
+	// active rule with the digest the page showed, and returns the record's time; nothing else of a rule is written from the page.
+	ManagerWithdrawRule func(scope, number, approvedSHA256 string, device *openbot.Device) (time.Time, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
 	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
@@ -120,7 +123,8 @@ type Config struct {
 	AnswersGuard func(http.Handler) http.Handler
 	// ManagerSendGuard wraps POST /v1/manager/send and /v1/manager/clear, and says who may ClearPick; defaults to ManagerGuard (or Guard) when nil.
 	ManagerSendGuard func(http.Handler) http.Handler
-	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate, POST /v1/manager/decisions/rate, and POST /v1/overrule
+	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate, POST /v1/manager/decisions/rate, POST /v1/overrule and
+	// POST /v1/manager/rules/withdraw
 	// (paired browser cookie session with ScopeRates); defaults to ManagerSendGuard when nil.
 	ManagerRateGuard func(http.Handler) http.Handler
 	// Pair answers POST /v1/pair, which needs no X-Dev-Page (the code guards it): Auth.Pair. Required.
@@ -193,6 +197,7 @@ func Handler(cfg Config) http.Handler {
 	})))
 	mux.Handle("GET /v1/manager/limits", mgrGuard(http.HandlerFunc(cfg.managerLimits)))
 	mux.Handle("GET /v1/manager/rules", mgrGuard(http.HandlerFunc(cfg.managerRules)))
+	mux.Handle("POST /v1/manager/rules/withdraw", rateGuard(fromPage(http.HandlerFunc(cfg.managerWithdrawRule))))
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/dialogs/reply", answersGuard(fromPage(http.HandlerFunc(cfg.managerDialogReply))))
 	mux.Handle("POST /v1/manager/questions/reply", questionsGuard(fromPage(http.HandlerFunc(cfg.questionReply))))

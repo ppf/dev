@@ -1239,7 +1239,7 @@ func PermissionOpen(c *tmux.Client, pane, question string, st control.Status) (b
 	deciding, working := agent.Deciding(st.Trusted(), st.WaitingFor), st.Trusted() == agent.Working
 	claude, codex := agent.ClaudeCommand(st.Command), agent.CodexCommand(st.Command)
 	switch {
-	case deciding && q.Tool == agent.AskUserQuestion:
+	case deciding && (q.Tool == agent.AskUserQuestion || q.Tool == agent.OpenCodeAsk && len(q.Questions) > 0):
 		return false, nil
 	case deciding && (claude || codex) && time.Since(time.Unix(unix(st.Since), 0)) > permissionGrace:
 		return dialogShown(c, pane, true, codex) // no hook tells of one declined, nor of one Codex runs

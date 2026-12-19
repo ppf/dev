@@ -165,6 +165,8 @@ func TestPermissionOpen(t *testing.T) {
 		{"codex, working on a prompt", "codex", "working", old, "", "  Would you like to run it?\n› 1. Yes, proceed\n  2. No\n", true},
 		{"claude, just asked, not drawn yet", "claude", "waiting", fresh, prompt, "────────────────────\n❯ \n────────────────────\n  ? for shortcuts\n", true},
 		{"claude working, nothing asked", "claude", "working", old, "", "1. a list it prints\n", false},
+		{"opencode, a permission request", "opencode", "waiting", old, `{"tool":"shell","command":"ls"}`, "", true},
+		{"opencode, its question tool's form", "opencode", "waiting", old, `{"tool":"question","questions":[{"question":"Which?"}]}`, "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := tmux.NewFake(func([]string) (string, error) { return tt.screen, nil })

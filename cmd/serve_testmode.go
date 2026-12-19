@@ -542,9 +542,10 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		ManagerSetPolicy: func(requireCards bool, device *openbot.Device) (serve.ManagerHandOnPolicy, error) {
 			return pageManagerSetPolicyWith(c, time.Now, requireCards, device)
 		},
-		ManagerLimits: testPageLimits(time.Now),
-		ManagerRules:  managerRules,
-		ManagerClear:  func() error { return errTestNoAgent },
+		ManagerLimits:       testPageLimits(time.Now),
+		ManagerRules:        managerRules,
+		ManagerWithdrawRule: managerWithdrawRule,
+		ManagerClear:        func() error { return errTestNoAgent },
 		ClearCheck: func() (serve.ClearCheck, error) {
 			return serve.ClearCheck{Reasons: []string{"test server runs no real agent"}}, nil
 		},
