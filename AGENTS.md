@@ -15,11 +15,7 @@ DEV_IT_NO_BASH_REF=1 go test -tags integration -count=1 -timeout 20m -v \
 
 The last command covers every package with `integration`-tagged tests. It needs tmux 3.8 and more (see `internal/integration/doc.go`) and takes close to its 20 minute limit in one go (CI splits it over parallel jobs, `scripts/ci-integration.sh`): locally, run the tests you touch with `-run`, and let CI run them all.
 
-Known failures, not yours to fix in an unrelated change:
-
-- `TestCallInputs` (`cmd`) always fails on macOS, where the temp dir is behind a symlink. It passes with `TMPDIR=/private/tmp`.
-
-Any other failure: rerun that test alone, and name it in the PR if it passes.
+A failing test: rerun it alone, and name it in the PR if it passes.
 
 ## Never touch the live tmux server
 

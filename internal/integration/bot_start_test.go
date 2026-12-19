@@ -530,7 +530,8 @@ bot_todo_start = true
 	if out, stderr, code := devRun("bot", "todo", "add", "dev", "Offline start card", "--by", "Planista", "--details", "Stan: Zaparkowane."); code != 0 {
 		t.Fatalf("add card: code=%d out=%s err=%s", code, out, stderr)
 	}
-	_, _ = s.Try("kill-server")
+	// kill-server alone returns while the server still shuts down: dev's next tmux call would reach it as it exits
+	s.kill()
 
 	// Show and start must both succeed even with no tmux server running at all!
 	showOut, stderr, code := devRun("bot", "todo", "show", "dev", "1", "--by", "Szef")
