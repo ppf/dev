@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -78,18 +77,30 @@ func newServeApprovalsCodexSwitchCmd(on bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !codexApprovalTrusted(cfg) {
+			cfgHash := codexApprovalTrustedHash(cfg)
+			if cfgHash == "" {
 				return errors.New(`codex has not trusted the approval hook yet: start codex with the flag from dev question --codex --flag, pick "Trust all and continue", quit, then run dev serve approvals codex on`)
 			}
 			exe, err := codexHookExe()
 			if err != nil {
 				return err
 			}
-			if err := writePrivateFile(file, []byte(codexApprovalFlagText(exe)+"\n")); err != nil {
+			flag := codexApprovalFlagText(exe)
+			prevRaw, err := os.ReadFile(file)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
-			if cfg.ApprovalsReviewer == "guardian_subagent" {
-				fmt.Fprintln(cmd.ErrOrStderr(), `⚠ approvals_reviewer = "guardian_subagent" is set in Codex config.toml: workers stay without the approval hook while it is set`)
+			if err == nil {
+				prevFlag, prevHash := parseCodexApprovalHookState(prevRaw)
+				if prevFlag != "" && prevFlag != flag && prevHash != "" && cfgHash == prevHash {
+					return errors.New(`codex config.toml still holds the previous hook's trust hash: start codex with the new flag from dev question --codex --flag, pick "Trust all and continue", quit, then run dev serve approvals codex on`)
+				}
+			}
+			if err := writePrivateFile(file, formatCodexApprovalHookState(flag, cfgHash)); err != nil {
+				return err
+			}
+			if codexApprovalsReviewerBlocked(cfg) {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ approvals_reviewer = %q is set in Codex config.toml: workers stay without the approval hook while it is set\n", cfg.ApprovalsReviewer)
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), "codex approvals hook: on")
 			return err
@@ -151,8 +162,8 @@ func printCodexApprovalStatus(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	stored := strings.TrimSpace(string(raw))
-	if stored == "" {
+	storedFlag, storedHash := parseCodexApprovalHookState(raw)
+	if storedFlag == "" {
 		_, err = fmt.Fprintln(out, "codex approvals hook: off")
 		return err
 	}
@@ -160,7 +171,7 @@ func printCodexApprovalStatus(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if stored != codexApprovalFlagText(exe) {
+	if storedFlag != codexApprovalFlagText(exe) {
 		_, err = fmt.Fprintln(out, "codex approvals hook: off (flag text changed; trust dev question --codex --flag in codex, then run dev serve approvals codex on)")
 		return err
 	}
@@ -172,12 +183,17 @@ func printCodexApprovalStatus(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if cfg.ApprovalsReviewer == "guardian_subagent" {
-		_, err = fmt.Fprintln(out, "codex approvals hook: off (approvals_reviewer is guardian_subagent)")
+	if codexApprovalsReviewerBlocked(cfg) {
+		_, err = fmt.Fprintf(out, "codex approvals hook: off (approvals_reviewer is %s)\n", cfg.ApprovalsReviewer)
 		return err
 	}
-	if !codexApprovalTrusted(cfg) {
+	cfgHash := codexApprovalTrustedHash(cfg)
+	if cfgHash == "" {
 		_, err = fmt.Fprintln(out, "codex approvals hook: off (not trusted in Codex config.toml)")
+		return err
+	}
+	if storedHash != "" && cfgHash != storedHash {
+		_, err = fmt.Fprintln(out, "codex approvals hook: off (trust hash in Codex config.toml changed; run dev serve approvals codex on)")
 		return err
 	}
 	_, err = fmt.Fprintln(out, "codex approvals hook: on")

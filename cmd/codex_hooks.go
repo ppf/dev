@@ -43,7 +43,7 @@ type codexConfig struct {
 // codexApprovalKey is what Codex writes in its config.toml when the user trusts dev's approval hook.
 const codexApprovalKey = "/<session-flags>/config.toml:permission_request:0:0"
 
-// codexApprovalHookFile stores the exact flag text the user trusted (in config.StateDir()).
+// codexApprovalHookFile stores the exact flag text the user trusted and its trusted_hash (in config.StateDir()).
 const codexApprovalHookFile = "codex-approval-hook"
 
 // codexHookExe returns the current dev binary path; tests override it.
@@ -54,16 +54,43 @@ func codexApprovalFlagText(exe string) string {
 	return shellLine(agent.CodexApprovalHook(exe))
 }
 
-// codexApprovalTrusted says a Codex started with -c hooks.PermissionRequest=… runs without "Hooks need review".
-func codexApprovalTrusted(cfg codexConfig) bool {
+// parseCodexApprovalHookState reads the stored flag text and optional trusted_hash from codex-approval-hook.
+func parseCodexApprovalHookState(raw []byte) (flag, trustedHash string) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return "", ""
+	}
+	flag, trustedHash, _ = strings.Cut(s, "\n")
+	return strings.TrimSpace(flag), strings.TrimSpace(trustedHash)
+}
+
+func formatCodexApprovalHookState(flag, trustedHash string) []byte {
+	if trustedHash == "" {
+		return []byte(flag + "\n")
+	}
+	return []byte(flag + "\n" + trustedHash + "\n")
+}
+
+// codexApprovalsReviewerBlocked reports whether cfg.ApprovalsReviewer routes approvals away from the user.
+func codexApprovalsReviewerBlocked(cfg codexConfig) bool {
+	return cfg.ApprovalsReviewer != "" && cfg.ApprovalsReviewer != "user"
+}
+
+// codexApprovalTrustedHash returns Codex's trusted_hash for the approval hook when trusted and not disabled.
+func codexApprovalTrustedHash(cfg codexConfig) string {
 	state := cfg.Hooks.State[codexApprovalKey]
 	if state.TrustedHash == "" {
-		return false
+		return ""
 	}
 	if state.Enabled != nil && !*state.Enabled {
-		return false
+		return ""
 	}
-	return true
+	return state.TrustedHash
+}
+
+// codexApprovalTrusted says a Codex started with -c hooks.PermissionRequest=… runs without "Hooks need review".
+func codexApprovalTrusted(cfg codexConfig) bool {
+	return codexApprovalTrustedHash(cfg) != ""
 }
 
 // codexHomeEnv returns the Codex home for plain-shell commands: $CODEX_HOME when set, else ~/.codex.
@@ -79,7 +106,7 @@ func codexHomeEnv() (string, error) {
 }
 
 // codexApprovalHookEnabled says whether a Codex worker should start with exe's approval hook: enabled in stateDir,
-// matching exe's exact flag text, trusted in cfg, and not overridden by guardian_subagent.
+// matching exe's exact flag text, trusted in cfg with a matching trusted_hash, and not overridden by approvals_reviewer.
 func codexApprovalHookEnabled(stateDir string, cfg codexConfig, exe string, warn io.Writer) bool {
 	raw, err := os.ReadFile(filepath.Join(stateDir, codexApprovalHookFile))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -89,18 +116,24 @@ func codexApprovalHookEnabled(stateDir string, cfg codexConfig, exe string, warn
 		fmt.Fprintln(warn, "⚠ reading Codex approval hook state: "+err.Error())
 		return false
 	}
-	stored := strings.TrimSpace(string(raw))
-	if stored == "" {
+	storedFlag, storedHash := parseCodexApprovalHookState(raw)
+	if storedFlag == "" {
 		return false
 	}
-	if cfg.ApprovalsReviewer == "guardian_subagent" {
+	if codexApprovalsReviewerBlocked(cfg) {
 		return false
 	}
-	if !codexApprovalTrusted(cfg) {
+	cfgHash := codexApprovalTrustedHash(cfg)
+	if cfgHash == "" {
+		fmt.Fprintln(warn, "⚠ Codex approval hook is enabled but not trusted (or disabled) in Codex config.toml: starting without it (trust the flag from dev question --codex --flag in codex, then run dev serve approvals codex on)")
 		return false
 	}
-	if stored != codexApprovalFlagText(exe) {
+	if storedFlag != codexApprovalFlagText(exe) {
 		fmt.Fprintln(warn, "⚠ Codex approval hook flag changed since it was trusted: starting without it (trust the flag from dev question --codex --flag in codex, then run dev serve approvals codex on)")
+		return false
+	}
+	if storedHash != "" && cfgHash != storedHash {
+		fmt.Fprintln(warn, "⚠ Codex approval hook trust hash in config.toml no longer matches: starting without it (run dev serve approvals codex on)")
 		return false
 	}
 	return true

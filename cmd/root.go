@@ -208,6 +208,10 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 // (the caller saw no session) one that exists by now is refused. created is whether this call made the session, also
 // with an error.
 func openProject(cmd *cobra.Command, name, wt string, detach, fresh bool, mark func(string) error, agentCmd, boss string, start agent.Start) (created bool, err error) {
+	return openProjectWith(tmux.New(), cmd, name, wt, detach, fresh, mark, agentCmd, boss, start)
+}
+
+func openProjectWith(c *tmux.Client, cmd *cobra.Command, name, wt string, detach, fresh bool, mark func(string) error, agentCmd, boss string, start agent.Start) (created bool, err error) {
 	// Rejected rather than sanitized: a typo must not become a different branch.
 	if wt != "" && worktree.Sanitize(wt) != wt {
 		return false, fmt.Errorf("invalid worktree name %q: only A-Za-z0-9._/- allowed", wt)
@@ -235,7 +239,6 @@ func openProject(cmd *cobra.Command, name, wt string, detach, fresh bool, mark f
 		os.Stdout = os.Stderr
 		defer func() { os.Stdout = stdout }()
 	}
-	c := tmux.New()
 	rules := func(dir string) (string, error) {
 		var workerProject string
 		if mark != nil {
