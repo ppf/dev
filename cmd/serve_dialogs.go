@@ -46,6 +46,8 @@ type dialogs struct {
 	log string
 	// held is the questions waiting on the page; nil: none
 	held func() ([]pageask.Held, error)
+	// approvals answers a held approval (pageQuestions.replyApproval); nil: none is
+	approvals func(serve.DialogReply, *answerEntry, func() bool) (serve.DialogReplyResult, bool, error)
 	// counts is, by pane, the prompt that counts down there and when Claude denies it
 	mu     sync.Mutex
 	counts map[string]countdown
@@ -185,6 +187,12 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 		}
 		for _, h := range held {
 			if i := slices.IndexFunc(rows, func(r dialogPane) bool { return r.Pane == h.Pane && r.Socket == h.Socket }); i >= 0 {
+				// A dialog open in that pane meanwhile is another call's, though the pane's mark names h
+				for k := range out {
+					if out[k].Nonce == h.ID && out[k].Session == rows[i].Session && !out[k].Held {
+						out[k].Nonce = ""
+					}
+				}
 				dlg := heldDialog(h, rows[i])
 				dlg.Boss = startedBy(rows, rows[i].StartedBy)
 				out = append(out, dlg)
@@ -402,6 +410,15 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 		}
 	}()
 
+	if d.approvals != nil {
+		if res, ok, err := d.approvals(req, &entry, may); ok {
+			return res, err
+		}
+	}
+	if req.Terminal { // only a prompt held on the page goes to the terminal
+		res.Result = serve.ReplyGone
+		return res, nil
+	}
 	detailDir, err := agent.QuestionDetailDir()
 	if err != nil {
 		return res, nothingSent("can't read the prompt's record", err)

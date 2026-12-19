@@ -69,9 +69,13 @@ func askOnPage(cmd *cobra.Command) {
 		warn(err)
 		return
 	}
-	holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: toolInput}, "question", func() error {
+	end := holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: toolInput}, "question", func() error {
 		return waitOnPage(c, pane, id, input)
 	})
+	// No boss relays what the user took to the terminal; any other goes the way it did before the page had it
+	if end.let == pageask.LetTerminal {
+		warn(agent.SetUserAnswers(c, pane, id, agent.InTerminal))
+	}
 }
 
 // Tests replace them.
@@ -129,14 +133,83 @@ func approveOnPage(cmd *cobra.Command) {
 		warn(err)
 		return
 	}
+	// No look at the prompts of sessions it started (promptBelow), as for a question: an approval relays none, its card
+	// shows the command itself, and only the right to answer prompts answers it.
 	// After the answer the pane stays waiting until Codex's next hook: another approval of it may still be open
-	holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: call, Approval: true, Cwd: approval.Cwd}, "approval", func() error {
+	end := holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: call, Approval: true, Cwd: approval.Cwd}, "approval", func() error {
 		h := agent.ParseHook(input)
 		h.Event, h.NotificationType = "Notification", agent.PermissionPrompt
-		// Each on its own: the approval waits on the page whatever fails here
-		return errors.Join(agent.SetUserAnswers(c, pane, id, strconv.Itoa(os.Getpid())),
-			agent.Record(c, pane, agent.Waiting, agent.Session{}, h), notify.OnPage(c, pane, os.Getenv("__CFBundleIdentifier")))
+		// Each on its own: the approval waits on the page whatever fails here. The mark first: a hook of Codex's own
+		// (dev state --codex) that looks after it sends no note, and one that sent its note before has it replaced
+		return errors.Join(agent.MarkApproval(c, pane, approval.Tool, id, strconv.Itoa(os.Getpid()), ""), agent.Record(c, pane, agent.Waiting, agent.Session{}, h),
+			pageNote(c, pane, input, true), notify.OnPage(c, pane, "approval", os.Getenv("__CFBundleIdentifier")))
 	})
+	if end.held {
+		warn(leavePage(c, dir, pane, approval.Tool, id, input, end))
+	}
+}
+
+// pageHook is inbox.WorkerHook; tests replace it.
+var pageHook = inbox.WorkerHook
+
+// pageNote sends pane's coordinators the note a Codex PermissionRequest hook's input makes: with onPage one that says
+// the user can answer on the page, which takes the place of the plain one Codex's own hook sent; without, the plain one.
+func pageNote(c *tmux.Client, pane string, input []byte, onPage bool) error {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(input, &obj); err != nil {
+		return err
+	}
+	delete(obj, inbox.OnPageField)
+	if onPage {
+		obj[inbox.OnPageField] = json.RawMessage(`"1"`)
+	}
+	input, err := json.Marshal(obj)
+	if err != nil {
+		return err
+	}
+	return pageHook(c, control.RealClock, pane, input)
+}
+
+// leavePage ends what approveOnPage's hold of tool's approval id, over as end says, wrote on pane. The mark
+// (agent.MarkApproval) goes over to another approval of the pane the page holds, two commands of one answer are held at
+// once, else to the one the user took to the terminal, else away. When Codex's own dialog opens in the terminal without
+// the user having picked that, the coordinators get the plain note again, unless another approval's mark says the user
+// answers there.
+func leavePage(c *tmux.Client, dir, pane, tool, id string, input []byte, end pageHold) error {
+	row, err := tmux.Display[struct {
+		Answers  string `tmux:"@dev_user_answers"`
+		Question string `tmux:"@agent_question"`
+		Socket   string `tmux:"socket_path"`
+	}](c, pane)
+	if err != nil {
+		return err
+	}
+	mine := strings.HasPrefix(row.Answers, id+" ")
+	q, _ := agent.ParseQuestion(row.Question)
+	taken := q.Taken
+	switch {
+	case end.let == pageask.LetTerminal:
+		taken = id
+	case !end.answered && !end.stopped:
+		if mine { // the mark would keep the note back
+			err = agent.UnmarkApproval(c, pane)
+		}
+		err = errors.Join(err, pageNote(c, pane, input, false))
+	}
+	if !mine && taken != id {
+		return err
+	}
+	held, lerr := pageask.List(dir)
+	err = errors.Join(err, lerr)
+	for _, h := range held {
+		if h.Approval != nil && h.ID != id && h.Pane == pane && h.Socket == row.Socket && h.Pid > 0 {
+			return errors.Join(err, agent.MarkApproval(c, pane, h.Approval.Tool, h.ID, strconv.Itoa(h.Pid), taken))
+		}
+	}
+	if taken != "" {
+		return errors.Join(err, agent.MarkApproval(c, pane, tool, taken, agent.InTerminal, ""))
+	}
+	return errors.Join(err, agent.UnmarkApproval(c, pane))
 }
 
 // hookCwd is the folder a hook's input names under the exact key, "" for none: a struct would take "CWD" for it too.
@@ -151,49 +224,52 @@ func hookCwd(input []byte) string {
 
 // approvalOnPage is whether the page may be asked a, which a card must show whole and as it runs: never with a character
 // a reader can't see (herd.MarkUnseen) in the command, the reason or the folder, an emoji's selector there even on its
-// emoji, a no-break space in the command or the folder, which isn't the space it looks like there, or a command longer
-// than a card takes.
+// emoji, what markCommand marks in the command or the folder, or a command longer than a card takes.
 func approvalOnPage(a pageask.Approval) bool {
 	_, reason := herd.MarkUnseen(a.Reason)
-	return len(a.Command) <= maxOpenCodeBody && markUnseen(a.Command) == a.Command && !reason && markUnseen(a.Cwd) == a.Cwd &&
+	return len(a.Command) <= maxOpenCodeBody && markCommand(a.Command) == a.Command && !reason && markCommand(a.Cwd) == a.Cwd &&
 		!strings.ContainsRune(a.Command+a.Reason+a.Cwd, '\ufe0f')
+}
+
+// pageHold is how holdOnPage's hold ended.
+type pageHold struct {
+	held, answered bool
+	let            string // pageask.Let…
+	stopped        bool   // by a signal to the hook
 }
 
 // holdOnPage holds w, the hook cmd's question or approval (what names it in a warning), on the page and prints its
 // answer for the agent. onHeld records the pane as waiting once the page has it; c is the tmux server of w's pane.
-func holdOnPage(cmd *cobra.Command, c *tmux.Client, w pageask.Waiting, what string, onHeld func() error) {
+func holdOnPage(cmd *cobra.Command, c *tmux.Client, w pageask.Waiting, what string, onHeld func() error) (end pageHold) {
 	warn := questionWarn(cmd)
 	socket, err := c.Run("display-message", "-p", "-t", w.Pane, "#{socket_path}")
 	if err != nil {
 		warn(err)
-		return
+		return end
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signalled, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	ctx, cancel := context.WithTimeout(ctx, pageask.Limit)
+	ctx, cancel := context.WithTimeout(signalled, pageask.Limit)
 	defer cancel()
-	held := false
 	w.Socket = strings.TrimSpace(socket)
 	w.OnHeld = func() {
-		held = true
+		end.held = true
 		warn(onHeld())
 	}
 	w.Take = func(out []byte) error {
 		_, err := cmd.OutOrStdout().Write(append(out, '\n'))
 		return err
 	}
-	_, let, err := pageask.Hold(ctx, w)
-	if !held {
+	end.answered, end.let, err = pageask.Hold(ctx, w)
+	end.stopped = signalled.Err() != nil
+	if !end.held {
 		if err != nil && !pageask.NoServe(err) {
 			warn(fmt.Errorf("the %s opens in the terminal: %w", what, err))
 		}
-		return
-	}
-	// No boss relays what the user took to the terminal; any other goes the way it did before the page had it
-	if let == pageask.LetTerminal {
-		warn(agent.SetUserAnswers(c, w.Pane, w.ID, agent.InTerminal))
+		return end
 	}
 	warn(err)
+	return end
 }
 
 // waitOnPage records pane as waiting on the user's answer to the call id, in the PreToolUse hook's input, on the page, as
@@ -208,7 +284,7 @@ func waitOnPage(c *tmux.Client, pane, id string, input []byte) error {
 	h := agent.ParseHook(input)
 	h.Event, h.NotificationType = "Notification", agent.PermissionPrompt
 	h.Socket, h.PID = os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"), os.Getenv("CLAUDE_PID")
-	return errors.Join(err, agent.Record(c, pane, agent.Waiting, agent.HookSession(input), h), notify.OnPage(c, pane, os.Getenv("__CFBundleIdentifier")))
+	return errors.Join(err, agent.Record(c, pane, agent.Waiting, agent.HookSession(input), h), notify.OnPage(c, pane, "question", os.Getenv("__CFBundleIdentifier")))
 }
 
 // relaysPermission reports whether a question of the call relays a permission prompt (inbox.PermissionRelay): its answer

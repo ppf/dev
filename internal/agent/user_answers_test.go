@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"testing"
 
 	"github.com/ppf/dev/internal/tmux"
@@ -26,6 +27,8 @@ func TestUserAnswers(t *testing.T) {
 	}{
 		{"page: own pid alive", "c1 " + own, q, OnPage},
 		{"dead pid", "c1 999999999", q, ""},
+		{"dead pid beside a call taken to the terminal", "c1 999999999", `{"tool":"Bash","nonce":"c1","taken":"c0"}`, InTerminal},
+		{"alive beside a call taken to the terminal", "c1 " + own, `{"tool":"Bash","nonce":"c1","taken":"c0"}`, OnPage},
 		{"other call id", "c2 " + own, q, ""},
 		{"terminal", "c1 " + InTerminal, q, InTerminal},
 		{"terminal, other call id", "c2 " + InTerminal, q, ""},
@@ -45,6 +48,33 @@ func TestUserAnswers(t *testing.T) {
 				t.Errorf("UserAnswers(%q) = %q, want %q", tt.v, got, tt.want)
 			}
 		})
+	}
+}
+
+// A pane whose agent records no question of its own gets one with the mark, in one tmux call: two hooks writing at once
+// never leave one's question with the other's mark.
+func TestMarkApproval(t *testing.T) {
+	var runs [][]string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		runs = append(runs, args)
+		return "", nil
+	})
+	if err := MarkApproval(c, "%1", "Bash", "turn-1-ab", strconv.Itoa(os.Getpid()), ""); err != nil {
+		t.Fatal(err)
+	}
+	if len(runs) != 1 || len(runs[0]) != 13 || runs[0][4] != OptQuestion || runs[0][6] != ";" || runs[0][11] != OptUserAnswers {
+		t.Fatalf("tmux was asked %q", runs)
+	}
+	question, answers := runs[0][5], runs[0][12]
+	if got := UserAnswers(answers, question); got != OnPage {
+		t.Errorf("UserAnswers(%q, %q) = %q", answers, question, got)
+	}
+	if q, ok := ParseQuestion(question); !ok || q.Tool != "Bash" || q.Command != "" {
+		t.Errorf("the question: %+v", q)
+	}
+	runs = nil
+	if err := UnmarkApproval(c, "%1"); err != nil || len(runs) != 1 || runs[0][1] != "-pu" || runs[0][4] != OptQuestion || runs[0][10] != OptUserAnswers {
+		t.Errorf("off the page: %v, tmux was asked %q", err, runs)
 	}
 }
 

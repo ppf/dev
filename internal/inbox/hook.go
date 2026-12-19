@@ -861,8 +861,9 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	}
 	var spillErr error
 	var handErr error
-	// The user took its question from the manager page to the terminal: no one relays it
-	theirs := n.Kind == Decision && agent.UserAnswers(w.Answers, w.Question) != ""
+	// The user took its question from the manager page to the terminal: no one relays it. A note that itself says the
+	// page has it (the hook that holds a Codex approval there) still goes out, in place of the one a hook before it sent
+	theirs := n.Kind == Decision && !n.OnPage && agent.UserAnswers(w.Answers, w.Question) != ""
 	if ok && !theirs && n.Kind == Decision && w.Herd == "" && w.Outside == "" {
 		n.Handed, handErr = handOver(c, clk, b, w, n)
 	}

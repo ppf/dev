@@ -176,6 +176,9 @@ func TestManagerWithdrawRuleEndpoint(t *testing.T) {
 func TestNoRouteApprovesARule(t *testing.T) {
 	var fields []string
 	for f := range reflect.TypeFor[Config]().Fields() {
+		if f.Name == "ApprovalsOff" {
+			continue
+		}
 		if strings.Contains(f.Name, "Rule") || strings.Contains(f.Name, "Approv") {
 			fields = append(fields, f.Name)
 		}

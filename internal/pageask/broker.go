@@ -23,6 +23,8 @@ const (
 	socketFile = "questions.sock"
 	lockFile   = "questions.lock"
 	offFile    = "questions.off"
+	// approvalsOffFile is offFile for the approvals: a device with the right to questions alone turns only those off.
+	approvalsOffFile = "approvals.off"
 	// maxLine caps a message: a longer question opens in the terminal.
 	maxLine = 1 << 20
 	// keepEnded is how long a call that ended is remembered, by its id alone, for an answer that comes too late.
@@ -58,6 +60,7 @@ type message struct {
 	Input  json.RawMessage `json:"input,omitempty"`
 	Cwd    string          `json:"cwd,omitempty"` // an approval's: where its command runs
 	At     int64           `json:"at,omitempty"`
+	Pid    int             `json:"pid,omitempty"`
 	Took   *bool           `json:"took,omitempty"`
 	// The broker's
 	Held    bool   `json:"held,omitempty"`
@@ -76,7 +79,9 @@ type Held struct {
 	Socket string `json:"socket"` // the tmux server's
 	Pane   string `json:"pane"`
 	At     int64  `json:"at"`
-	Asks   []Ask  `json:"asks"`
+	// Pid is the hook that holds it, as that hook says: for the pane's mark of who answers (agent.UserAnswers)
+	Pid  int   `json:"pid,omitempty"`
+	Asks []Ask `json:"asks"`
 	// Approval: a Codex approval of a command, which has no Asks
 	Approval *Approval `json:"approval,omitempty"`
 	// Answering: an answer went out and its hook hasn't said it took it
@@ -91,8 +96,9 @@ type holding struct {
 }
 
 type ended struct {
-	how string
-	at  time.Time
+	how      string
+	at       time.Time
+	approval bool
 }
 
 // Broker holds the questions and the Codex approvals whose hooks reach its socket, in dev serve.
@@ -238,11 +244,11 @@ func (b *Broker) Recheck() {
 // refusal is why no question, or no approval, is held now; "" when they are. An approval never looks at Allowed: a
 // device with the questions right alone must not get one.
 func (b *Broker) refusal(approval bool) string {
-	what, allowed := "questions", b.Allowed
+	what, allowed, switchedOff := "questions", b.Allowed, Off
 	if approval {
-		what, allowed = "approvals", b.AllowedApprovals
+		what, allowed, switchedOff = "approvals", b.AllowedApprovals, OffApprovals
 	}
-	off, err := Off(b.Dir)
+	off, err := switchedOff(b.Dir)
 	if err != nil {
 		log.Printf("dev serve: %s open in the terminal: the switch: %v", what, err)
 	}
@@ -288,7 +294,7 @@ func (b *Broker) end(h *holding, how string) {
 	if b.ended == nil {
 		b.ended = map[string]ended{}
 	}
-	b.ended[h.ID] = ended{how, now}
+	b.ended[h.ID] = ended{how, now, h.Approval != nil}
 }
 
 func (b *Broker) serve(ctx context.Context, c *conn) {
@@ -351,7 +357,7 @@ func (b *Broker) hold(c *conn, m message) (*holding, string) {
 	if why := b.refusal(call.Approval != nil); why != "" {
 		return nil, why
 	}
-	h := &holding{Held: Held{ID: call.ID, Digest: call.Digest, Socket: m.Socket, Pane: m.Pane, At: m.At, Asks: call.Asks, Approval: call.Approval}, call: call, conn: c, took: make(chan bool, 1)}
+	h := &holding{Held: Held{ID: call.ID, Digest: call.Digest, Socket: m.Socket, Pane: m.Pane, At: m.At, Pid: m.Pid, Asks: call.Asks, Approval: call.Approval}, call: call, conn: c, took: make(chan bool, 1)}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.held[h.ID] != nil {
@@ -395,6 +401,17 @@ func (b *Broker) find(id, digest string) (*holding, string) {
 		return nil, Taken
 	}
 	return h, ""
+}
+
+// ApprovalEnd is what became of the approval id, as an answer too late is told; "" for one held still, or never.
+func (b *Broker) ApprovalEnd(id string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.ended[id].approval {
+		return ""
+	}
+	_, how := b.find(id, "")
+	return how
 }
 
 // Answer gives the question id, shown with digest, the picks: once, the first one wins. An error is the picks' own, or
@@ -507,17 +524,30 @@ func (b *Broker) ToTerminal(id, digest string) (string, error) {
 }
 
 // Off is whether the user turned the questions on the page off.
-func Off(dir string) (bool, error) {
-	_, err := os.Stat(filepath.Join(dir, offFile))
+func Off(dir string) (bool, error) { return isOff(dir, offFile) }
+
+// OffApprovals is whether the user turned the Codex approvals on the page off.
+func OffApprovals(dir string) (bool, error) { return isOff(dir, approvalsOffFile) }
+
+func isOff(dir, file string) (bool, error) {
+	_, err := os.Stat(filepath.Join(dir, file))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-// Switch turns the questions on the page on or off; a running dev serve lets those it holds go within recheck.
+// Switch turns the questions and the approvals on the page on or off; a running dev serve lets those it holds go within
+// recheck.
 func Switch(dir string, on bool) error {
-	path := filepath.Join(dir, offFile)
+	return errors.Join(flip(dir, approvalsOffFile, on), SwitchQuestions(dir, on))
+}
+
+// SwitchQuestions is Switch for the questions alone.
+func SwitchQuestions(dir string, on bool) error { return flip(dir, offFile, on) }
+
+func flip(dir, file string, on bool) error {
+	path := filepath.Join(dir, file)
 	if !on {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err

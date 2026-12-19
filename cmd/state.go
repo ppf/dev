@@ -295,6 +295,11 @@ func newStateCmd() *cobra.Command {
 			if agy && hook.Event == "SessionStart" {
 				return nil
 			}
+			if codex && hook.Event == "PermissionRequest" {
+				if err := agent.NewApproval(c, pane); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
+				}
+			}
 			// Before CallNotification, which makes a call pane's input anew, without the field
 			if input, err = hookOnPage(c, pane, hook, input, claude); err != nil {
 				fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: on the page: "+err.Error())

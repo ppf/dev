@@ -1390,10 +1390,22 @@ func (s *state) add(n Note, now time.Time) bool {
 	// A message's sender, an answer's, a start's or a doing's user and a to do item are no worker of this boss: their
 	// key would spoil that worker's dedupe; nor would a clear, close or work-done note's (keyed by stretch or deliveryID)
 	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt && n.Kind != WorkDone && n.Kind != IdleRefusal {
-		if s.Last[n.Worker] == n.Key {
+		// The same note with other news of the page isn't a repeat: two hooks of one prompt may each queue theirs
+		last := n.Key
+		if n.OnPage {
+			last += "\x00on the page"
+		}
+		if s.Last[n.Worker] == last {
 			return false
 		}
-		s.Last[n.Worker] = n.Key
+		s.Last[n.Worker] = last
+	}
+	// A decision that now waits on the page, or no longer does: only the latest still queued counts
+	if i := slices.IndexFunc(s.Notes, func(q Note) bool {
+		return n.Kind == Decision && q.Kind == Decision && q.Worker == n.Worker && q.Of == n.Of && q.Text == n.Text && q.OnPage != n.OnPage
+	}); i >= 0 {
+		s.Notes[i] = n
+		return true
 	}
 	// What the user does now: only the latest still queued counts
 	if i := slices.IndexFunc(s.Notes, func(q Note) bool { return n.Kind == UserOn && q.Kind == UserOn && q.Key == n.Key }); i >= 0 {

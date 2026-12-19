@@ -276,13 +276,14 @@ func Run(c *tmux.Client, pane string, input []byte, bundleID string) error {
 	return errors.Join(holdErr, markNotified(c, pane, since))
 }
 
-// OnPage notifies that pane's question waits on the manager page: at once, as no boss relays it.
-func OnPage(c *tmux.Client, pane, bundleID string) error {
+// OnPage notifies that what pane asks, its "question" or its "approval", waits on the manager page: at once, as no boss
+// relays it.
+func OnPage(c *tmux.Client, pane, what, bundleID string) error {
 	tmuxBin, err := exec.LookPath("tmux")
 	if err != nil {
 		return fmt.Errorf("notify: %w", err)
 	}
-	n := note{Subtitle: "Needs input", Message: "Its question is on the manager page", Sound: true}
+	n := note{Subtitle: "Needs input", Message: "Its " + what + " is on the manager page", Sound: true}
 	args, since, ok, err := buildArgs(c, pane, n, tmuxBin, bundleID, func(paneView) bool { return false })
 	if err != nil || !ok {
 		return err

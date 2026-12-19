@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -94,6 +95,9 @@ func openCodePrompt(api *opencode.Client, p opencode.Permission) (openCodeText, 
 	c := openCodeCard(p, call, found && err == nil)
 	body, cut := clip(c.body, maxOpenCodeBody)
 	c.whole = c.whole && !cut
+	if p.Action == "shell" { // an edit's patch has a blank at the end of each empty line
+		body, c.head = markCommand(body), markCommand(c.head)
+	}
 	c.title, c.head, c.body, c.note = markUnseen(c.title), markUnseen(c.head), markUnseen(body), markUnseen(c.note)
 	return c, err
 }
@@ -103,6 +107,16 @@ func openCodePrompt(api *opencode.Client, p opencode.Permission) (openCodeText, 
 func markUnseen(s string) string {
 	s, _ = herd.MarkUnseen(s)
 	return strings.ReplaceAll(s, "\u00a0", "[U+00A0]")
+}
+
+var lineEndBlanks = regexp.MustCompile(`(?m)[ \t]+$`)
+
+// markCommand is markUnseen for a command, or the folder it runs in, with the spaces and tabs at a line's end written
+// out too: after a backslash one keeps the next line from going on with it.
+func markCommand(s string) string {
+	return lineEndBlanks.ReplaceAllStringFunc(markUnseen(s), func(blanks string) string {
+		return strings.NewReplacer(" ", "[U+0020]", "\t", "[U+0009]").Replace(blanks)
+	})
 }
 
 // clip is s cut to its first limit bytes, less a character split there, with "…" after; cut reports that it was longer.

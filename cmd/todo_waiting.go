@@ -60,7 +60,7 @@ func printWaiting(out, stderr io.Writer, c *tmux.Client) error {
 	for _, d := range loosePrompts(all, dialogs, now) {
 		n++
 		where := "pytanie z terminala"
-		if len(d.Questions) > 0 {
+		if len(d.Questions) > 0 || d.Held {
 			where = "pytanie na stronie managera"
 		}
 		lines = append(lines, fmt.Sprintf("- %s: %s: %s", d.Session, where, oneLine(cmp.Or(d.Title, d.Tool))))

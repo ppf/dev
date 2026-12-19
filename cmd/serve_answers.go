@@ -16,7 +16,7 @@ func newServeAnswersCmd() *cobra.Command {
 		Use:   "answers",
 		Short: "List which paired devices may answer permission prompts on /manager",
 		Long: `List the paired devices and whether each may answer Claude's permission prompts on /manager, with any option a prompt
-has. No pairing gives that right, not even --scope all: dev serve answers on <device> does, off takes it away, at once
+has, an OpenCode worker's, and a Codex approval its hook holds there (dev question --codex). No pairing gives that right, not even --scope all: dev serve answers on <device> does, off takes it away, at once
 and without pairing again. It holds for that one pairing. Both are refused in an agent's session and outside a terminal:
 only the user does it. Every answer from a device with the right is logged in $XDG_STATE_HOME/dev/serve/answers.log.`,
 		Args: cobra.NoArgs,

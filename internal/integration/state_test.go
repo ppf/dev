@@ -126,16 +126,25 @@ func TestCodexState(t *testing.T) {
 
 	hook("idle", "Stop", cwdA, `,"last_assistant_message":"All tests pass."`)
 	check(t, "stop", state(a), "idle/codex")
+	mark := func(answers string) {
+		s.T("set-option", "-p", "-t", a, "@agent_question", `{"tool":"Bash","nonce":"t1"}`, ";", "set-option", "-p", "-t", a, "@dev_user_answers", answers)
+	}
+	marks := func() string { return s.T("display", "-t", a, "-p", "#{@dev_user_answers}/#{@agent_question}") }
+	mark("t1 terminal")
 	hook("waiting", "PermissionRequest", cwdA, `,"tool_name":"Bash","tool_input":{"command":"rm x","description":"May I run rm x?"}`)
+	check(t, "the approval the user took to the terminal before leaves its mark to no other", marks(), "/")
 	n = r.notes(t, 2)[1]
 	check(t, "Stops skipped, next approval notifies", arg(n, "-subtitle")+"/"+arg(n, "-message"), "Needs approval/May I run rm x?")
 
 	hook("working", "UserPromptSubmit", cwdA, "")
 	hook("idle", "Interrupt", cwdA, "")
 	check(t, "interrupt", state(a), "idle/codex")
+	mark("t1 12345")
+	hook("waiting", "PermissionRequest", cwdA, `,"tool_name":"Bash","tool_input":{"command":"rm y"}`)
+	check(t, "an approval held on the page keeps its mark", marks(), `t1 12345/{"tool":"Bash","nonce":"t1"}`)
 	hook("clear", "SessionEnd", cwdA, "")
 	check(t, "session end clears", state(a), "/")
-	r.notes(t, 2)
+	r.notes(t, 3)
 
 	noServer := append(s.tmux.Env(), "TMUX_TMPDIR="+t.TempDir(), "PATH="+r.bin+":/usr/bin:/bin")
 	if out := run(noServer, "working", `{"hook_event_name":"PostToolUse","cwd":"`+cwdA+`"}`); out != "" {
