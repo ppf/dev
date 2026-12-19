@@ -272,6 +272,9 @@ type Hook struct {
 	Socket string `json:"-"`
 	// PID is the Claude process running the hook, from its environment (CLAUDE_PID).
 	PID string `json:"-"`
+	// Codex is a Codex hook, Rollout its turn's rollout file (CodexRollout).
+	Codex   bool   `json:"-"`
+	Rollout string `json:"-"`
 }
 
 // OptSocket and OptMode are the pane options holding Claude's messaging socket (Hook.Socket) and permission
@@ -283,6 +286,10 @@ const (
 
 // OptPID is the pane option holding the pid of the Claude that recorded the pane's state (Hook.PID).
 const OptPID = "@agent_pid"
+
+// OptCodexRollout is the pane option holding a working Codex's rollout file (Hook.Rollout), "" when its last hook named
+// none. Not @agent_transcript: that one's readers expect Claude's or agy's file.
+const OptCodexRollout = "@agent_codex_rollout"
 
 // OptEndedSession and OptEndedTranscript are the pane options keeping the last conversation a SessionEnd cleared.
 const (
@@ -399,6 +406,9 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 				cmds = append(cmds, []string{"if-shell", "-F", "-t", pane, "#{==:#{" + wait.OptPrompts + "},#{e|-:#{@agent_prompts},1}}",
 					"set-option -pF -t " + pane + " " + wait.OptPrompts + " '#{@agent_prompts}'"})
 			}
+		}
+		if h.Codex && state == Working {
+			cmds = append(cmds, set(OptCodexRollout, h.Rollout))
 		}
 		if state == Waiting {
 			// dev agent prompt refuses a waiting agent unless it's only idle: a paste would answer a permission dialog
@@ -714,6 +724,56 @@ func CodexLastModel(path string) string {
 		}
 	}
 	return ""
+}
+
+// CodexRollout is the rollout file a Codex hook's input names, "" unless the codex in front in pane ran the hook
+// (CodexBelow) for its own thread: a subagent's or a nested codex exec's turn ends while the pane's still runs.
+func CodexRollout(c *tmux.Client, pane string, input []byte) (string, error) {
+	var sub struct {
+		ID string `json:"agent_id"`
+	}
+	s := HookSession(input)
+	if s.ID == "" || json.Unmarshal(input, &sub) != nil || sub.ID != "" || !strings.HasSuffix(s.Transcript, "-"+s.ID+".jsonl") {
+		return "", nil
+	}
+	own, err := CodexBelow(c, pane)
+	if err != nil || !own {
+		return "", err
+	}
+	return s.Transcript, nil
+}
+
+// CodexTurnEnded reports that the last turn event in a Codex rollout (path, OptCodexRollout) is an end, written since
+// the pane's last hook (active, OptActive). Codex writes one for every turn, also a refused, failed or interrupted one,
+// which runs no Stop hook, and writes a prompt's turn start before its hook. Whatever can't be read proves nothing: false.
+func CodexTurnEnded(path, active string) bool {
+	since, err := strconv.ParseInt(active, 10, 64)
+	if err != nil {
+		return false
+	}
+	lines := tailJSONLLines(path, agyTail)
+	for i := len(lines) - 1; i >= 0; i-- {
+		var entry struct {
+			Timestamp time.Time `json:"timestamp"`
+			Type      string    `json:"type"`
+			Payload   struct {
+				Type string `json:"type"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &entry) != nil {
+			return false // half written: it may be the next turn's start
+		}
+		if entry.Type != "event_msg" {
+			continue
+		}
+		switch entry.Payload.Type {
+		case "task_started":
+			return false
+		case "task_complete", "turn_aborted":
+			return !entry.Timestamp.Before(time.Unix(since, 0))
+		}
+	}
+	return false
 }
 
 // validModelName trims raw and skips empty or synthetic placeholder tags (such as Claude's "<synthetic>").

@@ -568,8 +568,8 @@ func ReadStatus(c *tmux.Client, pane string) (Status, error) {
 // ends its turn (an agy question only after its PostToolUse). For a decision, its own input box back at the bottom (screen.ClaudeState, screen.AgyBox) means no dialog
 // is open; the state it shows, idle or working, is recorded and returned. A working pane showing its turn
 // interrupted (screen.ClaudeInterrupted, screen.AgyInterrupted) is recorded idle. So is a working Codex pane showing
-// its usage limit, or, codexQuiet after its last hook, its empty input box with nothing running: a turn Codex ended
-// without its Stop hook (a refusal, an error, Esc).
+// its usage limit, or its input box once its rollout says the turn ended (agent.CodexTurnEnded): Codex runs no Stop
+// hook for a refusal, an error or Esc. A missing "Working" row proves nothing: Codex hides it mid-turn, a narrow pane wraps it.
 func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 	st, err := ReadStatus(c, pane)
 	if err != nil {
@@ -601,13 +601,15 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 		})
 	}
 	if agent.CodexCommand(st.Command) && st.Trusted() == agent.Working {
-		sec, err := strconv.ParseInt(st.Active, 10, 64)
-		quiet := err == nil && now().Sub(time.Unix(sec, 0)) >= codexQuiet
+		rollout, err := c.Run("display-message", "-p", "-t", pane, "#{"+agent.OptCodexRollout+"}")
+		if err != nil {
+			return st, err
+		}
 		return checkInterrupted(c, pane, st, true, func(capture string) bool {
 			if _, _, ok := screen.CodexRateLimit(capture); ok {
 				return true
 			}
-			return quiet && screen.CodexInputEmpty(capture) && !screen.CodexWorking(capture)
+			return screen.CodexBox(capture) && agent.CodexTurnEnded(strings.TrimSuffix(rollout, "\n"), st.Active)
 		})
 	}
 	if !agent.ClaudeCommand(st.Command) {
@@ -680,10 +682,6 @@ func checkInterrupted(c *tmux.Client, pane string, st Status, styled bool, inter
 
 // dialogGrace is how old a decision must be before ReadChecked reads its screen.
 const dialogGrace = 2 * time.Second
-
-// codexQuiet is how long after a working Codex's last hook its empty input box counts as a turn ended without one:
-// well over the time Codex takes to draw "Working" after a prompt, also under load.
-const codexQuiet = 15 * time.Second
 
 // now is the clock ReadChecked ages decisions by; tests replace it.
 var now = time.Now
