@@ -3,6 +3,7 @@ package selector
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -360,7 +361,7 @@ func TestCodexQuotaEligibility(t *testing.T) {
 		}
 		review, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: agents, Quota: q, Now: now})
 		if tt.want != codexAstra {
-			if err == nil || !strings.Contains(err.Error(), "no cross-model reviewer") {
+			if !errors.Is(err, ErrNoReviewer) {
 				t.Errorf("exhausted Codex: want reviewer refusal, got %v, %v", review.Start, err)
 			}
 		} else if err != nil || review.Start != codexAstra {
@@ -578,7 +579,7 @@ func TestResolveReviewer(t *testing.T) {
 			"agy-claude": {RemainingPct: 100, Known: true},
 		},
 	}
-	if _, err = ResolveReviewer(ReviewRequest{Author: "codex", Agents: both, Quota: qClaudeLowGeminiLow, Now: now}); err == nil || !strings.Contains(err.Error(), "no cross-model reviewer") {
+	if _, err = ResolveReviewer(ReviewRequest{Author: "codex", Agents: both, Quota: qClaudeLowGeminiLow, Now: now}); !errors.Is(err, ErrNoReviewer) {
 		t.Fatalf("review-of codex with claude+gemini low = %v; want refusal (agy-claude removed)", err)
 	}
 
@@ -592,7 +593,7 @@ func TestResolveReviewer(t *testing.T) {
 			"agy-gemini": {RemainingPct: 0, Known: true},
 		},
 	}
-	if _, err = ResolveReviewer(ReviewRequest{Author: "agy:gemini-4-neon-medium", Agents: both, Quota: qClaudeCodexLow, Now: now}); err == nil || !strings.Contains(err.Error(), "no cross-model reviewer") {
+	if _, err = ResolveReviewer(ReviewRequest{Author: "agy:gemini-4-neon-medium", Agents: both, Quota: qClaudeCodexLow, Now: now}); !errors.Is(err, ErrNoReviewer) {
 		t.Fatalf("review-of agy:gemini with claude+codex low = %v; want refusal (agy-claude removed)", err)
 	}
 
@@ -1270,7 +1271,7 @@ func TestNeverPicksAgyClaude(t *testing.T) {
 	for _, author := range []string{"claude", "codex", "agy:gemini-4-neon-medium"} {
 		for _, ch := range []string{Simple, Normal, Hard} {
 			rev, err := ResolveReviewer(ReviewRequest{Author: author, Change: ch, Agents: agents, Quota: q, Now: now})
-			if err == nil || !strings.Contains(err.Error(), "no cross-model reviewer") {
+			if !errors.Is(err, ErrNoReviewer) {
 				t.Errorf("ResolveReviewer(%s, %s) = (%+v, %v); want no cross-model reviewer refusal when only agy-claude has quota", author, ch, rev, err)
 			}
 		}

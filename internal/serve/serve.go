@@ -86,6 +86,9 @@ type Config struct {
 	// ManagerRules is the decision rules as dev rules lists and dev rules show prints them, of project and of all
 	// projects, or every rule when project is empty.
 	ManagerRules func(project string) (ManagerRulesResponse, error)
+	// ManagerWithdrawRule withdraws the approval of scope's rule number, in digits, as dev rules withdraw does, if it is still the
+	// active rule with the digest the page showed, and returns the record's time; nothing else of a rule is written from the page.
+	ManagerWithdrawRule func(scope, number, approvedSHA256 string, device *openbot.Device) (time.Time, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
 	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
@@ -105,9 +108,11 @@ type Config struct {
 	MayAnswerQuestions func(*http.Request) bool
 	// QuestionReply answers the questions held on the page, as ManagerDialogReply does a prompt.
 	QuestionReply func(QuestionReply, *openbot.Device, func() bool) (DialogReplyResult, error)
-	// QuestionsOff is whether the user turned the questions on the page off; QuestionsSwitch does it.
+	// QuestionsOff is whether the user turned the questions on the page off; QuestionsSwitch does it, with approvals for
+	// the Codex approvals held there too.
 	QuestionsOff    func() (bool, error)
-	QuestionsSwitch func(on bool) error
+	ApprovalsOff    func() (bool, error) // QuestionsOff for those approvals
+	QuestionsSwitch func(on, approvals bool) error
 	// QuestionsRun holds the questions until ctx ends.
 	QuestionsRun func(ctx context.Context)
 	// PushGuard wraps /v1/manager/push and the routes below it; nil refuses them all.
@@ -120,7 +125,8 @@ type Config struct {
 	AnswersGuard func(http.Handler) http.Handler
 	// ManagerSendGuard wraps POST /v1/manager/send and /v1/manager/clear, and says who may ClearPick; defaults to ManagerGuard (or Guard) when nil.
 	ManagerSendGuard func(http.Handler) http.Handler
-	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate, POST /v1/manager/decisions/rate, and POST /v1/overrule
+	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate, POST /v1/manager/decisions/rate, POST /v1/overrule and
+	// POST /v1/manager/rules/withdraw
 	// (paired browser cookie session with ScopeRates); defaults to ManagerSendGuard when nil.
 	ManagerRateGuard func(http.Handler) http.Handler
 	// Pair answers POST /v1/pair, which needs no X-Dev-Page (the code guards it): Auth.Pair. Required.
@@ -193,6 +199,7 @@ func Handler(cfg Config) http.Handler {
 	})))
 	mux.Handle("GET /v1/manager/limits", mgrGuard(http.HandlerFunc(cfg.managerLimits)))
 	mux.Handle("GET /v1/manager/rules", mgrGuard(http.HandlerFunc(cfg.managerRules)))
+	mux.Handle("POST /v1/manager/rules/withdraw", rateGuard(fromPage(http.HandlerFunc(cfg.managerWithdrawRule))))
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/dialogs/reply", answersGuard(fromPage(http.HandlerFunc(cfg.managerDialogReply))))
 	mux.Handle("POST /v1/manager/questions/reply", questionsGuard(fromPage(http.HandlerFunc(cfg.questionReply))))
@@ -590,6 +597,12 @@ func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
 			st.QuestionsOff = true // as the broker takes it
 		}
 	}
+	if cfg.ApprovalsOff != nil && st.AnswersPrompts {
+		if st.ApprovalsOff, err = cfg.ApprovalsOff(); err != nil {
+			log.Printf("dev serve: the approvals' switch: %v", err)
+			st.ApprovalsOff = true
+		}
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }
@@ -649,25 +662,31 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read live dialogs")
 		return
 	}
-	if dialogs == nil {
-		dialogs = []LiveDialog{}
-	}
 	prompts, questions := cfg.mayAnswer(r), cfg.mayAnswerQuestions(r)
-	for i := range dialogs {
+	shown, told := []LiveDialog{}, map[string]bool{}
+	for _, d := range dialogs {
 		may := prompts
-		if len(dialogs[i].Questions) > 0 {
+		if len(d.Questions) > 0 {
 			may = questions
 		}
-		if may {
-			continue
+		switch {
+		case may:
+		case d.Held || d.Agent == "Codex": // once a session: two of them look the same
+			if told[d.Session] {
+				continue
+			}
+			told[d.Session] = true
+			d = d.waits()
+		default:
+			d.NoRight, d.ReadOnly = !d.ReadOnly, true
+			if cfg.ScrubHome != nil {
+				d.scrub(cfg.ScrubHome)
+			}
 		}
-		dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true
-		if cfg.ScrubHome != nil {
-			dialogs[i].scrub(cfg.ScrubHome)
-		}
+		shown = append(shown, d)
 	}
 	w.Header().Set("Cache-Control", "no-cache")
-	writeJSON(w, http.StatusOK, dialogs)
+	writeJSON(w, http.StatusOK, shown)
 }
 
 func (cfg Config) mayAnswer(r *http.Request) bool {
@@ -713,7 +732,7 @@ func (cfg Config) questionsSwitch(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	act(w, cfg.QuestionsSwitch(*req.On))
+	act(w, cfg.QuestionsSwitch(*req.On, cfg.mayAnswer(r))) // without that right a switch lets no approval go
 }
 
 func (cfg Config) mayRate(r *http.Request) bool {

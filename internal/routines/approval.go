@@ -1,7 +1,6 @@
 package routines
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -19,6 +18,8 @@ import (
 type Store struct {
 	ConfigPath string
 	StateDir   string
+	// Now stamps approvals; nil: time.Now.
+	Now func() time.Time
 }
 
 func DefaultStore() (Store, error) {
@@ -30,14 +31,23 @@ func DefaultStore() (Store, error) {
 	if err != nil {
 		return Store{}, err
 	}
-	return Store{filepath.Join(filepath.Dir(path), "routines.toml"), filepath.Join(state, "routines")}, nil
+	return Store{ConfigPath: filepath.Join(filepath.Dir(path), "routines.toml"), StateDir: filepath.Join(state, "routines")}, nil
+}
+
+func (s Store) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
 }
 
 type Entry struct {
 	Definition
 	Approved *Definition
 	State    string
-	revision int
+	// ApprovedAt is when the last recorded approval or withdrawal was made.
+	ApprovedAt time.Time
+	revision   int
 }
 
 func (e Entry) Usable() bool { return e.State == "approved" }
@@ -72,22 +82,14 @@ func (s Store) unavailable(err error) error {
 }
 
 func readJournal(dir int) (journal, error) {
-	fd, err := unix.Openat(dir, approvals, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	file, err := openOwn(dir, approvals, unix.O_RDONLY)
 	if errors.Is(err, unix.ENOENT) {
 		return journal{}, nil
 	}
 	if err != nil {
 		return journal{}, err
 	}
-	file := os.NewFile(uintptr(fd), approvals)
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return journal{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return journal{}, errors.New("routine approvals must be a regular file")
-	}
 	data, err := io.ReadAll(file)
 	if err != nil {
 		return journal{}, err
@@ -118,27 +120,7 @@ func (j journal) save(dir int) error {
 	if err != nil {
 		return err
 	}
-	tmp := ".approvals-" + rand.Text()
-	fd, err := unix.Openat(dir, tmp, unix.O_WRONLY|unix.O_CREAT|unix.O_EXCL|unix.O_CLOEXEC, 0600)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = unix.Unlinkat(dir, tmp, 0) }()
-	f := os.NewFile(uintptr(fd), tmp)
-	_, err = f.Write(data)
-	if err == nil {
-		err = f.Sync()
-	}
-	if err = errors.Join(err, f.Close()); err != nil {
-		return err
-	}
-	if err := unix.Renameat(dir, tmp, dir, approvals); err != nil {
-		return err
-	}
-	if err := unix.Fsync(dir); err != nil {
-		return fmt.Errorf("routine approval history saved, not confirmed on disk: %w", err)
-	}
-	return nil
+	return replaceFile(dir, approvals, data)
 }
 
 func (j journal) entry(d Definition) Entry {
@@ -150,6 +132,7 @@ func (j journal) entry(d Definition) Entry {
 		}
 		e.revision = i + 1
 		e.Approved = r.Snapshot
+		e.ApprovedAt = r.At
 		switch {
 		case r.Withdraw:
 			e.State = "withdrawn"
@@ -171,7 +154,7 @@ func (s Store) List() ([]Entry, error) {
 		return nil, err
 	}
 	var j journal
-	dir, err := unix.Open(s.StateDir, dirFlags, 0)
+	dir, err := s.openDir()
 	if err == nil {
 		defer func() { _ = unix.Close(dir) }()
 		j, err = readJournal(dir)
@@ -242,7 +225,7 @@ func (s Store) update(change func(journal) (record, error)) error {
 	if err := os.MkdirAll(s.StateDir, 0700); err != nil {
 		return s.unavailable(err)
 	}
-	dir, err := unix.Open(s.StateDir, dirFlags, 0)
+	dir, err := s.openDir()
 	if err != nil {
 		return s.unavailable(err)
 	}
@@ -258,7 +241,7 @@ func (s Store) update(change func(journal) (record, error)) error {
 	if err != nil {
 		return err
 	}
-	r.At = time.Now().UTC()
+	r.At = s.now()
 	j.Records = append(j.Records, r)
 	return j.save(dir)
 }

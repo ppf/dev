@@ -148,6 +148,8 @@ func newStateCmd() *cobra.Command {
 			var session agent.Session
 			if !codex {
 				session = agent.HookSession(input)
+			} else {
+				hook.CodexSession = agent.HookSession(input).ID
 			}
 			if claude {
 				hook.Socket, hook.PID = os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"), pid
@@ -266,6 +268,12 @@ func newStateCmd() *cobra.Command {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: cost: "+err.Error())
 				}
 			}
+			if codex && state == agent.Working {
+				hook.Codex = true
+				if hook.Rollout, hook.Turn, err = agent.CodexRollout(c, pane, input); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
+				}
+			}
 			recErr := agent.Record(c, pane, state, session, hook)
 			// The notes are already out of the inbox: print them even if Record failed. Claude and Codex may ignore the
 			// output of a hook that fails with it, so notes dev can give again then do
@@ -288,6 +296,15 @@ func newStateCmd() *cobra.Command {
 			}
 			if agy && hook.Event == "SessionStart" {
 				return nil
+			}
+			if codex && hook.Event == "PermissionRequest" {
+				if err := agent.NewApproval(c, pane); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
+				}
+			}
+			// Before CallNotification, which makes a call pane's input anew, without the field
+			if input, err = hookOnPage(c, pane, hook, input, claude); err != nil {
+				fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: on the page: "+err.Error())
 			}
 			input, err = inbox.CallNotification(c, pane, hook, input)
 			if err != nil {

@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -380,9 +381,104 @@ func TestActionKillNowFails(t *testing.T) {
 func TestActionKillNowGuardRefused(t *testing.T) {
 	for _, others := range [][]string{nil, {"a"}} {
 		w := &actWorld{sessions: append(slices.Clone(others), "b")}
-		killed, record, err := killNow(tmux.NewFake(w.run), "/dev/tty1", "a", "b", Ended{Guard: &Guard{Pane: "%1", If: "0", Session: "$1"}})
+		// b is $1 on this server
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "has-session" && args[len(args)-1] == "$1" {
+				args = []string{"has-session", "-t", tmux.SessionTarget("b")}
+			}
+			return w.run(args)
+		})
+		killed, record, err := killNow(c, "/dev/tty1", "a", "b", Ended{Guard: &Guard{Pane: "%1", If: "0", Session: "$1"}})
 		if killed || record != "" || err != nil || !slices.Contains(w.sessions, "b") {
 			t.Errorf("others %v: killNow = %t, %q, %v; sessions %v", others, killed, record, err, w.sessions)
+		}
+	}
+}
+
+// A guarded kill counts only on tmux's own word that the session is gone: another failure of the look after it, which
+// a kill nobody guards takes for gone, leaves it open as far as dev knows, with no record.
+func TestActionKillNowGuardedUnknown(t *testing.T) {
+	for _, others := range [][]string{nil, {"a"}} {
+		w := &actWorld{sessions: append(slices.Clone(others), "b")}
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "has-session" {
+				return "", &tmux.Error{Stderr: "server went away", Err: exec.Command("false").Run()}
+			}
+			return w.run(args)
+		})
+		killed, record, err := killNow(c, "/dev/tty1", "a", "b", Ended{Guard: &Guard{Pane: "%1", If: "0", Session: "$1"}})
+		if killed || record != "" || err == nil || !strings.Contains(err.Error(), "can't tell whether b is gone") {
+			t.Errorf("others %v: killNow = %t, %q, %v", others, killed, record, err)
+		}
+	}
+}
+
+// Guard.Last refusing without running the kill must not call Gone, even if the session closes concurrently.
+func TestActionKillNowGuardLastRefused(t *testing.T) {
+	refused := errors.New("last refused")
+	for _, others := range [][]string{nil, {"a"}} {
+		w := &actWorld{sessions: append(slices.Clone(others), "b")}
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "has-session" {
+				t.Errorf("others %v: has-session called after Guard.Last refused: %v", others, args)
+				return "", &tmux.Error{Stderr: "can't find session: b", Err: exec.Command("false").Run()}
+			}
+			return w.run(args)
+		})
+		killed, record, err := killNow(c, "/dev/tty1", "a", "b", Ended{Guard: &Guard{
+			Pane: "%1", If: "1", Session: "$1",
+			Last: func(func() error) error { return refused },
+		}})
+		if killed || record != "" || !errors.Is(err, refused) {
+			t.Errorf("others %v: killNow = %t, %q, %v; want false, \"\", %v", others, killed, record, err, refused)
+		}
+	}
+}
+
+// After a guarded kill only tmux's own word says it is gone, for the guard's session id and for the name; after any
+// other, any exit status but that of a call killed at its time limit.
+func TestGone(t *testing.T) {
+	exit1 := exec.Command("false").Run()
+	guard := &Guard{Pane: "%1", If: "1", Session: "$7"}
+	missing := func(what string) error { return &tmux.Error{Stderr: "can't find session: " + what, Err: exit1} }
+	for _, tt := range []struct {
+		name     string
+		guard    *Guard
+		byID, by error // has-session's for the guard's session id and for the name
+		want     bool
+		unknown  string
+	}{
+		{"there", nil, nil, nil, false, ""},
+		{"exit status", nil, nil, &tmux.Error{Err: exit1}, true, ""},
+		{"tmux didn't run", nil, nil, errors.New("no tmux"), false, ""},
+		{"time limit", nil, nil, &tmux.Error{Err: errors.Join(context.DeadlineExceeded, exit1)}, false, ""},
+		{"guarded, there", guard, nil, nil, false, ""},
+		{"guarded, gone", guard, missing("$7"), missing("w"), true, ""},
+		{"guarded, the last session", guard, &tmux.Error{Stderr: "no current target", Err: exit1}, &tmux.Error{Stderr: "no current target", Err: exit1}, true, ""},
+		{"guarded, no server", guard, &tmux.Error{Stderr: "no server running on /tmp/x", Err: exit1}, &tmux.Error{Stderr: "no server running on /tmp/x", Err: exit1}, true, ""},
+		// A server started again numbers its sessions anew
+		{"guarded, restored under its name", guard, missing("$7"), nil, false, ""},
+		{"guarded, renamed", guard, nil, missing("w"), false, ""},
+		{"guarded, another failure", guard, &tmux.Error{Stderr: "fork failed", Err: exit1}, missing("w"), false, "can't tell"},
+		{"guarded, the name's check fails", guard, missing("$7"), &tmux.Error{Stderr: "fork failed", Err: exit1}, false, "can't tell"},
+		{"guarded, tmux didn't run", guard, errors.New("no tmux"), errors.New("no tmux"), false, "can't tell"},
+		{"guarded, time limit", guard, &tmux.Error{Err: errors.Join(context.DeadlineExceeded, exit1)}, missing("w"), false, "can't tell"},
+		{"guarded, no session id", &Guard{Pane: "%1", If: "1", Session: "7"}, missing("7"), missing("w"), false, "no tmux session id"},
+	} {
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch target := args[len(args)-1]; {
+			case target == "=w:":
+				return "", tt.by
+			case tt.guard != nil && target == tt.guard.Session:
+				return "", tt.byID
+			default:
+				t.Errorf("%s: has-session for %s", tt.name, target)
+				return "", nil
+			}
+		})
+		got, unknown := Gone(c, "w", tt.guard)
+		if got != tt.want || (unknown == nil) != (tt.unknown == "") || unknown != nil && !strings.Contains(unknown.Error(), tt.unknown) {
+			t.Errorf("%s: Gone = %v, %v; want %v, %q", tt.name, got, unknown, tt.want, tt.unknown)
 		}
 	}
 }

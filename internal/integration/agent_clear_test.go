@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 )
@@ -19,7 +21,8 @@ import (
 // $STUB_DIR/start-<n>.json, transcript $STUB_DIR/s<n>.jsonl), an empty input box drawn before each SessionStart and
 // turn-end hook, and the files dev asks for copied from $STUB_DIR: save.md as the handoff, fix.md on a handoff fix,
 // proof.md as the proof, proof-fix.md on a proof fix (a missing source writes nothing); with $STUB_DIR/noclear there
-// it ignores /clear, with $STUB_DIR/slow its start hook comes 4 s late. On the save prompt it runs $STUB_DIR/on-save if there, on the proof prompt on-proof; with $STUB_DIR/decide there, a turn ends
+// it ignores /clear, with $STUB_DIR/slow its start hook comes 4 s late, with $STUB_DIR/nostart never; with
+// $STUB_DIR/dialog a dialog takes the input box's place after /clear until that file is gone. On the save prompt it runs $STUB_DIR/on-save if there, on the proof prompt on-proof; with $STUB_DIR/decide there, a turn ends
 // on a permission prompt. $STUB_DIR/given collects all it is given: prompts and its hooks' output.
 func clearStub(t *testing.T, dir string) string {
 	t.Helper()
@@ -40,9 +43,13 @@ while IFS= read -r line; do
 	if [ "$line" = /clear ]; then
 		hook clear SessionEnd
 		n=$((n + 1))
+		if [ -f "$STUB_DIR/dialog" ]; then
+			printf '\033[2J\033[H  Pick one\n  ❯ 1. Yes\n    2. No\n  enter to confirm\n'
+			while [ -f "$STUB_DIR/dialog" ]; do sleep 0.1; done
+		fi
 		box
 		[ -f "$STUB_DIR/slow" ] && sleep 4
-		hook idle SessionStart clear
+		[ -f "$STUB_DIR/nostart" ] || hook idle SessionStart clear
 		continue
 	fi
 	hook working UserPromptSubmit
@@ -295,6 +302,83 @@ func TestAgentClear(t *testing.T) {
 		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-stuck", "s0", "/clear: ", "shows a fresh conversation", "the proof prompt to send by hand first")
 		if s, err := bossclear.ReadStatus("boss-stuck"); err != nil || s.State != bossclear.Failed || s.Step != bossclear.StepClear || s.Prompt == "" {
 			t.Errorf("❌ its status = %+v, %v", s, err)
+		}
+	})
+	t.Run("start hook never lands: the boss stays an agent pane and takes the proof prompt", func(t *testing.T) {
+		p, dir := boss("boss-late")
+		write(dir, "save.md", handoff(dir))
+		write(dir, "nostart", "")
+		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-late", "", "start hook isn't done within 2s", "the proof prompt to send by hand first")
+		if got := opt(p, "@agent_state"); got != "idle" {
+			t.Errorf("❌ state with the empty box up = %q, want idle", got)
+		}
+		if out, e, st := dev(manager, "agent", "list"); st != "0" || !strings.Contains(out, "boss-late") {
+			t.Errorf("❌ dev agent list lacks boss-late: exit %s: %s\n%s", st, e, out)
+		}
+		if _, e, st := dev(manager, "agent", "read", "boss-late"); st != "0" {
+			t.Errorf("❌ dev agent read: exit %s: %s", st, e)
+		}
+		if _, e, st := dev(manager, "agent", "prompt", "boss-late", "--kind", "own", "by hand"); st != "0" {
+			t.Fatalf("❌ dev agent prompt: exit %s: %s", st, e)
+		}
+		waitFor(t, "the prompt's hook records the new conversation", func() bool { return opt(p, "@agent_session") == "s1" })
+	})
+	t.Run("start hook never lands and a dialog is up: the boss is found, not ready, and given nothing", func(t *testing.T) {
+		p, dir := boss("boss-dialog")
+		write(dir, "save.md", handoff(dir))
+		write(dir, "nostart", "")
+		write(dir, "dialog", "")
+		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-dialog", "", "start hook isn't done within 2s", "the proof prompt to send by hand first")
+		if out, e, st := dev(manager, "agent", "list"); st != "0" || !strings.Contains(out, "boss-dialog") {
+			t.Errorf("❌ dev agent list lacks boss-dialog: exit %s: %s\n%s", st, e, out)
+		}
+		if got := opt(p, "@agent_state") + " " + opt(p, "@agent_waiting_for"); got != "waiting not_ready" {
+			t.Errorf("❌ state with a dialog up = %q, want waiting not_ready", got)
+		}
+		send := func() (string, string) {
+			_, e, st := dev(manager, "agent", "prompt", "boss-dialog", "--kind", "own", "by hand")
+			return e, st
+		}
+		if e, st := send(); st == "0" || !strings.Contains(e, "not ready") {
+			t.Errorf("❌ dev agent prompt on a dialog: exit %s: %s", st, e)
+		}
+		if err := os.Remove(filepath.Join(dir, "dialog")); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, "the input box is back", func() bool { return strings.Contains(s.T("capture-pane", "-p", "-t", p), "────") })
+		if given, err := os.ReadFile(filepath.Join(dir, "given")); err != nil || strings.Contains(string(given), "by hand") {
+			t.Errorf("❌ the dialog was given the prompt (%v): %s", err, given)
+		}
+		if e, st := send(); st != "0" {
+			t.Fatalf("❌ dev agent prompt once the box is back: exit %s: %s", st, e)
+		}
+		waitFor(t, "the prompt's hook records the new conversation", func() bool { return opt(p, "@agent_session") == "s1" })
+	})
+	t.Run("a start hook landing after its conversation's first prompt leaves the pane working", func(t *testing.T) {
+		p, _ := boss("boss-overlap")
+		hook := func(state, event, session string) {
+			t.Helper()
+			in := `{"hook_event_name":"` + event + `","source":"clear","session_id":"` + session + `","transcript_path":"/t/it's a $HOME \"dir\"/` + session + `.jsonl"}`
+			if _, e, st := runDev(append(env, "TMUX_PANE="+p), in, "state", state); st != "0" {
+				t.Fatalf("❌ dev state %s: exit %s: %s", state, st, e)
+			}
+		}
+		hook("clear", "SessionEnd", "s0")
+		hook("working", "UserPromptSubmit", "s1")
+		hook("idle", "SessionStart", "s1")
+		if got := opt(p, "@agent_state") + " " + opt(p, "@agent_session"); got != "working s1" {
+			t.Errorf("❌ state and session = %q, want working s1", got)
+		}
+		if err := errors.Join(agent.Cleared(s.tmux, p, opt(p, "pane_current_command")), agent.ClearedReady(s.tmux, p)); err != nil {
+			t.Fatal(err)
+		}
+		if got := opt(p, "@agent_state"); got != "working" {
+			t.Errorf("❌ recording the cleared pane turned a working one %q", got)
+		}
+		hook("clear", "SessionEnd", "s1")
+		hook("idle", "SessionStart", "s2")
+		if got, want := opt(p, "@agent_state")+" "+opt(p, "@agent_session")+" "+opt(p, "@agent_transcript"), `idle s2 /t/it's a $HOME "dir"/s2.jsonl`; got != want {
+			t.Errorf("❌ a new conversation's start hook recorded %q, want %q", got, want)
 		}
 	})
 	t.Run("proof misses twice: cleared, paths and the proof prompt printed", func(t *testing.T) {

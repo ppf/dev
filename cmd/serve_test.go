@@ -609,6 +609,19 @@ func TestServeReloadNotNow(t *testing.T) {
 	r.end(t)
 }
 
+// awaitHeld waits for a background request to reach its handler: one that failed, or never arrived, fails the test
+// instead of blocking it.
+func awaitHeld(t *testing.T, held <-chan struct{}, failed <-chan error) {
+	t.Helper()
+	select {
+	case <-held:
+	case err := <-failed:
+		t.Fatalf("held request: %v", err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("held request never reached its handler")
+	}
+}
+
 // A stop during a reload's shutdown (a request holding it open) wins: no exec, serveReloading returns.
 func TestServeReloadStopWins(t *testing.T) {
 	fire, held, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
@@ -630,13 +643,7 @@ func TestServeReloadStopWins(t *testing.T) {
 		}
 		_ = res.Body.Close()
 	}()
-	select {
-	case <-held:
-	case err := <-getErr:
-		t.Fatalf("GET /v1/board: %v", err)
-	case <-time.After(5 * time.Second):
-		t.Fatal("held request never reached handler")
-	}
+	awaitHeld(t, held, getErr)
 	close(fire)
 	time.Sleep(100 * time.Millisecond) // the shutdown waits on the held request
 	r.stop()
@@ -699,17 +706,17 @@ func TestServeReloadHeldByOpenRequest(t *testing.T) {
 		return json.RawMessage(`[]`), nil
 	})
 	<-r.watches
-	done := make(chan int, 1)
+	done, failed := make(chan int, 1), make(chan error, 1)
 	go func() {
 		res, err := http.Get("http://" + r.addr + "/v1/board")
 		if err != nil {
-			done <- 0
+			failed <- err
 			return
 		}
 		_ = res.Body.Close()
 		done <- res.StatusCode
 	}()
-	<-held
+	awaitHeld(t, held, failed)
 	close(fire)
 	select {
 	case <-r.watches:
@@ -720,8 +727,13 @@ func TestServeReloadHeldByOpenRequest(t *testing.T) {
 		t.Errorf("health %q, want v1.0.0", v)
 	}
 	close(release)
-	if code := <-done; code != http.StatusOK {
-		t.Errorf("held request: %d, want 200", code)
+	select {
+	case code := <-done:
+		if code != http.StatusOK {
+			t.Errorf("held request: %d, want 200", code)
+		}
+	case err := <-failed:
+		t.Errorf("held request: %v", err)
 	}
 	select {
 	case <-r.execs:
@@ -789,24 +801,29 @@ func TestServeReloadHeldByAction(t *testing.T) {
 		c.Done = func(string, int, string) error { close(held); <-release; return nil }
 	}, nil)
 	<-r.watches
-	done := make(chan int, 1)
+	done, failed := make(chan int, 1), make(chan error, 1)
 	go func() {
 		req, _ := http.NewRequest(http.MethodPost, "http://"+r.addr+"/v1/done", strings.NewReader(`{"boss":"b","id":1,"text":"x"}`))
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Dev-Page", "1")
 		res, err := http.DefaultClient.Do(req)
 		if err != nil {
-			done <- 0
+			failed <- err
 			return
 		}
 		_ = res.Body.Close()
 		done <- res.StatusCode
 	}()
-	<-held
+	awaitHeld(t, held, failed)
 	heldWithoutShutdown(t, r, fire, "a phone action is still running")
 	close(release)
-	if code := <-done; code != http.StatusOK {
-		t.Errorf("action: %d, want 200", code)
+	select {
+	case code := <-done:
+		if code != http.StatusOK {
+			t.Errorf("action: %d, want 200", code)
+		}
+	case err := <-failed:
+		t.Errorf("action: %v", err)
 	}
 	r.end(t)
 }

@@ -80,8 +80,12 @@ type LiveDialog struct {
 	// Questions are those of a Claude's AskUserQuestion that waits on the page, not in the terminal: whole, and answered
 	// with a QuestionReply that names Nonce (the call) and Key (its content)
 	Questions []LiveQuestion `json:"questions,omitempty"`
-	// Unseen: characters a reader can't see are written out in Questions, as [U+202E]
+	// Unseen: characters a reader can't see are written out in Questions, or in a Held prompt's text, as [U+202E]
 	Unseen bool `json:"unseen,omitempty"`
+	// Held: a permission prompt that waits on the page, as Questions do: the terminal shows none until a DialogReply
+	// with Terminal hands it over. Cwd is the folder its command runs in
+	Held bool   `json:"held,omitempty"`
+	Cwd  string `json:"cwd,omitempty"`
 }
 
 type LiveQuestion struct {
@@ -89,6 +93,8 @@ type LiveQuestion struct {
 	Header   string               `json:"header,omitempty"`
 	Multi    bool                 `json:"multi,omitempty"`
 	Options  []LiveQuestionOption `json:"options,omitempty"`
+	// NoText: it takes its options only, no answer in the user's own words
+	NoText bool `json:"no_text,omitempty"`
 }
 
 type LiveQuestionOption struct {
@@ -98,6 +104,12 @@ type LiveQuestionOption struct {
 	Recommended bool   `json:"recommended,omitempty"`
 }
 
+// waits is all a device without the right to answer d, a Codex approval, learns of it: who waits, where and since when.
+func (d LiveDialog) waits() LiveDialog {
+	return LiveDialog{Session: d.Session, Project: d.Project, Boss: d.Boss, Agent: d.Agent, Tool: d.Tool, OpenedAt: d.OpenedAt, GotoCmd: d.GotoCmd,
+		Held: d.Held, Answered: d.Answered, ReadOnly: true, NoRight: d.Held} // one in the terminal no device answers
+}
+
 // scrub puts all d shows of the prompt through f.
 func (d *LiveDialog) scrub(f func(string) string) {
 	d.Options = slices.Clone(d.Options)
@@ -105,7 +117,7 @@ func (d *LiveDialog) scrub(f func(string) string) {
 		o := &d.Options[i] // a label goes on in its desc, and f may have to see both
 		o.Label, o.Desc, _ = strings.Cut(f(o.Label+"\n"+o.Desc), "\n")
 	}
-	d.Title, d.Head, d.Body, d.Note = f(d.Title), f(d.Head), f(d.Body), f(d.Note)
+	d.Title, d.Head, d.Body, d.Note, d.Cwd = f(d.Title), f(d.Head), f(d.Body), f(d.Note), f(d.Cwd)
 	d.Questions = slices.Clone(d.Questions)
 	for i := range d.Questions {
 		q := &d.Questions[i]
@@ -134,7 +146,8 @@ func (r *QuestionReply) check() string {
 	return ""
 }
 
-// DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash.
+// DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash; or with
+// Terminal, for a Held one, no option: its dialog opens in the terminal.
 type DialogReply struct {
 	Session       string `json:"session"`
 	Nonce         string `json:"nonce"`
@@ -142,11 +155,12 @@ type DialogReply struct {
 	CommandSHA256 string `json:"command_sha256"`
 	Option        int    `json:"option"`
 	Confirmed     bool   `json:"confirmed"`
+	Terminal      bool   `json:"terminal"`
 }
 
 func (r *DialogReply) check() string {
-	if r.Session == "" || r.Nonce == "" || r.Key == "" || r.Option < 1 {
-		return "send the session, nonce, key, command_sha256 and option of the prompt shown"
+	if r.Session == "" || r.Nonce == "" || r.Key == "" || r.Option < 0 || r.Terminal == (r.Option > 0) {
+		return "send the session, nonce, key, command_sha256 and option of the prompt shown, or terminal for one held on the page"
 	}
 	return ""
 }
@@ -381,6 +395,8 @@ type ManagerState struct {
 	AnswersQuestions bool `json:"answers_questions,omitempty"`
 	// QuestionsOff: the user turned them off, so they open in the terminal.
 	QuestionsOff bool `json:"questions_off,omitempty"`
+	// ApprovalsOff: the same of the Codex approvals, for a device with AnswersPrompts.
+	ApprovalsOff bool `json:"approvals_off,omitempty"`
 	// MayRate: the requesting device may rate decisions/handoffs and overrule decisions.
 	MayRate bool `json:"may_rate,omitempty"`
 }

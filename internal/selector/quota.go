@@ -932,7 +932,11 @@ func openCodePool(stateDir string, now time.Time) PoolQuota {
 // ClaudeQuota reports Claude quota as 0% during a short cooldown after a recent Claude rate_limit event in
 // selector.jsonl; otherwise Known is false (fail-open). Reads only the tail of selector.jsonl.
 func ClaudeQuota(stateDir string, now time.Time) PoolQuota {
-	_, q := latestRateLimit(stateDir, "claude", now)
+	account := ClaudeAccount()
+	// Fable's week is each account's own: another account's Fable hit says nothing of this one's Claude
+	_, q := rateLimitQuota(latestRateLimitEntry(stateDir, func(e Entry) bool {
+		return Pool(cmp.Or(e.Agent, "claude"), e.Model) == "claude" && (!isFable(e.Model) || e.Account == account)
+	}), "claude", now)
 	return q
 }
 
@@ -960,7 +964,11 @@ func latestRateLimitEntry(stateDir string, match func(Entry) bool) Entry {
 
 // latestRateLimit is pool's newest rate_limit event in selector.jsonl and the quota it means; older entries without Agent are Claude's.
 func latestRateLimit(stateDir, pool string, now time.Time) (time.Time, PoolQuota) {
-	latest := latestRateLimitEntry(stateDir, func(e Entry) bool { return Pool(cmp.Or(e.Agent, "claude"), e.Model) == pool })
+	return rateLimitQuota(latestRateLimitEntry(stateDir, func(e Entry) bool { return Pool(cmp.Or(e.Agent, "claude"), e.Model) == pool }), pool, now)
+}
+
+// rateLimitQuota is when pool's rate_limit event latest came and the quota it means at now.
+func rateLimitQuota(latest Entry, pool string, now time.Time) (time.Time, PoolQuota) {
 	if latest.ResetAt != nil && !latest.ResetAt.IsZero() {
 		if now.Before(*latest.ResetAt) {
 			return latest.Time, PoolQuota{

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/opencode"
@@ -35,8 +36,10 @@ var (
 	errNoState = errors.New("agent has no hook state (Codex without its hooks): use read")
 	// errGone: the hook state stopped being trusted mid-wait, as the agent left its pane.
 	errGone = errors.New("agent's hook state is gone: did it exit? read the pane")
-	// errClearing: /clear ended the conversation, but the next one's start hook didn't record it in time.
+	// errClearing: /clear ended the conversation, but the next one's start hook didn't record it in time; the pane, still without a state, is then recorded with no session: idle once its screen shows the empty input box, else not ready (agent.Cleared).
 	errClearing = errors.New("/clear ran, but the new conversation's start hook isn't done")
+	// errNotReady: a pane agent.Cleared recorded doesn't show Claude's empty input box.
+	errNotReady = errors.New("agent is not ready: after /clear its screen shows no empty input box (still starting, a dialog or a draft); read it first")
 	// errNoAgentPane: the session exists but no agent registered in it (yet).
 	errNoAgentPane = errors.New("has no agent pane")
 )
@@ -546,6 +549,9 @@ func (s Status) checkPromptable() error {
 	if s.Trusted() != agent.Waiting || s.WaitingFor == agent.IdlePrompt {
 		return nil
 	}
+	if s.WaitingFor == agent.NotReady {
+		return errNotReady
+	}
 	if where := s.UserAnswers(); where != "" {
 		return fmt.Errorf("agent asks the user a question they answer themselves (%s): wait for it", where)
 	}
@@ -567,7 +573,10 @@ func ReadStatus(c *tmux.Client, pane string) (Status, error) {
 // against its screen first, as neither fires a hook when its permission prompt is declined or cancelled, or Esc
 // ends its turn (an agy question only after its PostToolUse). For a decision, its own input box back at the bottom (screen.ClaudeState, screen.AgyBox) means no dialog
 // is open; the state it shows, idle or working, is recorded and returned. A working pane showing its turn
-// interrupted (screen.ClaudeInterrupted, screen.AgyInterrupted) is recorded idle.
+// interrupted (screen.ClaudeInterrupted, screen.AgyInterrupted) is recorded idle, as is a not ready one (agent.Cleared)
+// showing its empty input box. So is a working Codex pane showing its usage limit, or its input box once its rollout
+// says the turn ended (agent.CodexTurnEnded): Codex runs no Stop hook for a refusal, an error or Esc. A missing
+// "Working" row proves nothing: Codex hides it mid-turn, a narrow pane wraps it.
 func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 	st, err := ReadStatus(c, pane)
 	if err != nil {
@@ -578,7 +587,7 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 		return st, nil // no dialog on its screen
 	}
 	if agent.AgyCommand(st.Command) && st.Trusted() == agent.Working {
-		return checkInterrupted(c, pane, st, screen.AgyInterrupted)
+		return checkInterrupted(c, pane, st, false, screen.AgyInterrupted)
 	}
 	if agent.AgyCommand(st.Command) && agent.Deciding(st.Trusted(), st.WaitingFor) {
 		// A declined or cancelled permission prompt fires no hook; a question's answer or skip does (PostToolUse), but
@@ -599,22 +608,62 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 		})
 	}
 	if agent.CodexCommand(st.Command) && st.Trusted() == agent.Working {
-		return checkInterrupted(c, pane, st, func(capture string) bool {
-			_, _, ok := screen.CodexRateLimit(capture)
-			return ok
+		out, err := c.Run("display-message", "-p", "-t", pane, "#{"+agent.OptCodexTurn+"} #{"+agent.OptCodexRollout+"}")
+		if err != nil {
+			return st, err
+		}
+		turn, rollout, _ := strings.Cut(strings.TrimSuffix(out, "\n"), " ")
+		return checkInterrupted(c, pane, st, true, func(capture string) bool {
+			if _, _, ok := screen.CodexRateLimit(capture); ok {
+				return true
+			}
+			return screen.CodexBox(capture) && agent.CodexTurnEnded(rollout, turn, st.Active)
 		})
 	}
 	if !agent.ClaudeCommand(st.Command) {
 		return st, nil
 	}
 	if st.Trusted() == agent.Working {
-		return checkInterrupted(c, pane, st, screen.ClaudeInterrupted)
+		return checkInterrupted(c, pane, st, false, screen.ClaudeInterrupted)
+	}
+	if st.Trusted() == agent.Waiting && st.WaitingFor == agent.NotReady {
+		ready, err := emptyBox(c, pane)
+		if err != nil || !ready {
+			return st, err
+		}
+		if err := agent.ClearedReady(c, pane); err != nil {
+			return st, err
+		}
+		return ReadStatus(c, pane)
 	}
 	// Only permission prompts and questions: no other dialog's screen is known to replace the input box
 	if st.Trusted() != agent.Waiting || st.WaitingFor != agent.PermissionPrompt {
 		return st, nil
 	}
 	return checkDialog(c, pane, st, screen.ClaudeState)
+}
+
+// emptyBox reports pane's screen showing Claude idle at its empty input box.
+func emptyBox(c *tmux.Client, pane string) (bool, error) {
+	capture, err := c.Run("capture-pane", "-p", "-e", "-t", pane)
+	if err != nil {
+		return false, err
+	}
+	in, ok := screen.InputBox(capture)
+	return ok && in.Empty() && screen.ClaudeState(capture) == agent.Idle, nil
+}
+
+// checkClearedBox refuses a pane recorded idle from its screen after /clear (agent.ClearedReady) that shows no empty
+// input box any more: until a hook records its session, none would have reported a dialog.
+func checkClearedBox(c *tmux.Client, pane string, st Status) error {
+	if !agent.ClaudeCommand(st.Command) || st.Trusted() != agent.Idle || st.Session != "" || st.WaitingFor != agent.NotReady {
+		return nil
+	}
+	ready, err := emptyBox(c, pane)
+	if err == nil && !ready {
+		return errNotReady
+	}
+	return err
 }
 
 // agyQuestion reports an agy question (agent.AgyHook) recorded as pane's @agent_question, and the @agent_since of
@@ -653,11 +702,16 @@ func checkDialog(c *tmux.Client, pane string, st Status, shows func(capture stri
 // checkInterrupted records working pane st idle when its screen shows its turn ended without a hook
 // (interrupted: Esc, or for agy also a declined permission prompt). Not within dialogGrace of its last hook
 // (agent.OptActive): a new prompt's may run before the agent draws the prompt, under the last turn's "Interrupted".
-func checkInterrupted(c *tmux.Client, pane string, st Status, interrupted func(string) bool) (Status, error) {
+// styled captures the screen with its colours (capture-pane -e).
+func checkInterrupted(c *tmux.Client, pane string, st Status, styled bool, interrupted func(string) bool) (Status, error) {
 	if sec, err := strconv.ParseInt(st.Active, 10, 64); err == nil && now().Sub(time.Unix(sec, 0)) < dialogGrace {
 		return st, nil
 	}
-	capture, err := c.Run("capture-pane", "-p", "-t", pane)
+	args := []string{"capture-pane", "-p", "-t", pane}
+	if styled {
+		args = slices.Insert(args, 2, "-e")
+	}
+	capture, err := c.Run(args...)
 	if err != nil || !interrupted(capture) {
 		return st, err
 	}
@@ -761,6 +815,9 @@ func Prompt(c *tmux.Client, clk Clock, pane, text string) (queued bool, err erro
 		return false, notSent{err}
 	}
 	if err := checkAgyBox(c, pane, st); err != nil {
+		return false, notSent{err}
+	}
+	if err := checkClearedBox(c, pane, st); err != nil {
 		return false, notSent{err}
 	}
 	if err := checkCodexBox(c, pane, st); err != nil {
@@ -908,6 +965,77 @@ func NotSent(err error) bool {
 	return errors.As(err, &n)
 }
 
+// OptSent is the pane option of when dev last gave the pane's agent something to work on (a prompt, a batch of notes,
+// keys; unix nanoseconds), set before it goes in. The agent's hook counts it only later: a close by dev itself kills
+// only while this is unchanged (Rest). optSentAs says what it was, for that close's log: its kind, length and sender.
+// Never its text, which may be a password.
+const (
+	OptSent   = "@dev_sent"
+	optSentAs = "@dev_sent_as"
+)
+
+// The kinds of Sent: a batch of notes goes in as a prompt does.
+const (
+	sentPrompt = "prompt"
+	sentKeys   = "keys"
+)
+
+// Sent is what dev last gave an agent, without its text.
+type Sent struct {
+	At time.Time `json:"at"`
+	// By is the session it was sent from, "dev" for outside a tmux pane (dev serve)
+	By     string `json:"by,omitempty"`
+	Kind   string `json:"kind"`
+	Length int    `json:"length"` // a prompt's characters, the keys pressed
+}
+
+// MarkSent marks pane (OptSent) for a sender that is about to hand its agent text, a prompt or a batch of notes.
+func MarkSent(c *tmux.Client, pane, text string) error {
+	return markSent(c, pane, sentPrompt, utf8.RuneCountInString(text))
+}
+
+func markSent(c *tmux.Client, pane, kind string, length int) error {
+	_, err := c.Run("set-option", "-p", "-t", pane, OptSent, strconv.FormatInt(time.Now().UnixNano(), 10), ";",
+		"set-option", "-pF", "-t", pane, optSentAs, fmt.Sprintf("%s %d %s", kind, length, sender()))
+	return err
+}
+
+// sender is the tmux format of the session this process runs in, "dev" outside a pane of that server.
+func sender() string {
+	pane := os.Getenv("TMUX_PANE")
+	server := strings.Split(os.Getenv("TMUX"), ",")
+	if pane == "" || len(server) < 2 {
+		return "dev"
+	}
+	return "#{?#{==:#{pid}," + server[1] + "},#{S:#{W:#{P:#{?#{==:#{pane_id}," + pane + "},#{session_name},}}}},dev}"
+}
+
+// LastSent is what dev last gave pane's agent, nil for nothing.
+func LastSent(c *tmux.Client, pane string) (*Sent, error) {
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptSent+"} #{"+optSentAs+"}")
+	if err != nil {
+		return nil, err
+	}
+	out = strings.TrimSuffix(out, "\n")
+	if strings.TrimSpace(out) == "" {
+		return nil, nil
+	}
+	damaged := fmt.Errorf("%s of %s: damaged: %q", optSentAs, pane, out)
+	f := strings.SplitN(out, " ", 4)
+	if len(f) != 4 {
+		return nil, damaged
+	}
+	at, err := strconv.ParseInt(f[0], 10, 64)
+	if err != nil {
+		return nil, damaged
+	}
+	length, err := strconv.Atoi(f[2])
+	if err != nil {
+		return nil, damaged
+	}
+	return &Sent{At: time.Unix(0, at), Kind: f[1], Length: length, By: f[3]}, nil
+}
+
 // paste pastes text into pane and presses Enter; an agy pane's (agy) only while its input box still shows.
 func paste(c *tmux.Client, clk Clock, pane, text string, agy bool, guard func() error) error {
 	if strings.TrimSpace(text) == "" {
@@ -935,6 +1063,10 @@ func paste(c *tmux.Client, clk Clock, pane, text string, agy bool, guard func() 
 			_, cleanup := c.Run("delete-buffer", "-b", buffer)
 			return notSent{errors.Join(err, cleanup)}
 		}
+	}
+	if err := MarkSent(c, pane, text); err != nil {
+		_, cleanup := c.Run("delete-buffer", "-b", buffer)
+		return notSent{errors.Join(err, cleanup)}
 	}
 	if _, err := c.Run("paste-buffer", "-p", "-d", "-b", buffer, "-t", pane); err != nil {
 		// A paste-buffer timeout has an unknown outcome (tmux may already have pasted): do not treat as notSent
@@ -1006,6 +1138,9 @@ func CheckPromptWaitReady(c *tmux.Client, pane string) error {
 	if err := checkAgyBox(c, pane, st); err != nil {
 		return err
 	}
+	if err := checkClearedBox(c, pane, st); err != nil {
+		return err
+	}
 	return checkCodexBox(c, pane, st)
 }
 
@@ -1031,6 +1166,9 @@ func promptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout tim
 		return before, notSent{err}
 	}
 	if err := checkAgyBox(c, pane, before); err != nil {
+		return before, notSent{err}
+	}
+	if err := checkClearedBox(c, pane, before); err != nil {
 		return before, notSent{err}
 	}
 	if err := checkCodexBox(c, pane, before); err != nil {
@@ -1106,6 +1244,14 @@ func promptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout tim
 		}
 		return false, nil
 	})
+	if st.Trusted() == "" && clearing(st) && (errors.Is(err, errClearing) || errors.Is(err, ErrTimeout)) {
+		// SessionEnd unset the pane's state: without one no dev agent command finds the pane until a hook lands
+		cerr := agent.Cleared(c, pane, before.Command)
+		if cerr == nil {
+			_, cerr = ReadChecked(c, pane)
+		}
+		err = errors.Join(err, cerr)
+	}
 	if errors.Is(err, ErrTimeout) && !taken {
 		err = unpicked{err}
 	}
@@ -1205,6 +1351,9 @@ func SendKeys(c *tmux.Client, pane string, keys []string) error {
 		}
 		args[i] = []string{"send-keys", "-t", pane, "-l", k}
 	}
+	if err := markSent(c, pane, sentKeys, len(keys)); err != nil {
+		return err
+	}
 	for _, a := range args {
 		if _, err := c.Run(a...); err != nil {
 			return err
@@ -1230,6 +1379,9 @@ func AfterEsc(c *tmux.Client, clk Clock, pane string) error {
 
 // SendText types text into pane literally, as one send-keys.
 func SendText(c *tmux.Client, pane, text string) error {
+	if err := markSent(c, pane, sentKeys, utf8.RuneCountInString(text)); err != nil {
+		return err
+	}
 	if t, ok := strings.CutSuffix(text, ";"); ok {
 		// An argument's trailing ";" is tmux's command separator
 		text = t + `\;`
@@ -1248,6 +1400,9 @@ func openCodePrompt(c *tmux.Client, pane, text string) error {
 	}
 	id, err := openCodeSession(c, pane)
 	if err != nil {
+		return notSent{err}
+	}
+	if err := MarkSent(c, pane, text); err != nil {
 		return notSent{err}
 	}
 	err = opencode.New(id).Prompt(id, text)
@@ -1279,16 +1434,23 @@ var (
 // AnswerOpenCode answers the permission request OpenCode worker pane waits on (opencode.OptAsk) with option n
 // (1-based) of OpenCodeReplies, through its server: its TUI's keys for the options aren't digits.
 func AnswerOpenCode(c *tmux.Client, pane string, n int) error {
-	if n < 1 || n > len(OpenCodeReplies) {
-		return fmt.Errorf("OpenCode's permission prompt has options 1-%d", len(OpenCodeReplies))
-	}
 	ask, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptAsk+"}")
 	if err != nil {
 		return err
 	}
 	session, req, ok := strings.Cut(strings.TrimSpace(ask), " ")
 	if !ok {
+		form, err := c.Run("display-message", "-p", "-t", pane, "#{"+opencode.OptForm+"}")
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(form) != "" {
+			return errors.New("the OpenCode worker asks a question, not for a permission: it is answered in its terminal")
+		}
 		return errors.New("the OpenCode worker waits on no permission request")
+	}
+	if n < 1 || n > len(OpenCodeReplies) {
+		return fmt.Errorf("OpenCode's permission prompt has options 1-%d", len(OpenCodeReplies))
 	}
 	// The request may be a subagent's session's, on the worker's server all the same
 	worker, err := openCodeSession(c, pane)

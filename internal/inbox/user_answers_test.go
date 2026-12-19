@@ -25,12 +25,15 @@ func TestWorkerHookUserAnswers(t *testing.T) {
 	tests := []struct {
 		name, answers string
 		notes         int
+		field         string // of the hook's input
 	}{
-		{"on the page", own, 0},
-		{"in the terminal", "c1 terminal", 0},
-		{"another call's", "c0 terminal", 1},
-		{"hook gone", "c1 999999999", 1},
-		{"no option", "", 1},
+		{"on the page", own, 0, ""},
+		{"in the terminal", "c1 terminal", 0, ""},
+		{"another call's", "c0 terminal", 1, ""},
+		{"hook gone", "c1 999999999", 1, ""},
+		{"no option", "", 1, ""},
+		// The hook that holds a Codex approval there tells the coordinators, who may have a note of it already
+		{"on the page, in a note that says so", own, 1, `,"` + OnPageField + `":"1"`},
 	}
 	token := regexp.MustCompile(`#\{([^}]+)\}`)
 	for _, tt := range tests {
@@ -84,14 +87,22 @@ func TestWorkerHookUserAnswers(t *testing.T) {
 				}
 				return out.String(), nil
 			})
-			in := []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"}`)
+			in := []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"Claude needs your permission to use Bash"` + tt.field + `}`)
 			clk := control.Clock{Now: func() time.Time { return time.Unix(1700000100, 0) }, Sleep: func(time.Duration) {}}
-			if err := WorkerHook(c, clk, "%5", in); err != nil {
-				t.Fatal(err)
-			}
 			boss, _, ok, err := BossOf(c, "%5")
 			if !ok || err != nil {
 				t.Fatalf("BossOf = %v, %v", ok, err)
+			}
+			if tt.field != "" {
+				if err := boss.Box.update(func(s *state) error {
+					s.Watched, s.Watcher = clk.Now().Unix(), os.Getpid()
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := WorkerHook(c, clk, "%5", in); err != nil {
+				t.Fatal(err)
 			}
 			manager, err := Open(sock, "$1-100")
 			if err != nil {
@@ -165,6 +176,8 @@ func TestPermissionOpen(t *testing.T) {
 		{"codex, working on a prompt", "codex", "working", old, "", "  Would you like to run it?\n› 1. Yes, proceed\n  2. No\n", true},
 		{"claude, just asked, not drawn yet", "claude", "waiting", fresh, prompt, "────────────────────\n❯ \n────────────────────\n  ? for shortcuts\n", true},
 		{"claude working, nothing asked", "claude", "working", old, "", "1. a list it prints\n", false},
+		{"opencode, a permission request", "opencode", "waiting", old, `{"tool":"shell","command":"ls"}`, "", true},
+		{"opencode, its question tool's form", "opencode", "waiting", old, `{"tool":"question","questions":[{"question":"Which?"}]}`, "", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			c := tmux.NewFake(func([]string) (string, error) { return tt.screen, nil })

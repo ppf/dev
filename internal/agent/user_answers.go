@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"reflect"
 	"strconv"
@@ -24,13 +25,17 @@ const (
 // neither: another call's, or its hook is gone.
 func UserAnswers(v, question string) string {
 	id, where, _ := strings.Cut(v, " ")
-	if q, ok := ParseQuestion(question); !ok || id == "" || q.Nonce != id {
+	q, ok := ParseQuestion(question)
+	if !ok || id == "" || q.Nonce != id {
 		return ""
 	}
 	if where == InTerminal {
 		return InTerminal
 	}
 	if pid, err := strconv.Atoi(where); err != nil || pid <= 0 || errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		if q.Taken != "" {
+			return InTerminal
+		}
 		return ""
 	}
 	return OnPage
@@ -48,6 +53,33 @@ func OnPageState(state, waitingFor, answers, question string) (string, string) {
 // SetUserAnswers records that the user answers the call id on pane themselves: where is InTerminal or the hook's pid.
 func SetUserAnswers(c *tmux.Client, pane, id, where string) error {
 	_, err := c.Run("set-option", "-p", "-t", pane, OptUserAnswers, id+" "+where)
+	return err
+}
+
+// MarkApproval records on pane, in one tmux call, that the user answers the call id of tool themselves, where as for
+// SetUserAnswers: for a pane whose agent records no question of its own (Codex). taken is another call of the pane they
+// took to the terminal, "" for none. The question the mark is told by says only the tool, so no command stays behind on
+// the pane.
+func MarkApproval(c *tmux.Client, pane, tool, id, where, taken string) error {
+	q, err := json.Marshal(Question{Tool: tool, Nonce: id, Taken: taken})
+	if err != nil {
+		return err
+	}
+	_, err = c.Run("set-option", "-p", "-t", pane, OptQuestion, string(q), ";", "set-option", "-p", "-t", pane, OptUserAnswers, id+" "+where)
+	return err
+}
+
+// UnmarkApproval takes MarkApproval's question and mark from pane.
+func UnmarkApproval(c *tmux.Client, pane string) error {
+	_, err := c.Run("set-option", "-pu", "-t", pane, OptQuestion, ";", "set-option", "-pu", "-t", pane, OptUserAnswers)
+	return err
+}
+
+// NewApproval takes MarkApproval's InTerminal mark from pane as its Codex asks another approval: the one the user took
+// there came before, so the new one's note must not wait behind it. A call held on the page keeps its mark.
+func NewApproval(c *tmux.Client, pane string) error {
+	unset := "set-option -pu -t " + pane + " "
+	_, err := c.Run("if-shell", "-F", "-t", pane, "#{m:* "+InTerminal+",#{"+OptUserAnswers+"}}", unset+OptQuestion+" ; "+unset+OptUserAnswers)
 	return err
 }
 

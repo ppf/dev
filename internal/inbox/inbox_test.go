@@ -164,6 +164,67 @@ func TestAddDedupesAndTakes(t *testing.T) {
 	}
 }
 
+// Two hooks of one Codex approval each queue its note, the second one saying the page has it: that one takes the place
+// of the first while it is still queued and follows it once it was read, and a note that it left the page does the same.
+func TestAddOnPageTakesThePlace(t *testing.T) {
+	b := testBox(t)
+	decision := func(since string, onPage bool) Note {
+		return Note{Worker: "w", Kind: Decision, Text: "Clean up", Key: Decision + "\x00Clean up\x00" + since, OnPage: onPage}
+	}
+	queued := func() string {
+		t.Helper()
+		bt, err := b.Take()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, n := range bt.Notes {
+			lines = append(lines, n.String())
+		}
+		return strings.Join(lines, "\n")
+	}
+	const plain, page = "w needs a decision: Clean up", "w needs a decision: Clean up; " + onPage
+	for _, tt := range []struct {
+		name  string
+		notes []Note
+		want  string
+	}{
+		{"on the page after the plain one", []Note{decision("1", false), decision("1", true)}, page},
+		{"a second later", []Note{decision("1", false), decision("2", true)}, page},
+		{"off the page again", []Note{decision("1", false), decision("1", true), decision("1", false)}, plain},
+		{"each twice", []Note{decision("1", false), decision("1", false), decision("1", true), decision("1", true)}, page},
+		{"another worker's, another text", []Note{decision("1", false), {Worker: "v", Kind: Decision, Text: "Clean up", Key: "k", OnPage: true},
+			{Worker: "w", Kind: Decision, Text: "Other", Key: "o", OnPage: true}}, plain + "\nv needs a decision: Clean up; " + onPage + "\nw needs a decision: Other; " + onPage},
+	} {
+		for _, n := range tt.notes {
+			if _, err := b.Add(n, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := queued(); got != tt.want {
+			t.Errorf("%s: queued %q, want %q", tt.name, got, tt.want)
+		}
+		for _, w := range []string{"w", "v"} {
+			if err := b.Forget(w); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Read already: the news of the page comes as a note of its own, once
+	_, _ = b.Add(decision("1", false), time.Time{})
+	if got := queued(); got != plain {
+		t.Fatalf("queued %q", got)
+	}
+	_, _ = b.Add(decision("1", true), time.Time{})
+	_, _ = b.Add(decision("1", true), time.Time{})
+	if got := queued(); got != page {
+		t.Errorf("after the plain one was read: queued %q, want %q", got, page)
+	}
+	if added, _ := b.Add(decision("1", true), time.Time{}); added {
+		t.Error("the same note of the page was queued again")
+	}
+}
+
 // An Asks note is kept for Watch to repeat until the worker's next prompt (Forget).
 func TestAddAsksKeepsQuestion(t *testing.T) {
 	b := testBox(t)
@@ -270,11 +331,7 @@ func (o *observer) ago(d time.Duration) string { return strconv.FormatInt(o.now.
 func (o *observer) round(d time.Duration, sights ...sight) (queued string, holding []string) {
 	o.t.Helper()
 	o.now = o.now.Add(d)
-	live := map[string]bool{}
-	for _, w := range sights {
-		live[w.Session] = true
-	}
-	for _, n := range o.s.observe(o.now, live, sights) {
+	for _, n := range o.s.observe(o.now, sights) {
 		holding = append(holding, n.String())
 	}
 	return o.s.take().String(), holding
@@ -303,7 +360,7 @@ func TestObserveProgress(t *testing.T) {
 	if got, _ := o.round(0, w); got != "[dev boss inbox] 1 worker update(s):\n- w high context: 85% used" {
 		t.Errorf("context in the stretch = %q", got)
 	}
-	if sights := []sight{w}; len(o.s.observe(o.now, map[string]bool{"w": true}, sights)) == 0 || sights[0].stuckFrom != o.now.Add(-StuckWorking).Unix() {
+	if sights := []sight{w}; len(o.s.observe(o.now, sights)) == 0 || sights[0].stuckFrom != o.now.Add(-StuckWorking).Unix() {
 		t.Errorf("stuckFrom = %d, want its last progress", sights[0].stuckFrom)
 	}
 	if got, holding2 := o.round(time.Minute, w); got != "" || len(holding2) != 1 || holding2[0] != "w stuck: no progress for 26m" || len(holding) != 1 {
@@ -362,20 +419,9 @@ func TestObserveDecisionHanded(t *testing.T) {
 	if want := plain + "; " + leaveToManager; got != want || len(holding) != 1 || !strings.HasSuffix(holding[0], leaveToManager) {
 		t.Errorf("handed = %q, holding %q; want %q", got, holding, want)
 	}
-	// One the user can answer on the page stays so in the reminder, whose Manager's copy says it
-	o.s.health("w").OnPage = true
-	notes := o.s.observe(o.now.Add(time.Second), map[string]bool{"w": true}, []sight{w})
-	if len(notes) != 1 || !notes[0].Handed || !notes[0].OnPage {
-		t.Fatalf("handed, on the page = %+v", notes)
-	}
-	copied := notes[0]
-	copied.Handed, copied.Of = false, "boss-a"
-	if got := copied.String(); !strings.Contains(got, onPage) || strings.Contains(got, "ask the user") {
-		t.Errorf("the Manager's reminder = %q, want it to say the page answers", got)
-	}
 	w.managed = false
-	if got, _ := o.round(time.Minute, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 4m, unanswered" || o.s.health("w").OnPage {
-		t.Errorf("Manager gone = %q, on the page %v; want the plain note", got, o.s.health("w").OnPage)
+	if got, _ := o.round(time.Minute, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 4m, unanswered" {
+		t.Errorf("Manager gone = %q; want the plain note", got)
 	}
 	w.managed = true
 	if got, holding := o.round(time.Minute, w); got != "" || len(holding) != 1 || strings.HasSuffix(holding[0], leaveToManager) {
@@ -413,9 +459,6 @@ func TestObserveAsksAgain(t *testing.T) {
 	}
 	if got, _ := o.round(time.Minute, idle); got != "" {
 		t.Errorf("right after: %q", got)
-	}
-	if got, _ := o.round(0); got != "" || len(o.s.Workers) != 0 {
-		t.Errorf("worker gone: %q, health %v", got, o.s.Workers)
 	}
 }
 
@@ -490,10 +533,10 @@ func TestNoteHanded(t *testing.T) {
 			"w (boss-a's worker) needs a decision: Bash; ask the user, then send-keys only their pick to w yourself (its boss leaves it to you)"},
 		{"outside", func(n Note) Note { n.Outside, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveIt},
 		{"on the page", func(n Note) Note { n.OnPage = true; return n },
-			"w needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question too"},
+			"w needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question unless a stuck note says it's still not answered there"},
 		{"on the page, boss's", func(n Note) Note { n.OnPage, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveToManager},
 		{"on the page, manager's", func(n Note) Note { n.OnPage, n.Of = true, "boss-a"; return n },
-			"w (boss-a's worker) needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question too, and send-keys only a pick they give you to w yourself (its boss leaves it to you)"},
+			"w (boss-a's worker) needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question unless a stuck note says it's still not answered there, and send-keys only a pick they give you to w yourself (its boss leaves it to you)"},
 	} {
 		if got := tt.note(n).String(); got != tt.want {
 			t.Errorf("%s = %q, want %q", tt.name, got, tt.want)
@@ -1384,9 +1427,9 @@ func TestGoSpentKept(t *testing.T) {
 func TestAddStampsTime(t *testing.T) {
 	now := time.Unix(100000, 0)
 	s := state{Last: map[string]string{}, Workers: map[string]*health{}}
-	s.observe(now, map[string]bool{"w": true}, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
+	s.observe(now, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
 	s.Workers["w"].ScreenAt = 1
-	s.observe(now, map[string]bool{"w": true}, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
+	s.observe(now, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
 	if len(s.Notes) != 1 || s.Notes[0].Kind != Stuck || s.Notes[0].At != now.Unix() {
 		t.Errorf("stuck note: %+v", s.Notes)
 	}

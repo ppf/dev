@@ -67,6 +67,8 @@ const (
 	CloseIt = "may be closed"
 	// Channel is new messages in one of the project's channels (dev channels poll): the channel's name and its IDs' file
 	Channel = "channel"
+	// Routine is a timed task the user approved (dev routines): its whole text
+	Routine = "routine"
 	// Triage is to the manager: a bot's batch of uncertain cards waiting for its verdicts (dev bot triage send)
 	Triage = "triage batch"
 	// WorkDone is to the manager: a boss ticked a completed item on its list (dev todo done)
@@ -77,7 +79,7 @@ const (
 // workerless reports a kind of note about no worker of the boss's: its line has no worker, its key no dedupe.
 func workerless(kind string) bool {
 	switch kind {
-	case Message, Answered, Start, ToDo, UserOn, User, Channel, Triage:
+	case Message, Answered, Start, ToDo, UserOn, User, Channel, Routine, Triage:
 		return true
 	}
 	return false
@@ -97,7 +99,7 @@ func up(kind string) bool {
 // wrong, a decision or question a worker waits on, and the user's own answers and moves. Other notes wait collectWindow for more (due).
 func urgent(kind string) bool {
 	switch kind {
-	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User, Channel, Triage:
+	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User, Channel, Routine, Triage:
 		return true
 	}
 	return false
@@ -126,7 +128,8 @@ type Note struct {
 	Of string `json:"of,omitempty"`
 	// DirectOnly marks a decision note for a Codex manager: point the user to dev goto or /manager, never answer or send-keys.
 	DirectOnly bool `json:"direct_only,omitempty"`
-	// OnPage marks a decision the user can answer on the /manager page (hookEvent.OnPage): no one relays it as a question.
+	// OnPage marks a decision the user can answer on the /manager page (hookEvent.OnPage): no one relays it as a question
+	// for PageWait, then Watch has it asked (pageFirst).
 	OnPage bool `json:"on_page,omitempty"`
 	// At is when it was queued (unix seconds; 0, as for a note queued before notes had one: due at once).
 	At int64 `json:"at,omitempty"`
@@ -172,7 +175,7 @@ const leaveToManager = "the manager asks the user: leave it to the manager"
 
 // onPage is what the line of a note the user can answer on the page says after its text, unless it is Outside, Handed
 // or DirectOnly.
-const onPage = "the user can answer it on the /manager page: don't ask it as a question too"
+const onPage = "the user can answer it on the /manager page: don't ask it as a question unless a stuck note says it's still not answered there"
 
 // String is the note's line: "<worker> <kind>: <text>", then leaveIt when Outside, leaveToManager when Handed, or
 // for the Manager's copy "<worker> (<boss>'s worker) <kind>: <text>; <what to do>"; a Message's is "message <text>",
@@ -635,6 +638,9 @@ func (bt Batch) String() string {
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Channel }) {
 		b.WriteString("\n" + channelHint)
 	}
+	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Routine }) {
+		b.WriteString("\n" + routineHint)
+	}
 	return b.String()
 }
 
@@ -692,6 +698,9 @@ type state struct {
 	Relayed []string `json:"relayed,omitempty"`
 	// Delivered tracks DeliveryIDs already accepted into this inbox so concurrent retries never duplicate a note.
 	Delivered []string `json:"delivered,omitempty"`
+	// Watched is when Watch last went over the workers (unix seconds), Watcher the process it ran in
+	Watched int64 `json:"watched,omitempty"`
+	Watcher int   `json:"watcher,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }
@@ -801,7 +810,7 @@ type health struct {
 	Full      bool   `json:"full,omitempty"`       // a high context note went out, until its use drops back
 	WaitEnd   int64  `json:"wait_end,omitempty"`   // when a planned wait it still worked through ended: its stuck clock starts there
 	Handed    string `json:"handed,omitempty"`     // the wait (@agent_since) whose decision went to the Manager (handOver)
-	OnPage    bool   `json:"on_page,omitempty"`    // Handed's decision is one the user can answer on the page (Note.OnPage)
+	Page      string `json:"page,omitempty"`       // the wait whose note said the user can answer it on the page (pageFirst)
 }
 
 // Box is one boss's inbox file; session is its tmux session key (<id>-<created>) when known.
@@ -899,6 +908,17 @@ func (b Box) lock() (*os.File, error) { return lockPath(b.path) }
 // lockPath takes the exclusive lock of the file at path; close the file to release it.
 func lockPath(path string) (*os.File, error) {
 	return openbot.LockSnapshot(path)
+}
+
+// Hold runs fn with b locked: no note comes into or leaves this inbox meanwhile; the pending queue, kept by boss name,
+// has a lock of its own. fn may read b (RestNotes), not change it.
+func (b Box) Hold(fn func() error) error {
+	lock, err := b.lock()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	return fn()
 }
 
 // read loads the inbox file; a missing one is empty. Call it under lock.
@@ -1386,10 +1406,22 @@ func (s *state) add(n Note, now time.Time) bool {
 	// A message's sender, an answer's, a start's or a doing's user and a to do item are no worker of this boss: their
 	// key would spoil that worker's dedupe; nor would a clear, close or work-done note's (keyed by stretch or deliveryID)
 	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt && n.Kind != WorkDone && n.Kind != IdleRefusal {
-		if s.Last[n.Worker] == n.Key {
+		// The same note with other news of the page isn't a repeat: two hooks of one prompt may each queue theirs
+		last := n.Key
+		if n.OnPage {
+			last += "\x00on the page"
+		}
+		if s.Last[n.Worker] == last {
 			return false
 		}
-		s.Last[n.Worker] = n.Key
+		s.Last[n.Worker] = last
+	}
+	// A decision that now waits on the page, or no longer does: only the latest still queued counts
+	if i := slices.IndexFunc(s.Notes, func(q Note) bool {
+		return n.Kind == Decision && q.Kind == Decision && q.Worker == n.Worker && q.Of == n.Of && q.Text == n.Text && q.OnPage != n.OnPage
+	}); i >= 0 {
+		s.Notes[i] = n
+		return true
 	}
 	// What the user does now: only the latest still queued counts
 	if i := slices.IndexFunc(s.Notes, func(q Note) bool { return n.Kind == UserOn && q.Kind == UserOn && q.Key == n.Key }); i >= 0 {
@@ -1930,12 +1962,12 @@ func (b Box) UnclaimGo(g Go) error {
 // unhand drops worker's hand-over mark (handOver), writing only when it has one.
 func (b Box) unhand(worker string) error {
 	s, err := b.locked()
-	if h := s.Workers[worker]; err != nil || h == nil || h.Handed == "" {
+	if h := s.Workers[worker]; err != nil || h == nil || h.Handed == "" || (h.Page != "" && h.Handed == h.Page) {
 		return err
 	}
 	return b.update(func(s *state) error {
-		if h := s.Workers[worker]; h != nil {
-			h.Handed, h.OnPage = "", false
+		if h := s.Workers[worker]; h != nil && !(h.Page != "" && h.Handed == h.Page) {
+			h.Handed = ""
 		}
 		return nil
 	})

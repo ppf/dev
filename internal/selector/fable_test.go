@@ -197,19 +197,76 @@ func TestReadFableUnsaved(t *testing.T) {
 	}
 }
 
-// A lock that can't be taken doesn't stop the pick, and the note says what it risks.
+// A lock that can't be taken doesn't stop the pick, the note says what it costs, and the file another pick may be
+// writing stays as it is.
 func TestReadFableUnlocked(t *testing.T) {
 	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	dir := t.TempDir()
+	kept := `{"/other":{"used_pct":100,"at":"2026-12-18T17:59:00Z","asked":"2026-12-18T17:59:00Z"}}`
+	writeTestFile(t, dir, claudeFableFile, kept)
 	if err := os.Mkdir(filepath.Join(dir, claudeFableFile+".lock"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	stubFableUsage(t, fableUsageText)
 	f := ReadFable(context.Background(), dir, now, true)
 	if f.Out || f.Meter == nil || !strings.HasPrefix(f.Note, "Claude on Fable, its week 24% used; claude-fable.json.lock can't be taken (") ||
-		!strings.HasSuffix(f.Note, "), so a pick at the same time may keep an older figure") {
+		!strings.HasSuffix(f.Note, "), so the figure asked now isn't kept") {
 		t.Errorf("ReadFable = %+v; want the figure and a note on the lock", f)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, claudeFableFile)); err != nil || string(data) != kept {
+		t.Errorf("the meters file after an unlocked pick = %q, %v; want it untouched", data, err)
+	}
+}
+
+// A pick cancelled before the ask, or during it, stores no "just asked": the next pick asks.
+func TestReadFableCancelled(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	old := now.Add(-10 * time.Minute).Format(time.RFC3339)
+	writeTestFile(t, dir, claudeFableFile, `{"":{"used_pct":24,"at":"`+old+`","asked":"`+old+`"}}`)
+	asked := stubFableUsage(t, strings.Replace(fableUsageText, "(Fable): 24%", "(Fable): 100%", 1))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if f := ReadFable(ctx, dir, now, true); *asked != 0 || f.Out || f.Meter == nil || f.Meter.UsedPct != 24 {
+		t.Errorf("a cancelled pick: asked %d times, %+v; want the kept 24%% and no ask", *asked, f)
+	}
+	prev := fableUsage
+	fableUsage = func(ctx context.Context) (string, error) {
+		cancel()
+		return "", ctx.Err()
+	}
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	if f := ReadFable(ctx, dir, now, true); f.Out || f.Meter == nil || f.Meter.UsedPct != 24 {
+		t.Errorf("a pick cancelled during the ask = %+v; want the kept 24%%", f)
+	}
+	fableUsage = prev
+	if f := ReadFable(context.Background(), dir, now.Add(time.Minute), true); *asked != 1 || !f.Out {
+		t.Errorf("the pick after cancelled ones: asked %d times, %+v; want claude asked and Fable out", *asked, f)
+	}
+}
+
+// Another account's Fable hit leaves this account's Claude pool alone; its hit of any other model, and this account's
+// own Fable hit, empty it.
+func TestClaudeQuotaOtherAccountFable(t *testing.T) {
+	now := time.Date(2026, 12, 18, 18, 0, 0, 0, time.UTC)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	for _, tt := range []struct {
+		name, model, account string
+		want                 bool
+	}{
+		{"another account's Fable hit", "fable", "/other", false},
+		{"another account's Opus hit", "opus", "/other", true},
+		{"its own Fable hit", "fable", "", true},
+	} {
+		dir := t.TempDir()
+		writeTestFile(t, dir, "selector.jsonl", `{"time":"`+now.Add(-5*time.Minute).Format(time.RFC3339)+
+			`","event":"rate_limit","session":"w","agent":"claude","model":"`+tt.model+`","account":"`+tt.account+`"}`+"\n")
+		if q := ClaudeQuota(dir, now); q.Known != tt.want {
+			t.Errorf("%s: ClaudeQuota known = %v, want %v", tt.name, q.Known, tt.want)
+		}
 	}
 }
 

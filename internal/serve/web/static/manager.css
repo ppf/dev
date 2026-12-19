@@ -986,6 +986,7 @@ body.lb-open, body.drawer-open {
 .qset legend + * { clear: both; }
 .qset .opt-desc, .ask-hint { margin: 0; }
 .ask-text { white-space: pre-wrap; min-width: 0; }
+.ask-head { font-weight: 400; color: var(--ink2); }
 .ask-preview { margin: 6px 0 0; padding: 8px 10px; border-radius: 8px; background: var(--well); font-size: 12px; line-height: 1.45; white-space: pre-wrap; }
 .ask-ro { margin: 0; padding-left: 18px; }
 .pick { display: flex; align-items: flex-start; gap: 10px; min-height: 44px; padding: 11px 12px; border: 1px solid var(--edge); border-radius: 10px; background: var(--surface); cursor: pointer; }

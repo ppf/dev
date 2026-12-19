@@ -196,6 +196,10 @@ func sendCodex(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold 
 			return true, errors.Join(errors.New("inbox: manager queue owner changed"), err, b.Box.unsendIf(same))
 		}
 	}
+	// As send does before its batch goes
+	if err := control.MarkSent(c, a.Pane, q.Text); err != nil {
+		return false, errors.Join(err, b.Box.unsendIf(same))
+	}
 	limit := 1
 	for i := 0; i < limit; i++ {
 		// Read approval IDs before acquiring approvals.json.lock (lock order: inbox -> approvals).

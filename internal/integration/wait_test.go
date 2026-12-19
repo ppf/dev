@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/wait"
@@ -127,16 +128,22 @@ func TestPlannedWait(t *testing.T) {
 	run(w, "working", prompt)
 	_, _ = dev(w, "", "agent", "wait-until", "+30m", "CI reruns")
 	held := opt(wait.OptUntil)
+	prompted := opt(agent.OptPromptAt)
+	check(t, "its prompt's time is kept", strconv.FormatBool(prompted != ""), "true")
 	run(w, "idle", `{"hook_event_name":"Stop","last_assistant_message":"Waiting on CI.","background_tasks":[{"id":"a1","type":"subagent","status":"running"},{"id":"b1","type":"shell","status":"running"}]}`)
 	check(t, "backgrounded: no note", take(), "")
+	check(t, "the turn's end stores what runs in the background", opt("@agent_background"), "2")
 	run(w, "working", `{"hook_event_name":"UserPromptSubmit","prompt":"<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>"}`)
 	check(t, "task notification keeps it", opt(wait.OptUntil)+"/"+opt(wait.OptPrompts), held+"/"+opt("@agent_prompts"))
+	check(t, "a new turn: the count is unknown, a task's end is no prompt", opt("@agent_background")+"/"+opt(agent.OptPromptAt), "/"+prompted)
 	watch()
 	check(t, "working on it, not due: kept", take()+"/"+opt(wait.OptUntil), "/"+held)
 	run(w, "idle", `{"hook_event_name":"Stop","last_assistant_message":"Shell done.","background_tasks":[{"id":"a1","type":"subagent","status":"running"}]}`)
+	check(t, "one task left", opt("@agent_background"), "1")
 	run(w, "working", `{"hook_event_name":"UserPromptSubmit","prompt":"<agent-message from=\"a1\">\n[Subagent hand-back] The report follows:\n  OK\n</agent-message>"}`)
 	check(t, "subagent hand-back keeps it", opt(wait.OptUntil)+"/"+opt(wait.OptPrompts), held+"/"+opt("@agent_prompts"))
 	run(w, "idle", `{"hook_event_name":"Stop","last_assistant_message":"Review done.","background_tasks":[]}`)
+	check(t, "none left", opt("@agent_background"), "0")
 	heldAt := wait.FromOptions(held, "CI reruns")
 	check(t, "its turn ends waiting", take(), "[dev boss inbox] 1 worker update(s):\n- w waiting: "+heldAt.Phrase(time.Now())+", dev wakes it then")
 	watch()

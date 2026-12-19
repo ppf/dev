@@ -158,7 +158,7 @@ func self(c *tmux.Client, pane string, inboxOff bool) (Boss, bool, error) {
 // Code's own dim text (screen.InputBox). Anything it doesn't recognise counts as not empty, so a paste never joins a draft.
 func InputEmpty(capture string) bool {
 	in, ok := screen.InputBox(capture)
-	return ok && (in.Text == "" || in.Suggestion)
+	return ok && in.Empty()
 }
 
 // Deliver hands boss's pending notes to its coordinator as one prompt: sent over Claude's messaging socket, or queued

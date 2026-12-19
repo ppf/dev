@@ -1119,6 +1119,13 @@ func TestAnswerFromChatCrossSessionDeliveryAndHandoffRecovery(t *testing.T) {
 		if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Wait", "Merge"); err == nil || !strings.Contains(err.Error(), "no open item") {
 			t.Fatalf("retry with another answer err = %v, want no open item", err)
 		}
+		// Another message with the same answer is no retry of the first: only the message that closed the card repeats.
+		env.writeTranscript(chatAsstRow(t0.Add(10*time.Second), "Ready?"), chatUserRow("u-done-retry", t0.Add(30*time.Second), "typed", "#1 Merge"),
+			chatUserRow("u-other", t0.Add(40*time.Second), "typed", "#1 Merge"))
+		out.Reset()
+		if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err == nil || !strings.Contains(err.Error(), "no open item") || out.Len() != 0 {
+			t.Fatalf("another message after a finished delivery: out = %q, err = %v, want no open item and no receipt", out.String(), err)
+		}
 		total := 0
 		for _, sess := range []string{"$3-1700000000", "$4-1700000050"} {
 			box, err := inbox.Open(env.sock, sess)

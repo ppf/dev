@@ -422,8 +422,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
 	}
 	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
-	questions := newPageQuestions(tmux.New(), dir, dialogs.log, auth.AnyMayAnswerQuestions)
-	dialogs.held = questions.list
+	questions := dialogs.onPage(dir, auth)
 	questionsRun := questions.run
 	if kind == serve.LAN { // no device may answer here: leave the questions to another dev serve
 		questionsRun = nil
@@ -469,6 +468,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerSetPolicy:      pageManagerSetPolicy,
 		ManagerLimits:         (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
 		ManagerRules:          managerRules,
+		ManagerWithdrawRule:   managerWithdrawRule,
 		ManagerClear:          func() error { return clearing.start(0) },
 		ClearCheck:            clearing.check,
 		ClearPick:             clearing.pick,
@@ -478,8 +478,9 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		AnswersGuard:          answersGuard,
 		QuestionsGuard:        questionsGuard,
 		MayAnswerQuestions:    auth.MayAnswerQuestions,
-		QuestionReply:         questions.reply,
+		QuestionReply:         routeQuestionReply(dialogs, questions),
 		QuestionsOff:          func() (bool, error) { return pageask.Off(dir) },
+		ApprovalsOff:          func() (bool, error) { return pageask.OffApprovals(dir) },
 		QuestionsSwitch:       questions.flip,
 		QuestionsRun:          questionsRun,
 		PushGuard:             pushGuard,

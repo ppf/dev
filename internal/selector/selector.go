@@ -13,6 +13,9 @@ import (
 	"github.com/ppf/dev/internal/wait"
 )
 
+// ErrNoReviewer is ResolveReviewer's refusal when every reviewer of another model family is out of quota.
+var ErrNoReviewer = errors.New("no cross-model reviewer")
+
 // Kinds of work, by what the work produces.
 const (
 	PeopleText = "people-text"
@@ -567,8 +570,8 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 		if pool, at, ok := earliestReset(res.Skipped, now); ok {
 			resetInfo = fmt.Sprintf("first reset: %s at %s", pool, wait.Clock(at, now))
 		}
-		return Result{}, fmt.Errorf("no cross-model reviewer for %s code has quota left (%s; %s excluded as author's family; %s); pass --no-quota to pick anyway",
-			authorFam, formatSkippedPools(res.Skipped), authorFam, resetInfo)
+		return Result{}, fmt.Errorf("%w for %s code has quota left (%s; %s excluded as author's family; %s); pass --no-quota to pick anyway",
+			ErrNoReviewer, authorFam, formatSkippedPools(res.Skipped), authorFam, resetInfo)
 	}
 	if res.Start.Agent == "opencode" {
 		res.Note = "OpenCode has no effort setting: it reviews a " + change + " change at the model's own level"

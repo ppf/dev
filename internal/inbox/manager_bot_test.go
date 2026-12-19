@@ -354,3 +354,34 @@ func TestWithdrawClosedManagerAsk(t *testing.T) {
 		t.Fatalf("ManagerPending = (%+v, %v), want Total=2", sum, err)
 	}
 }
+
+// A routine's task pending for the closed manager neither wakes it nor counts for the waker: dev routines starts its
+// target. DropPendingDelivery takes it back and leaves the rest.
+func TestRoutinePendingLeavesManagerClosed(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", filepath.Join(t.TempDir(), "state"))
+	defer func(cb func(string, Note)) { OnManagerPendingWake = cb }(OnManagerPendingWake)
+	woken := 0
+	OnManagerPendingWake = func(string, Note) { woken++ }
+	sock, now, id := "/tmp/tmux-test/routine-pending", time.Now(), "routine a 2026-12-18"
+	if err := AddPendingNote(sock, Manager, Note{Kind: Routine, Key: id, DeliveryID: id, Text: "task", At: now.Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := ManagerPending(sock, now.Add(time.Hour))
+	if err != nil || sum != (ManagerPendingSummary{}) || woken != 0 {
+		t.Fatalf("a routine's task: %+v, %v, woken %d", sum, err, woken)
+	}
+	if err := AddPendingNote(sock, Manager, Note{Kind: Triage, Key: "triage:t1", DeliveryID: "triage:t1", Text: "batch", At: now.Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := DropPendingDelivery(sock, Manager, id, ""); err != nil || !gone {
+		t.Fatal(gone, err)
+	}
+	if gone, err := DropPendingDelivery(sock, Manager, id, ""); err != nil || gone {
+		t.Fatal("dropped twice", err)
+	}
+	waiting, err := HasPendingDelivery(sock, Manager, id)
+	sum, serr := ManagerPending(sock, now)
+	if err != nil || serr != nil || waiting || sum.Total != 1 || sum.Urgent != 1 || woken != 1 {
+		t.Fatalf("after the drop: waiting %v, %+v, woken %d, %v %v", waiting, sum, woken, err, serr)
+	}
+}

@@ -491,7 +491,7 @@ func blockStatus(t tile) string {
 	switch {
 	case t.pick != nil && t.pick.tool != "":
 		what = t.pick.tool + " prompt"
-	case t.pick == nil && t.deciding && t.question.Tool != "" && t.question.Tool != agent.AskUserQuestion:
+	case t.pick == nil && t.deciding && t.question.Tool != "" && t.question.Tool != agent.AskUserQuestion && t.question.Tool != agent.OpenCodeAsk:
 		what = t.question.Tool + " prompt"
 	case !t.deciding:
 		what = "asks"

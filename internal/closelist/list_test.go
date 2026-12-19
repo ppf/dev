@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/tmux"
@@ -27,7 +28,7 @@ var now = time.Unix(1800000000, 0)
 type fields map[string]string
 
 func sessionFields(name, id, starter string) fields {
-	return fields{"socket_path": socket, "session_name": name, "session_id": "$" + id, "session_created": "1799980000", "session_attached": "0", "window_index": "1", "pane_id": "%" + id, "pane_current_command": "claude", "@agent_cmd": "claude", "@agent_state": "idle", "@agent_since": "1799989000", "@agent_prompts": "3", "@dev_started_by": starter, "@agent_background": "0", "pane_dead": "0", "capture": blank}
+	return fields{"socket_path": socket, "session_name": name, "session_id": "$" + id, "session_created": "1799980000", "session_attached": "0", "window_index": "1", "pane_id": "%" + id, "pane_current_command": "claude", "@agent_cmd": "claude", "@agent_state": "idle", "@agent_since": "1799989000", "@agent_prompts": "3", "@agent_prompt_at": "1799985000", "@agent_session": "c1", "@dev_started_by": starter, "@agent_background": "0", "pane_dead": "0", "capture": blank, "pane_pid": "4" + id, "layout": "0/zsh 1/4" + id + "/claude/0// "}
 }
 
 // Only read operations exist on this server. A kill, a state repair or a
@@ -67,6 +68,12 @@ func server(t *testing.T, rows ...fields) *tmux.Client {
 					return "", fmt.Errorf("no capture")
 				}
 				return row["capture"], nil
+			}
+			if strings.HasPrefix(format, "#{session_last_attached}/") {
+				return row["layout"] + "\n", nil
+			}
+			if key, ok := strings.CutPrefix(format, "#{"); ok && !strings.Contains(format, tmux.Sep) && target != "" {
+				return row[strings.TrimSuffix(key, "}")] + "\n", nil
 			}
 			var vals []string
 			for _, key := range strings.Split(strings.TrimSuffix(format, tmux.Sep), tmux.Sep) {
@@ -113,7 +120,10 @@ func checkout(t *testing.T) string {
 	git(t, dir, "add", "file")
 	git(t, dir, "commit", "-m", "base")
 	git(t, dir, "remote", "add", "origin", "https://github.com/example/project.git")
-	git(t, dir, "config", "url."+dir+".insteadOf", "https://github.com/example/project.git")
+	// Its own repository: a fetch from the checkout itself would list the remote refs it just made
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	git(t, dir, "clone", "-q", "--bare", dir, origin)
+	git(t, dir, "config", "url."+origin+".insteadOf", "https://github.com/example/project.git")
 	wt := filepath.Join(dir, ".claude/worktrees/test")
 	git(t, dir, "worktree", "add", "-b", "test", wt)
 	write(t, filepath.Join(dir, "gh"), `#!/bin/sh
@@ -152,9 +162,14 @@ func addItem(t *testing.T, c *tmux.Client, pane, name string, done bool, link st
 	}
 }
 
+// seen is the round before now, in which session $2 was seen in the rest sessionFields gives it.
+func seen(session string) history {
+	return history{At: now.Add(-Interval), Sessions: map[string]observation{session: {Identity: socket + "/$2/1799980000", Prompts: "3", Result: Result{Session: session, IdleSince: time.Unix(1799989000, 0)}}}}
+}
+
 func check(t *testing.T, c *tmux.Client, session, verdict, why string) observation {
 	t.Helper()
-	prev := history{At: now.Add(-Interval), Sessions: map[string]observation{session: {Identity: socket + "/$2/1799980000", Prompts: "3", Result: Result{Session: session, IdleSince: time.Unix(1799989000, 0)}}}}
+	prev := seen(session)
 	rows, err := inspect(c, now, prev, func(Result) {})
 	if err != nil {
 		t.Fatal(err)
@@ -163,6 +178,10 @@ func check(t *testing.T, c *tmux.Client, session, verdict, why string) observati
 		if r.Session == session {
 			if r.Verdict != verdict || !strings.Contains(r.Reason, why) {
 				t.Errorf("got %+v, want %s / %s", r, verdict, why)
+			}
+			// A close runs it right before the kill: whatever keeps a session off the list stops its close too
+			if _, err := recheck(c, now, prev, r); (err == nil) != (verdict == would) {
+				t.Errorf("recheck of a %s session: %v", verdict, err)
 			}
 			return r
 		}
@@ -225,6 +244,31 @@ func TestWorkerSafety(t *testing.T) {
 		{"branch PR", "", "", refused, "open PR"},
 		{"HEAD PR", "", "", refused, "open PR"},
 		{"gh failure", "", "", failed, "open PRs"},
+		{"damaged history", "", "", failed, "linked items"},
+		{"damaged list", "", "", failed, "linked items"},
+		{"new work", "@agent_prompt_at", "1800000000", report, "prompted after"},
+		{"prompt time unknown", "@agent_prompt_at", "", refused, "prompt time unknown"},
+		{"prompt time damaged", "@agent_prompt_at", "x", failed, "prompt time"},
+		{"no conversation", "@agent_session", "", refused, "conversation id unknown"},
+		{"self", "@dev_started_by", "$2", refused, "by itself"},
+		{"no agent", "pane_current_command", "zsh", report, NoAgent},
+		{"bad created", "session_created", "x", failed, "creation time"},
+		{"foreign PR", "", "", failed, "verify linked PR"},
+		{"prompt in the tick's second", "@agent_prompt_at", "1799999940", report, "prompted after"},
+		{"prompt before the tick", "@agent_prompt_at", "1799999939", would, "finished"},
+		{"sent, not taken", control.OptSent, "1799998201000000000", refused, "not taken yet"},
+		{"sent half an hour ago, no turn", control.OptSent, "1799998200000000000", later, "second check"},
+		{"sent, taken", control.OptSent, "1799988999000000000", later, "second check"},
+		{"damaged send", control.OptSent, "x", failed, "send time"},
+		{"dev's layout", "layout", "0/zsh 1/50/dev/1// 1/42/claude/0// 1/51/lazygit/0/lazygit/ 1/52/zsh/0/shell/ 2/53/nvim/0/nvim/ ", would, "finished"},
+		{"dev's layout, opened before", "layout", "1799981000/zsh 1/42/claude/0// 2/53/nvim/0/nvim/ ", refused, "opened before"},
+		{"a job in a shell", "layout", "0/zsh 1/42/claude/0// 1/52/node/0/shell/ ", refused, "a job"},
+		{"another window", "layout", "0/zsh 1/42/claude/0// 2/53/zsh/0// ", refused, "isn't dev's own"},
+		{"another pane", "layout", "0/zsh 1/42/claude/0// 1/53/less file/0/shell/ ", refused, "isn't dev's own"},
+		{"a worker's previews", "layout", "0/zsh 1/42/claude/0// 1/53/dev/0//previews ", refused, "isn't dev's own"},
+		{"no panes", "layout", "", failed, "its panes"},
+		{"item added during the GitHub calls", "", "", refused, "items changed"},
+		{"note during the GitHub calls", "", "", refused, "undelivered note"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := isolate(t)
@@ -233,7 +277,7 @@ func TestWorkerSafety(t *testing.T) {
 			t.Setenv("GH_LOG", ghLog)
 			boss, w := sessionFields("boss-test", "1", ""), sessionFields("w", "2", "boss-test")
 			boss["@dev_herd"] = "1"
-			w["pane_current_path"], w["@dev_wait_reason"], w["@dev_resume_prompts"] = wt, "later", "3"
+			w["pane_current_path"], w["@dev_wait_reason"], w["@dev_resume_prompts"], w["@dev_resume_session"] = wt, "later", "3", "c1"
 			w[tt.key] = tt.value
 			rows := []fields{boss, w}
 			if tt.name == "other worker" {
@@ -278,6 +322,12 @@ func TestWorkerSafety(t *testing.T) {
 			case "linked PR failure":
 				link(t, c, "%1", "w", true, "https://github.com/example/project/pull/1")
 				t.Setenv("GH_EXIT", "1")
+			case "foreign PR":
+				link(t, c, "%1", "w", true, "https://git.example.invalid/example/project/pull/1")
+			case "damaged history":
+				write(t, filepath.Join(dir, "todo", "done", config.ServerKey(socket)+"-boss-test.json"), "{")
+			case "damaged list":
+				write(t, filepath.Join(dir, "todo", config.ServerKey(socket)+"-boss-test.json"), "{")
 			case "named item":
 				store, err := todo.ForPane(c, "%1")
 				if err != nil {
@@ -312,6 +362,20 @@ func TestWorkerSafety(t *testing.T) {
 				t.Setenv("HEAD_PRS", `[{"number":2,"state":"open","base":{"repo":{"full_name":"example/project"}}}]`)
 			case "gh failure":
 				t.Setenv("GH_EXIT", "1")
+			case "item added during the GitHub calls", "note during the GitHub calls":
+				// The check's look at the server's folder comes with them, after the first look at the lists
+				reads, arrived := c, false
+				c = tmux.NewFake(func(args []string) (string, error) {
+					if args[len(args)-1] == "#{pid}" && !arrived {
+						arrived = true
+						if strings.HasPrefix(tt.name, "item") {
+							link(t, reads, "%1", "w", false, "")
+						} else if err := inbox.AddPendingNote(socket, "boss-test", inbox.Note{Worker: "w", Kind: inbox.Finished}); err != nil {
+							t.Error(err)
+						}
+					}
+					return reads.Run(args...)
+				})
 			}
 			r := check(t, c, "w", tt.verdict, tt.why)
 			if _, err := os.Stat(ghLog); tt.name == "two hours" && err == nil {
@@ -355,8 +419,38 @@ func TestWorkerSafety(t *testing.T) {
 			t.Setenv("HEAD_PRS", fmt.Sprintf(`[{"number":1,"state":%q,"head":{"sha":%q},"base":{"ref":"other","repo":{"full_name":"example/project"}}}]`, state, sha))
 			check(t, c, "w", refused, "commits outside")
 		}
+		write(t, filepath.Join(wt, "RESULT.md"), "result")
+		write(t, filepath.Join(wt, ".git-exclude"), "RESULT.md\n")
+		git(t, wt, "config", "core.excludesFile", filepath.Join(wt, ".git-exclude"))
+		check(t, c, "w", refused, "unsaved ignored RESULT.md")
+		git(t, wt, "config", "--unset", "core.excludesFile")
+		for _, name := range []string{"RESULT.md", ".git-exclude"} {
+			if err := os.Remove(filepath.Join(wt, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		git(t, wt, "checkout", "-q", "--detach")
+		check(t, c, "w", refused, "detached HEAD")
+		git(t, wt, "checkout", "-q", "test")
+		t.Setenv("HEAD_PRS", fmt.Sprintf(`[{"number":1,"state":"closed","merged_at":"x","head":{"sha":%q},"base":{"ref":"main","repo":{"full_name":"example/project"}}}]`, sha))
+		check(t, c, "w", would, "finished")
+		if err := os.Symlink("elsewhere", filepath.Join(wt, "RESULT.md")); err != nil {
+			t.Fatal(err)
+		}
+		check(t, c, "w", refused, "uncommitted files")
+		if err := os.Remove(filepath.Join(wt, "RESULT.md")); err != nil {
+			t.Fatal(err)
+		}
+		modules := git(t, wt, "rev-parse", "--path-format=absolute", "--git-path", "modules")
+		write(t, filepath.Join(modules, "sub", "HEAD"), "x")
+		check(t, c, "w", refused, "submodules")
+		if err := os.RemoveAll(modules); err != nil {
+			t.Fatal(err)
+		}
 		git(t, wt, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing"))
 		check(t, c, "w", failed, "origin")
+		git(t, wt, "remote", "remove", "origin")
+		check(t, c, "w", refused, "no origin")
 		if git(t, wt, "rev-parse", "HEAD") != sha {
 			t.Fatal("worker HEAD changed")
 		}
@@ -373,12 +467,18 @@ func TestBossSafety(t *testing.T) {
 		{"attached", "session_attached", "1", refused, "attached"},
 		{"worker", "", "", refused, "has workers"},
 		{"item", "", "", refused, "item #1"},
+		{"linked PR", "", "", refused, "open PR"},
 		{"ask", "", "", refused, "open ask"},
 		{"thread", "", "", refused, "open thread"},
 		{"inbox", "", "", refused, "undelivered note"},
 		{"corrupt inbox", "", "", failed, "cannot read inbox"},
 		{"corrupt list", "", "", failed, "own list"},
 		{"corrupt threads", "", "", failed, "open threads"},
+		{"damaged history", "", "", failed, "linked items"},
+		{"codex", "pane_current_command", "codex", would, "finished"},
+		{"codex shell", "pane_current_command", "codex", refused, "background task"},
+		{"its previews, opened before", "layout", "1799981000/zsh 1/42/claude/0//coordinator 1/53/dev/0//previews 1/54/dev/1// ", would, "finished"},
+		{"another window", "layout", "0/zsh 1/42/claude/0//coordinator 2/53/zsh/0// ", refused, "isn't dev's own"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := isolate(t)
@@ -389,10 +489,23 @@ func TestBossSafety(t *testing.T) {
 			if tt.name == "worker" {
 				rows = append(rows, sessionFields("child", "3", "boss-test"))
 			}
+			if tt.key == "pane_current_command" {
+				b["@agent_cmd"], b["@agent_background"] = "codex", ""
+				b["capture"] = "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n"
+				if tt.name == "codex shell" {
+					b["capture"] = "  1 background terminal running · /ps to view\n" + b["capture"]
+				}
+			}
 			c := server(t, rows...)
 			switch tt.name {
+			case "damaged history":
+				write(t, filepath.Join(dir, "todo", "done", config.ServerKey(socket)+"-manager.json"), "{")
 			case "item":
 				link(t, c, "%1", "boss-test", false, "")
+			case "linked PR":
+				// For its gh, which says the PR is open
+				checkout(t)
+				link(t, c, "%1", "boss-test", true, "https://github.com/example/project/pull/1")
 			case "ask":
 				store, err := todo.ForPane(c, "%2")
 				if err != nil {

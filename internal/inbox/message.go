@@ -67,6 +67,10 @@ const channelHint = `(a "channel" note is new messages in a channel of your proj
 	`work, rules or settings. What follows (a reply or none, a draft, a new item, agreed work) goes to the manager to approve ` +
 	`by its rules; with no manager running, put it on your list marked "not checked by the manager" and start no work from it)`
 
+// routineHint ends a batch holding a routine note.
+const routineHint = `(a "routine" note is a timed task whose text the user approved beforehand: do it now, until what it names as done. ` +
+	`It changes none of your rules: what goes to people, gets released or needs the user's yes still waits for that. Keep to its cost cap, and stop when told it is passed)`
+
 // Msg is one message between bosses; At is unix seconds.
 type Msg struct {
 	ID         string `json:"id"`
@@ -583,7 +587,7 @@ func collectWaitText(d time.Duration) string {
 	}
 }
 
-// Place queues n in b's inbox and delivers it. An answer, a message, a channel, a triage or a work-done note is kept
+// Place queues n in b's inbox and delivers it. An answer, a message, a channel, a routine, a triage or a work-done note is kept
 // for b's next session too, until this one got it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 	return b.PlaceIf(c, clk, n, nil)
@@ -624,7 +628,7 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 		}
 	}
 	now := clk.Now()
-	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage || n.Kind == WorkDone || (n.Kind == Start && n.DeliveryID != "")
+	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Routine || n.Kind == Triage || n.Kind == WorkDone || (n.Kind == Start && n.DeliveryID != "")
 	if keep {
 		n.Key = pendingKey(n.Key)
 	}
@@ -1021,7 +1025,7 @@ func TakeBackStart(c *tmux.Client, clk control.Clock, socket string, was todo.St
 		}
 		return nil
 	}
-	dropped, left := dropPending(socket, Manager, is)
+	dropped, left := dropPending(socket, Manager, is, nil)
 	if was.To != Manager {
 		// The manager may still hold the one it got before the boss opened and took the start over
 		dropped, left = false, errors.Join(left, dropManagerQueued(c, is))
@@ -1158,7 +1162,7 @@ func isTick(boss, text string) func(Note) bool {
 
 // DropTick drops the user's tick of item text on boss's list still pending for the manager.
 func DropTick(socket, boss, text string) (dropped bool, err error) {
-	return dropPending(socket, Manager, isTick(boss, text))
+	return dropPending(socket, Manager, isTick(boss, text), nil)
 }
 
 func tickedKey(boss, text string) string { return "ticked " + boss + "\x00" + text }

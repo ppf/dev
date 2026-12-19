@@ -9,21 +9,36 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// approvalsAllowed is what the broker's check of the approvals right says (Broker.AllowedApprovals).
-var approvalsAllowed atomic.Bool
+// answersPhone pairs an iPhone with srv; the func it returns gives that phone the right to answer permission prompts,
+// which lets the broker hold approvals, or takes it away.
+func answersQuestionsPhone(t *testing.T, srv *httptest.Server, dir string) func(on bool) {
+	t.Helper()
+	pairDevice(t, srv, dir, "iPhone", "all")
+	set := func(on bool) {
+		t.Helper()
+		if err := serve.SetAnswers(dir, "iPhone ("+strings.TrimPrefix(srv.URL, "http://")+")", on); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(true)
+	return set
+}
 
 const heldInput = `{"questions":[{"question":"Which secret color?","header":"Color","multiSelect":false,"options":[{"label":"Teal","description":"t"},{"label":"Plum","description":"p"}]}]}`
 
@@ -39,14 +54,14 @@ func questionsServer(t *testing.T, kind serve.Kind) (*httptest.Server, *pageQues
 	t.Setenv("XDG_STATE_HOME", state)
 	dir := filepath.Join(state, "dev", "serve")
 	cfg := serveConfig(io.Discard, dir, kind)
-	auth := serve.Auth{Dir: dir, BindKind: kind}
-	p := newPageQuestions(nil, dir, filepath.Join(dir, "answers.log"), auth.AnyMayAnswerQuestions)
+	prompts := newDialogs(tmux.NewFake(func([]string) (string, error) { return "", nil }), filepath.Join(dir, "answers.log")) // no pane has one
+	p := prompts.onPage(dir, &serve.Auth{Dir: dir, BindKind: kind})
 	p.broker.Known = func(_, pane string) bool { return pane == "%1" }
-	approvalsAllowed.Store(false)
-	p.broker.AllowedApprovals = func() (bool, error) { return approvalsAllowed.Load(), nil }
+	p.sessions = func(_, pane string) ([]string, error) { return map[string][]string{"%1": {"asker"}}[pane], nil }
 	running := make(chan struct{})
 	p.broker.OnRun = func() { p.ours.Store(true); close(running) }
 	cfg.QuestionReply, cfg.QuestionsSwitch = p.reply, p.flip
+	cfg.ManagerDialogReply = prompts.reply
 	cfg.ManagerDialogs = func() ([]serve.LiveDialog, error) {
 		held, err := p.list()
 		dialogs := []serve.LiveDialog{{Session: "w", Nonce: "n", Body: "ls", Options: []serve.LiveDialogOption{{Num: 1, Label: "Yes"}}}}
@@ -179,7 +194,7 @@ func TestQuestionsRight(t *testing.T) {
 		if got := <-out; got != "" {
 			t.Errorf("after off the hook prints %s", got)
 		}
-		if err := p.flip(true); err != nil {
+		if err := p.flip(true, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -425,6 +440,35 @@ type hookTmux struct {
 	asked []string
 	cwds  []string                            // the folders the pane check got
 	reply func(args []string) (string, error) // nil: none of its own
+	opts  map[string]string                   // the pane options the hooks set, by name
+	notes []string                            // the notes the hooks sent the coordinators: "page" or "plain"
+}
+
+var formatToken = regexp.MustCompile(`#\{([^}]+)\}`)
+
+// userAnswers is where the pane's options say the user answers (agent.UserAnswers), and the notes sent so far.
+func (h *hookTmux) userAnswers() (where, notes string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return agent.UserAnswers(h.opts[agent.OptUserAnswers], h.opts[agent.OptQuestion]), strings.Join(h.notes, " ")
+}
+
+// set keeps the options a tmux command sets or unsets on a pane.
+func (h *hookTmux) set(args []string) {
+	for len(args) > 0 {
+		cmd := args
+		if i := slices.Index(args, ";"); i >= 0 {
+			cmd, args = args[:i], args[i+1:]
+		} else {
+			args = nil
+		}
+		switch {
+		case len(cmd) == 6 && cmd[0] == "set-option" && cmd[1] == "-p":
+			h.opts[cmd[4]] = cmd[5]
+		case len(cmd) == 5 && cmd[0] == "set-option" && cmd[1] == "-pu":
+			delete(h.opts, cmd[4])
+		}
+	}
 }
 
 func (h *hookTmux) folders() string {
@@ -436,10 +480,18 @@ func (h *hookTmux) folders() string {
 func (h *hookTmux) run(args []string) (string, error) {
 	h.mu.Lock()
 	h.asked = append(h.asked, strings.Join(args, " "))
+	h.set(args)
+	answers, question := h.opts[agent.OptUserAnswers], h.opts[agent.OptQuestion]
 	h.mu.Unlock()
 	switch {
 	case args[0] == "display": // notify.OnPage: a pane with @dev_notify off
 		return tmux.FormatRow("off", "", "0", "w", "$1", "", "", "", "0", "0", "0", "/tmp/tmux", "1", "", ""), nil
+	case args[0] == "display-message" && strings.Contains(args[len(args)-1], agent.OptUserAnswers): // leavePage
+		var row []string
+		for _, m := range formatToken.FindAllStringSubmatch(args[len(args)-1], -1) {
+			row = append(row, map[string]string{agent.OptUserAnswers: answers, agent.OptQuestion: question, "socket_path": "/tmp/tmux"}[m[1]])
+		}
+		return tmux.FormatRow(row...), nil
 	case args[len(args)-1] == "#{socket_path}":
 		return "/tmp/tmux\n", nil
 	case h.reply != nil:
@@ -458,10 +510,24 @@ func (h *hookTmux) all() string {
 // the tmux itself says.
 func codexHookTmux(t *testing.T, own *bool) *hookTmux {
 	t.Helper()
-	h := &hookTmux{}
-	oldTmux, oldPane := questionTmux, codexHookPane
-	t.Cleanup(func() { questionTmux, codexHookPane = oldTmux, oldPane })
+	h := &hookTmux{opts: map[string]string{}}
+	oldTmux, oldPane, oldHook := questionTmux, codexHookPane, pageHook
+	t.Cleanup(func() { questionTmux, codexHookPane, pageHook = oldTmux, oldPane, oldHook })
 	questionTmux = func() *tmux.Client { return tmux.NewFake(h.run) }
+	pageHook = func(_ *tmux.Client, _ control.Clock, _ string, input []byte) error {
+		note := "plain"
+		if n, ok := inbox.FromHook("w", input); !ok || n.Kind != inbox.Decision {
+			note = "none"
+		} else if n.OnPage {
+			note = "page"
+		} else if where, _ := h.userAnswers(); where != "" {
+			return nil // as WorkerHook: the user has it
+		}
+		h.mu.Lock()
+		h.notes = append(h.notes, note)
+		h.mu.Unlock()
+		return nil
+	}
 	if own != nil {
 		codexHookPane = func(_ *tmux.Client, cwd, pane string) (bool, error) {
 			h.mu.Lock()
@@ -511,8 +577,8 @@ func heldApproval(t *testing.T, p *pageQuestions, h *hookTmux, done <-chan hookE
 			t.Fatalf("not held: %+v", end)
 		default:
 		}
-		if held := p.broker.List(); len(held) == 1 && strings.Contains(h.all(), agent.OptUserAnswers) {
-			return held[0]
+		if _, notes := h.userAnswers(); len(p.broker.List()) == 1 && notes != "" { // the last the hook does once held
+			return p.broker.List()[0]
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -527,8 +593,8 @@ const (
 
 // The Codex hook prints exactly the user's decision, and only an approval's answer gives one: picks never allow a command.
 func TestCodexApprovalOnPage(t *testing.T) {
-	_, p, _ := questionsServer(t, serve.Loopback)
-	approvalsAllowed.Store(true)
+	srv, p, dir := questionsServer(t, serve.Loopback)
+	answersQuestionsPhone(t, srv, dir)
 	own := true
 	for _, tt := range []struct {
 		name  string
@@ -568,13 +634,129 @@ func TestCodexApprovalOnPage(t *testing.T) {
 		if strings.Contains(asked, agent.InTerminal) || strings.Contains(asked, "@agent_state working") {
 			t.Errorf("%s: the pane after the answer:\n%s", tt.name, asked)
 		}
+		// Answered: the user answers nothing there any more, and no second note says so
+		if where, notes := h.userAnswers(); where != "" || notes != "page" || h.opts[agent.OptQuestion]+h.opts[agent.OptUserAnswers] != "" {
+			t.Errorf("%s: after the answer the user answers %q, notes %q, options %v", tt.name, where, notes, h.opts)
+		}
+	}
+}
+
+// holdTwoApprovals holds two approvals of pane %1, and gives them with the end of each hook, by command.
+func holdTwoApprovals(t *testing.T, p *pageQuestions, h *hookTmux) (held []pageask.Held, ends map[string]<-chan hookEnd) {
+	t.Helper()
+	ends = map[string]<-chan hookEnd{}
+	for i, command := range []string{"ls one", "ls two"} {
+		ends[command] = codexHook(t, "%1", codexHookInput(t, "/w", command, "Why"))
+		// One after the other: a test's environment isn't set from two goroutines at once
+		for wait := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			_, notes := h.userAnswers()
+			if held = p.broker.List(); len(held) == i+1 && notes == strings.TrimSpace(strings.Repeat("page ", i+1)) {
+				break
+			}
+			if time.Now().After(wait) {
+				t.Fatalf("held %+v, notes %q", held, notes)
+			}
+		}
+	}
+	return held, ends
+}
+
+// Two commands of one answer are two cards of one pane, each answered by its own id. Whichever ends first, the pane goes
+// on saying the user answers on the page while the other waits, also after a command that ran recorded it working.
+func TestCodexApprovalsTwoAtOnce(t *testing.T) {
+	srv, p, dir := questionsServer(t, serve.Loopback)
+	answersQuestionsPhone(t, srv, dir)
+	own := true
+	for _, namedFirst := range []bool{true, false} {
+		h := codexHookTmux(t, &own)
+		held, ends := holdTwoApprovals(t, p, h)
+		cards := []serve.LiveDialog{heldDialog(held[0], dialogPane{Session: "w"}), heldDialog(held[1], dialogPane{Session: "w"})}
+		if cards[0].Nonce == cards[1].Nonce || cards[0].Key == cards[1].Key || cards[0].Body == cards[1].Body || cards[0].ReadOnly || cards[1].ReadOnly {
+			t.Fatalf("the two cards: %+v", cards)
+		}
+		// The mark names the one that wrote last
+		first, second := held[0], held[1]
+		if strings.HasPrefix(h.opts[agent.OptUserAnswers], first.ID+" ") != namedFirst {
+			first, second = second, first
+		}
+		if got, err := p.broker.AnswerApproval(first.ID, first.Digest, true); got != pageask.Sent || err != nil {
+			t.Fatalf("allow: %q %v", got, err)
+		}
+		if end := over(t, ends[first.Approval.Command]); end.out != codexAllow || end.errOut != "" {
+			t.Errorf("the one allowed ends with %+v", end)
+		}
+		where, _ := h.userAnswers()
+		state, waitsFor := agent.OnPageState(agent.Working, "", h.opts[agent.OptUserAnswers], h.opts[agent.OptQuestion])
+		if l := p.broker.List(); len(l) != 1 || l[0].ID != second.ID || where != agent.OnPage || !strings.HasPrefix(h.opts[agent.OptUserAnswers], second.ID+" ") ||
+			state != agent.Waiting || waitsFor != agent.PermissionPrompt {
+			t.Errorf("named first %v: after the first answer held %+v, the user answers %q by %q, a working pane reads %s", namedFirst, l, where, h.opts[agent.OptUserAnswers], state)
+		}
+		if got, err := p.broker.AnswerApproval(second.ID, second.Digest, false); got != pageask.Sent || err != nil {
+			t.Fatalf("deny: %q %v", got, err)
+		}
+		if end := over(t, ends[second.Approval.Command]); end.out != codexDeny || end.errOut != "" {
+			t.Errorf("the one denied ends with %+v", end)
+		}
+		if where, notes := h.userAnswers(); where != "" || notes != "page page" || h.opts[agent.OptQuestion]+h.opts[agent.OptUserAnswers] != "" {
+			t.Errorf("named first %v: after both the user answers %q, notes %q, options %v", namedFirst, where, notes, h.opts)
+		}
+	}
+}
+
+// Of two approvals of one pane one goes to the terminal, whichever the mark named: the pane goes on saying the user
+// answers the other on the page, and once that is answered, that they answer in the terminal.
+func TestCodexApprovalsOneToTerminal(t *testing.T) {
+	srv, p, dir := questionsServer(t, serve.Loopback)
+	answersQuestionsPhone(t, srv, dir)
+	own := true
+	for _, namedFirst := range []bool{true, false} {
+		h := codexHookTmux(t, &own)
+		held, ends := holdTwoApprovals(t, p, h)
+		taken, kept := held[0], held[1]
+		if strings.HasPrefix(h.opts[agent.OptUserAnswers], taken.ID+" ") != namedFirst {
+			taken, kept = kept, taken
+		}
+		if got, err := p.broker.ToTerminal(taken.ID, taken.Digest); got != pageask.Terminal || err != nil {
+			t.Fatalf("to the terminal: %q %v", got, err)
+		}
+		if end := over(t, ends[taken.Approval.Command]); end.out != "" || end.errOut != "" {
+			t.Errorf("the one taken ends with %+v", end)
+		}
+		if where, notes := h.userAnswers(); where != agent.OnPage || !strings.HasPrefix(h.opts[agent.OptUserAnswers], kept.ID+" ") || notes != "page page" {
+			t.Errorf("named first %v: one taken, the user answers %q by %q, notes %q", namedFirst, where, h.opts[agent.OptUserAnswers], notes)
+		}
+		if got, err := p.broker.AnswerApproval(kept.ID, kept.Digest, true); got != pageask.Sent || err != nil {
+			t.Fatalf("allow: %q %v", got, err)
+		}
+		if end := over(t, ends[kept.Approval.Command]); end.out != codexAllow || end.errOut != "" {
+			t.Errorf("the one allowed ends with %+v", end)
+		}
+		if where, notes := h.userAnswers(); where != agent.InTerminal || h.opts[agent.OptUserAnswers] != taken.ID+" "+agent.InTerminal || notes != "page page" {
+			t.Errorf("named first %v: the other allowed, the user answers %q by %q, notes %q", namedFirst, where, h.opts[agent.OptUserAnswers], notes)
+		}
+	}
+}
+
+// A hook stopped while it holds (Codex interrupted) takes its mark and sends no note: no dialog opens.
+func TestCodexApprovalStopped(t *testing.T) {
+	_, _, dir := questionsServer(t, serve.Loopback)
+	h := codexHookTmux(t, nil)
+	c := questionTmux()
+	if err := agent.MarkApproval(c, "%1", "Bash", "a", strconv.Itoa(os.Getpid()), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := leavePage(c, dir, "%1", "Bash", "a", []byte(codexHookInput(t, "/w", "ls", "Why")), pageHold{held: true, stopped: true}); err != nil {
+		t.Fatal(err)
+	}
+	if where, notes := h.userAnswers(); where != "" || notes != "" || len(h.opts) != 0 {
+		t.Errorf("stopped, the user answers %q, notes %q, options %v", where, notes, h.opts)
 	}
 }
 
 // What the page can't answer stays silent, so Codex's own dialog opens: stdout empty, exit 0.
 func TestCodexApprovalLetGo(t *testing.T) {
-	_, p, dir := questionsServer(t, serve.Loopback)
-	approvalsAllowed.Store(true)
+	srv, p, dir := questionsServer(t, serve.Loopback)
+	allowed := answersQuestionsPhone(t, srv, dir)
 	own := true
 	h := codexHookTmux(t, &own)
 	ask := codexHookInput(t, "/w", "ls", "Why")
@@ -597,11 +779,32 @@ func TestCodexApprovalLetGo(t *testing.T) {
 	if asked := h.all(); !strings.HasSuffix(asked, "set-option -p -t %1 "+agent.OptUserAnswers+" "+held.ID+" "+agent.InTerminal) {
 		t.Errorf("the pane after a let-go to the terminal:\n%s", asked)
 	}
+	if where, notes := h.userAnswers(); where != agent.InTerminal || notes != "page" {
+		t.Errorf("taken to the terminal the user answers %q, notes %q", where, notes)
+	}
+
+	// Let go by the switch while held: Codex's dialog opens with nobody told to leave it, so the plain note goes out again
+	h = codexHookTmux(t, &own)
+	done = codexHook(t, "%1", ask)
+	heldApproval(t, p, h, done)
+	if where, notes := h.userAnswers(); where != agent.OnPage || notes != "page" || strings.Contains(h.opts[agent.OptQuestion], "ls") {
+		t.Errorf("held, the user answers %q, notes %q, the question %s", where, notes, h.opts[agent.OptQuestion])
+	}
+	if err := p.flip(false, true); err != nil {
+		t.Fatal(err)
+	}
+	silent("switched off while held", over(t, done))
+	if where, notes := h.userAnswers(); where != "" || notes != "page plain" || h.opts[agent.OptQuestion]+h.opts[agent.OptUserAnswers] != "" {
+		t.Errorf("switched off while held the user answers %q, notes %q, options %v", where, notes, h.opts)
+	}
+	if err := p.flip(true, true); err != nil {
+		t.Fatal(err)
+	}
 
 	h = codexHookTmux(t, &own)
-	approvalsAllowed.Store(false)
+	allowed(false)
 	silent("no answers device", over(t, codexHook(t, "%1", ask)))
-	approvalsAllowed.Store(true)
+	allowed(true)
 	if err := pageask.Switch(dir, false); err != nil {
 		t.Fatal(err)
 	}
@@ -676,8 +879,8 @@ func TestCodexApprovalLetGo(t *testing.T) {
 
 // An approval is asked only for the pane whose own codex runs the hook: never for the one Codex pane in its directory.
 func TestCodexApprovalOwnPane(t *testing.T) {
-	_, p, _ := questionsServer(t, serve.Loopback)
-	approvalsAllowed.Store(true)
+	srv, p, dir := questionsServer(t, serve.Loopback)
+	answersQuestionsPhone(t, srv, dir)
 	cwd, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

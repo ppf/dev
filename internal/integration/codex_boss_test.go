@@ -56,7 +56,7 @@ func appendLine(path string, v any) {
 
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == "debug" && os.Args[2] == "models" {
-		fmt.Println("{\"models\":[{\"slug\":\"gpt-6.3-astra\"}]}")
+		fmt.Println("{\"models\":[{\"slug\":\"gpt-6.3-astra\",\"supported_reasoning_levels\":[{\"effort\":\"medium\"}]}]}")
 		return
 	}
 	dir := os.Getenv("CODEX_STUB_DIR")

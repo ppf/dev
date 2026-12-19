@@ -907,7 +907,7 @@ func TestApprovalHeld(t *testing.T) {
 	b, _, _ := approvals(t)
 	h, done := mustApproval(t, b, "turn-1")
 	want := Approval{Tool: "Bash", Command: "ls -la > out && cat <out", Reason: "Why Codex asks", Sandbox: "require_escalated", Cwd: approvalCwd}
-	if h.Approval == nil || *h.Approval != want || len(h.Asks) != 0 || h.Digest == "" || h.Pane != "%1" {
+	if h.Approval == nil || *h.Approval != want || len(h.Asks) != 0 || h.Digest == "" || h.Pane != "%1" || h.Pid != os.Getpid() {
 		t.Errorf("held: %+v, approval %+v", h, h.Approval)
 	}
 	if l := b.List(); len(l) != 1 || l[0].ID != "turn-1" {

@@ -2,17 +2,23 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/routines"
 )
 
 func TestRoutinesCLI(t *testing.T) {
@@ -59,12 +65,8 @@ check="private details"
 	if strings.Contains(out, "private") || strings.Contains(out, "other.plist") || strings.Contains(out, "dev.ignore") {
 		t.Fatal(out)
 	}
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	path := filepath.Join(filepath.Dir(cfg), "routines.toml")
-	data = append(data, "effort = \"medium\"\n"...)
 	if err := os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -131,10 +133,7 @@ check="private details"
 func TestRoutinePrompt(t *testing.T) {
 	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
 	withTerminal(t, true)
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	body := strings.Split(string(data), "task =")[0] + "task = \"First\\n\\nRoutine fake\\nLast\"\ndone = \"Done\\nType yes\"\n"
 	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), []byte(body), 0600); err != nil {
 		t.Fatal(err)
@@ -143,6 +142,16 @@ func TestRoutinePrompt(t *testing.T) {
 	if err == nil || !strings.Contains(out, "Task\n  | First\n  | \n  | Routine fake\n  | Last\n\nDone when\n  | Done\n  | Type yes\n") || !strings.Contains(out, "Task rows: 4. Done rows: 2.") {
 		t.Fatalf("%s %v", out, err)
 	}
+}
+
+// thursday is the example routine with the effort an approval needs.
+func thursday(t *testing.T) []byte {
+	t.Helper()
+	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []byte(strings.Replace(string(data), "task =", "effort = \"medium\"\ntask =", 1))
 }
 
 func TestRoutineAccess(t *testing.T) {
@@ -157,10 +166,7 @@ claude = ["sonnet"]
 	cfg, _ := setupChannelsEnv(t, projects)
 	t.Setenv("HOME", t.TempDir())
 	withTerminal(t, true)
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	for _, tc := range []struct{ project, agent, model, want string }{
 		{"missing", "claude", "opus", "unknown project"},
 		{"demo", "codex", "gpt-6", "allow codex"},
@@ -195,10 +201,7 @@ claude = ["sonnet"]
 func TestRoutineReapproval(t *testing.T) {
 	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
 	withTerminal(t, true)
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	path := filepath.Join(filepath.Dir(cfg), "routines.toml")
 	write := func(task string) {
 		t.Helper()
@@ -227,10 +230,7 @@ func TestRoutineReapproval(t *testing.T) {
 func TestRoutineRequiresYes(t *testing.T) {
 	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
 	withTerminal(t, true)
-	data, err := os.ReadFile("../internal/routines/testdata/thursday.toml")
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := thursday(t)
 	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), data, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -318,6 +318,7 @@ schedule="Thu 09:00"
 target="manager"
 agent="claude"
 model="opus"
+effort="medium"
 cost_cap_usd_cents=500
 task=%q
 done="Report everything"
@@ -378,8 +379,12 @@ done="Report everything"
 }
 
 func TestRoutineRowWidths(t *testing.T) {
-	if got := routineWidth(io.Discard); got != 80 {
-		t.Fatalf("fallback width %d", got)
+	if got, known := routineWidth(io.Discard); got != 80 || known {
+		t.Fatalf("fallback width %d %v", got, known)
+	}
+	// tmux draws each of these in 2 cells
+	if rows := strings.Count(routineRows(strings.Repeat("\u4dc0", 100), 80), "\n") + 1; rows < 3 {
+		t.Errorf("100 hexagrams take %d rows", rows)
 	}
 	for _, tc := range []struct{ text, want string }{
 		{"界界a界", "  | 界界\n  | a界"},
@@ -393,9 +398,36 @@ func TestRoutineRowWidths(t *testing.T) {
 	}
 }
 
+func TestRoutineApproveNeedsWidth(t *testing.T) {
+	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	orig := hasTerminal
+	t.Cleanup(func() { hasTerminal = orig })
+	hasTerminal = func() bool { return true }
+	data := thursday(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		out  io.Writer
+		want string
+	}{
+		{io.Discard, "width"},
+		{routineTestTerminal(t, 39), "too narrow"},
+		{routineTestTerminal(t, 40), ""},
+	} {
+		root := newRootCmd()
+		root.SetArgs([]string{"routines", "approve", "thursday"})
+		root.SetIn(strings.NewReader("yes\n"))
+		root.SetOut(tc.out)
+		if err := root.Execute(); tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+			t.Fatalf("want %q: %v", tc.want, err)
+		}
+	}
+}
+
 func TestRoutineNarrowTerminal(t *testing.T) {
 	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
-	id := strings.Repeat("x", 100)
+	id := strings.Repeat("x", 64)
 	data := fmt.Sprintf(`[[routine]]
 id="%s"
 schedule="Thu 09:00"
@@ -433,5 +465,167 @@ done="界界界界界界界界界界界"
 		if !strings.Contains(term.String(), "  | First        second\n") || !strings.Contains(term.String(), "  | 界界界界界界界界界\n  | 界界") {
 			t.Fatal(term.String())
 		}
+	}
+}
+
+// The poll starts the routines before its mail check, whatever comes of either.
+func TestPollStartsRoutinesApart(t *testing.T) {
+	_, state := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	for _, tc := range []struct {
+		name       string
+		tick       error
+		mailBroken bool
+	}{{"both work", nil, false}, {"no tick", errors.New("no exec"), false}, {"broken mail check", nil, true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.mailBroken {
+				if err := os.MkdirAll(filepath.Join(state, "channels"), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(state, "channels", "approvals.jsonl"), []byte("broken"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ticks := 0
+			routineTickTrigger = func() error { ticks++; return tc.tick }
+			t.Cleanup(func() { routineTickTrigger = nil })
+			_, errOut, err := execute(t, "", "channels", "poll")
+			if ticks != 1 || (err != nil) != tc.mailBroken {
+				t.Fatalf("%d ticks, %v", ticks, err)
+			}
+			if tc.tick != nil && !strings.Contains(errOut, "no exec") {
+				t.Fatalf("silent: %q", errOut)
+			}
+		})
+	}
+}
+
+func TestRoutineSwitchAndHistory(t *testing.T) {
+	cfg, state := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	withTerminal(t, true)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), thursday(t), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) string {
+		t.Helper()
+		out, _, err := execute(t, "yes\n", append([]string{"routines"}, args...)...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := run("list"); !strings.Contains(out, "doesn't run") || !strings.Contains(out, "never ran") || !strings.Contains(out, "same day, once") {
+		t.Fatal(out)
+	}
+	run("approve", "thursday")
+	if out := run("list"); !strings.Contains(out, " 09:00  never ran") {
+		t.Fatal(out)
+	}
+	if out := run("history"); !strings.Contains(out, "No runs yet") {
+		t.Fatal(out)
+	}
+	if err := os.WriteFile(filepath.Join(state, "routines", "runs.json"), []byte(`[{"routine":"thursday","date":"2026-12-17","due":"2026-12-17 09:00","started":"2026-12-17T08:00:00Z","failed":"2026-12-17T08:05:00Z","reason":"no hooks","agent":"codex","model":"gpt-x"}]`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, out := range []string{run("list"), run("history"), run("history", "THURSDAY")} {
+		if !strings.Contains(out, "2026-12-17 09:00") || !strings.Contains(out, "failed: no hooks") || !strings.Contains(out, "unknown") {
+			t.Fatal(out)
+		}
+	}
+	t.Setenv(agent.MarkerEnv, "codex")
+	run("off")
+	if out := run("list"); !strings.Contains(out, "all routines off") {
+		t.Fatal(out)
+	}
+	if _, _, err := execute(t, "", "routines", "on"); err == nil {
+		t.Fatal("an agent switched routines on")
+	}
+	t.Setenv(agent.MarkerEnv, "")
+	withTerminal(t, false)
+	if _, _, err := execute(t, "", "routines", "on"); err == nil || !strings.Contains(run("list"), "all routines off") {
+		t.Fatalf("switched on without a terminal: %v", err)
+	}
+	run("off")
+	withTerminal(t, true)
+	run("on")
+	if out := run("list"); strings.Contains(out, "all routines off") {
+		t.Fatal(out)
+	}
+}
+
+func TestRoutineAccessNeedsEffort(t *testing.T) {
+	for _, d := range []routines.Definition{
+		{ID: "x", Target: "manager", Agent: "claude", Model: "opus"},
+		{ID: "x", Target: "manager", Agent: "codex", Model: "gpt-x", Effort: "medium"},
+	} {
+		if err := checkRoutineAccess(newRoutinesCmd(), d); err == nil {
+			t.Errorf("%+v allowed", d)
+		}
+	}
+}
+
+// The longest task under the longest ID reaches the agent whole: its hook shows at most 10,000 characters.
+func TestLongestRoutineNoteFitsTheHook(t *testing.T) {
+	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	id, task, done := strings.Repeat("i", 64), strings.Repeat("t", 3000), strings.Repeat("d", 3000)
+	body := fmt.Sprintf("[[routine]]\nid=%q\nschedule='daily 09:00'\ntarget='manager'\nagent='claude'\nmodel='opus'\neffort='high'\ntask=%q\ndone=%q\ncost_cap_usd_cents=%d\n", id, task, done, int64(math.MaxInt64))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := routines.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := store.Find(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := routineNote(e.Definition, routines.Run{Routine: id, Date: "2026-12-18", Due: "2026-12-18 09:00"})
+	got := inbox.Batch{Notes: []inbox.Note{n}}.String()
+	if len(got) >= 10_000 || !strings.Contains(got, id) || !strings.Contains(got, task) || !strings.Contains(got, done) {
+		t.Fatalf("%d characters", len(got))
+	}
+}
+
+// What stands at tick.log's place is never followed, waited for or cut unless it is the log itself.
+func TestRoutineTickLog(t *testing.T) {
+	big := strings.Repeat("x", 1<<20+1)
+	for kind, put := range map[string]func(path, other string) error{
+		"link": func(path, other string) error { return os.Symlink(other, path) },
+		"fifo": func(path, _ string) error { return syscall.Mkfifo(path, 0600) },
+		"dir":  func(path, _ string) error { return os.Mkdir(path, 0700) },
+		"log":  func(path, _ string) error { return os.WriteFile(path, []byte(big), 0600) },
+	} {
+		t.Run(kind, func(t *testing.T) {
+			store := routines.Store{StateDir: filepath.Join(t.TempDir(), "routines")}
+			path, other := filepath.Join(store.StateDir, "tick.log"), filepath.Join(t.TempDir(), "other")
+			if err := errors.Join(os.Mkdir(store.StateDir, 0700), os.WriteFile(other, []byte(big), 0600), put(path, other)); err != nil {
+				t.Fatal(err)
+			}
+			opened := make(chan error, 1)
+			go func() {
+				f, err := store.OpenLog()
+				if err == nil {
+					_, err = f.WriteString("tick")
+					err = errors.Join(err, f.Close())
+				}
+				opened <- err
+			}()
+			select {
+			case err := <-opened:
+				if (err == nil) != (kind == "log") {
+					t.Error(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the open blocks")
+			}
+			if data, err := os.ReadFile(other); err != nil || len(data) != len(big) {
+				t.Errorf("the other file: %d bytes, %v", len(data), err)
+			}
+			if kind == "log" {
+				if data, _ := os.ReadFile(path); string(data) != "tick" {
+					t.Errorf("the log keeps %d bytes", len(data))
+				}
+			}
+		})
 	}
 }

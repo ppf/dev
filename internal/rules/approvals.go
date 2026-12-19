@@ -501,6 +501,19 @@ func (s *Store) Approve(scope string, number int, expectedSHA256, via string) (R
 // Withdraw records a withdrawal of the current approval for (scope, number), attributed to via.
 // When expectedSHA256 is non-empty, it must match the last approved sha256.
 func (s *Store) Withdraw(scope string, number int, expectedSHA256, via string) (Record, error) {
+	return s.withdraw(scope, number, expectedSHA256, via, false)
+}
+
+// WithdrawActive is Withdraw of a rule that is active with the text approvedSHA256 names. The lock's holder reads the
+// rule's file again, and one changed, gone, paused or not approved any more is ErrChanged.
+func (s *Store) WithdrawActive(scope string, number int, approvedSHA256, via string) (Record, error) {
+	if approvedSHA256 == "" {
+		return Record{}, fmt.Errorf("%w: the approved sha256 is required", ErrInvalid)
+	}
+	return s.withdraw(scope, number, approvedSHA256, via, true)
+}
+
+func (s *Store) withdraw(scope string, number int, expectedSHA256, via string, onlyActive bool) (Record, error) {
 	if err := ValidateScope(scope); err != nil {
 		return Record{}, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
@@ -516,6 +529,17 @@ func (s *Store) Withdraw(scope string, number int, expectedSHA256, via string) (
 
 	var rec Record
 	err := s.withWriteLock(func(dirFD int, base string) error {
+		if onlyActive {
+			all, err := s.loadAt(dirFD, base)
+			if err != nil {
+				return err
+			}
+			if !slices.ContainsFunc(all, func(r Rule) bool {
+				return r.Scope == scope && r.Number == number && r.State == StateActive && r.ApprovedSHA256 == expectedSHA256
+			}) {
+				return fmt.Errorf("%w: rule #%d (%s) is not active with the approved text shown", ErrChanged, number, scope)
+			}
+		}
 		records, err := readApprovalsAt(dirFD, base, s.ApprovalsPath)
 		if err != nil {
 			return err

@@ -47,6 +47,12 @@ func IsNoServer(err error) bool {
 		strings.Contains(e.Stderr, "error connecting") && strings.Contains(e.Stderr, "No such file or directory"))
 }
 
+// IsDuplicateSession reports a failed new-session whose name another call took first.
+func IsDuplicateSession(err error) bool {
+	e, ok := errors.AsType[*Error](err)
+	return ok && strings.Contains(e.Stderr, "duplicate session")
+}
+
 // IsNoTarget reports a failed tmux call whose -t target names no session or window.
 func IsNoTarget(err error) bool {
 	e, ok := errors.AsType[*Error](err)
@@ -58,6 +64,12 @@ func IsNoTarget(err error) bool {
 func IsNoSession(err error) bool {
 	e, ok := errors.AsType[*Error](err)
 	return ok && strings.Contains(e.Stderr, "no current target")
+}
+
+// TimedOut reports a tmux call killed at the client's time limit (WithTimeout): its exit status says nothing of the
+// server, least of all that a session is gone.
+func TimedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded)
 }
 
 type runner func(args, env []string, dir string) (stdout, stderr []byte, err error)
@@ -198,7 +210,14 @@ func (c *Client) ServerDir() (string, error) {
 		return os.Readlink("/proc/" + pid + "/cwd")
 	}
 	// Absolute: popups and run-shell get the tmux server's PATH
-	out, err := exec.Command("/usr/sbin/lsof", "-a", "-p", pid, "-d", "cwd", "-Fn").Output()
+	ctx := context.Background()
+	if c.timeout > 0 {
+		// lsof waits on a dead mount as tmux does on a hung server
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	out, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-a", "-p", pid, "-d", "cwd", "-Fn").Output()
 	if err != nil {
 		if e, ok := errors.AsType[*exec.ExitError](err); ok {
 			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(e.Stderr)))

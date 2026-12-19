@@ -39,6 +39,11 @@ func TestDefinitions(t *testing.T) {
 			t.Errorf("accepted %q", to)
 		}
 	}
+	for length, ok := range map[int]bool{64: true, 65: false, 11000: false} {
+		if _, err := parse(strings.Replace(example, "thursday", strings.Repeat("a", length), 1)); (err == nil) != ok {
+			t.Errorf("an id of %d characters: %v", length, err)
+		}
+	}
 }
 
 func TestRoutineVisibleText(t *testing.T) {
@@ -48,7 +53,8 @@ func TestRoutineVisibleText(t *testing.T) {
 	}
 	for group, bad := range map[string]string{
 		"headless note": "\U0001d159",
-		"selectors":     "\ufe00\ufe0f\U000e0100", "ignorable": "\u034f", "filler": "\u3164", "braille": "\u2800", "blank lines": "\n \n\n  \n",
+		"jamo":          "\u1100", "extended jamo": "\ua960", "final jamo": "\ud7b0",
+		"selectors": "\ufe00\ufe0f\U000e0100", "ignorable": "\u034f", "filler": "\u3164", "braille": "\u2800", "blank lines": "\n \n\n  \n",
 	} {
 		t.Run(group, func(t *testing.T) {
 			for _, task := range []bool{false, true} {
