@@ -18,6 +18,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/pageask"
@@ -25,14 +26,19 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
-// askOnPage asks the AskUserQuestion call in a PreToolUse hook's input on the manager page and prints the answer for
-// Claude. It prints nothing when the page can't take it, so the dialog opens in the terminal, and never fails the hook.
-func askOnPage(cmd *cobra.Command) {
-	warn := func(err error) {
+// questionWarn says an error on cmd's stderr, which a hook may do without failing.
+func questionWarn(cmd *cobra.Command) func(error) {
+	return func(err error) {
 		if err != nil {
 			fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev question: "+err.Error())
 		}
 	}
+}
+
+// askOnPage asks the AskUserQuestion call in a PreToolUse hook's input on the manager page and prints the answer for
+// Claude. It prints nothing when the page can't take it, so the dialog opens in the terminal, and never fails the hook.
+func askOnPage(cmd *cobra.Command) {
+	warn := questionWarn(cmd)
 	pane := os.Getenv("TMUX_PANE")
 	if pane == "" || os.Getenv("GROK_HOOK_EVENT") != "" {
 		return
@@ -63,7 +69,101 @@ func askOnPage(cmd *cobra.Command) {
 		warn(err)
 		return
 	}
-	socket, err := c.Run("display-message", "-p", "-t", pane, "#{socket_path}")
+	holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: toolInput}, "question", func() error {
+		return waitOnPage(c, pane, id, input)
+	})
+}
+
+// Tests replace them.
+var (
+	questionTmux  = tmux.New
+	codexHookPane = agent.CodexHookPane
+)
+
+// approveOnPage asks the approval of a shell command in a Codex PermissionRequest hook's input on the manager page and
+// prints the user's decision for Codex. It prints nothing when the page can't take it, so Codex's own dialog opens in
+// the terminal, and never fails the hook.
+func approveOnPage(cmd *cobra.Command) {
+	warn := questionWarn(cmd)
+	// A panic would exit 2, which Codex takes as a deny
+	defer func() {
+		if r := recover(); r != nil {
+			warn(fmt.Errorf("the approval opens in the terminal: %v", r))
+		}
+	}()
+	// Its own pane or none: without it a hook could only be matched by its directory, which two sessions can share
+	pane := os.Getenv("TMUX_PANE")
+	if pane == "" {
+		return
+	}
+	input, err := io.ReadAll(cmd.InOrStdin())
+	if err != nil {
+		warn(err)
+		return
+	}
+	id, call, ok := pageask.HookApproval(input)
+	if !ok {
+		return
+	}
+	parsed, err := pageask.ParseApproval(id, call)
+	if err != nil {
+		return // not a shell command the page can show whole: a file change, say
+	}
+	approval := *parsed.Approval
+	approval.Cwd = hookCwd(input)
+	if !approvalOnPage(approval) {
+		return
+	}
+	dir, err := authDir()
+	if err != nil {
+		warn(err)
+		return
+	}
+	c := questionTmux()
+	if own, err := codexHookPane(c, approval.Cwd, pane); err != nil || !own {
+		warn(err)
+		return
+	}
+	// A call's pane stays out of every relay, as its questions do
+	if call, err := inbox.CallPane(c, pane); err != nil || call {
+		warn(err)
+		return
+	}
+	// After the answer the pane stays waiting until Codex's next hook: another approval of it may still be open
+	holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: call, Approval: true, Cwd: approval.Cwd}, "approval", func() error {
+		h := agent.ParseHook(input)
+		h.Event, h.NotificationType = "Notification", agent.PermissionPrompt
+		// Each on its own: the approval waits on the page whatever fails here
+		return errors.Join(agent.SetUserAnswers(c, pane, id, strconv.Itoa(os.Getpid())),
+			agent.Record(c, pane, agent.Waiting, agent.Session{}, h), notify.OnPage(c, pane, os.Getenv("__CFBundleIdentifier")))
+	})
+}
+
+// hookCwd is the folder a hook's input names under the exact key, "" for none: a struct would take "CWD" for it too.
+func hookCwd(input []byte) string {
+	var obj map[string]json.RawMessage
+	var cwd string
+	if json.Unmarshal(input, &obj) == nil && obj["cwd"] != nil {
+		_ = json.Unmarshal(obj["cwd"], &cwd) // not a string: none
+	}
+	return cwd
+}
+
+// approvalOnPage is whether the page may be asked a, which a card must show whole and as it runs: never with a character
+// a reader can't see (herd.MarkUnseen) in the command, the reason or the folder, an emoji's selector there even on its
+// emoji, a no-break space in the command or the folder, which isn't the space it looks like there, or a command longer
+// than a card takes.
+func approvalOnPage(a pageask.Approval) bool {
+	_, reason := herd.MarkUnseen(a.Reason)
+	return len(a.Command) <= maxOpenCodeBody && markUnseen(a.Command) == a.Command && !reason && markUnseen(a.Cwd) == a.Cwd &&
+		!strings.ContainsRune(a.Command+a.Reason+a.Cwd, '\ufe0f')
+}
+
+// holdOnPage holds w, the hook cmd's question or approval (what names it in a warning), on the page and prints its
+// answer for the agent. onHeld records the pane as waiting once the page has it; c is the tmux server of w's pane.
+func holdOnPage(cmd *cobra.Command, c *tmux.Client, w pageask.Waiting, what string, onHeld func() error) {
+	warn := questionWarn(cmd)
+	socket, err := c.Run("display-message", "-p", "-t", w.Pane, "#{socket_path}")
 	if err != nil {
 		warn(err)
 		return
@@ -73,26 +173,25 @@ func askOnPage(cmd *cobra.Command) {
 	ctx, cancel := context.WithTimeout(ctx, pageask.Limit)
 	defer cancel()
 	held := false
-	_, let, err := pageask.Hold(ctx, pageask.Waiting{
-		Dir: dir, Socket: strings.TrimSpace(socket), Pane: pane, ID: id, Input: toolInput,
-		OnHeld: func() {
-			held = true
-			warn(waitOnPage(c, pane, id, input))
-		},
-		Take: func(out []byte) error {
-			_, err := cmd.OutOrStdout().Write(append(out, '\n'))
-			return err
-		},
-	})
+	w.Socket = strings.TrimSpace(socket)
+	w.OnHeld = func() {
+		held = true
+		warn(onHeld())
+	}
+	w.Take = func(out []byte) error {
+		_, err := cmd.OutOrStdout().Write(append(out, '\n'))
+		return err
+	}
+	_, let, err := pageask.Hold(ctx, w)
 	if !held {
 		if err != nil && !pageask.NoServe(err) {
-			warn(fmt.Errorf("the question opens in the terminal: %w", err))
+			warn(fmt.Errorf("the %s opens in the terminal: %w", what, err))
 		}
 		return
 	}
-	// No boss relays a question the user took to the terminal; any other goes the way it did before the page had it
+	// No boss relays what the user took to the terminal; any other goes the way it did before the page had it
 	if let == pageask.LetTerminal {
-		warn(agent.SetUserAnswers(c, pane, id, agent.InTerminal))
+		warn(agent.SetUserAnswers(c, w.Pane, w.ID, agent.InTerminal))
 	}
 	warn(err)
 }
