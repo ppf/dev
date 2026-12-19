@@ -60,7 +60,7 @@ func (d *dialogs) readOpenCodeForm(r dialogPane, capture string) (v dialogView, 
 		}
 	}
 	keySum := sha256.Sum256(append([]byte(session+"\n"+id+"\n"), f.Raw...))
-	answered := r.Answered == id
+	answered := r.AnsweredForm == id
 	v = dialogView{pane: r, capture: capture, shown: true, form: &openCodeForm{api: api, session: session, form: f}, dlg: serve.LiveDialog{
 		Session:  r.Session,
 		Project:  r.Project,
@@ -78,6 +78,9 @@ func (d *dialogs) readOpenCodeForm(r dialogPane, capture string) (v dialogView, 
 		v.dlg.Cut, v.dlg.Unseen = v.dlg.Cut || cut, v.dlg.Unseen || marked != s
 		return marked
 	}
+	if f.Title != formTitle {
+		v.dlg.Head = mark(f.Title)
+	}
 	for _, field := range f.Fields {
 		q := serve.LiveQuestion{Question: mark(field.Description), Header: mark(field.Title), Multi: field.Type == formMany, NoText: !field.Custom}
 		for _, o := range field.Options {
@@ -92,6 +95,9 @@ func (d *dialogs) readOpenCodeForm(r dialogPane, capture string) (v dialogView, 
 	}
 	return v, true, nil
 }
+
+// formTitle is the title OpenCode's question tool gives every form: it tells nothing.
+const formTitle = "Questions"
 
 // The types of a form's field: one choice, many.
 const (
@@ -127,17 +133,29 @@ func formWhole(f opencode.Form) bool {
 	long := func(texts ...string) bool {
 		return slices.ContainsFunc(texts, func(t string) bool { return len(t) > maxOpenCodeNote })
 	}
-	keys := map[string]bool{}
+	if long(f.Title) {
+		return false
+	}
+	// What a reader takes text for: spaces run together, and an emoji's selector is hardly seen
+	look := func(text string) string {
+		return strings.ReplaceAll(strings.Join(strings.Fields(markUnseen(text)), " "), "\ufe0f", "")
+	}
+	// Two questions the card shows alike could be answered for one another
+	keys, asked := map[string]bool{}, map[[2]string]bool{}
 	for _, field := range f.Fields {
 		if field.Key == "" || keys[field.Key] || field.Description == "" || field.Type != formOne && field.Type != formMany ||
 			len(field.Options) == 0 && !field.Custom || long(field.Title, field.Description) {
 			return false
 		}
-		keys[field.Key] = true
+		shown := [2]string{look(field.Title), look(field.Description)}
+		if asked[shown] {
+			return false
+		}
+		keys[field.Key], asked[shown] = true, true
 		// Two labels the card shows alike are no choice
 		labels := map[string]bool{}
 		for _, o := range field.Options {
-			label := strings.Join(strings.Fields(markUnseen(o.Label)), " ")
+			label := look(o.Label)
 			if label == "" || o.Value != o.Label || labels[label] || long(o.Label, o.Description) {
 				return false
 			}
@@ -276,7 +294,7 @@ func (d *dialogs) replyForm(req serve.QuestionReply, device *openbot.Device, may
 // out, from another dev serve or after a restart neither.
 func (d *dialogs) answerForm(v dialogView, answer map[string]any) (res serve.DialogReplyResult, err error) {
 	pane := v.pane.Pane
-	if _, err := d.c.Run("set-option", "-p", "-t", pane, optAnswered, v.dlg.Nonce); err != nil {
+	if _, err := d.c.Run("set-option", "-p", "-t", pane, optAnsweredForm, v.dlg.Nonce); err != nil {
 		return res, nothingSent("can't mark the question answered", err)
 	}
 	if err := v.form.api.ReplyForm(v.form.session, v.form.form.ID, answer); err != nil {
@@ -285,7 +303,7 @@ func (d *dialogs) answerForm(v dialogView, answer map[string]any) (res serve.Dia
 			res.Result = pageask.Unknown
 			return res, err
 		}
-		_, uerr := d.c.Run("set-option", "-pu", "-t", pane, optAnswered)
+		_, uerr := d.c.Run("set-option", "-pu", "-t", pane, optAnsweredForm)
 		if opencode.FormSettled(err) {
 			// Answered in the terminal, or cancelled, since it was read
 			if uerr != nil {

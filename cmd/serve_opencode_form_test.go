@@ -76,6 +76,10 @@ func TestOpenCodeFormNotWhole(t *testing.T) {
 		"two labels that look alike":   {`"value":"Code","label":"Code"`, `"value":"Diff ","label":"Diff "`},
 		"two labels shown alike": {`{"value":"Diff","label":"Diff","description":"Show diff"},{"value":"Code","label":"Code","description":"Show code"}`,
 			`{"value":"Diff[U+200B]","label":"Diff[U+200B]","description":"Show diff"},{"value":"Diff\u200b","label":"Diff\u200b","description":"Show code"}`},
+		"two questions shown alike": {`"title":"Extras","description":"Pick extra rows"`, `"title":"Style ","description":"Which  output style?"`},
+		"two labels an emoji's selector apart": {`{"value":"Diff","label":"Diff","description":"Show diff"},{"value":"Code","label":"Code","description":"Show code"}`,
+			`{"value":"❤","label":"❤","description":"Show diff"},{"value":"❤\ufe0f","label":"❤\ufe0f","description":"Show code"}`},
+		"a title over the card's own":   {`"title":"Questions"`, `"title":"` + strings.Repeat("x", maxOpenCodeNote+1) + `"`},
 		"two fields of one key":         {`"key":"q1"`, `"key":"q0"`},
 		"a field without a key":         {`"key":"q1"`, `"key":""`},
 		"an ID no reply is routed by":   {`"id":"frm_1"`, `"id":"form_1"`},
@@ -92,6 +96,11 @@ func TestOpenCodeFormNotWhole(t *testing.T) {
 		if strings.Contains(form, "form_1") {
 			p.form = "ses_kid form_1"
 		}
+		// What tells the boss that the page answers it goes by the form alone
+		var f opencode.Form
+		if json.Unmarshal([]byte(form), &f) == nil && formWhole(f) {
+			t.Errorf("%s: taken for whole", name)
+		}
 		list, err := p.d.list()
 		if name == "more after the form" { // no JSON list any more: no card at all
 			if err == nil || len(list) != 0 {
@@ -107,8 +116,8 @@ func TestOpenCodeFormNotWhole(t *testing.T) {
 			continue
 		}
 		req := serve.QuestionReply{Session: "w", Nonce: list[0].Nonce, Key: list[0].Key, Picks: []pageask.Pick{{Options: []int{0}}, {Options: []int{0}}}}
-		if res, err := routeQuestionReply(p.d, nil)(req, testPhone, yes); (err == nil && res.Result != pageask.Gone) || len(p.replies) != 0 || p.answered != "" {
-			t.Errorf("%s: reply = %+v, %v; sent %q, answered %q", name, res, err, p.replies, p.answered)
+		if res, err := routeQuestionReply(p.d, nil)(req, testPhone, yes); (err == nil && res.Result != pageask.Gone) || len(p.replies) != 0 || p.formAnswered != "" {
+			t.Errorf("%s: reply = %+v, %v; sent %q, answered %q", name, res, err, p.replies, p.formAnswered)
 		}
 	}
 }
@@ -124,8 +133,8 @@ func TestOpenCodeFormReply(t *testing.T) {
 	reply := routeQuestionReply(p.d, nil)
 	res, err := reply(formReply(d, pageask.Pick{Options: []int{1}}, pageask.Pick{Options: []int{0}, Text: " my own "}), testPhone, yes)
 	want := `/api/session/ses_kid/form/frm_1/reply {"answer":{"q0":"Code","q1":["Usage","my own"]}}`
-	if err != nil || res.Result != pageask.Sent || !slices.Equal(p.replies, []string{want}) || p.answered != "frm_1" {
-		t.Fatalf("reply = %+v, %v; sent %q, answered %q", res, err, p.replies, p.answered)
+	if err != nil || res.Result != pageask.Sent || !slices.Equal(p.replies, []string{want}) || p.formAnswered != "frm_1" {
+		t.Fatalf("reply = %+v, %v; sent %q, answered %q", res, err, p.replies, p.formAnswered)
 	}
 	// The same card again: the form is gone from the server
 	if res, err := reply(formReply(d, pageask.Pick{Options: []int{0}}, pageask.Pick{Options: []int{0}}), testPhone, yes); err != nil || res.Result != pageask.Gone || len(p.replies) != 1 {
@@ -173,8 +182,8 @@ func TestOpenCodeFormReplyRefused(t *testing.T) {
 		p := newFormPane(t, "["+tc.form+"]")
 		res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), tc.picks...), testPhone, yes)
 		var refused serve.Refused
-		if !errors.As(err, &refused) || refused.Code != http.StatusBadRequest || res.Result != "" || len(p.replies) != 0 || p.answered != "" {
-			t.Errorf("%s: reply = %+v, %v; sent %q, answered %q", name, res, err, p.replies, p.answered)
+		if !errors.As(err, &refused) || refused.Code != http.StatusBadRequest || res.Result != "" || len(p.replies) != 0 || p.formAnswered != "" {
+			t.Errorf("%s: reply = %+v, %v; sent %q, answered %q", name, res, err, p.replies, p.formAnswered)
 		}
 	}
 }
@@ -209,8 +218,8 @@ func TestOpenCodeFormReplyNotSent(t *testing.T) {
 	if _, err := reply(formReply(d, picks...), testPhone, yes); !errors.As(err, &refused) || refused.Code != http.StatusConflict {
 		t.Errorf("switched off: %v", err)
 	}
-	if len(p.replies) != 0 || p.answered != "" {
-		t.Errorf("sent %q, answered %q", p.replies, p.answered)
+	if len(p.replies) != 0 || p.formAnswered != "" {
+		t.Errorf("sent %q, answered %q", p.replies, p.formAnswered)
 	}
 	logged, _ := os.ReadFile(p.log)
 	if n := strings.Count(string(logged), "\n"); n != 5 || strings.Contains(string(logged), "Delete all") {
@@ -226,24 +235,24 @@ func TestOpenCodeFormReplyServer(t *testing.T) {
 	p.status = http.StatusBadRequest
 	res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes)
 	var refused serve.Refused
-	if !errors.As(err, &refused) || refused.Code != http.StatusConflict || res.Result != "" || p.answered != "" || len(p.replies) != 1 {
-		t.Errorf("refused by the server: %+v, %v; answered %q", res, err, p.answered)
+	if !errors.As(err, &refused) || refused.Code != http.StatusConflict || res.Result != "" || p.formAnswered != "" || len(p.replies) != 1 {
+		t.Errorf("refused by the server: %+v, %v; answered %q", res, err, p.formAnswered)
 	}
 	p.status = http.StatusBadGateway
-	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err == nil || res.Result != pageask.Unknown || p.answered != "frm_1" {
-		t.Errorf("maybe sent: %+v, %v; answered %q", res, err, p.answered)
+	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err == nil || res.Result != pageask.Unknown || p.formAnswered != "frm_1" {
+		t.Errorf("maybe sent: %+v, %v; answered %q", res, err, p.formAnswered)
 	}
 	// Answered in the terminal between the read and the answer: gone, and no mark left
 	p = newFormPane(t, "["+styleForm+"]")
 	p.settled = true
-	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err != nil || res.Result != pageask.Gone || p.answered != "" || len(p.replies) != 1 {
-		t.Errorf("settled meanwhile: %+v, %v; answered %q", res, err, p.answered)
+	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err != nil || res.Result != pageask.Gone || p.formAnswered != "" || len(p.replies) != 1 {
+		t.Errorf("settled meanwhile: %+v, %v; answered %q", res, err, p.formAnswered)
 	}
 	// A connection that broke after the answer went out: it may have arrived
 	p = newFormPane(t, "["+styleForm+"]")
 	p.drop = true
-	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err == nil || res.Result != pageask.Unknown || p.answered != "frm_1" {
-		t.Errorf("a broken connection: %+v, %v; answered %q", res, err, p.answered)
+	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err == nil || res.Result != pageask.Unknown || p.formAnswered != "frm_1" {
+		t.Errorf("a broken connection: %+v, %v; answered %q", res, err, p.formAnswered)
 	}
 	// Without the mark nothing goes out
 	p = newFormPane(t, "["+styleForm+"]")
@@ -255,6 +264,55 @@ func TestOpenCodeFormReplyServer(t *testing.T) {
 	p.status = http.StatusConflict
 	if res, err := routeQuestionReply(p.d, nil)(formReply(p.shown(t), picks...), testPhone, yes); err == nil || res.Result != "" {
 		t.Errorf("a conflict that names no settled form: %+v, %v", res, err)
+	}
+}
+
+// A permission request shown meanwhile, and its answer, leave the mark of a form whose answer may have arrived: no second
+// one goes out. The request's own mark outlives a form's answer as well.
+func TestOpenCodeFormMarkOutlivesPermission(t *testing.T) {
+	p := newOpenCodePane(t, shellAsk, toolMessage("shell", map[string]string{"command": openCodeLong}))
+	request := p.ask
+	p.ask, p.form, p.forms, p.drop = "", "ses_kid frm_1", "["+styleForm+"]", true
+	picks := []pageask.Pick{{Options: []int{0}}, {Options: []int{0}}}
+	reply := routeQuestionReply(p.d, nil)
+	if res, err := reply(formReply(p.shown(t), picks...), testPhone, yes); err == nil || res.Result != pageask.Unknown {
+		t.Fatalf("a broken connection: %+v, %v", res, err)
+	}
+	p.drop, p.ask, p.form = false, request, ""
+	if res, err := p.d.reply(replyTo(p.shown(t), 1), testPhone, yes); err != nil || res.Result != serve.ReplySent || len(p.replies) != 2 {
+		t.Fatalf("the permission = %+v, %v; sent %q", res, err, p.replies)
+	}
+	p.ask, p.form = "", "ses_kid frm_1"
+	d := p.shown(t)
+	if !d.Answered || !d.ReadOnly {
+		t.Errorf("the form's card after the permission: answered=%v read_only=%v", d.Answered, d.ReadOnly)
+	}
+	if res, err := reply(formReply(d, picks...), testPhone, yes); err != nil || res.Result != pageask.Taken || len(p.replies) != 2 {
+		t.Errorf("a second reply = %+v, %v; sent %q", res, err, p.replies)
+	}
+	if p.answered != "per_1" || p.formAnswered != "frm_1" {
+		t.Errorf("marks: permission %q, form %q", p.answered, p.formAnswered)
+	}
+}
+
+// A form's own title is on its card, unless it is the one the question tool gives every form.
+func TestOpenCodeFormTitle(t *testing.T) {
+	for title, want := range map[string]string{"Questions": "", "Production": "Production", "Prod\u202e": "Prod[U+202E]", "": ""} {
+		p := newFormPane(t, "["+strings.Replace(styleForm, `"title":"Questions"`, `"title":"`+title+`"`, 1)+"]")
+		if d := p.shown(t); d.Head != want || d.ReadOnly || d.Unseen != strings.Contains(want, "[") {
+			t.Errorf("title %q: head %q, read_only=%v, unseen=%v", title, d.Head, d.ReadOnly, d.Unseen)
+		}
+	}
+}
+
+// An emoji's selector off its emoji is written out, so two labels that differ by it alone are told apart.
+func TestOpenCodeFormStraySelector(t *testing.T) {
+	for _, stray := range []string{"\ufe0fTak", "Tak\ufe0f", "T\ufe0fak"} {
+		form := strings.NewReplacer(`"value":"Diff","label":"Diff"`, `"value":"Tak","label":"Tak"`, `"value":"Code","label":"Code"`, `"value":"`+stray+`","label":"`+stray+`"`).Replace(styleForm)
+		d := newFormPane(t, "["+form+"]").shown(t)
+		if got, want := d.Questions[0].Options[1].Label, strings.Replace(stray, "\ufe0f", "[U+FE0F]", 1); got != want || !d.Unseen || d.Questions[0].Options[0].Label != "Tak" {
+			t.Errorf("label %q shown as %q, want %q; unseen=%v", stray, got, want, d.Unseen)
+		}
 	}
 }
 
@@ -289,8 +347,8 @@ func TestOpenCodeFormNoReply(t *testing.T) {
 	d.Options = []serve.LiveDialogOption{{Num: 1, Label: "Yes"}} // whatever the page says the card has
 	res, err := p.d.reply(replyTo(d, 1), testPhone, yes)
 	var refused serve.Refused
-	if !errors.As(err, &refused) || refused.Code != http.StatusConflict || len(p.replies) != 0 || p.answered != "" {
-		t.Errorf("reply = %+v, %v; sent %q, answered %q", res, err, p.replies, p.answered)
+	if !errors.As(err, &refused) || refused.Code != http.StatusConflict || len(p.replies) != 0 || p.formAnswered != "" {
+		t.Errorf("reply = %+v, %v; sent %q, answered %q", res, err, p.replies, p.formAnswered)
 	}
 }
 

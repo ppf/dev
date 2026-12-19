@@ -3915,6 +3915,17 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       picks: [{ options: [1], text: '' }, { options: [0], text: '' }, { options: [], text: 'my own' }] }]));
     await show({ ...form, read_only: true, answered: true });
     check('an OpenCode form sent and still open points at the terminal, not at Claude', textOf(box).includes('Wysłane, ale prompt nadal wisi. Sprawdź w terminalu:dev goto w-oc') && !textOf(box).includes('Claude jeszcze'));
+    // Two questions that differ by their headers alone, under the form's own title
+    const twins = { ...form, head: 'Restarts', questions: ['Staging', 'Production'].map(header => ({ header, question: 'Restart?', options: [{ label: 'Yes' }, { label: 'No' }] })) };
+    const titles = () => walk(box, n => n.className?.includes('qtitle')).map(textOf).join('|');
+    for (const [name, d] of [['a form', twins], ['a form read only', { ...twins, read_only: true }], ['Claude’s questions', { ...twins, agent: 'Claude Code' }]]) {
+      await show(d);
+      check(name + ': each question has its header: ' + titles(), titles() === 'Staging: Restart?|Production: Restart?');
+      const at = t => textOf(box).indexOf(t);
+      check(name + ': the form’s title stands once, before its questions', at('Formularz: Restarts') >= 0 && at('Formularz: Restarts') < at('Staging') && textOf(box).split('Restarts').length === 2);
+    }
+    await show(twins);
+    check('own words are named by header and question', ctl(1, 'own').attrs['aria-label'] === 'Własna odpowiedź: Production: Restart?');
     await show({ ...ask, read_only: true, no_right: true, unseen: true });
     check('unseen characters are warned of', textOf(box).includes('niewidoczne znaki'));
 

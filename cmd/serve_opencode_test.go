@@ -27,19 +27,21 @@ type openCodePane struct {
 	mu       sync.Mutex
 	d        *dialogs
 	log      string
-	command  string            // the pane's process
-	stateCmd string            // @agent_cmd
-	ask      string            // @opencode_ask
-	answered string            // @dev_answered
-	form     string            // @opencode_form
-	settled  bool              // a reply to a form finds it settled
-	drop     bool              // a reply's connection breaks with no answer
-	noMark   bool              // the pane takes no @dev_answered
-	forms    string            // the server's forms, a JSON list; "": none
-	pending  map[string]string // the server's pending requests, as JSON by ID
-	messages map[string]string // its messages, as JSON by ID
-	replies  []string          // the replies it got: "<path> <body>"
-	status   int               // of a reply; 0: taken
+	command  string // the pane's process
+	stateCmd string // @agent_cmd
+	ask      string // @opencode_ask
+	answered string // @dev_answered
+	// @dev_answered_form
+	formAnswered string
+	form         string            // @opencode_form
+	settled      bool              // a reply to a form finds it settled
+	drop         bool              // a reply's connection breaks with no answer
+	noMark       bool              // the pane takes no @dev_answered
+	forms        string            // the server's forms, a JSON list; "": none
+	pending      map[string]string // the server's pending requests, as JSON by ID
+	messages     map[string]string // its messages, as JSON by ID
+	replies      []string          // the replies it got: "<path> <body>"
+	status       int               // of a reply; 0: taken
 }
 
 const (
@@ -125,7 +127,7 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 	row := func(format string) string {
 		vals := map[string]string{"#{session_name}": "w", "#{session_id}": "$1", "#{pane_id}": "%9", "#{@project}": "dev", "#{@agent_question}": `{"tool":"shell","command":"echo x…"}`,
 			"#{socket_path}": "/tmp/s", "#{pane_current_command}": p.command, "#{@dev_started_by}": "boss-dev", "#{@agent_cmd}": p.stateCmd,
-			"#{@dev_answered}": p.answered, "#{pane_in_mode}": "0", "#{pane_synchronized}": "0", "#{@opencode_session}": "ses_root", "#{@opencode_ask}": p.ask, "#{@opencode_form}": p.form}
+			"#{@dev_answered}": p.answered, "#{@dev_answered_form}": p.formAnswered, "#{pane_in_mode}": "0", "#{pane_synchronized}": "0", "#{@opencode_session}": "ses_root", "#{@opencode_ask}": p.ask, "#{@opencode_form}": p.form}
 		var row []string
 		for _, f := range strings.Split(strings.TrimSuffix(format, tmux.Sep), tmux.Sep) {
 			row = append(row, vals[f])
@@ -141,14 +143,18 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 		case "display-message":
 			return row(args[4]), nil
 		case "set-option":
-			if !strings.HasPrefix(args[1], "-p") || args[3] != "%9" || args[4] != optAnswered {
+			if !strings.HasPrefix(args[1], "-p") || args[3] != "%9" || args[4] != optAnswered && args[4] != optAnsweredForm {
 				t.Errorf("not the pane's answered option: %q", args)
 			}
 			if p.noMark && args[1] == "-p" {
 				return "", errors.New("no such pane")
 			}
-			if p.answered = args[len(args)-1]; args[1] == "-pu" {
-				p.answered = ""
+			mark := &p.answered
+			if args[4] == optAnsweredForm {
+				mark = &p.formAnswered
+			}
+			if *mark = args[len(args)-1]; args[1] == "-pu" {
+				*mark = ""
 			}
 			return "", nil
 		}

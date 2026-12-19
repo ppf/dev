@@ -1499,11 +1499,16 @@ function askOptionText(o) {
   ];
 }
 
+// askTitle is question q with its header: two questions may differ by that alone.
+function askTitle(q) {
+  return [q.header && el('span', { class: 'ask-head' }, q.header + ': '), q.question];
+}
+
 // askSet is question i of d with its options and a field for the user's own answer; changed runs after each change.
 function askSet(d, i, pending, changed) {
   const q = d.questions[i], a = askDraft(d)[i], id = dialogID(d);
   const field = name => ({ 'data-dialog-btn': `${id}\n${i}.${name}`, 'data-dialog-answer': '', disabled: pending });
-  const own = el('input', { type: 'text', placeholder: 'Własna odpowiedź…', 'aria-label': 'Własna odpowiedź: ' + q.question, maxlength: 4000, ...field('own'),
+  const own = el('input', { type: 'text', placeholder: 'Własna odpowiedź…', 'aria-label': 'Własna odpowiedź: ' + [q.header, q.question].filter(Boolean).join(': '), maxlength: 4000, ...field('own'),
     oninput: () => {
       a.text = own.value;
       if (!q.multi && a.text.trim()) {
@@ -1523,7 +1528,7 @@ function askSet(d, i, pending, changed) {
     return box;
   });
   return el('fieldset', { class: 'qset' },
-    el('legend', { class: 'qtitle ask-text' }, q.question),
+    el('legend', { class: 'qtitle ask-text' }, askTitle(q)),
     q.multi && el('p', { class: 'opt-desc' }, 'Możesz wybrać kilka'),
     boxes.map((box, n) => el('label', { class: 'pick' }, box, el('span', null, askOptionText(q.options[n])))),
     !q.no_text && el('div', { class: 'custom-reply' }, own));
@@ -1549,7 +1554,7 @@ function askForm(d, pending) {
 function askReadOnly(d) {
   return [
     d.questions.map(q => el('div', { class: 'qset' },
-      el('p', { class: 'qtitle ask-text' }, q.question),
+      el('p', { class: 'qtitle ask-text' }, askTitle(q)),
       q.options?.length && el('ul', { class: 'ask-ro' }, q.options.map(o => el('li', null, askOptionText(o)))))),
     askReadOnlyNote(d),
   ];
@@ -1567,6 +1572,7 @@ function askReadOnlyNote(d) {
 function askCard(d, pending) {
   return [
     d.unseen && el('p', { class: 'banner warn' }, 'W pytaniu są niewidoczne znaki. Pokazuję je jako kody, na przykład [U+202E].'),
+    d.head && el('p', { class: 'qctx' }, 'Formularz: ', d.head),
     d.read_only !== false ? askReadOnly(d) : askForm(d, pending),
   ];
 }
@@ -1695,7 +1701,7 @@ function renderDialogs() {
       held.map(t => el('p', { class: 'qctx' }, 'Zadanie: ', t)),
       d.questions && askCard(d, pending),
       !d.questions && !picked && d.title && el('p', { class: 'qtitle' }, d.title),
-      d.head && el('p', { class: 'qctx' }, d.head),
+      !d.questions && d.head && el('p', { class: 'qctx' }, d.head),
       d.file && el('p', { class: 'qctx' }, 'Plik: ', el('code', null, d.file)),
       d.url && el('p', { class: 'qctx' }, 'URL: ', el('code', null, d.url)),
       dialogText(d, key),

@@ -266,6 +266,7 @@ func (c *Client) PendingRequest(id, req string) (p Permission, ok bool, err erro
 type Form struct {
 	ID        string      `json:"id"`
 	SessionID string      `json:"sessionID"`
+	Title     string      `json:"title"`
 	Fields    []FormField `json:"fields"`
 	Raw       []byte      `json:"-"`
 }

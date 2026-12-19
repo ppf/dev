@@ -35,6 +35,10 @@ const answersLog = "answers.log"
 // a reply to its server): never a second one, from another dev serve or after a restart neither.
 const optAnswered = "@dev_answered"
 
+// optAnsweredForm is optAnswered of an OpenCode worker's forms: a permission request it shows and gets answered before
+// a form does not take the form's mark.
+const optAnsweredForm = "@dev_answered_form"
+
 // dialogs reads the prompts open on c's panes for /manager, and answers Claude's and OpenCode's permission prompts there.
 type dialogs struct {
 	c   *tmux.Client
@@ -122,8 +126,10 @@ type dialogPane struct {
 	StateCmd  string `tmux:"@agent_cmd"`
 	StatePID  string `tmux:"@agent_pid"`
 	Answered  string `tmux:"@dev_answered"`
-	InMode    int    `tmux:"pane_in_mode"`
-	Synced    bool   `tmux:"pane_synchronized"`
+	// AnsweredForm is the last form's ID, as Answered
+	AnsweredForm string `tmux:"@dev_answered_form"`
+	InMode       int    `tmux:"pane_in_mode"`
+	Synced       bool   `tmux:"pane_synchronized"`
 	// The last ones: an OpenCode worker's session and the request, or the form, it waits on
 	OpenCode string `tmux:"@opencode_session"`
 	Ask      string `tmux:"@opencode_ask"`
