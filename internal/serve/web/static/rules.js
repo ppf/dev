@@ -311,8 +311,8 @@
       Object.assign(sent, { how, at });
       if (how === 'refused' || how === 'denied') return render(); // the list is as it was
       // The list may have been read again since the tap, and may not be read now: what the server confirmed goes into
-      // the row that the page has for this approval
-      const row = view.data?.rules.find(x => idOf(x) === id && x.approved_sha256 === sha);
+      // the row that the page has for this approval, unless the rule has had another text since: the same one may be approved anew
+      const row = !sent.earlier && view.data?.rules.find(x => idOf(x) === id && x.approved_sha256 === sha);
       if (row && how === 'ok') Object.assign(row, { state: 'withdrawn', withdrawn_at: at, withdrawn_via: 'web' });
       if (row && how !== 'unknown') delete row.approved_sha256;
       load();

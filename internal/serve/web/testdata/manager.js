@@ -4301,6 +4301,17 @@ const check = (name, ok) => { if (!ok) console.log(name); };
       await refusedA(400, textB);
       check('a refusal for the earlier text leaves the button for the current one', textOf(find(acts(), 'rl-note hot')).startsWith(earlierText) && !!button('Wycofaj zgodę'));
 
+      for (const answer of [200, 409]) {
+        await show(active);
+        open0();
+        const answerOld = sendHeld();
+        await show(textB);
+        await show(anew());
+        await answerOld(answer, 'down');
+        check('the first text approved again, then the late answer and no list after: the new approval stays active, with its button: ' + answer,
+          textOf(find(rows()[0], 'rl-state')) === 'Aktywna' && textOf(acts()).includes(earlierText) && !!button('Wycofaj zgodę'));
+      }
+
       // A result that was never drawn, or only in the hidden view, outlives the next reading of the list
       const none = { rules: [rule(13, 'shop', 'waiting')], projects: ['shop'] };
       const unseen = async reload => {
