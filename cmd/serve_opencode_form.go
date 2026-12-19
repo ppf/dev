@@ -145,7 +145,7 @@ func formWhole(f opencode.Form) bool {
 	// Two questions the card shows alike (askTitle in manager.js) could be answered for one another
 	keys, asked := map[string]bool{}, map[string]bool{}
 	for _, field := range f.Fields {
-		if field.Key == "" || keys[field.Key] || field.Description == "" || field.Type != formOne && field.Type != formMany ||
+		if field.Key == "" || keys[field.Key] || look(markUnseen(field.Description)) == "" || field.Type != formOne && field.Type != formMany ||
 			len(field.Options) == 0 && !field.Custom || long(field.Title, field.Description) {
 			return false
 		}
@@ -333,6 +333,9 @@ var pageServed = func(dir string) ([]serve.Running, error) { return serve.Served
 // has the right to questions, they aren't switched off, and the card shows all of f, so it has buttons. Else its boss
 // relays it, as any question answered in the terminal.
 func formOnPage(f opencode.Form) (bool, error) {
+	if !formWhole(f) {
+		return false, nil
+	}
 	dir, err := authDir()
 	if err != nil {
 		return false, err
@@ -345,9 +348,9 @@ func formOnPage(f opencode.Form) (bool, error) {
 		return false, err
 	}
 	socket := agent.TmuxSocketFromEnv()
-	if !slices.ContainsFunc(live, func(r serve.Running) bool { return r.Socket == socket }) {
+	if socket == "" || !slices.ContainsFunc(live, func(r serve.Running) bool { return r.Socket == socket }) {
 		return false, nil
 	}
 	devices, err := serve.Devices(dir)
-	return formWhole(f) && slices.ContainsFunc(devices, func(d serve.PairedDeviceInfo) bool { return d.Questions || d.Answers }), err
+	return slices.ContainsFunc(devices, func(d serve.PairedDeviceInfo) bool { return d.Questions || d.Answers }), err
 }

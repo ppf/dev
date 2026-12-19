@@ -61,6 +61,22 @@ func TestOpenCodeFormCard(t *testing.T) {
 	}
 }
 
+// Only a trusted OpenCode pane's form is read, and a permission request the pane waits on comes before it.
+func TestOpenCodeFormPane(t *testing.T) {
+	for _, tc := range [][2]string{{"zsh", "opencode"}, {"claude", "claude"}, {"opencode", "claude"}, {"opencode", ""}} {
+		p := newFormPane(t, "["+styleForm+"]")
+		p.command, p.stateCmd = tc[0], tc[1]
+		if list, err := p.d.list(); err != nil || len(list) != 0 {
+			t.Errorf("dialogs of a pane running %q, its state by %q = %+v, %v", tc[0], tc[1], list, err)
+		}
+	}
+	p := newOpenCodePane(t, shellAsk, toolMessage("shell", map[string]string{"command": "ls"}))
+	p.form, p.forms = "ses_kid frm_1", "["+styleForm+"]"
+	if d := p.shown(t); d.Tool != "shell" || len(d.Questions) != 0 {
+		t.Errorf("card of a pane with a request and a form = %+v", d)
+	}
+}
+
 // Whole or no buttons: a form with anything dev doesn't show or know is read-only, and takes no answer.
 func TestOpenCodeFormNotWhole(t *testing.T) {
 	for name, change := range map[string][2]string{
@@ -72,6 +88,7 @@ func TestOpenCodeFormNotWhole(t *testing.T) {
 		"two options of one value":     {`"value":"Code","label":"Code"`, `"value":"Diff","label":"Diff"`},
 		"an option without a label":    {`"value":"Code","label":"Code"`, `"value":"","label":""`},
 		"a question without its text":  {`"description":"Which output style?"`, `"description":""`},
+		"a question of spaces":         {`"description":"Which output style?"`, `"description":"  "`},
 		"a label of spaces":            {`"value":"Code","label":"Code"`, `"value":"  ","label":"  "`},
 		"two labels that look alike":   {`"value":"Code","label":"Code"`, `"value":"Diff ","label":"Diff "`},
 		"two labels shown alike": {`{"value":"Diff","label":"Diff","description":"Show diff"},{"value":"Code","label":"Code","description":"Show code"}`,
@@ -450,9 +467,14 @@ func TestFormOnPage(t *testing.T) {
 	if on, err := formOnPage(whole); on || err != nil {
 		t.Errorf("with no dev serve running = %v, %v", on, err)
 	}
-	t.Setenv("TMUX", "/tmp/s,1,0")
+	t.Setenv("TMUX", "")
 	served := pageServed
 	t.Cleanup(func() { pageServed = served })
+	pageServed = func(string) ([]serve.Running, error) { return []serve.Running{{Socket: ""}}, nil }
+	if on, err := formOnPage(whole); on || err != nil {
+		t.Errorf("without TMUX = %v, %v", on, err)
+	}
+	t.Setenv("TMUX", "/tmp/s,1,0")
 	pageServed = func(string) ([]serve.Running, error) { return []serve.Running{{Socket: "/tmp/other"}}, nil }
 	if on, err := formOnPage(whole); on || err != nil {
 		t.Errorf("with another tmux server's dev serve alone = %v, %v", on, err)
