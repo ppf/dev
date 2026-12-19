@@ -284,9 +284,9 @@ func (b *Bridge) show() error {
 func (b *Bridge) Sessions() []string { return slices.Sorted(maps.Keys(b.tree)) }
 
 // Resync takes the server's word, after the event stream broke or when the worker's TUI comes back to its session:
-// sessions, the worker's session's subagents', running, the sessions that run a turn at time at, and pending and forms, their
-// permission requests and forms. A turn that ended meanwhile ends, after the subagentGrace if a subagent may have ended
-// last, and one that started starts.
+// sessions, the worker's session's subagents', running, the sessions that ran a turn when asked at time at, and pending
+// and forms, their permission requests and forms. A turn that ended meanwhile ends, after the subagentGrace if a subagent
+// may have ended last, and one that started starts.
 func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Permission, forms []Form, at time.Time) error {
 	wasLost := b.lost
 	b.lost = b.down

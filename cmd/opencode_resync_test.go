@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/opencode"
@@ -26,7 +27,7 @@ func (f *shownFx) AskedForm(form opencode.Form) error {
 	return nil
 }
 func (f *shownFx) Answered() error             { f.got = append(f.got, "answered"); return nil }
-func (f *shownFx) Finished(string) error       { return nil }
+func (f *shownFx) Finished(string) error       { f.got = append(f.got, "finished"); return nil }
 func (f *shownFx) Failed(string, string) error { return nil }
 func (f *shownFx) Interrupted() error          { return nil }
 
@@ -83,6 +84,53 @@ func TestResyncFormReadFails(t *testing.T) {
 	step("every read fails", true, []string{"frm_b"}, nil)
 	down, noKids = map[string]bool{}, true
 	step("no sessions read", true, []string{"frm_b"}, nil)
+}
+
+// The grace runs out while the server's state is read, and the server's next turn started before that: its event waits in
+// the queue, and neither the read, as old as its question, nor the next tick ends the worker's turn.
+func TestResyncGraceRunsOutInRead(t *testing.T) {
+	event := func(typ, data string) opencode.Event { return opencode.Event{Type: typ, Data: []byte(data)} }
+	rootStarts := event("session.execution.started", `{"sessionID":"ses_root"}`)
+	// The grace is 5 s: a second of it is left
+	kidEnds := time.Now().Add(-4 * time.Second)
+	due := kidEnds.Add(5 * time.Second)
+	events := make(chan opencode.Event, 1)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data := "[]"
+		switch {
+		case r.URL.Path == "/api/session/active":
+			data = "{}"
+		case strings.HasSuffix(r.URL.Path, "/form"):
+			events <- rootStarts
+			time.Sleep(time.Until(due) + 10*time.Millisecond)
+		}
+		_, _ = w.Write([]byte(`{"data":` + data + `}`))
+	}))
+	defer srv.Close()
+	api, fx := opencode.NewFor(opencode.Service{URL: srv.URL, Password: "pw"}), &shownFx{}
+	b := opencode.NewBridge("ses_root", fx)
+	logf := func(err error) {
+		if err != nil {
+			t.Error(err)
+		}
+	}
+	for _, e := range []opencode.Event{
+		rootStarts,
+		event("session.created", `{"sessionID":"ses_kid","parentID":"ses_root"}`),
+		event("session.execution.started", `{"sessionID":"ses_kid"}`),
+		event("session.execution.succeeded", `{"sessionID":"ses_root"}`),
+		event("session.execution.succeeded", `{"sessionID":"ses_kid"}`),
+	} {
+		logf(b.Handle(e, kidEnds))
+	}
+	if _, err := resync(api, b); err != nil || len(fx.got) > 0 {
+		t.Errorf("the read: %v, told %q; want nothing", err, fx.got)
+	}
+	fx.got = nil
+	tickBridge(b, events, time.Now(), logf)
+	if len(fx.got) > 0 || len(events) > 0 {
+		t.Errorf("the tick after it: told %q, %d events left; want nothing told, none left", fx.got, len(events))
+	}
 }
 
 func TestResyncBackoff(t *testing.T) {
