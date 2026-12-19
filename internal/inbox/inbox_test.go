@@ -164,6 +164,67 @@ func TestAddDedupesAndTakes(t *testing.T) {
 	}
 }
 
+// Two hooks of one Codex approval each queue its note, the second one saying the page has it: that one takes the place
+// of the first while it is still queued and follows it once it was read, and a note that it left the page does the same.
+func TestAddOnPageTakesThePlace(t *testing.T) {
+	b := testBox(t)
+	decision := func(since string, onPage bool) Note {
+		return Note{Worker: "w", Kind: Decision, Text: "Clean up", Key: Decision + "\x00Clean up\x00" + since, OnPage: onPage}
+	}
+	queued := func() string {
+		t.Helper()
+		bt, err := b.Take()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, n := range bt.Notes {
+			lines = append(lines, n.String())
+		}
+		return strings.Join(lines, "\n")
+	}
+	const plain, page = "w needs a decision: Clean up", "w needs a decision: Clean up; " + onPage
+	for _, tt := range []struct {
+		name  string
+		notes []Note
+		want  string
+	}{
+		{"on the page after the plain one", []Note{decision("1", false), decision("1", true)}, page},
+		{"a second later", []Note{decision("1", false), decision("2", true)}, page},
+		{"off the page again", []Note{decision("1", false), decision("1", true), decision("1", false)}, plain},
+		{"each twice", []Note{decision("1", false), decision("1", false), decision("1", true), decision("1", true)}, page},
+		{"another worker's, another text", []Note{decision("1", false), {Worker: "v", Kind: Decision, Text: "Clean up", Key: "k", OnPage: true},
+			{Worker: "w", Kind: Decision, Text: "Other", Key: "o", OnPage: true}}, plain + "\nv needs a decision: Clean up; " + onPage + "\nw needs a decision: Other; " + onPage},
+	} {
+		for _, n := range tt.notes {
+			if _, err := b.Add(n, time.Time{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := queued(); got != tt.want {
+			t.Errorf("%s: queued %q, want %q", tt.name, got, tt.want)
+		}
+		for _, w := range []string{"w", "v"} {
+			if err := b.Forget(w); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	// Read already: the news of the page comes as a note of its own, once
+	_, _ = b.Add(decision("1", false), time.Time{})
+	if got := queued(); got != plain {
+		t.Fatalf("queued %q", got)
+	}
+	_, _ = b.Add(decision("1", true), time.Time{})
+	_, _ = b.Add(decision("1", true), time.Time{})
+	if got := queued(); got != page {
+		t.Errorf("after the plain one was read: queued %q, want %q", got, page)
+	}
+	if added, _ := b.Add(decision("1", true), time.Time{}); added {
+		t.Error("the same note of the page was queued again")
+	}
+}
+
 // An Asks note is kept for Watch to repeat until the worker's next prompt (Forget).
 func TestAddAsksKeepsQuestion(t *testing.T) {
 	b := testBox(t)
@@ -197,15 +258,16 @@ func TestAddCaps(t *testing.T) {
 func TestTakeForPasteRateLimits(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
+	due := now.Add(collectWindow)
 	_, _ = b.Add(note("a", "1"), now)
-	if bt, _ := b.TakeForPaste(now, false); len(bt.Notes) != 1 {
+	if bt, _ := b.TakeForPaste(due, false); len(bt.Notes) != 1 {
 		t.Fatalf("first paste took %d", len(bt.Notes))
 	}
 	_, _ = b.Add(note("a", "2"), now)
-	if bt, _ := b.TakeForPaste(now.Add(pasteGap-time.Second), false); len(bt.Notes) != 0 {
+	if bt, _ := b.TakeForPaste(due.Add(pasteGap-time.Second), false); len(bt.Notes) != 0 {
 		t.Error("paste inside the gap")
 	}
-	bt, _ := b.TakeForPaste(now.Add(pasteGap), false)
+	bt, _ := b.TakeForPaste(due.Add(pasteGap), false)
 	if len(bt.Notes) != 1 {
 		t.Fatal("no paste after the gap")
 	}
@@ -214,7 +276,7 @@ func TestTakeForPasteRateLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A restored batch is due at once, ahead of newer notes
-	got, _ := b.TakeForPaste(now.Add(pasteGap), false)
+	got, _ := b.TakeForPaste(due.Add(pasteGap), false)
 	if got.String() != "[dev boss inbox] 2 worker update(s):\n- a finished: 2\n- b finished: 3" {
 		t.Errorf("after restore: %q", got)
 	}
@@ -269,11 +331,7 @@ func (o *observer) ago(d time.Duration) string { return strconv.FormatInt(o.now.
 func (o *observer) round(d time.Duration, sights ...sight) (queued string, holding []string) {
 	o.t.Helper()
 	o.now = o.now.Add(d)
-	live := map[string]bool{}
-	for _, w := range sights {
-		live[w.Session] = true
-	}
-	for _, n := range o.s.observe(o.now, live, sights) {
+	for _, n := range o.s.observe(o.now, sights) {
 		holding = append(holding, n.String())
 	}
 	return o.s.take().String(), holding
@@ -295,14 +353,17 @@ func TestObserveProgress(t *testing.T) {
 		t.Errorf("before the screen sat still StuckWorking: %q", got)
 	}
 	got, holding := o.round(time.Second, w)
-	if want := "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m"; got != want {
+	if want := "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m"; got != want {
 		t.Errorf("stalled = %q, want %q", got, want)
 	}
 	w.Context = "85" // a note between doesn't let the stuck one repeat
 	if got, _ := o.round(0, w); got != "[dev boss inbox] 1 worker update(s):\n- w high context: 85% used" {
 		t.Errorf("context in the stretch = %q", got)
 	}
-	if got, holding2 := o.round(time.Minute, w); got != "" || len(holding2) != 1 || holding2[0] != "w stuck: no progress for 16m" || len(holding) != 1 {
+	if sights := []sight{w}; len(o.s.observe(o.now, sights)) == 0 || sights[0].stuckFrom != o.now.Add(-StuckWorking).Unix() {
+		t.Errorf("stuckFrom = %d, want its last progress", sights[0].stuckFrom)
+	}
+	if got, holding2 := o.round(time.Minute, w); got != "" || len(holding2) != 1 || holding2[0] != "w stuck: no progress for 26m" || len(holding) != 1 {
 		t.Errorf("same stretch = %q, holding %q then %q; want no repeat, its minutes current", got, holding, holding2)
 	}
 	w.screen = "s2"
@@ -310,7 +371,7 @@ func TestObserveProgress(t *testing.T) {
 		t.Errorf("screen moved on: %q", got)
 	}
 	w.parked = true
-	if got, _ := o.round(StuckWorking, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m, waiting on its background tasks" {
+	if got, _ := o.round(StuckWorking, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m, waiting on its background tasks" {
 		t.Errorf("next stretch, parked on background tasks = %q", got)
 	}
 	w.Active = strconv.FormatInt(o.now.Unix(), 10) // a subagent's tool call
@@ -327,7 +388,7 @@ func TestObserveProgressWithoutActive(t *testing.T) {
 	if got, _ := o.round(time.Minute, w); got != "" {
 		t.Errorf("first sight: %q; want its screen taken as progress", got)
 	}
-	if got, _ := o.round(StuckWorking, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m" {
+	if got, _ := o.round(StuckWorking, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m" {
 		t.Errorf("stalled = %q", got)
 	}
 }
@@ -360,7 +421,7 @@ func TestObserveDecisionHanded(t *testing.T) {
 	}
 	w.managed = false
 	if got, _ := o.round(time.Minute, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: waiting on a decision for 4m, unanswered" {
-		t.Errorf("Manager gone = %q, want the plain note", got)
+		t.Errorf("Manager gone = %q; want the plain note", got)
 	}
 	w.managed = true
 	if got, holding := o.round(time.Minute, w); got != "" || len(holding) != 1 || strings.HasSuffix(holding[0], leaveToManager) {
@@ -398,9 +459,6 @@ func TestObserveAsksAgain(t *testing.T) {
 	}
 	if got, _ := o.round(time.Minute, idle); got != "" {
 		t.Errorf("right after: %q", got)
-	}
-	if got, _ := o.round(0); got != "" || len(o.s.Workers) != 0 {
-		t.Errorf("worker gone: %q, health %v", got, o.s.Workers)
 	}
 }
 
@@ -474,10 +532,28 @@ func TestNoteHanded(t *testing.T) {
 		{"manager's", func(n Note) Note { n.Of = "boss-a"; return n },
 			"w (boss-a's worker) needs a decision: Bash; ask the user, then send-keys only their pick to w yourself (its boss leaves it to you)"},
 		{"outside", func(n Note) Note { n.Outside, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveIt},
+		{"on the page", func(n Note) Note { n.OnPage = true; return n },
+			"w needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question unless a stuck note says it's still not answered there"},
+		{"on the page, boss's", func(n Note) Note { n.OnPage, n.Handed = true, true; return n }, "w needs a decision: Bash; " + leaveToManager},
+		{"on the page, manager's", func(n Note) Note { n.OnPage, n.Of = true, "boss-a"; return n },
+			"w (boss-a's worker) needs a decision: Bash; the user can answer it on the /manager page: don't ask it as a question unless a stuck note says it's still not answered there, and send-keys only a pick they give you to w yourself (its boss leaves it to you)"},
 	} {
 		if got := tt.note(n).String(); got != tt.want {
 			t.Errorf("%s = %q, want %q", tt.name, got, tt.want)
 		}
+	}
+}
+
+// Only the input dev marks so makes a note the user can answer on the page.
+func TestFromHookOnPage(t *testing.T) {
+	for field, want := range map[string]bool{`,"` + OnPageField + `":"1"`: true, "": false, `,"` + OnPageField + `":""`: false} {
+		n, ok := FromHook("w", []byte(`{"hook_event_name":"Notification","notification_type":"permission_prompt","message":"allow shell: ls"`+field+`}`))
+		if !ok || n.Kind != Decision || n.OnPage != want {
+			t.Errorf("note of %q = %+v, %v; want on the page %v", field, n, ok, want)
+		}
+	}
+	if n, _ := FromHook("w", []byte(`{"hook_event_name":"Stop","last_assistant_message":"done","dev_on_page":"1"}`)); n.OnPage {
+		t.Errorf("a finished turn's note = %+v", n)
 	}
 }
 
@@ -620,7 +696,7 @@ func TestObserveBoss(t *testing.T) {
 	}
 	w = worker("working", "", o.ago(StuckWorking))
 	w.Herd = "1"
-	if got, _ := o.round(0, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m" {
+	if got, _ := o.round(0, w); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m" {
 		t.Errorf("stuck = %q", got)
 	}
 }
@@ -646,7 +722,7 @@ func TestObserveWaiting(t *testing.T) {
 	}
 	busy := parked
 	busy.parked = false
-	if got, _ := o.round(time.Minute, busy); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 16m" {
+	if got, _ := o.round(time.Minute, busy); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 26m" {
 		t.Errorf("working through a planned wait = %q, want stuck", got)
 	}
 
@@ -660,8 +736,8 @@ func TestObserveWaiting(t *testing.T) {
 	}
 	after := ended
 	after.waitEnd = 0
-	if got, _ := o.round(StuckWorking-time.Minute, after); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 15m, waiting on its background tasks" {
-		t.Errorf("15m after its wait ended = %q", got)
+	if got, _ := o.round(StuckWorking-time.Minute, after); got != "[dev boss inbox] 1 worker update(s):\n- w stuck: no progress for 25m, waiting on its background tasks" {
+		t.Errorf("25m after its wait ended = %q", got)
 	}
 
 	o = newObserver(t)
@@ -1053,11 +1129,11 @@ func TestDue(t *testing.T) {
 	if pending, err := b.Pending(); err != nil || !pending {
 		t.Error("finished note isn't pending")
 	}
-	if due(now.Add(collectWindow-time.Second), true) {
+	if due(now.Add(collectWindow-time.Second), true) || due(now.Add(collectWindow-time.Second), false) {
 		t.Error("due inside the window")
 	}
-	if !due(now.Add(collectWindow), true) || !due(now, false) {
-		t.Error("not due past the window, or while working")
+	if !due(now.Add(collectWindow), true) || !due(now.Add(collectWindow), false) {
+		t.Error("not due past the window")
 	}
 	if bt, _ := b.TakeForPaste(now.Add(collectWindow-time.Second), true); len(bt.Notes) != 0 {
 		t.Error("pasted inside the window")
@@ -1151,7 +1227,7 @@ func TestAddCapsQuietFirst(t *testing.T) {
 func TestParseCollect(t *testing.T) {
 	defer func(d, m time.Duration) { collectWindow, managerCollectWindow = d, m }(collectWindow, managerCollectWindow)
 	t.Setenv("DEV_INBOX_COLLECT", "60")
-	if err := ParseCollect(); err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT=\"60\"") || collectWindow != time.Minute {
+	if err := ParseCollect(); err == nil || !strings.Contains(err.Error(), "DEV_INBOX_COLLECT=\"60\"") || collectWindow != 2*time.Minute {
 		t.Errorf("bad value: %v, window %s", err, collectWindow)
 	}
 	t.Setenv("DEV_INBOX_COLLECT", "3s")
@@ -1351,9 +1427,9 @@ func TestGoSpentKept(t *testing.T) {
 func TestAddStampsTime(t *testing.T) {
 	now := time.Unix(100000, 0)
 	s := state{Last: map[string]string{}, Workers: map[string]*health{}}
-	s.observe(now, map[string]bool{"w": true}, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
+	s.observe(now, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
 	s.Workers["w"].ScreenAt = 1
-	s.observe(now, map[string]bool{"w": true}, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
+	s.observe(now, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
 	if len(s.Notes) != 1 || s.Notes[0].Kind != Stuck || s.Notes[0].At != now.Unix() {
 		t.Errorf("stuck note: %+v", s.Notes)
 	}
@@ -1390,6 +1466,126 @@ func TestNotesWritersLock(t *testing.T) {
 		}
 		if err := errors.Join(lock.Close(), <-wrote); err != nil {
 			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
+// Non-urgent notes collect for 2m even while the coordinator is working (hold == false),
+// while urgent asks/answers/permissions/failures and approved orders are still due immediately.
+func TestCollectWindowTwoMinutesAndHoldFalse(t *testing.T) {
+	if collectWindow != 2*time.Minute {
+		t.Fatalf("collectWindow = %s, want 2m0s", collectWindow)
+	}
+	now := time.Unix(1000, 0)
+	b := testBox(t)
+	_, _ = b.Add(note("w1", "PR #1 merged"), now)
+	_, _ = b.Add(note("w2", "PR #2 merged"), now.Add(45*time.Second))
+
+	for _, hold := range []bool{false, true} {
+		for _, dt := range []time.Duration{0, time.Minute, 2*time.Minute - time.Second} {
+			if due, err := b.Due(now.Add(dt), hold); err != nil || due {
+				t.Errorf("Due(now+%s, hold=%v) = %v, %v; want false inside 2m window", dt, hold, due, err)
+			}
+		}
+		if due, err := b.Due(now.Add(2*time.Minute), hold); err != nil || !due {
+			t.Errorf("Due(now+2m, hold=%v) = %v, %v; want true at 2m", hold, due, err)
+		}
+	}
+	inside := now.Add(2*time.Minute - time.Second)
+	if bt, paste, err := b.TakeForSend(inside, false); err != nil || paste || len(bt.Notes) != 0 {
+		t.Fatalf("TakeForSend inside 2m = %+v, paste=%v, err=%v; want empty", bt.Notes, paste, err)
+	}
+	if q, paste, err := b.TakeForCodex(inside, false); err != nil || paste || q.Text != "" {
+		t.Fatalf("TakeForCodex inside 2m = %+v, paste=%v, err=%v; want empty", q, paste, err)
+	}
+	if bt, err := b.TakeForPaste(inside, false); err != nil || len(bt.Notes) != 0 {
+		t.Fatalf("TakeForPaste inside 2m = %+v, err=%v; want empty", bt.Notes, err)
+	}
+	bt, paste, err := b.TakeForSend(now.Add(2*time.Minute), false)
+	if err != nil || paste || len(bt.Notes) != 2 {
+		t.Fatalf("TakeForSend at 2m = %+v, paste=%v, err=%v; want 2 collected notes", bt.Notes, paste, err)
+	}
+
+	wsBox := testBox(t)
+	_, _ = wsBox.Add(Note{Worker: Manager, Kind: Message, Text: "plain msg", Key: "m-ws", ApprovalID: "   "}, now)
+	if due, err := wsBox.Due(now, false); err != nil || due {
+		t.Errorf("whitespace ApprovalID Due(now, false) = %v, %v; want false", due, err)
+	}
+
+	urgentNotes := []Note{
+		{Worker: "w", Kind: Asks, Text: "which branch?", Key: "a1"},
+		{Worker: "w", Kind: Decision, Text: "allow bash?", Key: "d1"},
+		{Worker: "w", Kind: Answered, Text: "you answered #1: Yes", Key: "ans1"},
+		{Worker: "w", Kind: Failed, Text: "tests failed", Key: "f1"},
+		{Worker: Manager, Kind: Message, Text: "approved order", Key: "m1", ApprovalID: "appr-1"},
+	}
+	for _, un := range urgentNotes {
+		ub := testBox(t)
+		_, _ = ub.Add(note("bg", "done"), now)
+		_, _ = ub.Add(un, now)
+		for _, hold := range []bool{false, true} {
+			if due, err := ub.Due(now, hold); err != nil || !due {
+				t.Errorf("urgent %s (ApprovalID=%q): Due(now, hold=%v) = %v, %v; want true immediately", un.Kind, un.ApprovalID, hold, due, err)
+			}
+		}
+	}
+}
+
+func TestCollectWaitTextAndDefaultReceipt(t *testing.T) {
+	cases := []struct {
+		d    time.Duration
+		want string
+	}{
+		{0, "goes out soon"},
+		{time.Second, "goes out within a second"},
+		{30 * time.Second, "goes out within 30 seconds"},
+		{time.Minute, "goes out within a minute"},
+		{90 * time.Second, "goes out within 1m30s"},
+		{2 * time.Minute, "goes out within 2 minutes"},
+		{10 * time.Minute, "goes out within 10 minutes"},
+	}
+	for _, tc := range cases {
+		if got := collectWaitText(tc.d); got != tc.want {
+			t.Errorf("collectWaitText(%s) = %q, want %q", tc.d, got, tc.want)
+		}
+	}
+
+	// End-to-end receipt on a resting boss with the default 2-minute collectWindow.
+	r := newSureRig(t, agent.Claude)
+	clk := control.Clock{Now: func() time.Time { return r.now }, Sleep: func(time.Duration) {}}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "display-message" {
+			format := args[len(args)-1]
+			switch {
+			case strings.Contains(format, "@dev_resume_at"):
+				return tmux.FormatRow("", "0", "", "", "", "", "", "", "", "1"), nil
+			case strings.Contains(format, "@agent_state"):
+				return tmux.FormatRow("claude", "idle", "claude", "1", "", "1700000000", "", ""), nil
+			}
+		}
+		return r.c.Run(args...)
+	})
+	f, err := r.boss.Place(c, clk, note("w1", "PR merged"))
+	if err != nil {
+		t.Fatalf("Place: %v", err)
+	}
+	if !f.Queued || f.Waits != "goes out within 2 minutes" {
+		t.Fatalf("default collect receipt: Fate = %+v, want Queued=true Waits=%q", f, "goes out within 2 minutes")
+	}
+}
+
+// A review line after a closing question hides the question, so the worker rules keep it off such a note.
+func TestReviewLineKeepsQuestion(t *testing.T) {
+	stop := func(last string) string {
+		in, _ := json.Marshal(map[string]string{"hook_event_name": "Stop", "last_assistant_message": last})
+		return string(in)
+	}
+	for last, want := range map[string]string{
+		"Cap reached.\nreview: rounds=3 not_fixed=2\n\nMerge PR 7 or one more round?": Asks,
+		"Cap reached. Merge PR 7 or one more round?\n\nreview: rounds=3 not_fixed=2":  Finished,
+	} {
+		if n, ok := FromHook("w", []byte(stop(last))); !ok || n.Kind != want {
+			t.Errorf("FromHook(%q) = %q, %v; want %q", last, n.Kind, ok, want)
 		}
 	}
 }

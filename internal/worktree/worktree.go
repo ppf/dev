@@ -2,6 +2,8 @@
 package worktree
 
 import (
+	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +14,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -26,7 +30,8 @@ func Root(path string) (root string, ok bool) {
 // none outside a repository.
 func GitDirs(dir string) ([]string, error) {
 	// Codex's sandbox keeps a worktree's own one read-only unless it is named itself
-	cmd := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+	cmd, cancel := gitQuery(dir, "rev-parse", "--path-format=absolute", "--git-common-dir", "--git-dir")
+	defer cancel()
 	cmd.Env = append(os.Environ(), "LC_ALL=C") // its message read below
 	out, err := cmd.Output()
 	if e, ok := errors.AsType[*exec.ExitError](err); ok {
@@ -148,7 +153,29 @@ func Remove(c *tmux.Client, mainRoot, wtPath string) error {
 	if err := ServerOutside(c, wtPath); err != nil {
 		return err
 	}
-	out, err := exec.Command("git", "-C", mainRoot, "worktree", "remove", "--force", wtPath).CombinedOutput()
+	return removed(exec.Command("git", "-C", mainRoot, "worktree", "remove", "--force", wtPath))
+}
+
+// RemoveClean removes the worktree at wtPath as Remove does, but by git's own check and never forced: git refuses one
+// with a changed or untracked file (an ignored one goes with it). For a close nobody asked for, stopped after fetchLimit:
+// dev serve holds the lock its copies share meanwhile. Stopped, it may leave the worktree in part.
+func RemoveClean(c *tmux.Client, mainRoot, wtPath string) error {
+	if err := ServerOutside(c, wtPath); err != nil {
+		return err
+	}
+	start := time.Now()
+	// The user's status.showUntrackedFiles=no would hide an untracked file from git's check
+	remove, cancel := gitFor(fetchLimit, mainRoot, "-c", "status.showUntrackedFiles=normal", "worktree", "remove", wtPath)
+	defer cancel()
+	err := removed(remove)
+	if err != nil && time.Since(start) >= fetchLimit {
+		return fmt.Errorf("stopped after %s: %w", fetchLimit, err)
+	}
+	return err
+}
+
+func removed(remove *exec.Cmd) error {
+	out, err := remove.CombinedOutput()
 	if err == nil {
 		return nil
 	}
@@ -268,10 +295,15 @@ func FetchDefault(root string) (base string, origin bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
-	// A credential prompt would hang the coordinator's call
-	fetch := exec.Command("git", "-C", root, "fetch", "--quiet", "origin")
+	// A credential prompt would hang the coordinator's call, a dead connection dev serve's close
+	start := time.Now()
+	fetch, cancel := gitFor(fetchLimit, root, "fetch", "--quiet", "origin")
+	defer cancel()
 	fetch.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
 	if out, err := fetch.CombinedOutput(); err != nil {
+		if time.Since(start) >= fetchLimit {
+			err = fmt.Errorf("stopped after %s: %w", fetchLimit, err)
+		}
 		return "", true, fmt.Errorf("git fetch origin: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	// fetch leaves origin/HEAD where it was when the remote's default branch changed
@@ -323,6 +355,34 @@ func DeleteBranch(root, name string) error {
 	return err
 }
 
+// DeleteBranchAt deletes branch name in the repo at root only while it is at commit, checked by git in the same step, and
+// no worktree has it checked out.
+func DeleteBranchAt(root, name, commit string) error {
+	ref := "refs/heads/" + name
+	used, err := gitOutput(root, "for-each-ref", "--format=%(worktreepath)", ref)
+	if err != nil {
+		return err
+	}
+	if used != "" {
+		return fmt.Errorf("branch %s is checked out in %s", name, used)
+	}
+	_, err = gitOutput(root, "update-ref", "--no-deref", "-d", ref, commit)
+	return err
+}
+
+// HasSubmodules reports whether wt has a submodule set up, with which git removes a worktree only by force.
+func HasSubmodules(wt string) (bool, error) {
+	dir, err := gitOutput(wt, "rev-parse", "--path-format=absolute", "--git-path", "modules")
+	if err != nil {
+		return false, err
+	}
+	found, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return len(found) > 0, err
+}
+
 // Untracked lists wt's untracked files relative to wt, ignored ones left out; a nested repo is one
 // entry ending in /.
 func Untracked(wt string) ([]string, error) {
@@ -330,7 +390,9 @@ func Untracked(wt string) ([]string, error) {
 }
 
 func Ignored(wt, path string) (bool, error) {
-	err := exec.Command("git", "-C", wt, "check-ignore", "-q", "--", path).Run()
+	cmd, cancel := gitQuery(wt, "check-ignore", "-q", "--", path)
+	defer cancel()
+	err := cmd.Run()
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && exit.ExitCode() == 1 {
 		return false, nil
@@ -391,6 +453,53 @@ func Archive(wt, dir string, paths []string) error {
 		}
 	}
 	return nil
+}
+
+// MoveArchived moves paths, which Archive copied from wt to dir, out of wt over their copies, so what a writer does to one
+// at that moment is kept too. One that no longer is as its copy stays in wt, with those after it.
+func MoveArchived(wt, dir string, paths []string) error {
+	for _, p := range paths {
+		src, dst := filepath.Join(wt, p), filepath.Join(dir, p)
+		if same, err := sameFile(src, dst); err != nil || !same {
+			return cmp.Or(err, fmt.Errorf("%s changed after it was copied to %s", src, dir))
+		}
+		err := os.Rename(src, dst)
+		if errors.Is(err, syscall.EXDEV) {
+			// The results are on another volume: the copy just compared is all there is to keep
+			err = os.Remove(src)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sameFile reports a and b being regular files of the same text, or symlinks to the same target.
+func sameFile(a, b string) (bool, error) {
+	var text [2]string
+	var kind [2]fs.FileMode
+	for i, p := range []string{a, b} {
+		info, err := os.Lstat(p)
+		if err != nil {
+			return false, err
+		}
+		switch kind[i] = info.Mode().Type(); kind[i] {
+		case 0:
+			data, err := os.ReadFile(p)
+			if err != nil {
+				return false, err
+			}
+			text[i] = string(data)
+		case fs.ModeSymlink:
+			if text[i], err = os.Readlink(p); err != nil {
+				return false, err
+			}
+		default:
+			return false, fmt.Errorf("%s is no file or symlink", p)
+		}
+	}
+	return kind[0] == kind[1] && text[0] == text[1], nil
 }
 
 func copyFile(src, dst string) error {
@@ -503,9 +612,31 @@ func gitCmd(dir string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// gitLimit is how long a git query may take: one that hangs (a stale lock, a dead mount) fails, not holds its caller.
+var gitLimit = time.Minute
+
+// fetchLimit is gitLimit for the slow ones: FetchDefault's fetch and RemoveClean.
+var fetchLimit = 2 * time.Minute
+
+// gitQuery is git -C dir args, stopped after gitLimit.
+func gitQuery(dir string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	return gitFor(gitLimit, dir, args...)
+}
+
+// gitFor is git -C dir args, stopped after limit: asked to end first, so it removes its lock files, killed a second later.
+func gitFor(limit time.Duration, dir string, args ...string) (*exec.Cmd, context.CancelFunc) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	// Also for a child of git's that keeps its output open
+	cmd.WaitDelay = time.Second
+	return cmd, cancel
+}
+
 // gitOutput returns git's stdout without trailing newlines, like $(...); stderr goes into the error.
 func gitOutput(dir string, args ...string) (string, error) {
-	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd, cancel := gitQuery(dir, args...)
+	defer cancel()
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

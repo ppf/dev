@@ -1833,3 +1833,28 @@ func TestOlderDevHandsOn(t *testing.T) {
 		t.Errorf("at its time: %+v", l.Items)
 	}
 }
+
+func TestSnapshotAllLeavesEarlierKey(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if args[0] == "list-sessions" {
+			return tmux.FormatRow("boss-p", "1"), nil
+		}
+		return tmux.FormatRow("/tmp/tmux-1/default", "boss-p", "1", "$4", "1700000000"), nil
+	})
+	old, err := open("/tmp/tmux-1/default-$4-1700000000")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if _, err := old.Add(Item{Text: "kept"}, now); err != nil {
+		t.Fatal(err)
+	}
+	lists, err := SnapshotAll(c, now)
+	if err != nil || len(lists) != 1 || !slices.Equal(ids(lists[0].List), []string{"1 kept"}) {
+		t.Fatal(lists, err)
+	}
+	if _, err := os.Stat(old.path); err != nil {
+		t.Fatal("migrated during snapshot", err)
+	}
+}

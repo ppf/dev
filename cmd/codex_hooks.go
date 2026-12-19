@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"cmp"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,14 +12,15 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
-	"time"
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -33,10 +33,138 @@ type codexConfig struct {
 			TrustedHash string `toml:"trusted_hash"`
 		} `toml:"state"`
 	} `toml:"hooks"`
-	Instructions *string `toml:"developer_instructions"`
-	Projects     map[string]struct {
+	ApprovalsReviewer string  `toml:"approvals_reviewer"`
+	Instructions      *string `toml:"developer_instructions"`
+	Projects          map[string]struct {
 		TrustLevel string `toml:"trust_level"`
 	} `toml:"projects"`
+}
+
+// codexApprovalKey is what Codex writes in its config.toml when the user trusts dev's approval hook.
+const codexApprovalKey = "/<session-flags>/config.toml:permission_request:0:0"
+
+// codexApprovalHookFile stores the exact flag text the user trusted and its trusted_hash (in config.StateDir()).
+const codexApprovalHookFile = "codex-approval-hook"
+
+// codexHookExe returns the current dev binary path; tests override it.
+var codexHookExe = os.Executable
+
+// codexApprovalFlagText is the shell-quoted -c flag text for exe's Codex approval hook.
+func codexApprovalFlagText(exe string) string {
+	return shellLine(agent.CodexApprovalHook(exe))
+}
+
+// parseCodexApprovalHookState reads the stored flag text and optional trusted_hash from codex-approval-hook.
+func parseCodexApprovalHookState(raw []byte) (flag, trustedHash string) {
+	s := strings.TrimSpace(string(raw))
+	if s == "" {
+		return "", ""
+	}
+	flag, trustedHash, _ = strings.Cut(s, "\n")
+	return strings.TrimSpace(flag), strings.TrimSpace(trustedHash)
+}
+
+func formatCodexApprovalHookState(flag, trustedHash string) []byte {
+	if trustedHash == "" {
+		return []byte(flag + "\n")
+	}
+	return []byte(flag + "\n" + trustedHash + "\n")
+}
+
+// codexApprovalsReviewerBlocked reports whether cfg.ApprovalsReviewer routes approvals away from the user.
+func codexApprovalsReviewerBlocked(cfg codexConfig) bool {
+	return cfg.ApprovalsReviewer != "" && cfg.ApprovalsReviewer != "user"
+}
+
+// codexApprovalTrustedHash returns Codex's trusted_hash for the approval hook when trusted and not disabled.
+func codexApprovalTrustedHash(cfg codexConfig) string {
+	state := cfg.Hooks.State[codexApprovalKey]
+	if state.TrustedHash == "" {
+		return ""
+	}
+	if state.Enabled != nil && !*state.Enabled {
+		return ""
+	}
+	return state.TrustedHash
+}
+
+// codexApprovalTrusted says a Codex started with -c hooks.PermissionRequest=… runs without "Hooks need review".
+func codexApprovalTrusted(cfg codexConfig) bool {
+	return codexApprovalTrustedHash(cfg) != ""
+}
+
+// codexHomeEnv returns the Codex home for plain-shell commands: $CODEX_HOME when set, else ~/.codex.
+func codexHomeEnv() (string, error) {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		if real, err := filepath.EvalSymlinks(dir); err == nil {
+			return real, nil
+		}
+		return dir, nil
+	}
+	home, err := os.UserHomeDir()
+	return filepath.Join(home, ".codex"), err
+}
+
+// codexApprovalHookEnabled says whether a Codex worker should start with exe's approval hook: enabled in stateDir,
+// matching exe's exact flag text, trusted in cfg with a matching trusted_hash, and not overridden by approvals_reviewer.
+func codexApprovalHookEnabled(stateDir string, cfg codexConfig, exe string, warn io.Writer) bool {
+	raw, err := os.ReadFile(filepath.Join(stateDir, codexApprovalHookFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ reading Codex approval hook state: "+err.Error())
+		return false
+	}
+	storedFlag, storedHash := parseCodexApprovalHookState(raw)
+	if storedFlag == "" {
+		return false
+	}
+	if codexApprovalsReviewerBlocked(cfg) {
+		return false
+	}
+	cfgHash := codexApprovalTrustedHash(cfg)
+	if cfgHash == "" {
+		fmt.Fprintln(warn, "⚠ Codex approval hook is enabled but not trusted (or disabled) in Codex config.toml: starting without it (trust the flag from dev question --codex --flag in codex, then run dev serve approvals codex on)")
+		return false
+	}
+	if storedFlag != codexApprovalFlagText(exe) {
+		fmt.Fprintln(warn, "⚠ Codex approval hook flag changed since it was trusted: starting without it (trust the flag from dev question --codex --flag in codex, then run dev serve approvals codex on)")
+		return false
+	}
+	if storedHash != "" && cfgHash != storedHash {
+		fmt.Fprintln(warn, "⚠ Codex approval hook trust hash in config.toml no longer matches: starting without it (run dev serve approvals codex on)")
+		return false
+	}
+	return true
+}
+
+// useCodexApprovalHook checks whether a new Codex worker should receive the approval hook flag.
+func useCodexApprovalHook(c *tmux.Client, warn io.Writer) bool {
+	stateDir, err := config.StateDir()
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ Codex approval hook: "+err.Error())
+		return false
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, codexApprovalHookFile)); errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	exe, err := codexHookExe()
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ Codex approval hook: "+err.Error())
+		return false
+	}
+	home, err := herd.CodexHome(c, warn)
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ Codex approval hook: "+err.Error())
+		return false
+	}
+	cfg, err := readCodexConfig(filepath.Join(home, "config.toml"))
+	if err != nil {
+		fmt.Fprintln(warn, "⚠ Codex approval hook: "+err.Error())
+		return false
+	}
+	return codexApprovalHookEnabled(stateDir, cfg, exe, warn)
 }
 
 // codexUnhooked says why a Codex started in dir would not run dev state --codex on each of events, "" when it would:
@@ -44,7 +172,7 @@ type codexConfig struct {
 // project's) lists it and config.toml holds Codex's trust for it, not turned off; whether that trust is for the
 // hook as it is now is Codex's to say. Missing files list and trust nothing; one dev can't read or parse is err.
 func codexUnhooked(c *tmux.Client, warn io.Writer, dir string, events ...string) (string, error) {
-	home, err := codexHome(c, warn)
+	home, err := herd.CodexHome(c, warn)
 	if err != nil {
 		return "", err
 	}
@@ -116,57 +244,22 @@ func snakeCase(event string) string {
 	return strings.ToLower(b.String())
 }
 
-// codexHome is the Codex home of the agent to start: $CODEX_HOME as tmux's default-shell has it, run as the
-// interactive login shell that starts the agent, with tmux's value as its panes get it; resolved as Codex does, unset
-// ~/.codex. A shell that gives no answer is warned about and tmux's value taken.
-func codexHome(c *tmux.Client, warn io.Writer) (string, error) {
-	// One command: a server with no sessions exits after it
-	out, err := c.RunFromHome("start-server", ";", "show-option", "-gv", "default-shell", ";", "show-environment", "-g")
-	if err != nil {
-		return "", fmt.Errorf("reading tmux default-shell and environment: %w", err)
+// codexSessionRules joins config, global, worker and memory instructions in that order.
+// A plain session needs no -c override when the global block is absent or native.
+func codexSessionRules(c *tmux.Client, warn io.Writer, dir, workerProject string) (string, error) {
+	global, err := memory.GlobalRules()
+	if err != nil || global == "" && workerProject == "" {
+		return "", err
 	}
-	shell, env, _ := strings.Cut(out, "\n")
-	shell = strings.TrimSpace(shell)
-	dir := ""
-	for line := range strings.Lines(env) {
-		if value, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "CODEX_HOME="); ok {
-			dir = value
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	const mark = "<dev-codex-home>"
-	ask := exec.CommandContext(ctx, shell, "-l", "-i", "-c", `printf '`+mark+`%s`+mark+`' "$CODEX_HOME"`)
-	// No terminal of its own to take over; a background job of its rc files may keep stdout open
-	ask.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	ask.WaitDelay = time.Second
-	ask.Env = slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "CODEX_HOME=") })
-	if dir != "" {
-		ask.Env = append(ask.Env, "CODEX_HOME="+dir)
-	}
-	answer, err := ask.Output()
-	if parts := strings.Split(string(answer), mark); len(parts) == 3 {
-		dir = parts[1]
-	} else {
-		fmt.Fprintf(warn, "⚠ CODEX_HOME not read from %s (%v): taking %s\n", shell, cmp.Or(err, errors.New("no answer")), cmp.Or(dir, "~/.codex"))
-	}
-	if dir != "" {
-		if real, err := filepath.EvalSymlinks(dir); err == nil {
-			return real, nil
-		}
-		return dir, nil
-	}
-	home, err := os.UserHomeDir()
-	return filepath.Join(home, ".codex"), err
-}
-
-// codexWorkerRules writes the developer_instructions of a Codex worker in dir to a file and returns it: the user's own
-// (which a -c replaces), from the config.toml whose value Codex takes, then the worker rules and
-// the project's shared memory rules.
-func codexWorkerRules(c *tmux.Client, warn io.Writer, dir, projectName string) (string, error) {
-	home, err := codexHome(c, warn)
+	home, err := herd.CodexHome(c, warn)
 	if err != nil {
 		return "", err
+	}
+	if memory.CodexLoadsGlobal(home, global) {
+		if workerProject == "" {
+			return "", nil
+		}
+		global = ""
 	}
 	cfg, err := readCodexConfig(filepath.Join(home, "config.toml"))
 	if err != nil {
@@ -187,11 +280,14 @@ func codexWorkerRules(c *tmux.Client, warn io.Writer, dir, projectName string) (
 			break
 		}
 	}
-	text := skill.WorkerRules(false) + "\n\n" + inbox.CodexMemoryRule(projectName)
-	if own := cfg.Instructions; own != nil && strings.TrimSpace(*own) != "" {
-		text = *own + "\n\n" + text
+	var own string
+	if cfg.Instructions != nil {
+		own = *cfg.Instructions
 	}
-	return herd.CodexInstructions("worker-codex", text)
+	if workerProject == "" {
+		return herd.CodexInstructions("session-codex", own, global)
+	}
+	return herd.CodexInstructions("worker-codex", own, global, skill.WorkerRules(agent.Codex), inbox.CodexWorkerMemoryRule(workerProject))
 }
 
 // readCodexConfig reads a Codex config.toml; a missing file sets nothing.

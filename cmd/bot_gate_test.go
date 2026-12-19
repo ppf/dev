@@ -25,22 +25,22 @@ func TestBotCallerGate(t *testing.T) {
 name = "scoped"
 path = "/tmp/scoped"
 bot_todo = true
-bot_todo_agents = ["Planista"]
+bot_todo_agents = ["Planner"]
 `)
 	commands := []struct {
 		args []string
-		past string // the refusal after the gate
+		past string // the refusal after the gate, "" for none with exit 3
 	}{
 		{[]string{"bot", "todo", "add", "dev", "Title", "--by", "Planista", "--details", "d"}, `bot_todo is off for project "dev"`},
-		{[]string{"bot", "todo", "add", "scoped", "Title", "--by", "Other", "--details", "d"}, `agent "Other" is not allowed`},
+		{[]string{"bot", "todo", "add", "scoped", "Title", "--by", "Planner", "--details", "d"}, "old key bot_todo_agents"},
 		{[]string{"bot", "todo", "add", "manager", "Title", "--by", "Planista", "--details", "d"}, "manager list is not open"},
-		{[]string{"bot", "todo", "done", "1", "--list", "boss-dev", "--by", "Nikt", "--text", "x", "--reason", "stale now"}, "not in bot_todo_done_agents"},
+		{[]string{"bot", "todo", "done", "1", "--list", "boss-dev", "--by", "Nikt", "--text", "x", "--reason", "stale now"}, "no list boss-dev"},
 		{[]string{"bot", "todo", "done", "1", "--list", "Manager", "--by", "Czyściciel", "--text", "x", "--reason", "stale now"}, "manager's list"},
-		{[]string{"bot", "todo", "lists", "--by", "Nikt"}, "not in bot_todo_done_agents"},
-		{[]string{"bot", "todo", "cards", "--by", "Nikt"}, "not allowed to report"},
-		{[]string{"bot", "triage", "send", "--by", "Nikt", "--request-id", "r", "--input", "-"}, "not in bot_todo_done_agents"},
-		{[]string{"bot", "triage", "get", "tb1", "--by", "Nikt"}, "not in bot_todo_done_agents"},
-		{[]string{"bot", "triage", "list", "--by", "Nikt"}, "not in bot_todo_done_agents"},
+		{[]string{"bot", "todo", "cards", "--by", "Nikt"}, ""},
+		{[]string{"bot", "todo", "lists", "--by", "Nikt"}, ""},
+		{[]string{"bot", "triage", "send", "--by", "Nikt", "--request-id", "r", "--input", "-"}, ""},
+		{[]string{"bot", "triage", "list", "--by", "Nikt"}, ""},
+		{[]string{"bot", "triage", "get", "tb1", "--by", "Nikt"}, "no triage batch"},
 	}
 	for _, env := range []struct {
 		name               string
@@ -67,6 +67,12 @@ bot_todo_agents = ["Planista"]
 					want = c.past
 				}
 				out, _, err := execute(t, "", c.args...)
+				if want == "" {
+					if exitCode(err) == 3 {
+						t.Errorf("%v: refused past the gate: %v", c.args, err)
+					}
+					return
+				}
 				if got := botErr(t, out, err, 3); !strings.Contains(got, want) {
 					t.Errorf("%v: error %q, want %q", c.args, got, want)
 				}

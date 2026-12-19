@@ -15,6 +15,48 @@ import (
 	"github.com/ppf/dev/internal/tmux"
 )
 
+func agentCommand(kind, project, session, dir string, worker bool, rules string, start agent.Start) (string, error) {
+	opts := Options{Agent: kind, Name: project, Start: start}
+	if worker {
+		opts.Mark = func(string) error { return nil }
+	}
+	return opts.agentCommand(session, dir, rules)
+}
+
+func TestWorkerSubagentModel(t *testing.T) {
+	mark := func(string) error { return nil }
+	for _, tt := range []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"a new worker's subagents on the model given", Options{Name: "app", Mark: mark, SubagentModel: "fable", Start: agent.Start{Model: "fable"}}, "CLAUDE_CODE_SUBAGENT_MODEL=fable "},
+		{"none given: sonnet", Options{Name: "app", Mark: mark, Start: agent.Start{Model: "fable"}}, "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "},
+		{"not a worker: no subagent model", Options{Name: "app", SubagentModel: "fable"}, ""},
+	} {
+		line, err := tt.opts.agentCommand("app", t.TempDir(), "")
+		if err != nil || strings.Contains(line, "CLAUDE_CODE_SUBAGENT_MODEL") != (tt.want != "") || !strings.Contains(line, tt.want) {
+			t.Errorf("%s: %q, %v; want %q", tt.name, line, err, tt.want)
+		}
+	}
+}
+
+func TestWorkerGoTrimpath(t *testing.T) {
+	dir := t.TempDir()
+	opts := Options{Name: "app", WorkerGoTrimpath: true}
+	if line, err := opts.agentCommand("app", dir, ""); err != nil || strings.Contains(line, "GOFLAGS") {
+		t.Fatalf("unmarked session: %q, %v", line, err)
+	}
+	opts.Mark = func(string) error { return nil }
+	for _, kind := range []string{agent.Claude, agent.Agy, agent.Codex, agent.OpenCode} {
+		opts.Agent = kind
+		line, err := opts.agentCommand("app-w", dir, "")
+		if err != nil || !strings.Contains(line, "-trimpath") {
+			t.Errorf("%s worker: %q, %v", kind, line, err)
+		}
+	}
+}
+
 func TestAgentCommand(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -35,7 +77,11 @@ func TestAgentCommand(t *testing.T) {
 		{"effort alone", false, agent.Start{Effort: "low"}, []string{"claude", "--effort", "low", "--remote-control=dev-x"}},
 	} {
 		got, err := agentCommand("claude", "dev", "dev-x", "", tt.worker, "", tt.start)
-		if want := "export DEV_AGENT= && DEV_AGENT=claude " + tmux.ShellJoin(append([]string{exe, "pty-wrap", "--close-on-exit", "--"}, tt.want...)...); err != nil || got != want {
+		subagentEnv := ""
+		if tt.worker {
+			subagentEnv = "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "
+		}
+		if want := "export DEV_AGENT= && DEV_AGENT=claude " + subagentEnv + tmux.ShellJoin(append([]string{exe, "pty-wrap", "--close-on-exit", "--"}, tt.want...)...); err != nil || got != want {
 			t.Errorf("%s: claude = %q, %v; want %q", tt.name, got, err, want)
 		}
 	}
@@ -44,8 +90,13 @@ func TestAgentCommand(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	workerMem, err := agent.CodexWorkerMemory("dev", "dev-x")
+	if err != nil {
+		t.Fatal(err)
+	}
 	codex := "export DEV_AGENT= && DEV_AGENT=codex codex '-c' 'shell_environment_policy.set.DEV_AGENT=codex'"
 	memory := " " + tmux.ShellJoin(mem...)
+	workerMemory := " " + tmux.ShellJoin(workerMem...) + " '-c' 'agents.default_subagent_reasoning_effort=low' '-c' 'notice.hide_rate_limit_model_nudge=true'"
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, false, "", agent.Start{}); got != codex+memory {
 		t.Errorf("codex = %q, want it with the marker and memory server alone", got)
 	}
@@ -55,10 +106,23 @@ func TestAgentCommand(t *testing.T) {
 	if got, _ := agentCommand("agy", "dev", "dev-x", plain, true, "", agent.Start{}); got != "export DEV_AGENT= && DEV_AGENT=agy "+tmux.ShellJoin("agy") {
 		t.Errorf("agy without a model or effort = %q, want it bare", got)
 	}
-	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "", agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'"+memory {
+	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "", agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'"+workerMemory {
 		t.Errorf("codex with a model and effort = %q", got)
 	}
-	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "/state/rules.toml", agent.Start{}); got != codex+memory+` -c "developer_instructions=$(command cat '/state/rules.toml')"` {
+	approvalFlag := " " + tmux.ShellJoin(agent.CodexApprovalHook(exe)...)
+	workerOpts := Options{Agent: "codex", Name: "dev", Mark: func(string) error { return nil }, CodexApprovalHook: true}
+	if got, err := workerOpts.agentCommand("dev-x", plain, ""); err != nil || got != codex+workerMemory+approvalFlag {
+		t.Errorf("codex worker with approval hook = %q, %v; want %q", got, err, codex+workerMemory+approvalFlag)
+	}
+	workerNoHook := Options{Agent: "codex", Name: "dev", Mark: func(string) error { return nil }}
+	if got, err := workerNoHook.agentCommand("dev-x", plain, ""); err != nil || got != codex+workerMemory {
+		t.Errorf("codex worker without approval hook = %q, %v; want %q", got, err, codex+workerMemory)
+	}
+	nonWorkerHook := Options{Agent: "codex", Name: "dev", CodexApprovalHook: true}
+	if got, err := nonWorkerHook.agentCommand("dev-x", plain, ""); err != nil || got != codex+memory {
+		t.Errorf("codex non-worker with CodexApprovalHook set = %q, %v; want %q", got, err, codex+memory)
+	}
+	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "/state/rules.toml", agent.Start{}); !strings.Contains(got, codex+workerMemory+` -c "developer_instructions=$_dev_codex_rules"`) {
 		t.Errorf("codex worker with rules = %q", got)
 	}
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, false, "", agent.Start{Effort: "xhigh"}); got != codex+" '-c' 'model_reasoning_effort=xhigh'"+memory {
@@ -95,12 +159,12 @@ func TestAgentCommand(t *testing.T) {
 		worker bool
 		want   string
 	}{
-		{wt, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `", "` + git + `/worktrees/wt"]'`},
-		{repo, true, ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `"]'`},
-		{wt, false, ""},
+		{wt, true, workerMemory + ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `", "` + git + `/worktrees/wt"]'`},
+		{repo, true, workerMemory + ` '-c' 'sandbox_workspace_write.writable_roots=["` + git + `"]'`},
+		{wt, false, memory},
 	} {
-		if got, err := agentCommand("codex", "dev", "dev-x", tt.dir, tt.worker, "", agent.Start{}); err != nil || got != codex+memory+tt.want {
-			t.Errorf("codex in %s, worker %v = %q, %v; want %q", tt.dir, tt.worker, got, err, tt.want)
+		if got, err := agentCommand("codex", "dev", "dev-x", tt.dir, tt.worker, "", agent.Start{}); err != nil || got != codex+tt.want {
+			t.Errorf("codex in %s, worker %v = %q, %v; want %q", tt.dir, tt.worker, got, err, codex+tt.want)
 		}
 	}
 
@@ -312,7 +376,7 @@ func TestWorktreeFailureShownOnce(t *testing.T) {
 }
 
 // A session that exists by now (another start made it meanwhile) keeps its claude: another model or effort for
-// it is refused, not dropped. A start that marks its session as a worker refuses it at once, unmarked.
+// it is refused, not dropped. A start that marks its session as a worker, or saw none, refuses it at once, unmarked.
 func TestRunExistingSessionRefusesStart(t *testing.T) {
 	t.Setenv("TMUX", "")
 	c := tmux.NewFake(func(args []string) (string, error) {
@@ -338,6 +402,40 @@ func TestRunExistingSessionRefusesStart(t *testing.T) {
 	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was opened by someone else") {
 		t.Errorf("a worker's start that finds a session = %v, want it refused", err)
 	}
+	// Outside tmux nothing is marked: a start that saw no session still refuses the one another caller made meanwhile
+	opts.Mark, opts.New = nil, true
+	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was opened by someone else") {
+		t.Errorf("a start outside tmux that finds a session = %v, want it refused", err)
+	}
+}
+
+// Both starts saw no session and the other's new-session came first: told as a session found, and not Run's own. One
+// Run made stays its own when the layout fails.
+func TestRunLosesNewSession(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, tt := range []struct {
+		fails, stderr, want string
+		created             bool
+	}{
+		{"new-session", "duplicate session: x", "session x was opened by someone else", false},
+		{"split-window", "no space for new pane", "tmux split-window", true},
+	} {
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "has-session":
+				return "", &exec.ExitError{}
+			case tt.fails:
+				return "", &tmux.Error{Stderr: tt.stderr, Err: errors.New("exit status 1")}
+			}
+			return "", nil
+		})
+		created := false
+		err := Run(c, Options{Path: "/p", Name: "x", Detach: true, New: true, Created: &created}, &bytes.Buffer{})
+		if err == nil || !strings.HasPrefix(err.Error(), tt.want) || created != tt.created {
+			t.Errorf("%s fails: Run = %v, created %v; want %q, %v", tt.fails, err, created, tt.want, tt.created)
+		}
+	}
 }
 
 // A new session that can't be marked is closed before its agent starts: the start run again makes it anew.
@@ -357,7 +455,27 @@ func TestRunClosesUnmarkedSession(t *testing.T) {
 	}
 }
 
-// A Codex worker's rules are written for its worktree, whose config.toml Codex reads; the user's own Codex gets none.
+func TestCodexRulesReadBeforeLaunch(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "missing rules.toml")
+	line, err := agentCommand("codex", "app", "app", dir, false, path, agent.Start{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := func() ([]byte, error) {
+		return exec.Command("sh", "-c", "codex() { echo called \"$DEV_AGENT\" \"$@\"; }; "+line).CombinedOutput()
+	}
+	if out, err := run(); err == nil || bytes.Contains(out, []byte("called")) {
+		t.Fatalf("missing rules: %s (%v)", out, err)
+	}
+	if err := os.WriteFile(path, []byte(`"quoted $HOME"`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(); err != nil || !bytes.Contains(out, []byte("called codex ")) || !bytes.Contains(out, []byte(`developer_instructions="quoted $HOME"`)) {
+		t.Fatalf("readable rules: %s (%v)", out, err)
+	}
+}
+
 func TestRunCodexRules(t *testing.T) {
 	t.Setenv("TMUX", "")
 	repo, err := filepath.EvalSymlinks(t.TempDir())
@@ -381,24 +499,43 @@ func TestRunCodexRules(t *testing.T) {
 		}
 		if args[0] == "send-keys" {
 			typed += strings.Join(args, " ")
+			// A long line is typed as its start file
+			if file, ok := strings.CutPrefix(args[3], `eval "$(command cat '`); ok {
+				line, err := os.ReadFile(strings.TrimSuffix(file, `')"`))
+				if err != nil {
+					t.Error(err)
+				}
+				typed += string(line)
+			}
 		}
 		return "", nil
 	})
 	var dirs []string
 	opts := Options{Path: repo, Name: "x", Worktree: "fix", Detach: true, Agent: agent.Codex, Mark: func(string) error { return nil },
 		CodexRules: func(dir string) (string, error) { dirs = append(dirs, dir); return "", errors.New("unreadable") }}
-	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "codex worker rules: unreadable") || !slices.Equal(dirs, []string{wt}) {
+	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "codex rules: unreadable") || !slices.Equal(dirs, []string{wt}) {
 		t.Errorf("a worker's start = %v, rules asked for %q; want them for %s and their error", err, dirs, wt)
 	}
 	opts.CodexRules = func(string) (string, error) { return "/rules", nil }
-	// What fails after the typing, on a tmux that answers nothing, is not its subject
-	if err := Run(c, opts, &bytes.Buffer{}); !strings.Contains(typed, `"memory", "mcp", "x", "x-fix"`) {
+	if err := Run(c, opts, &bytes.Buffer{}); err != nil || !strings.Contains(typed, `"memory", "mcp", "x", "x-fix"`) {
 		t.Errorf("a worker's start = %v typed %q; want its memory server with project x", err, typed)
 	}
-	opts.CodexRules = func(dir string) (string, error) { dirs = append(dirs, dir); return "", nil }
-	opts.Mark, dirs = nil, nil
-	if err := Run(c, opts, &bytes.Buffer{}); dirs != nil || err != nil && strings.Contains(err.Error(), "rules") {
-		t.Errorf("the user's own start = %v, rules asked for %q; want none", err, dirs)
+	opts.Mark = nil
+	for _, file := range []string{"/rules", ""} {
+		dirs, typed = nil, ""
+		opts.CodexRules = func(dir string) (string, error) { dirs = append(dirs, dir); return file, nil }
+		if err := Run(c, opts, &bytes.Buffer{}); err != nil || !slices.Equal(dirs, []string{wt}) || !strings.Contains(typed, "codex") ||
+			strings.Contains(typed, "developer_instructions=") != (file != "") || !strings.Contains(typed, file) {
+			t.Errorf("plain start with %q: %v, dirs %q, typed %q", file, err, dirs, typed)
+		}
+	}
+	opts.CodexRules = func(string) (string, error) {
+		t.Fatal("reattach must not read rules")
+		return "", nil
+	}
+	found := tmux.NewFake(func(args []string) (string, error) { return "", nil })
+	if err := Run(found, opts, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -408,6 +545,67 @@ func TestCodexCommandVitayNoSaveServer(t *testing.T) {
 		got, err := agentCommand("codex", "vitay", "vitay-x", t.TempDir(), worker, "", agent.Start{})
 		if err != nil || !strings.Contains(got, "codex") || strings.Contains(got, "mcp_servers") {
 			t.Errorf("worker %t: %q, %v; want codex with no save server", worker, got, err)
+		}
+	}
+}
+
+func TestOpenCodeLayoutNetwork(t *testing.T) {
+	for model, want := range map[string]bool{"local/test": false, "gemini": true} {
+		launched := false
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if strings.Contains(strings.Join(args, " "), "lazygit status") {
+				launched = true
+			}
+			return "", nil
+		})
+		opts := Options{Name: "proof", Agent: agent.OpenCode, Start: agent.Start{Model: model}}
+		if err := opts.createLayout(c, "proof-worker", t.TempDir(), "worker", 120, 40, func(string) {}); err != nil {
+			t.Fatal(err)
+		}
+		if launched != want {
+			t.Errorf("%s: LazyGit started = %t", model, launched)
+		}
+	}
+}
+
+// A start line too long to type goes to a start file. It stays for the pane's shell once typed, also when a later
+// step fails, and is removed when the session or the typing fails.
+func TestLongStartFile(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	starts := filepath.Join(state, "dev", "starts")
+	long := "codex " + strings.Repeat("x", agent.TypedMax)
+	for _, tt := range []struct {
+		fail string
+		left bool
+	}{{"", true}, {"new-window", true}, {"send-keys", false}, {"new-session", false}} {
+		if err := os.RemoveAll(starts); err != nil {
+			t.Fatal(err)
+		}
+		typed := ""
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "send-keys" && typed == "" {
+				typed = args[3]
+			}
+			if args[0] == tt.fail {
+				return "", errors.New("no " + tt.fail)
+			}
+			return "", nil
+		})
+		err := Options{Name: "proof"}.createLayout(c, "proof", t.TempDir(), long, 120, 40, func(string) {})
+		if (err != nil) != (tt.fail != "") {
+			t.Fatalf("failing %q: %v", tt.fail, err)
+		}
+		files, err := filepath.Glob(filepath.Join(starts, "*"))
+		if err != nil || (len(files) == 1) != tt.left {
+			t.Fatalf("failing %q: start files %q, %v; want one left: %t", tt.fail, files, err, tt.left)
+		}
+		if !tt.left {
+			continue
+		}
+		line, err := os.ReadFile(files[0])
+		if typed != `eval "$(command cat '`+files[0]+`')"` || err != nil || !strings.HasSuffix(string(line), " && "+long+"\n") {
+			t.Errorf("failing %q: typed %q for %s holding %.80q, %v", tt.fail, typed, files[0], line, err)
 		}
 	}
 }

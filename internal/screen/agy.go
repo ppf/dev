@@ -1,6 +1,7 @@
 package screen
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -107,11 +108,11 @@ func AgyModel(capture string) string {
 }
 
 // AgyInputEmpty reports whether agy's input box in capture (capture-pane -p -e) is idle and empty (holding nothing
-// but optional gray/dim placeholder text, never a user draft or paste chip).
+// but optional gray/dim placeholder text, never a user draft, paste chip, or attached media tray above the box).
 func AgyInputEmpty(capture string) bool {
 	plain := plainScreen(capture)
 	top, bottom, ok := AgyInput(plain)
-	if !ok {
+	if !ok || agyMediaAttached(plain, top) {
 		return false
 	}
 	lines := strings.Split(strings.TrimRight(capture, "\n"), "\n")
@@ -137,6 +138,42 @@ func AgyInputEmpty(capture string) bool {
 	}
 	dim := box(shown)
 	return !strings.HasPrefix(dim, "[Pasted text") && !strings.HasPrefix(dim, "[Image")
+}
+
+var agyPendingMediaHeaderRe = regexp.MustCompile(`^[▸▾]\s*📎\s+\d+\s+media(?:\(s\))?\s+attached(?:\b|$)`)
+
+// agyMediaAttached reports agy's pending media attachment bar directly above plain[top]:
+// collapsed ("▸ 📎 N media attached ... (ctrl+o to expand)") or expanded
+// ("▾ 📎 N Media(s) attached ... (ctrl+o to collapse)"). Submitted-turn summaries
+// ("▸ 📎 N image(s) ...") and prose never match because the anchored header requires a count +
+// "media[(s)] attached" and the matching trailing shortcut.
+func agyMediaAttached(plain []string, top int) bool {
+	if top <= 0 {
+		return false
+	}
+	lo := max(0, top-agyDialogLines)
+	start := -1
+	for i := top - 1; i >= lo; i-- {
+		l := plain[i]
+		if l == "" || isRule(l) || isAgyTurnStop(l) {
+			break
+		}
+		if strings.HasPrefix(l, "▸ 📎") || strings.HasPrefix(l, "▾ 📎") {
+			start = i
+			break
+		}
+	}
+	if start < 0 {
+		return false
+	}
+	joined := strings.ToLower(strings.Join(strings.Fields(strings.Join(plain[start:top], " ")), " "))
+	if !agyPendingMediaHeaderRe.MatchString(joined) {
+		return false
+	}
+	if strings.HasPrefix(plain[start], "▾") {
+		return strings.HasSuffix(joined, "(ctrl+o to collapse)")
+	}
+	return strings.HasSuffix(joined, "(ctrl+o to expand)")
 }
 
 // AgyInterrupted reports agy's screen after a turn ended without a Stop hook (a declined permission prompt, Esc):
@@ -192,8 +229,9 @@ const agyDialogLines = 40
 
 // AgyPermission reads an agy permission or decision dialog at the bottom of its captured screen: command
 // permission prompts ("Requesting permission for:"), file access prompts ("File access" / "Read:" / path), and
-// general agy numbered-option menus ("> 1. ..." with "↑/↓ Navigate" or "esc to cancel"), excluding agy's
-// ask_question dialog (which has its own PreToolUse hook). ok=false without one, or when the input box is shown.
+// general agy numbered-option menus ("> 1. ..." with "↑/↓ navigate", confirm/esc hints, or "esc to cancel"),
+// excluding agy's ask_question dialog (which has its own PreToolUse hook). ok=false without one, or when the
+// input box is shown.
 func AgyPermission(capture string) (tool, what, title string, ok bool) {
 	plain := plainScreen(capture)
 	if len(plain) == 0 || AgyBox(capture) || AgyBoxBottom(capture) || !agyDialogFooter(plain) {
@@ -210,6 +248,14 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 	}
 	var titleLines []string
 	for ; i >= 0 && len(titleLines) < 4 && plain[i] != "" && !isRule(plain[i]); i-- {
+		if len(titleLines) > 0 && strings.HasPrefix(plain[i], "Reason:") {
+			if strings.HasSuffix(titleLines[len(titleLines)-1], "?") {
+				drop := len(titleLines) - 1
+				titleLines = titleLines[drop:]
+				i += drop
+			}
+			break
+		}
 		titleLines = append([]string{plain[i]}, titleLines...)
 	}
 	titleStart := i + 1
@@ -274,25 +320,40 @@ func AgyPermission(capture string) (tool, what, title string, ok bool) {
 	return tool, what, title, true
 }
 
+// AgyOnce reports whether an option label is one that approves only once; every other option counts as
+// one that keeps the approval. Case matters. Trims spaces at both ends before matching.
+func AgyOnce(label string) bool {
+	label = strings.TrimSpace(label)
+	switch label {
+	case "Yes, run command", "No, cancel", "Yes, allow access", "No, deny access", "Allow once", "Deny":
+		return true
+	}
+	return false
+}
+
 // agyDialogFooter reports agy's dialog footer at the bottom of plain: "esc to cancel" on the last line,
-// or "↑/↓ Navigate" in the last few lines.
+// "↑/↓ navigate" (any case), or a confirm/esc hint in the last few lines.
 func agyDialogFooter(plain []string) bool {
 	if strings.HasPrefix(plain[len(plain)-1], "esc to cancel") {
 		return true
 	}
-	for i := len(plain) - 1; i >= 0 && i >= len(plain)-3; i-- {
-		if strings.Contains(plain[i], "↑/↓ Navigate") {
-			return true
-		}
-	}
-	return false
+	low := strings.ToLower(strings.Join(plain[max(0, len(plain)-4):], " "))
+	return strings.Contains(low, "↑/↓ navigate") ||
+		(strings.Contains(low, "enter confirm") && hasAgyEscHint(low))
+}
+
+func hasAgyEscHint(low string) bool {
+	return strings.Contains(low, "esc deny") || strings.Contains(low, "esc cancel") || strings.Contains(low, "esc dismiss")
 }
 
 // agyOptions finds a numbered option menu near the bottom of plain (starting at "1." with at least one
 // option marked by the ">" cursor). Wrapped option continuations between numbered options are skipped.
 func agyOptions(plain []string) (first, last int, ok bool) {
 	last = -1
-	for i := len(plain) - 1; i >= 0 && i >= len(plain)-6; i-- {
+	for i := len(plain) - 1; i >= 0 && i >= len(plain)-8; i-- {
+		if isRule(plain[i]) {
+			break
+		}
 		if isAgyOption(plain[i]) {
 			last = i
 			break
@@ -301,17 +362,23 @@ func agyOptions(plain []string) (first, last int, ok bool) {
 	if last < 0 {
 		return 0, 0, false
 	}
-	hasCursor := false
+	shellDeny := strings.HasSuffix(plain[last], ". No, cancel")
+	hasCursor, crossedBlank := false, false
 	for i := last; i >= 0 && i >= last-agyDialogLines; i-- {
 		l := plain[i]
-		if l == "" || isRule(l) {
+		if isRule(l) || (l == "" && !shellDeny) {
 			break
+		}
+		if l == "" {
+			crossedBlank = true
+			continue
 		}
 		if isAgyOption(l) {
 			if strings.HasPrefix(l, "> ") {
 				hasCursor = true
 			}
-			if strings.HasPrefix(strings.TrimPrefix(l, "> "), "1.") {
+			trimmed := strings.TrimPrefix(l, "> ")
+			if trimmed == "1. Yes, run command" || (!crossedBlank && strings.HasPrefix(trimmed, "1.")) {
 				return i, last, hasCursor
 			}
 			continue
@@ -425,10 +492,12 @@ func isStyledPathContinuation(raw []string, m int) bool {
 }
 
 func isAgyFooterLine(l string) bool {
+	low := strings.ToLower(l)
 	return l == "esc to cancel" ||
 		strings.HasPrefix(l, "esc to cancel ") ||
-		l == "↑/↓ Navigate" ||
-		strings.HasPrefix(l, "↑/↓ Navigate ")
+		low == "↑/↓ navigate" ||
+		strings.HasPrefix(low, "↑/↓ navigate ") ||
+		((strings.HasPrefix(low, "enter confirm") || strings.HasPrefix(low, "y/enter confirm")) && hasAgyEscHint(low))
 }
 
 func isAgyTurnStop(l string) bool {

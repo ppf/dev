@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/ppf/dev/internal/agent"
 )
 
 // bashRef is the last bash version in ppf/terminal; history keeps it after the scripts are deleted.
@@ -37,7 +39,7 @@ var (
 // without cleanup (go test -timeout panics skip t.Cleanup) and kills this run's servers on SIGINT/SIGTERM.
 func TestMain(m *testing.M) {
 	// A run from an agent's session is none of a test's: each sets the marks it needs
-	for _, mark := range []string{"CLAUDECODE", "DEV_AGENT"} {
+	for _, mark := range append([]string{"CLAUDECODE", "DEV_AGENT"}, agent.ToolMarkers...) {
 		if err := os.Unsetenv(mark); err != nil {
 			panic(err)
 		}
@@ -63,7 +65,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	devBin = filepath.Join(dir, "dev")
-	build := exec.Command("go", "build", "-o", devBin, "github.com/ppf/dev")
+	build := exec.Command("go", "build", "-ldflags=-X=github.com/ppf/dev/internal/notify.underTest=1", "-o", devBin, "github.com/ppf/dev")
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	if err := build.Run(); err != nil {
 		os.RemoveAll(dir)

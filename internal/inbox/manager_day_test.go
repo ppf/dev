@@ -133,7 +133,7 @@ func TestManagerDayMixedInbox(t *testing.T) {
 			if err != nil || strings.Count(out, "first-note") != 1 || strings.Count(out, "second-note") != 1 || strings.Index(out, "first-note") > strings.Index(out, "second-note") {
 				t.Fatalf("mixed hook: %s %v", out, err)
 			}
-			if p, err := b.claimManagerDay("%1", "fake", now); !errors.Is(err, errDayPending) || p != "" {
+			if p, err := b.claimManagerDay("%1", "fake", now); err != nil || p != "" {
 				t.Fatalf("hook receipt: %q %v", p, err)
 			}
 			if user, err := b.UserPrompt(); err != nil || user == nil || user.N != 1 || user.Text != "fictional user question" {

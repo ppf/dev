@@ -12,6 +12,7 @@ import (
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/memory"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 func setupMemoryHookEnv(t *testing.T, shareMemory, linkClaude bool) (cfgRoot, projDir, claudeDir, sock string) {
@@ -324,8 +325,20 @@ func TestWorkerRules(t *testing.T) {
 					t.Errorf("%s (share=%v): %q %d times, want %d", tt.name, share, sub, got, want)
 				}
 			}
-			if got := strings.Contains(out, advisor); got != (tt.want && tt.kind == agent.Claude) {
-				t.Errorf("%s (share=%v): advisor rule %v", tt.name, share, got)
+			for _, sub := range []string{advisor, "Agent tool"} {
+				if got := strings.Contains(out, sub); got != (tt.want && tt.kind == agent.Claude) {
+					t.Errorf("%s (share=%v): claude rule %q = %v", tt.name, share, sub, got)
+				}
+			}
+			for _, sub := range []string{"invoke_subagent", "200k tokens"} {
+				if got := strings.Contains(out, sub); got != (tt.want && tt.kind == agent.Agy) {
+					t.Errorf("%s (share=%v): agy rule %q = %v", tt.name, share, sub, got)
+				}
+			}
+			for _, sub := range []string{"spawn_agent", "fork_turns"} {
+				if strings.Contains(out, sub) {
+					t.Errorf("%s (share=%v): unexpected codex rule %q in hook output", tt.name, share, sub)
+				}
 			}
 			if got := strings.Contains(out, memo); tt.kind == agent.Agy && got != share {
 				t.Errorf("%s (share=%v): memory %v", tt.name, share, got)
@@ -361,6 +374,9 @@ func TestAgyWorkerCompaction(t *testing.T) {
 		out, err := AgyWorkerHook(c, "%2", fmt.Appendf(nil, `{"hookEventName":"PreInvocation","invocationNum":3,"conversationId":%q,"transcriptPath":%q}`, tt.conversation, transcript))
 		if got := strings.Contains(out, "Standing rules"); err != nil || got != tt.want || started != tt.started {
 			t.Errorf("step %d: rules %v, recorded %q, %v; want %v, %q", i, got, started, err, tt.want, tt.started)
+		}
+		if tt.want && (!strings.Contains(out, "invoke_subagent") || !strings.Contains(out, "200k tokens")) {
+			t.Errorf("step %d: reinjected agy rules missing invoke_subagent or 200k tokens:\n%s", i, out)
 		}
 	}
 }
@@ -402,4 +418,189 @@ func TestAgyWorkerSessionStartNoDuplicate(t *testing.T) {
 	if err != nil || out != "" {
 		t.Fatalf("PreInvocation #0 after SessionStart = %q, %v; want empty", out, err)
 	}
+}
+
+func TestCodexManagerUnreadableIndex(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	dir := filepath.Join(cfg, "dev", "memory")
+	if err := os.MkdirAll(filepath.Join(dir, Manager, memory.IndexFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, memory.GlobalScope), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, memory.GlobalScope, memory.IndexFile), []byte("healthy global index"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := fakeMemoryTmux(filepath.Join(cfg, "sock"), Manager, Manager, "coordinator", agent.Codex, nil, nil, nil)
+	s, err := todo.ForPane(c, "%1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(todo.Item{Text: "healthy list item"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := BossHookFor(c, "%1", agent.Codex, []byte(`{"hook_event_name":"SessionStart","source":"startup"}`), noHint)
+	if err == nil || !strings.Contains(err.Error(), memory.IndexFile) {
+		t.Fatalf("missing index error: %v", err)
+	}
+	if !strings.Contains(out, `"continue":false`) || !strings.Contains(out, "incomplete") || strings.Contains(out, "additionalContext") {
+		t.Errorf("expected refusal without partial snapshot: %q", out)
+	}
+}
+
+func TestCodexManagerContextRefusesSymlinkedAllowedScopes(t *testing.T) {
+	cfg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Join(cfg, "dev", "manager"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfg, "dev", "manager", "CLAUDE.md"), []byte("rules"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	memRoot := filepath.Join(cfg, "dev", "memory")
+	privDir := filepath.Join(memRoot, "privateproject")
+	if err := os.MkdirAll(privDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(privDir, memory.IndexFile), []byte("PRIVATE_INDEX_SENTINEL"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(privDir, filepath.Join(memRoot, Manager)); err != nil {
+		t.Fatal(err)
+	}
+	globDir := filepath.Join(memRoot, memory.GlobalScope)
+	if err := os.MkdirAll(globDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(privDir, memory.IndexFile), filepath.Join(globDir, memory.IndexFile)); err != nil {
+		t.Fatal(err)
+	}
+	got, err := codexManagerContext()
+	if err == nil {
+		t.Fatalf("codexManagerContext = nil error, want symlink containment refusal")
+	}
+	if strings.Contains(got, "PRIVATE_INDEX_SENTINEL") {
+		t.Fatalf("codexManagerContext leaked PRIVATE_INDEX_SENTINEL: %q", got)
+	}
+}
+
+func TestCodexWorkerContextUsesMCPRead(t *testing.T) {
+	cfgRoot, _, _, sock := setupMemoryHookEnv(t, true, false)
+	if _, _, err := memory.SetTopic(filepath.Join(cfgRoot, "dev", "memory"), memory.GlobalScope, memory.Topic{
+		ID:          "global_rule",
+		Description: "global note",
+		Body:        "global body",
+	}, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(agent.MarkerEnv, agent.Codex)
+
+	// Boss-started Codex worker gets dev_memory MCP read instructions and no _global CLI tail.
+	workerTmux := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", "", agent.Codex, nil, nil, nil), "boss-app\t\n", nil)
+	wOut, err := WorkerContext(workerTmux, "%2", agent.Codex)
+	if err != nil {
+		t.Fatalf("WorkerContext(worker) err = %v", err)
+	}
+	if !strings.Contains(wOut, "list, show and search tools of the dev_memory MCP server") {
+		t.Errorf("Codex worker context missing MCP read instruction: %q", wOut)
+	}
+	if strings.Contains(wOut, "dev memory show") || strings.Contains(wOut, "Global memory") {
+		t.Errorf("Codex worker context leaked CLI read or _global tail: %q", wOut)
+	}
+
+	// Plain Codex session (no @dev_started_by) keeps CLI read instructions.
+	plainTmux := fakeStartedBy(fakeMemoryTmux(sock, "app", "app", "", agent.Codex, nil, nil, nil), "\t\n", nil)
+	pOut, err := WorkerContext(plainTmux, "%2", agent.Codex)
+	if err != nil {
+		t.Fatalf("WorkerContext(plain) err = %v", err)
+	}
+	if strings.Contains(pOut, "list, show and search tools of the dev_memory MCP server") {
+		t.Errorf("plain Codex session got worker MCP read instruction: %q", pOut)
+	}
+	if !strings.Contains(pOut, "dev memory show") {
+		t.Errorf("plain Codex session missing CLI read instruction: %q", pOut)
+	}
+}
+
+func TestCodexWorkerContextRefusesSymlinkedScopeAndIndex(t *testing.T) {
+	t.Run("symlinked scope dir", func(t *testing.T) {
+		cfgRoot, _, _, sock := setupMemoryHookEnv(t, true, false)
+		memRoot := filepath.Join(cfgRoot, "dev", "memory")
+		otherDir := filepath.Join(memRoot, "other")
+		if _, _, err := memory.SetTopic(memRoot, "other", memory.Topic{
+			ID:          "secret",
+			Description: "OTHER_SCOPE_SECRET",
+			Body:        "secret body",
+		}, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(filepath.Join(memRoot, "app")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(otherDir, filepath.Join(memRoot, "app")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(agent.MarkerEnv, agent.Codex)
+		workerTmux := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", "", agent.Codex, nil, nil, nil), "boss-app\t\n", nil)
+		out, err := WorkerContext(workerTmux, "%2", agent.Codex)
+		if err != nil {
+			t.Fatalf("WorkerContext err = %v", err)
+		}
+		if out != "" || strings.Contains(out, "OTHER_SCOPE_SECRET") {
+			t.Errorf("WorkerContext leaked symlinked scope: %q", out)
+		}
+	})
+
+	t.Run("symlinked MEMORY.md index", func(t *testing.T) {
+		cfgRoot, _, _, sock := setupMemoryHookEnv(t, true, false)
+		memRoot := filepath.Join(cfgRoot, "dev", "memory")
+		if _, _, err := memory.SetTopic(memRoot, "other", memory.Topic{
+			ID:          "secret",
+			Description: "OTHER_INDEX_SECRET",
+			Body:        "secret body",
+		}, time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+		appIdx := filepath.Join(memRoot, "app", memory.IndexFile)
+		if err := os.Remove(appIdx); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(memRoot, "other", memory.IndexFile), appIdx); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(agent.MarkerEnv, agent.Codex)
+		workerTmux := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", "", agent.Codex, nil, nil, nil), "boss-app\t\n", nil)
+		out, err := WorkerContext(workerTmux, "%2", agent.Codex)
+		if err != nil {
+			t.Fatalf("WorkerContext err = %v", err)
+		}
+		if out != "" || strings.Contains(out, "OTHER_INDEX_SECRET") {
+			t.Errorf("WorkerContext leaked symlinked MEMORY.md: %q", out)
+		}
+	})
+
+	t.Run("symlinked memory root", func(t *testing.T) {
+		cfgRoot, _, _, sock := setupMemoryHookEnv(t, true, false)
+		memRoot := filepath.Join(cfgRoot, "dev", "memory")
+		realRoot := filepath.Join(cfgRoot, "real-memory")
+		if err := os.Rename(memRoot, realRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realRoot, memRoot); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(agent.MarkerEnv, agent.Codex)
+		workerTmux := fakeStartedBy(fakeMemoryTmux(sock, "app-w1", "app", "", agent.Codex, nil, nil, nil), "boss-app\t\n", nil)
+		out, err := WorkerContext(workerTmux, "%2", agent.Codex)
+		if err != nil {
+			t.Fatalf("WorkerContext err = %v", err)
+		}
+		if out != "" {
+			t.Errorf("WorkerContext leaked through symlinked memory root: %q", out)
+		}
+	})
 }

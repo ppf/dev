@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/ppf/dev/internal/bossclear"
@@ -101,5 +102,43 @@ func TestStreamVersionBossesAndDialogDetail(t *testing.T) {
 	vd3 := ComputeStreamVersion(nil, 0, d3, 0, nil, "idle", nil, nil)
 	if vd1 == vd2 || vd2 == vd3 || vd1 == vd3 {
 		t.Errorf("dialog detail changes must invalidate StreamVersion: %q %q %q", vd1, vd2, vd3)
+	}
+}
+
+// A worker's tool calls don't refresh the page, its being stuck and its reported steps do.
+func TestStreamVersionWorkerMoments(t *testing.T) {
+	version := func(w RunningWorker) string {
+		w.Name, w.State = "docs", "working"
+		return ComputeStreamVersion(nil, 0, nil, 1, []RunningBoss{{Name: "boss-dev", State: "working", Workers: []RunningWorker{w}}}, "idle", nil, nil)
+	}
+	was := version(RunningWorker{ActiveAt: 100})
+	if version(RunningWorker{ActiveAt: 200}) != was {
+		t.Error("a new last activity changed the version")
+	}
+	if version(RunningWorker{ActiveAt: 100, StuckSince: 100}) == was {
+		t.Error("a stuck worker left the version as it was")
+	}
+	if version(RunningWorker{ActiveAt: 100, StepsDone: 1, Steps: 5}) == was {
+		t.Error("reported steps left the version as it was")
+	}
+}
+
+// The page reads the prompts again on any change to them, a box ticked too, and when they could be read only in part.
+func TestDialogsVersion(t *testing.T) {
+	d := []LiveDialog{{Session: "work-1", Nonce: "n1", Options: []LiveDialogOption{{Num: 1, Label: "a", Checkbox: true}}}}
+	was := DialogsVersion(d, nil)
+	if DialogsVersion(d, nil) != was {
+		t.Error("the same prompts gave two versions")
+	}
+	ticked := []LiveDialog{d[0]}
+	ticked[0].Options = []LiveDialogOption{{Num: 1, Label: "a", Checkbox: true, Checked: true}}
+	if DialogsVersion(ticked, nil) == was {
+		t.Error("a ticked box left the version as it was")
+	}
+	if DialogsVersion(d, errors.New("pane gone")) == was {
+		t.Error("a list read in part left the version as it was")
+	}
+	if DialogsVersion(nil, nil) == DialogsVersion([]LiveDialog{}, errors.New("x")) {
+		t.Error("an unreadable list has the version of an empty one")
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -58,7 +57,7 @@ func TestManagerDayPlanOnce(t *testing.T) {
 				}
 				return out
 			}
-			if out := hook(); !strings.Contains(out, "Morning review") || !strings.Contains(out, "dev todo show --print manager 1") {
+			if out := hook(); !strings.Contains(out, "Morning review") || !strings.Contains(out, "Plan: #7 09:00") {
 				t.Fatal(out)
 			}
 			if out := hook(); strings.Contains(out, "Morning review") || !strings.Contains(out, "Do not repeat") {
@@ -72,80 +71,8 @@ func TestManagerDayPlanOnce(t *testing.T) {
 				t.Fatal(err)
 			}
 			d, err := readDay(b.dayPath(date), date)
-			if err != nil || !d.Received || d.Plan == nil || d.Effect != "pending" {
+			if err != nil || !d.Received || d.Summary == "" || d.Effect != "done" {
 				t.Fatal(d, err)
-			}
-		})
-	}
-}
-
-func TestManagerDayEvidence(t *testing.T) {
-	for _, tc := range []string{"verified", "reuse", "user", "replaced", "empty", "duplicate", "no result yet"} {
-		t.Run(tc, func(t *testing.T) {
-			f := newDayFixture(t)
-			s, err := todo.ForPane(f.client, f.pane)
-			if err != nil {
-				t.Fatal(err)
-			}
-			now := time.Now()
-			date := now.Format(time.DateOnly)
-			item := todo.Item{Text: "Rano " + date, On: todo.Boss, Details: "Meeting 10:00"}
-			id, err := s.Add(item, now.AddDate(0, 0, -1))
-			if err != nil {
-				t.Fatal(err)
-			}
-			b := f.boss.Box
-			p, err := b.claimManagerDay(f.pane, f.conversation, now)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := f.accept(f.client, p); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := f.prepareMorning(f.client, p, now); err != nil {
-				t.Fatal(err)
-			}
-			writer := s.WithResult("Meeting checked")
-			switch tc {
-			case "reuse":
-				then := now.AddDate(0, 0, -1)
-				if err := s.Clear(then); err != nil {
-					t.Fatal(err)
-				}
-				item.Details = "Different plan"
-				if next, err := s.Add(item, then); err != nil || next != id {
-					t.Fatal(next, err)
-				}
-			case "user":
-				writer = writer.ByUser()
-			case "replaced":
-				if err := s.Replace(id, item, now); err != nil {
-					t.Fatal(err)
-				}
-			case "empty":
-				writer = s
-			case "duplicate":
-				if _, err := s.Add(item, now); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if tc != "no result yet" {
-				if err := writer.Done([]int{id}, now); err != nil {
-					t.Fatal(err)
-				}
-			}
-			for _, later := range []time.Time{now, now.Add(time.Hour)} {
-				d, err := readDay(b.dayPath(date), date)
-				if err != nil {
-					t.Fatal(err)
-				}
-				list, err := s.Read(later)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if d.hasPlanResult(list) != (tc == "verified") || d.Effect != "pending" {
-					t.Errorf("%v report %v effect %q", later, d.hasPlanResult(list), d.Effect)
-				}
 			}
 		})
 	}
@@ -187,31 +114,6 @@ func TestManagerDayPlanAdmission(t *testing.T) {
 	wg.Wait()
 	if count.Load() != 1 {
 		t.Fatal(count.Load())
-	}
-}
-
-func TestManagerDayVetoes(t *testing.T) {
-	loc, err := time.LoadLocation("Europe/Warsaw")
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2026, 10, 25, 23, 55, 0, 0, loc)
-	first := time.Date(2026, 10, 25, 0, 5, 0, 0, loc).UTC()
-	records := []sidebar.Ended{
-		{Socket: "server", Session: "boss-a", At: first, ClosedBy: Manager},
-		{Socket: "server", Session: "boss-a", At: now, ClosedBy: "other"},
-		{Socket: "server", Session: "boss-b", At: first.Add(-10 * time.Minute), ClosedBy: Manager},
-		{Socket: "server", Session: "boss-c", At: now, ClosedBy: "other"},
-	}
-	veto := morningVetoes("server", now, records, nil, nil)
-	if !strings.Contains(veto, "boss-a") || strings.Contains(veto, "boss-b") || strings.Contains(veto, "boss-c") {
-		t.Fatal(veto)
-	}
-	bad := errors.New("bad history")
-	for _, text := range []string{morningVetoes("server", now, records, bad, nil), morningVetoes("server", now, nil, nil, bad), morningVetoes("server", now, []sidebar.Ended{{}}, nil, nil)} {
-		if !strings.Contains(text, "Do not start any") {
-			t.Fatal(text)
-		}
 	}
 }
 
@@ -324,5 +226,65 @@ func TestManagerDayBrokenHistory(t *testing.T) {
 	}
 	if text, err := f.prepareMorning(f.client, p, now); err == nil || text != "" {
 		t.Fatal("unreadable history admitted", text, err)
+	}
+}
+
+func TestManagerDaySummary(t *testing.T) {
+	now := time.Now()
+	title := "Rano " + now.Format(time.DateOnly)
+	manager := todo.List{Items: []todo.Shown{
+		{ID: 1, On: todo.Boss, Text: title, Details: "09:00 meeting, boss-demo item #8 then boss-demo item #9"},
+		{ID: 2, Text: "future", StartAt: now.Unix() + 3600}, {ID: 3, Text: "quiet", Quiet: true},
+		{ID: 4, Text: "decision", Options: []string{"yes", "no"}},
+	}}
+	for id := 5; id <= 27; id++ {
+		manager.Items = append(manager.Items, todo.Shown{ID: id, Text: "later"})
+	}
+	lists := []todo.BossList{{Boss: "boss-demo", List: todo.List{Items: []todo.Shown{
+		{ID: 8, Text: "old", Done: true}, {ID: 9, Text: "deadline", Due: now.Add(time.Hour).Unix()},
+		{ID: 10, Text: "not for display", Quiet: true},
+	}}}}
+	got := morningSummary(now, manager, lists)
+	for _, want := range []string{"09:00 meeting", "boss-demo item #8 · done", "boss-demo item #9", now.Add(time.Hour).Format("15:04"), "unanswered", "decision", "more open items"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	for _, bad := range []string{"future", "quiet", "not for display", "old"} {
+		if strings.Contains(got, bad) {
+			t.Errorf("unexpected %q", bad)
+		}
+	}
+}
+
+func TestManagerDayRecoverSaved(t *testing.T) {
+	f := newDayFixture(t)
+	now := time.Now()
+	b := f.boss.Box
+	p, err := b.claimManagerDay(f.pane, f.conversation, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.accept(f.client, p); err != nil {
+		t.Fatal(err)
+	}
+	s, err := todo.ForPane(f.client, f.pane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Add(todo.Item{Text: "before"}, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := b.publishMorning(f.client, f.pane, now, "", "")
+	if err != nil || !strings.Contains(got, "before") {
+		t.Fatal(got, err)
+	}
+	if _, err := s.Add(todo.Item{Text: "after"}, now); err != nil {
+		t.Fatal(err)
+	}
+	f.current = "fresh"
+	again, err := b.publishMorning(f.client, f.pane, now, "", "")
+	if err != nil || again != got || f.pastes != 0 || f.enters != 0 {
+		t.Fatal("changed on recovery", again, err)
 	}
 }

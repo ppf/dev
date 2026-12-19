@@ -251,6 +251,9 @@ const IdlePrompt = "idle_prompt"
 // PermissionPrompt is the Notification type of Claude's permission prompts and questions.
 const PermissionPrompt = "permission_prompt"
 
+// NotReady is why a pane Cleared recorded waits: its screen hasn't shown Claude's empty input box yet.
+const NotReady = "not_ready"
+
 // Deciding reports a trusted state waiting on the user's decision (a permission prompt or question),
 // not just Claude's idle reminder; waitingFor is @agent_waiting_for.
 func Deciding(state, waitingFor string) bool {
@@ -272,7 +275,17 @@ type Hook struct {
 	Socket string `json:"-"`
 	// PID is the Claude process running the hook, from its environment (CLAUDE_PID).
 	PID string `json:"-"`
+	// CodexSession is the Codex conversation the hook reports on (OptCodexSession).
+	CodexSession string `json:"-"`
+	// Codex is a Codex hook, Rollout its turn's rollout file and Turn that turn's id (CodexRollout).
+	Codex   bool   `json:"-"`
+	Rollout string `json:"-"`
+	Turn    string `json:"-"`
 }
+
+// OptCodexSession is the pane option holding a Codex agent's conversation, which codex resume takes: its close keeps
+// it in the archive record. Not @agent_session, which is Claude's and agy's to resume after a restore.
+const OptCodexSession = "@agent_codex_session"
 
 // OptSocket and OptMode are the pane options holding Claude's messaging socket (Hook.Socket) and permission
 // mode, for the boss inbox.
@@ -284,11 +297,24 @@ const (
 // OptPID is the pane option holding the pid of the Claude that recorded the pane's state (Hook.PID).
 const OptPID = "@agent_pid"
 
+// OptCodexRollout is the pane option holding a working Codex's rollout file (Hook.Rollout), "" when its last hook named
+// none. Not @agent_transcript: that one's readers expect Claude's or agy's file.
+const OptCodexRollout = "@agent_codex_rollout"
+
+// OptCodexTurn is the pane option holding the id of the turn OptCodexRollout was named for (Hook.Turn), "" with no rollout.
+const OptCodexTurn = "@agent_codex_turn"
+
 // OptEndedSession and OptEndedTranscript are the pane options keeping the last conversation a SessionEnd cleared.
 const (
 	OptEndedSession    = "@agent_ended_session"
 	OptEndedTranscript = "@agent_ended_transcript"
 )
+
+// OptPromptAt is the pane option holding when its agent last took a prompt (unix seconds), a background task's end not counted.
+const OptPromptAt = "@agent_prompt_at"
+
+// optEndedBackground keeps @agent_background over a SessionEnd, for the session a /clear starts.
+const optEndedBackground = "@agent_ended_background"
 
 // prCommand is a gh command that opens a PR or changes its state, global flags (-R owner/repo) included.
 var prCommand = regexp.MustCompile(`\bgh(\s+-\S+(\s+[^-\s]\S*)?)*\s+pr\s+(create|merge|close|reopen|ready)\b`)
@@ -360,7 +386,8 @@ func HookSession(input []byte) Session {
 // Codex's PermissionRequest), unsetting @agent_question at a turn's start
 // or end, recording h's socket (OptSocket), pid (OptPID) and permission mode (OptMode), and bumping @dev_pr_gen on a PostToolUse
 // of a gh command that changes a PR; Clear (or no session) unsets the session options; Clear keeps the
-// cleared conversation in OptEndedSession and OptEndedTranscript.
+// cleared conversation in OptEndedSession and OptEndedTranscript. /clear's SessionStart writes nothing on a pane that
+// has s already: a hook of the new conversation came first, and its state is newer.
 func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 	unset := func(option string) []string { return []string{"set-option", "-pu", "-t", pane, option} }
 	set := func(option, value string) []string { return []string{"set-option", "-p", "-t", pane, option, value} }
@@ -398,7 +425,12 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 				// Not a prompt: a planned wait no prompt came since moves its count along, so the boss's Watch keeps it
 				cmds = append(cmds, []string{"if-shell", "-F", "-t", pane, "#{==:#{" + wait.OptPrompts + "},#{e|-:#{@agent_prompts},1}}",
 					"set-option -pF -t " + pane + " " + wait.OptPrompts + " '#{@agent_prompts}'"})
+			} else {
+				cmds = append(cmds, set(OptPromptAt, stamp))
 			}
+		}
+		if h.Codex && state == Working {
+			cmds = append(cmds, set(OptCodexRollout, h.Rollout), set(OptCodexTurn, h.Turn))
 		}
 		if state == Waiting {
 			// dev agent prompt refuses a waiting agent unless it's only idle: a paste would answer a permission dialog
@@ -430,8 +462,21 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 	switch h.Event {
 	case "Stop":
 		cmds = append(cmds, set("@agent_background", h.Background))
-	case "SessionStart", "UserPromptSubmit", "StopFailure", "SessionEnd":
+	case "UserPromptSubmit", "StopFailure":
 		cmds = append(cmds, unset("@agent_background"))
+	case "SessionEnd":
+		cmds = append(cmds, []string{"set-option", "-pF", "-t", pane, optEndedBackground, "#{@agent_background}"}, unset("@agent_background"))
+	case "SessionStart":
+		// A /clear starts no turn: what the last one left running is all there can be
+		if h.Source == "clear" {
+			cmds = append(cmds, []string{"set-option", "-pF", "-t", pane, "@agent_background", "#{" + optEndedBackground + "}"})
+		} else {
+			cmds = append(cmds, unset("@agent_background"))
+		}
+		cmds = append(cmds, unset(optEndedBackground))
+	}
+	if h.CodexSession != "" {
+		cmds = append(cmds, set(OptCodexSession, h.CodexSession))
 	}
 	if s.ID == "" {
 		cmds = append(cmds, unset("@agent_session"), unset("@agent_transcript"))
@@ -445,8 +490,19 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 		}
 		args = append(args, cmd...)
 	}
+	clearStart := h.Event == "SessionStart" && h.Source == "clear" && s.ID != ""
+	if clearStart {
+		for i, arg := range args {
+			if arg != ";" {
+				args[i] = tmuxQuote(arg)
+			}
+		}
+		// One tmux command, so no hook lands between the check and the writes
+		args = []string{"if-shell", "-F", "-t", pane, "#{!=:#{@agent_session}," + s.ID + "}", strings.Join(args, " ")}
+	}
 	_, err := c.Run(args...)
-	if state == Clear || slices.Contains(TurnBounds, h.Event) {
+	// Not at /clear's start: its SessionEnd did, and a question since is the new conversation's
+	if state == Clear || slices.Contains(TurnBounds, h.Event) && !clearStart {
 		if sock := TmuxSocketFromEnv(); sock != "" {
 			if dir, derr := QuestionDetailDir(); derr == nil {
 				_ = RemoveQuestionDetail(dir, sock, pane)
@@ -496,10 +552,10 @@ func Nested(c *tmux.Client, pane, pid string) (bool, error) {
 	return descends(string(out), pid, registered)
 }
 
-// codexBelow reports this process, a hook, run by the codex in front in pane (ownCodex), not by a codex exec its shell
+// CodexBelow reports this process, a hook, run by the codex in front in pane (ownCodex), not by a codex exec its shell
 // runs nor the shared app-server daemon, which runs other panes' hooks. A codex nested in another agent (a Claude's
 // codex review) is that agent's, not its pane's. A pane gone is false.
-func codexBelow(c *tmux.Client, pane string) (bool, error) {
+func CodexBelow(c *tmux.Client, pane string) (bool, error) {
 	out, err := c.Run("display-message", "-p", "-t", pane, "#{pane_pid}\t#{pane_current_command}")
 	pid, command, _ := strings.Cut(strings.TrimRight(out, "\n"), "\t")
 	// A pane gone: the shared app-server daemon keeps the TMUX_PANE of the pane that started it
@@ -600,6 +656,28 @@ func DialogGone(c *tmux.Client, pane, state, since string) error {
 func Interrupted(c *tmux.Client, pane, since, prompts string) error {
 	cond := "#{&&:#{==:#{@agent_state}," + Working + "},#{&&:#{==:#{@agent_since}," + since + "},#{==:#{@agent_prompts}," + prompts + "}}}"
 	return settle(c, pane, cond, Idle)
+}
+
+// Cleared records Waiting on NotReady, with no session, on a pane /clear left without a state, when the next
+// conversation's start hook is late: no dev agent command finds a pane without one. A pane a hook recorded meanwhile,
+// or that command (the agent's) no longer runs in, is left alone: the check and the writes run as one tmux command.
+func Cleared(c *tmux.Client, pane, command string) error {
+	stamp := strconv.FormatInt(now().Unix(), 10)
+	cond := "#{&&:#{==:#{@agent_state},},#{==:#{pane_current_command}," + strings.NewReplacer(",", "#,", "}", "#}").Replace(command) + "}}"
+	set := strings.Join([]string{
+		"set-option -p -t " + pane + " @agent_state " + Waiting,
+		"set-option -p -t " + pane + " @agent_waiting_for " + NotReady,
+		"set-option -p -t " + pane + " @agent_since " + stamp,
+		"set-option -p -t " + pane + " " + OptActive + " " + stamp,
+		"set-option -pF -t " + pane + " @agent_cmd '#{pane_current_command}'",
+	}, " ; ")
+	_, err := c.Run("if-shell", "-F", "-t", pane, cond, set)
+	return err
+}
+
+// ClearedReady records Idle on a pane still as Cleared left it, its screen now showing an empty input box.
+func ClearedReady(c *tmux.Client, pane string) error {
+	return settle(c, pane, "#{&&:#{==:#{@agent_state},"+Waiting+"},#{==:#{@agent_waiting_for},"+NotReady+"}}", Idle)
 }
 
 // AgyLastReply is the last reply of the turn agy's transcript (transcript_full.jsonl, path) ends on: its last model
@@ -716,6 +794,67 @@ func CodexLastModel(path string) string {
 	return ""
 }
 
+// CodexRollout is the rollout file and the turn id a Codex hook's input names, both "" unless it names both and the
+// codex in front in pane ran the hook (CodexBelow) for its own thread: a subagent's or a nested codex exec's turn ends
+// while the pane's still runs.
+func CodexRollout(c *tmux.Client, pane string, input []byte) (rollout, turn string, err error) {
+	var in struct {
+		Agent string `json:"agent_id"`
+		Turn  string `json:"turn_id"`
+	}
+	s := HookSession(input)
+	if s.ID == "" || json.Unmarshal(input, &in) != nil || in.Agent != "" || !safeID.MatchString(in.Turn) || !strings.HasSuffix(s.Transcript, "-"+s.ID+".jsonl") {
+		return "", "", nil
+	}
+	own, err := CodexBelow(c, pane)
+	if err != nil || !own {
+		return "", "", err
+	}
+	return s.Transcript, in.Turn, nil
+}
+
+// CodexTurnEnded reports that a Codex rollout (path, OptCodexRollout) holds the end of the pane's own turn (turn,
+// OptCodexTurn), written since the pane's last hook (active, OptActive), and no later turn still runs. Another pane
+// resuming the same thread writes to the same file: its turns' ends say nothing of this one's. Codex writes an end for
+// every turn, also a refused, failed or interrupted one, which runs no Stop hook, and writes a prompt's turn start
+// before its hook. Whatever can't be read proves nothing: false.
+func CodexTurnEnded(path, turn, active string) bool {
+	since, err := strconv.ParseInt(active, 10, 64)
+	if err != nil || turn == "" {
+		return false
+	}
+	ended := map[string]bool{}
+	lines := tailJSONLLines(path, agyTail)
+	for i := len(lines) - 1; i >= 0; i-- {
+		var entry struct {
+			Timestamp time.Time `json:"timestamp"`
+			Type      string    `json:"type"`
+			Payload   struct {
+				Type string `json:"type"`
+				Turn string `json:"turn_id"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &entry) != nil {
+			return false // half written: it may be the next turn's start
+		}
+		if entry.Type != "event_msg" {
+			continue
+		}
+		switch entry.Payload.Type {
+		case "task_started":
+			if entry.Payload.Turn == "" || !ended[entry.Payload.Turn] {
+				return false
+			}
+		case "task_complete", "turn_aborted":
+			if entry.Payload.Turn == turn {
+				return !entry.Timestamp.Before(time.Unix(since, 0))
+			}
+			ended[entry.Payload.Turn] = true
+		}
+	}
+	return false
+}
+
 // validModelName trims raw and skips empty or synthetic placeholder tags (such as Claude's "<synthetic>").
 func validModelName(raw string) string {
 	m := strings.TrimSpace(raw)
@@ -761,7 +900,11 @@ func AgyPermission(c *tmux.Client, pane, since, prompts, active, tool, what, tit
 	if what == "" {
 		fallbackTool = "dialog"
 	}
-	q = Question{Tool: cmp.Or(tool, fallbackTool), Description: cut(title)}
+	truncated := len([]rune(what)) > maxDetail || len([]rune(title)) > maxDetail
+	// The question in the same tmux command as the state, and optClaim marking this write: two checks
+	// reading the same prompt in one second (agy-dialog, the boss inbox) record and report it once
+	mark := "agy-dialog-" + strconv.FormatInt(now().UnixNano(), 10)
+	q = Question{Tool: cmp.Or(tool, fallbackTool), Nonce: mark, Truncated: truncated, Description: cut(title)}
 	if what != "" && (strings.Contains(strings.ToLower(title), "file") || tool == "File access") {
 		q.File = cut(what)
 	} else {
@@ -771,9 +914,6 @@ func AgyPermission(c *tmux.Client, pane, since, prompts, active, tool, what, tit
 	if err != nil {
 		return q, false, err
 	}
-	// The question in the same tmux command as the state, and optClaim marking this write: two checks
-	// reading the same prompt in one second (agy-dialog, the boss inbox) record and report it once
-	mark := "agy-dialog-" + strconv.FormatInt(now().UnixNano(), 10)
 	cond := "#{&&:#{==:#{@agent_state}," + Working + "},#{&&:#{==:#{@agent_since}," + since + "},#{&&:#{==:#{@agent_prompts}," + prompts +
 		"},#{==:#{" + OptActive + "}," + active + "}}}}"
 	set := strings.Join([]string{
@@ -836,10 +976,13 @@ const ProofEnv = "DEV_PROOF"
 // user may run refuses under it (InAgent), also for agents that set no $CLAUDECODE.
 const MarkerEnv = "DEV_AGENT"
 
+// CodexManagerEnv marks a Codex manager launch so role guards fail closed even without TMUX_PANE or MarkerEnv.
+const CodexManagerEnv = "DEV_CODEX_MANAGER"
+
 // OpenBotMarkerEnv is OpenBot's own bot marker; BotMarkerEnv is the neutral one.
 const OpenBotMarkerEnv = "OPENBOT_AGENT_PROCESS"
 
-func InOpenBot() bool { return os.Getenv(OpenBotMarkerEnv) != "" }
+func InOpenBot() bool { return os.Getenv(OpenBotMarkerEnv) != "" && os.Getenv(CodexManagerEnv) == "" }
 
 // BotMarkerEnv, nonempty, marks a bot's call to dev bot (any bot, not only OpenBot).
 const BotMarkerEnv = "DEV_BOT_PROCESS"
@@ -848,7 +991,9 @@ const BotMarkerEnv = "DEV_BOT_PROCESS"
 func InBot() bool { return os.Getenv(BotMarkerEnv) != "" || InOpenBot() }
 
 // InDevAgent reports running under Claude Code or an agent dev started.
-func InDevAgent() bool { return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != "" }
+func InDevAgent() bool {
+	return os.Getenv("CLAUDECODE") != "" || os.Getenv(MarkerEnv) != "" || os.Getenv(CodexManagerEnv) != ""
+}
 
 // BotCaller reports a caller that bot-only commands accept: OpenBot's marker anywhere, or BotMarkerEnv outside a dev
 // agent's session.
@@ -856,15 +1001,37 @@ func BotCaller() bool { return InOpenBot() || (os.Getenv(BotMarkerEnv) != "" && 
 
 // Marked is the shell line running cmd with MarkerEnv set for it alone: the shell's own is emptied first, as a tmux
 // server an agent started hands every pane its marker (export, not unset, is fish's too).
-func Marked(kind, cmd string) string {
-	return "export " + MarkerEnv + "= && " + MarkerEnv + "=" + kind + " " + cmd
+func Marked(kind, cmd string, trimpath bool) string {
+	line := MarkerEnv + "=" + kind + " " + cmd
+	if trimpath {
+		const flags = `-trimpath${_dev_go_flags:+ $_dev_go_flags}`
+		if kind == Codex {
+			// Codex filters its shells' environment. A trailing space protects a final quote in the raw value.
+			line += ` -c "shell_environment_policy.set.GOFLAGS=` + flags + ` "`
+		}
+		// A subshell hides the agent from tmux. Keep the command in the foreground and GOFLAGS local to it.
+		line = `_dev_go_flags=$(command go env GOFLAGS) && GOFLAGS="` + flags + `" ` + line +
+			` && unset _dev_go_flags || { unset _dev_go_flags; false; }`
+	}
+	return "export " + MarkerEnv + "= && " + line
 }
 
 // VersionEnv holds, in a boss coordinator's environment, the version of the dev that started it and wrote its prompt.
 const VersionEnv = "DEV_BOSS_VERSION"
 
-// InAgent reports running under Claude Code, an agent dev started, or a bot.
-func InAgent() bool { return InBot() || InDevAgent() }
+// ToolMarkers are the variables Codex and Antigravity set in the shells of their tool calls, whoever started them:
+// Codex the thread's id in each and CODEX_SANDBOX in a sandboxed command, Antigravity its own in each. Neither app sets
+// them in the terminal it gives the user. Not every CODEX_*: CODEX_HOME and others are the user's own settings.
+var ToolMarkers = tmux.ToolMarkers
+
+// IsToolMarker reports kv, a KEY=value of an environment, setting one of ToolMarkers.
+func IsToolMarker(kv string) bool { return tmux.IsToolMarker(kv) }
+
+// InAgent reports running under Claude Code, Codex or Antigravity, an agent dev started, or a bot. ToolMarkers count
+// here, not in InDevAgent: a bot built on Codex or Antigravity stays a BotCaller.
+func InAgent() bool {
+	return InBot() || InDevAgent() || slices.ContainsFunc(ToolMarkers, func(k string) bool { return os.Getenv(k) != "" })
+}
 
 // Claude is the agent kind whose sessions `dev state` records.
 const Claude = "claude"
@@ -876,18 +1043,22 @@ const (
 	OpenCode = "opencode"
 )
 
+// WorkerBashOutputLimit is the BASH_MAX_OUTPUT_LENGTH a worker's Bash tool runs with: command results longer
+// than this are saved to a file; the worker gets their start and the path.
+const WorkerBashOutputLimit = "12000"
+
 // ClaudeArgv is claude's argv with args, its Remote Control session named session. Not --name: that pins
 // the pane title to the name, leaving the sidebar and previews no task title. Joined with =, as the name
 // is optional: a name starting with - would be taken for a flag. A worker (a new session dev agent start
 // opens from a pane; workerExe is its dev, "" for any other claude) starts without Remote Control, session unused, even
 // under remoteControlAtStartup: --settings outranks the user's settings. Every claude under DEV_PROOF (a proof or test
-// run) starts the same way. A worker also gets CompactHook, which brings back its standing rules.
+// run) starts the same way. A worker also gets Hooks.
 func ClaudeArgv(session, workerExe string, args ...string) []string {
 	argv := append([]string{Claude}, args...)
 	proof := os.Getenv(ProofEnv) != ""
 	switch {
 	case workerExe != "":
-		data, err := json.Marshal(map[string]any{"hooks": CompactHook(workerExe), "remoteControlAtStartup": false})
+		data, err := json.Marshal(map[string]any{"hooks": Hooks(workerExe), "remoteControlAtStartup": false, "env": map[string]string{"BASH_MAX_OUTPUT_LENGTH": WorkerBashOutputLimit}})
 		if err != nil {
 			panic(err) // maps of strings, bools and ints always marshal
 		}
@@ -900,10 +1071,32 @@ func ClaudeArgv(session, workerExe string, args ...string) []string {
 	return append(argv, "--remote-control="+session)
 }
 
-// CompactHook is the hooks setting running exe's dev state after a compaction, which the user's own hooks don't match.
-func CompactHook(exe string) map[string]any {
-	hook := map[string]any{"type": "command", "command": tmux.ShellJoin(exe, "state", "idle"), "timeout": 5}
-	return map[string]any{"SessionStart": []any{map[string]any{"matcher": "compact", "hooks": []any{hook}}}}
+// pageHookTimeout, in seconds, outlasts the day a question waits on the page at most (pageask.Limit).
+const pageHookTimeout = 24*60*60 + 60
+
+// Hooks is the hooks setting of a Claude dev starts, beside the user's own hooks: exe's dev state after a compaction, which
+// brings back its standing rules or a boss's list, and dev question --page, which asks its questions on the manager page.
+func Hooks(exe string) map[string]any {
+	on := func(matcher string, hook map[string]any) []any {
+		hook["type"] = "command"
+		return []any{map[string]any{"matcher": matcher, "hooks": []any{hook}}}
+	}
+	return map[string]any{
+		"SessionStart": on("compact", map[string]any{"command": tmux.ShellJoin(exe, "state", "idle"), "timeout": 5}),
+		"PreToolUse": on(AskUserQuestion, map[string]any{"command": tmux.ShellJoin(exe, "question", "--page"), "timeout": pageHookTimeout,
+			"statusMessage": "The question waits on the manager page (dev)"}),
+	}
+}
+
+// CodexApprovalHook returns the -c flag value for a Codex approval hook. The text is trusted by its hash, so a change needs
+// the user's trust again.
+func CodexApprovalHook(exe string) []string {
+	command := tmux.ShellJoin(exe, "question", "--codex")
+	// TOML basic string: first every \ becomes \\, then every " becomes \"
+	tomlCommand := strings.ReplaceAll(command, `\`, `\\`)
+	tomlCommand = strings.ReplaceAll(tomlCommand, `"`, `\"`)
+	value := `hooks.PermissionRequest=[{hooks=[{type="command",command="` + tomlCommand + `",timeout=` + strconv.Itoa(pageHookTimeout) + `}]}]`
+	return []string{"-c", value}
 }
 
 // Efforts are the levels claude's --effort takes.
@@ -984,11 +1177,34 @@ const CodexMemoryServer = "dev_memory"
 // CodexNoSaveProject is the project whose Codex sessions save no memory anywhere.
 const CodexNoSaveProject = "vitay"
 
+// CodexMemoryWorkerEnv marks a dev_memory MCP server launched for a Codex worker (enabling read-only
+// list/show/search of its own allowed shared project). Never set for bosses, manager, or Vitay.
+const CodexMemoryWorkerEnv = "DEV_CODEX_MEMORY_WORKER"
+
 // CodexMemory are codex's args for an MCP server of session's own, dev memory mcp, that saves to shared memory without a
 // prompt: it runs outside Codex's sandbox, which keeps the folder closed. Codex gives a server few of its variables, so
-// the directories dev uses are passed. Short: a worker's command is typed, and a shell still starting loses a line of
-// over 1000 bytes on macOS. None for CodexNoSaveProject.
+// the directories dev uses are passed. Short: a worker's command is typed, and one over TypedMax goes through a start
+// file. None for CodexNoSaveProject.
 func CodexMemory(project, session string) ([]string, error) {
+	return codexMemory(project, session, false)
+}
+
+// CodexWorkerMemory is CodexMemory for a Codex worker, adding CodexMemoryWorkerEnv so dev_memory exposes
+// read-only list/show/search for the worker's own allowed shared project. Returns nil for CodexNoSaveProject,
+// manager, _global, boss sessions, or mismatched/empty project and session names.
+func CodexWorkerMemory(project, session string) ([]string, error) {
+	if project == "" || session == "" ||
+		project == CodexNoSaveProject || session == CodexNoSaveProject || strings.HasPrefix(session, CodexNoSaveProject+"-") ||
+		project == "manager" || session == "manager" ||
+		project == "_global" ||
+		strings.HasPrefix(session, "boss-") ||
+		(session != project && !strings.HasPrefix(session, project+"-")) {
+		return nil, nil
+	}
+	return codexMemory(project, session, true)
+}
+
+func codexMemory(project, session string, worker bool) ([]string, error) {
 	if project == CodexNoSaveProject {
 		return nil, nil
 	}
@@ -1014,6 +1230,9 @@ func CodexMemory(project, session string) ([]string, error) {
 			}
 			env = append(env, name+"="+value)
 		}
+	}
+	if worker {
+		env = append(env, CodexMemoryWorkerEnv+`="1"`)
 	}
 	if env != nil {
 		server += ",env={" + strings.Join(env, ",") + "}"
@@ -1192,15 +1411,20 @@ func (s Start) CheckExisting(c *tmux.Client, session string) error {
 }
 
 // ResumeCommand is the shell command that restarts an agent of kind in session, without Remote Control
-// for a Claude worker (workerExe set, see ClaudeArgv), with start's args (Start.Args: for Claude, only --effort when resumed;
+// for a Claude worker (workerExe set, see ClaudeArgv; its subagents on subagent, see SubagentEnv), with start's args
+// (Start.Args: for Claude, only --effort when resumed;
 // for agy, --model and --effort even when resumed, and a worker's AgyWorktreeSettings for dir): resumed, its
 // conversation id when the id is safe to type and the conversation's transcript still exists, else a fresh agent.
-func ResumeCommand(kind, id, transcript, session, dir, workerExe string, start Start) (cmd string, resumed bool, err error) {
+func ResumeCommand(kind, id, transcript, session, dir, workerExe, subagent string, start Start) (cmd string, resumed bool, err error) {
 	switch kind {
 	case Claude:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil
-		return tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...), resumed, nil
+		cmd := tmux.ShellJoin(ClaudeArgv(session, workerExe, append(args, start.Args(resumed)...)...)...)
+		if workerExe != "" {
+			cmd = SubagentEnv(subagent) + cmd
+		}
+		return cmd, resumed, nil
 	case Agy:
 		args := ResumeArgs(id, transcript)
 		resumed = args != nil
@@ -1238,7 +1462,7 @@ type codexPane struct {
 }
 
 // CodexPane finds the pane of the Codex session a hook reports on. envPane, the hook's TMUX_PANE, when its own codex runs
-// the hook (codexBelow) in its directory: a codex running embedded (any -c, as a Codex boss's) runs its hooks itself. Else the
+// the hook (CodexBelow) in its directory: a codex running embedded (any -c, as a Codex boss's) runs its hooks itself. Else the
 // only pane running codex whose directory is the hook's cwd, a boss's panes left out (its coordinator is embedded): Codex
 // runs hooks in its shared app-server daemon, whose TMUX_PANE is the pane that started it, so the hook's environment
 // can't say. ok=false: no tmux server or session, no such pane (e.g. Codex's background memory agent) or several in
@@ -1262,7 +1486,7 @@ func CodexPane(c *tmux.Client, input []byte, envPane string) (pane string, ok bo
 		return "", false, fmt.Errorf("agent: hook cwd: %w", err)
 	}
 	if envPane != "" {
-		below, err := codexBelow(c, envPane)
+		below, err := CodexBelow(c, envPane)
 		if err != nil {
 			return "", false, err
 		}
@@ -1293,6 +1517,30 @@ func CodexPane(c *tmux.Client, input []byte, envPane string) (pane string, ok bo
 		pane = p.ID
 	}
 	return pane, pane != "", nil
+}
+
+// CodexHookPane reports whether envPane, a hook's TMUX_PANE, is the pane of the Codex session whose hook runs in cwd:
+// only when that pane's own codex runs the hook (CodexBelow) in the pane's directory. Unlike CodexPane it never matches
+// panes by directory, which two sessions can share.
+func CodexHookPane(c *tmux.Client, cwd, envPane string) (bool, error) {
+	if envPane == "" || !filepath.IsAbs(cwd) {
+		return false, nil
+	}
+	below, err := CodexBelow(c, envPane)
+	if err != nil || !below {
+		return false, err
+	}
+	// tmux reports pane paths with symlinks resolved
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("agent: hook cwd: %w", err)
+	}
+	path, err := c.Run("display-message", "-p", "-t", envPane, "#{pane_current_path}")
+	// Only tmux's own line end comes off: a space or a line end can close a folder's name
+	return err == nil && strings.TrimSuffix(path, "\n") == cwd, err
 }
 
 // Pane is a pane as the sidebar lists it (list-panes -a).
@@ -1404,6 +1652,7 @@ const OptContext = "@agent_context"
 // Status is what a Claude status line's stdin says of its session: cost.total_cost_usd and
 // context_window.used_percentage, each ok=false when missing, malformed or negative; and of its account: rate_limits.
 type Status struct {
+	SessionID string
 	Cost      float64
 	CostOK    bool
 	Context   int
@@ -1431,7 +1680,13 @@ func ParseStatus(input []byte) Status {
 			Used *float64 `json:"used_percentage"`
 		} `json:"context_window"`
 	}
+	var session struct {
+		ID string `json:"session_id"`
+	}
 	var st Status
+	if json.Unmarshal(input, &session) == nil {
+		st.SessionID = session.ID
+	}
 	if json.Unmarshal(input, &cost) == nil && cost.Cost.USD != nil && *cost.Cost.USD >= 0 {
 		st.Cost, st.CostOK = *cost.Cost.USD, true
 	}

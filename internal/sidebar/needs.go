@@ -56,7 +56,8 @@ type NeedItem struct {
 	Added   int64    `json:"added"`             // when it was added or last replaced, unix seconds; 0 for an older dev's
 	Check   *Check   `json:"check"`             // why it may be out of date
 	Until   int64    `json:"until"`             // when it ticks by itself or becomes overdue, unix seconds; 0 for never
-	Overdue bool     `json:"overdue,omitempty"` // past Until on an item the user does, or an ask
+	Due     int64    `json:"due,omitempty"`     // true deadline, unix seconds; 0 for never
+	Overdue bool     `json:"overdue,omitempty"` // past Until or Due on an item the user does, or an ask
 	// Status and StatusOn are its status (Statuses) and the worker or person it names; none when ticked, or on
 	// someone whose workers weren't read
 	Status         string `json:"status"`
@@ -99,6 +100,16 @@ type NeedAssignee struct {
 
 // Mine reports an open card the user's (assignee you).
 func (it NeedItem) Mine() bool { return !it.Done && it.Assignee.Kind == AssigneeYou }
+
+// Deadline is the item's earliest nonzero deadline between Due and Until (0 for none).
+func (it NeedItem) Deadline() int64 { return earliestDeadline(it.Due, it.Until) }
+
+func earliestDeadline(due, until int64) int64 {
+	if due != 0 && until != 0 {
+		return min(due, until)
+	}
+	return cmp.Or(due, until)
+}
 
 // NeedCounts are the lists' counts for the roll-ups (Subtree), by boss.
 func NeedCounts(needs []NeedList) map[string]ListCount {
@@ -143,7 +154,8 @@ type NeedRow struct {
 	Check   *Check   // why the list item may be out of date
 	Closed  bool     // the list's boss session is closed: its row can't be gone to, only answered or ticked
 	Until   int64    // when the list item ticks by itself or becomes overdue, unix seconds; 0 for never
-	Overdue bool     // past Until on an item the user does, or an ask
+	Due     int64    // true deadline, unix seconds; 0 for never
+	Overdue bool     // past Until or Due on an item the user does, or an ask
 	On      string   // whom the list item is on, as filed
 	// Status is the list item's (Statuses), none for a session's; StatusOn the worker or person it names
 	Status         string
@@ -257,11 +269,21 @@ func (r NeedRow) ClosedHint() string {
 // MinTextAfterAge is the text width a row keeps beside its age mark; with less the mark is left off.
 const MinTextAfterAge = 12
 
-// Age is the row's mark at its right edge: its item overdue (OverdueAge), else its check (Check.Short), else how long ago the
-// item of a stale list last changed ("18h 19m"); "" for any other row. Tone is its colour.
+// Deadline is the row's earliest nonzero deadline between Due and Until (0 for none).
+func (r NeedRow) Deadline() int64 { return earliestDeadline(r.Due, r.Until) }
+
+// Age is the row's mark at its right edge: its item overdue (OverdueAge, plus Check.Short if also checked), else its
+// check (Check.Short), else how long ago the item of a stale list last changed ("18h 19m"); "" for any other row. Tone
+// is its colour.
 func (r NeedRow) Age(now time.Time) string {
 	if r.Overdue {
-		return OverdueAge(r.Until, now)
+		age := OverdueAge(r.Deadline(), now)
+		if r.Check != nil {
+			if short := r.Check.Short(now); short != "" {
+				return age + " · " + short
+			}
+		}
+		return age
 	}
 	if r.Check != nil {
 		return r.Check.Short(now)
@@ -272,9 +294,13 @@ func (r NeedRow) Age(now time.Time) string {
 	return ""
 }
 
-// Tone is how the row's Age stands out: ToneFlag when overdue, else its check's, else ToneFaint.
+// Tone is how the row's Age stands out: at least ToneFlag when overdue (elevated to its check's tone if stronger), else
+// its check's, else ToneFaint.
 func (r NeedRow) Tone() Tone {
 	if r.Overdue {
+		if r.Check != nil {
+			return max(ToneFlag, r.Check.Tone())
+		}
 		return ToneFlag
 	}
 	if r.Check == nil {
@@ -595,7 +621,7 @@ func NeedRows(sessions []Session, lists []NeedList, root string) []NeedRow {
 				continue
 			}
 			row.Kind, row.ID, row.Text, row.Options, row.Check, row.Updated = NeedPlain, it.ID, it.Text, it.Options, it.Check, 0
-			row.Until, row.Overdue, row.On, row.Status, row.StatusOn, row.Context = it.Until, it.Overdue, it.On, it.Status, it.StatusOn, it.Context
+			row.Until, row.Due, row.Overdue, row.On, row.Status, row.StatusOn, row.Context = it.Until, it.Due, it.Overdue, it.On, it.Status, it.StatusOn, it.Context
 			row.WorkersWorking = it.WorkersWorking
 			row.StartedAt, row.StartedTo, row.StartLate, row.Quiet, row.Added = 0, "", it.StartLate, it.Quiet, it.Added
 			row.Column, row.Assignee, row.WaitingFor, row.NeedsYou, row.Doing, row.PartOf = it.Column, it.Assignee, it.WaitingFor, it.NeedsYou, "", it.PartOf
@@ -627,11 +653,12 @@ func NeedRows(sessions []Session, lists []NeedList, root string) []NeedRow {
 }
 
 // cardOrder orders cards within a column as the web board's lanes do: what needs the user first, then in To do the
-// user's, then the soonest due (Until), then the oldest.
+// user's, then the soonest due (Deadline), then the oldest.
 func cardOrder(a, b NeedRow) int {
 	first := func(x, y bool) int { return cmp.Compare(boolRank(x), boolRank(y)) }
+	da, db := a.Deadline(), b.Deadline()
 	return cmp.Or(first(a.NeedsYou, b.NeedsYou), first(a.Column == ColumnTodo && a.Mine(), b.Column == ColumnTodo && b.Mine()),
-		first(a.Until != 0, b.Until != 0), cmp.Compare(a.Until, b.Until), cmp.Compare(a.Added, b.Added))
+		first(da != 0, db != 0), cmp.Compare(da, db), cmp.Compare(a.Added, b.Added))
 }
 
 // boolRank sorts true first.
@@ -664,6 +691,8 @@ func dialogText(s Session) (text string, options []string) {
 			options = append(options, oneLine(c.Label))
 		}
 		return oneLine(q.Questions[0].Question), options
+	case q.Tool == agent.OpenCodeAsk && len(q.Questions) > 0: // no options: a key doesn't answer its form
+		return oneLine(q.Questions[0].Question), nil
 	case q.Command != "":
 		return oneLine(q.Tool + ": " + q.Command), nil
 	case q.Tool != "":
@@ -923,9 +952,15 @@ func (m Model) needLine(r NeedRow, w int, selected bool) string {
 		mark = gold + "⚠" + reset
 	}
 	vis := 1 + ansi.StringWidth(project) + 2 + 1 + 1
-	room, age := max(1, w-vis-1), r.Age(time.Now())
-	if age != "" && room-len(age)-1 >= MinTextAfterAge {
-		room -= len(age) + 1
+	now := time.Now()
+	room, age := max(1, w-vis-1), r.Age(now)
+	ageW := ansi.StringWidth(age)
+	if age != "" && room-ageW-1 < MinTextAfterAge && r.Overdue && r.Check != nil {
+		age = OverdueAge(r.Deadline(), now)
+		ageW = ansi.StringWidth(age)
+	}
+	if age != "" && room-ageW-1 >= MinTextAfterAge {
+		room -= ageW + 1
 	} else {
 		age = ""
 	}
@@ -939,7 +974,7 @@ func (m Model) needLine(r NeedRow, w int, selected bool) string {
 	if age != "" {
 		pad := room - ansi.StringWidth(text) + 1
 		line += strings.Repeat(" ", pad) + r.Tone().Colour() + age + reset
-		width += pad + len(age)
+		width += pad + ageW
 	}
 	return cardLine(line, width, w, selected)
 }

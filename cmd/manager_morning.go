@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
-	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
@@ -15,16 +14,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// The public command keeps this path disabled until the morning and evening rules are ready.
 func openManagerMorning(cmd *cobra.Command, c *tmux.Client, kind string, start agent.Start, background, noServe bool, timeout time.Duration) error {
-	dir, err := config.ManagerDir()
+	dir, codexHome, err := prepareManager(cmd, c, kind)
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return err
-	}
-	if err := checkManagerStart(kind); err != nil {
 		return err
 	}
 	interactive := !background && hasTerminal()
@@ -33,8 +25,9 @@ func openManagerMorning(cmd *cobra.Command, c *tmux.Client, kind string, start a
 			return err
 		}
 	}
-	deadline := time.Now().Add(timeout)
-	created, ident, err := herd.OpenManagerBackground(c, dir, kind, start)
+	began := time.Now()
+	deadline := began.Add(timeout)
+	created, ident, err := herd.OpenManagerBackgroundWithCodexHome(c, dir, kind, codexHome, start)
 	if err != nil {
 		return err
 	}
@@ -45,10 +38,7 @@ func openManagerMorning(cmd *cobra.Command, c *tmux.Client, kind string, start a
 		}
 		session = ident.ID + "-" + ident.Created
 	}
-	if _, err := control.AwaitAgent(c, control.RealClock, herd.Manager, max(time.Until(deadline), 0)); err != nil {
-		return inbox.MorningUnavailable(c, time.Now())
-	}
-	if err := agyBossReady(c, herd.Manager, max(time.Until(deadline), 0)); err != nil {
+	if err := awaitManager(c, began, timeout); err != nil {
 		return inbox.MorningUnavailable(c, time.Now())
 	}
 	status, err := inbox.ManagerMorning(c, control.RealClock, ident.Pane, session, deadline)

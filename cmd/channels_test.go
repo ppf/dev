@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -414,5 +416,29 @@ sender_domains = ["orlen.pl"]
 	showOut, _, err := execute(t, "", "channels", "show", "vitay", "orlen-mail")
 	if err != nil || !strings.Contains(showOut, "State: withdrawn") {
 		t.Fatalf("after recover show = %q, %v; want withdrawn", showOut, err)
+	}
+}
+
+// Only an empty Claude pool holds a channel's delivery back: a low or unknown one doesn't.
+func TestClaudeOut(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	withConfig(t, "")
+	for week, want := range map[string]bool{"0": true, "1": false, "9": false, "10": false, "": false} {
+		state := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", state)
+		if week != "" {
+			now := time.Now()
+			if err := os.MkdirAll(filepath.Join(state, "dev"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			limits := fmt.Sprintf(`{"":{"week":{"remaining_pct":%s,"reset_at":%q,"at":%q,"source":"claude-statusline"}}}`,
+				week, now.Add(time.Hour).Format(time.RFC3339), now.Format(time.RFC3339))
+			if err := os.WriteFile(filepath.Join(state, "dev", "claude-limits.json"), []byte(limits), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := claudeOut(context.Background()); got != want {
+			t.Errorf("week %q: out = %v, want %v", week, got, want)
+		}
 	}
 }

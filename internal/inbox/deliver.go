@@ -63,6 +63,7 @@ type workerView struct {
 	Question   string `tmux:"@agent_question"`
 	Outside    string `tmux:"@dev_started_outside"`
 	Herd       string `tmux:"@dev_herd"` // set when the worker is itself a boss
+	Answers    string `tmux:"@dev_user_answers"`
 }
 
 // BossOf is the boss that started pane's session (@dev_started_by), or the manager for an open non-manager boss whose
@@ -157,7 +158,7 @@ func self(c *tmux.Client, pane string, inboxOff bool) (Boss, bool, error) {
 // Code's own dim text (screen.InputBox). Anything it doesn't recognise counts as not empty, so a paste never joins a draft.
 func InputEmpty(capture string) bool {
 	in, ok := screen.InputBox(capture)
-	return ok && (in.Text == "" || in.Suggestion)
+	return ok && in.Empty()
 }
 
 // Deliver hands boss's pending notes to its coordinator as one prompt: sent over Claude's messaging socket, or queued
@@ -289,37 +290,64 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 		return false, nil, err
 	}
 	var expired bool
+	var droppedExpired []Note
 	var lost string
 	switch {
 	case pasted:
-		expired, err = b.Box.Expire(clk.Now(), rest)
+		expired, droppedExpired, err = b.Box.expireWithDropped(clk.Now(), rest)
 		lost = fmt.Sprintf("the pasted batch went unshown %s into a rest", flightTimeout)
 	case a.Label == "Codex":
-		expired, err = b.Box.ExpireCodex(clk.Now(), rest, inRollout(c, a.Pane))
+		expired, droppedExpired, err = b.Box.expireCodexWithDropped(clk.Now(), rest, b.inRollout(c, a.Pane))
 		lost = fmt.Sprintf("the batch queued to Codex %d times went unshown %s into its rests each time", maxSends, flightTimeout)
 	default:
-		expired, err = b.Box.Expire(clk.Now(), rest)
+		expired, droppedExpired, err = b.Box.expireWithDropped(clk.Now(), rest)
 		lost = fmt.Sprintf("the batch sent over Claude's messaging socket went unshown %s into a rest", flightTimeout)
 	}
-	if err != nil {
-		return false, nil, err
+	var dropPendingErr, reportExpiredErr error
+	if len(droppedExpired) > 0 {
+		dropPendingErr = b.dropPendingKeys(noteKeys(droppedExpired))
+		reportExpiredErr = b.reportUnconfirmedApprovals(c, clk, droppedExpired)
 	}
-	resend, err := b.Box.resending()
-	if err != nil {
-		return false, nil, err
+	var resend bool
+	var resendErr error
+	if err == nil {
+		resend, resendErr = b.Box.resending()
 	}
 	var expiredErr error
 	if expired || resend || unheld {
 		// Its notes go again: what the user was on may have ticked since
 		lookup = b.withdrawStale(c, clk.Now())
 	}
-	if expired {
-		s, err := b.Box.locked()
-		next := "pasting it"
-		if err == nil && !s.awake() {
-			next = "kept for its next turn"
+	if expired || len(droppedExpired) > 0 {
+		s, lerr := b.Box.locked()
+		if len(droppedExpired) == 0 {
+			next := "pasting it"
+			if lerr == nil && !s.awake() {
+				next = "kept for its next turn"
+			}
+			expiredErr = errors.Join(fmt.Errorf("inbox: %s: %s", lost, next), lerr)
+		} else {
+			if a.Label == "Codex" && !expired {
+				lost = fmt.Sprintf("the batch queued to Codex went unshown %s into a rest", flightTimeout)
+			}
+			droppedMsg := fmt.Sprintf("%d approved order(s) dropped (delivery not confirmed, not sent again)", len(droppedExpired))
+			var next string
+			switch {
+			case lerr == nil && a.Label == "Codex" && resend:
+				next = "resending remaining notes; " + droppedMsg
+			case lerr == nil && s.PasteNext && s.awake():
+				next = "pasting remaining notes; " + droppedMsg
+			case lerr == nil && s.PasteNext && len(s.Notes) > 0:
+				next = "remaining notes kept for its next turn; " + droppedMsg
+			default:
+				next = droppedMsg
+			}
+			expiredErr = errors.Join(fmt.Errorf("inbox: %s: %s", lost, next), lerr)
 		}
-		expiredErr = errors.Join(fmt.Errorf("inbox: %s: %s", lost, next), err)
+	}
+	expiredErr = errors.Join(expiredErr, dropPendingErr, reportExpiredErr)
+	if err != nil || resendErr != nil {
+		return false, lookup, errors.Join(err, resendErr, expiredErr)
 	}
 	hold := !rest.IsZero()
 	if due, err := b.Box.Due(clk.Now(), hold); !due || err != nil {
@@ -333,14 +361,14 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 		if err != nil {
 			return false, lookup, errors.Join(expiredErr, err)
 		}
-		defer dispatch.Close()
+		defer func() { _ = dispatch.Close() }()
 		if same, err := sameSession(c, a.Pane, b); !same || err != nil {
 			return false, lookup, errors.Join(expiredErr, err)
 		}
 	}
 	done, sendErr := send(c, clk, b, a, hold)
 	if done {
-		return false, lookup, expiredErr
+		return false, lookup, errors.Join(expiredErr, sendErr)
 	}
 	sendErr = errors.Join(expiredErr, sendErr)
 	if ok, err := ready(); !ok || err != nil {
@@ -351,26 +379,81 @@ func deliver(c *tmux.Client, clk control.Clock, b Boss) (collecting bool, lookup
 	if err != nil || len(bt.Notes) == 0 {
 		return false, lookup, errors.Join(sendErr, err)
 	}
-	// The user may have started typing while the inbox was locked
-	ok, err := ready()
-	hids := BatchHandoffIDs(bt)
-	if ok && err == nil {
+	bt, droppedIDs, droppedAny, ferr := b.filterStoppedBatch(bt)
+	if ferr != nil {
+		return false, lookup, errors.Join(sendErr, ferr, b.Box.Restore(bt))
+	}
+	if droppedAny {
+		confirmStoppedHandoffs(b.socket, droppedIDs)
+		if empty, ferr := b.finishEmptyOrQuiet(bt, true); empty || ferr != nil {
+			return false, lookup, errors.Join(sendErr, ferr)
+		}
+	}
+	for range len(bt.Notes) + 1 {
+		// The user may have started typing while the inbox was locked
+		ok, err := ready()
+		if !ok || err != nil {
+			return false, lookup, errors.Join(sendErr, err, b.Box.Restore(bt))
+		}
+		hids := BatchHandoffIDs(bt)
 		if len(hids) > 0 {
 			if curP, pok := readPanePrompts(c, a.Pane); pok {
 				MarkBossActiveHandoffs(c, a.Pane, hids, curP+1)
 			}
 		}
-		_, err = control.Prompt(c, clk, a.Pane, bt.String())
-	}
-	if !ok || err != nil {
-		if len(hids) > 0 {
-			ClearBossActiveHandoff(c, a.Pane)
+		aids := BatchApprovalIDs(bt)
+		var attempted bool
+		var transportErr error
+		pasteClient := c
+		if len(aids) > 0 {
+			pasteClient = c.WithTimeout(approvalTmuxTimeout)
 		}
-		err = errors.Join(err, b.Box.Restore(bt))
-	} else if bt.id != "" {
-		err = b.Box.got(bt.id)
+		blocked, perr := b.withBatchApprovals(bt, clk.Now, func() (bool, error) {
+			_, transportErr = control.Prompt(pasteClient, clk, a.Pane, bt.String())
+			attempted = !control.NotSent(transportErr)
+			return attempted, transportErr
+		})
+		if len(blocked) > 0 {
+			if len(hids) > 0 {
+				ClearBossActiveHandoff(c, a.Pane)
+			}
+			var unconfirmed []Note
+			var derr error
+			bt, unconfirmed, derr = b.dropBlockedApprovals(bt, blocked)
+			rerr := b.reportUnconfirmedApprovals(c, clk, unconfirmed)
+			if derr != nil {
+				return false, lookup, errors.Join(sendErr, derr, rerr, b.Box.Restore(bt))
+			}
+			if empty, ferr := b.finishEmptyOrQuiet(bt, true); empty || ferr != nil {
+				return false, lookup, errors.Join(sendErr, rerr, ferr)
+			}
+			sendErr = errors.Join(sendErr, rerr)
+			continue
+		}
+		if perr != nil {
+			if len(aids) > 0 && attempted && transportErr == nil {
+				var gerr error
+				if bt.id != "" {
+					gerr = b.Box.got(bt.id)
+				}
+				return false, lookup, errors.Join(sendErr, perr, gerr)
+			}
+			if len(hids) > 0 {
+				ClearBossActiveHandoff(c, a.Pane)
+			}
+			if len(aids) > 0 && attempted {
+				// Unknown paste outcome: SentAt is stamped; never retry approval-gated notes.
+				dropped, _, rerr := b.Box.restoreBatchWithoutApprovals(bt)
+				return false, lookup, errors.Join(sendErr, perr, rerr, b.dropPendingKeys(noteKeys(dropped)), b.reportUnconfirmedApprovals(c, clk, dropped))
+			}
+			return false, lookup, errors.Join(sendErr, perr, b.Box.Restore(bt))
+		}
+		if bt.id != "" {
+			perr = b.Box.got(bt.id)
+		}
+		return false, lookup, errors.Join(sendErr, perr)
 	}
-	return false, lookup, errors.Join(sendErr, err)
+	return false, lookup, errors.Join(sendErr, errors.New("inbox: approval filter loop exhausted"), b.Box.Restore(bt))
 }
 
 // Here is the boss session pane is in, ok=false outside a boss or with its inbox off.

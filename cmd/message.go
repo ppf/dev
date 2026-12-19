@@ -46,7 +46,7 @@ For bot:openbot-manager, use --json --request-id <id> and optionally --fyi. Mana
 			if err != nil {
 				return err
 			}
-			c := tmux.New()
+			c := agentTmux()
 			return sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, why, text, screenshot, true, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				// Before storing: a refusal doesn't count against the caps
 				if b, err = inbox.Recipient(c, args[0]); err != nil {
@@ -103,7 +103,7 @@ For an OpenBot thread, use --json --request-id <id> and optionally --more. --don
 			if err != nil {
 				return err
 			}
-			c := tmux.New()
+			c := agentTmux()
 			err = sendGated(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, kind, words, command, approvalID, why, text, screenshot, false, func(s inbox.Messages, from string, now time.Time, gate func(string) (string, error)) (msg inbox.Msg, b inbox.Boss, err error) {
 				msg, err = s.Reply(from, args[0], text, !more, now, func(to string) (_ string, err error) {
 					if b, err = inbox.Recipient(c, to); err != nil {
@@ -223,11 +223,15 @@ func sendGated(out, stderr io.Writer, c *tmux.Client, kind, words, command, appr
 			if g.h.IsNoCardWork() && g.h.ID != "" {
 				msg.HandoffID = g.h.ID
 			}
+			if g.approvalID != "" {
+				msg.ApprovalID = g.approvalID
+			}
 		}
 		return msg, b, perr
 	}, func(to string) string { return g.receipt(to) })
 	derr := g.done(queued, at)
 	if queued {
+		g.reconcileStoppedAfterSend(c, stderr, at)
 		printBlock(out, block)
 		g.printNotice(out)
 	}
@@ -240,12 +244,12 @@ func newAgentMessagesCmd() *cobra.Command {
 		Use:   "messages",
 		Short: "List message threads: a boss's own, every thread for the manager and outside a boss",
 		Long: `List the message threads (kept 7 days after their last message), the most recently active first, with their state (open,
-fyi, done, full) and messages. In a boss session: the threads it is in; in the manager, outside tmux or in any other
-session: every thread. --json prints [{id, state, messages: [{id, thread, reply_to?, from, to, text, at, fyi?, done?}]}],
-at in unix seconds.`,
+fyi, done, full, idle: no message for 24 h and the last one doesn't end with "?", closed by itself) and messages. In a
+boss session: the threads it is in; in the manager, outside tmux or in any other session: every thread. --json prints
+[{id, state, messages: [{id, thread, reply_to?, from, to, text, at, fyi?, done?}]}], at in unix seconds.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			c := tmux.New()
+			c := agentTmux()
 			pane := ""
 			if !agent.BotCaller() {
 				pane = os.Getenv("TMUX_PANE")

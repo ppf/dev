@@ -945,7 +945,9 @@ func placeQueuedHandoff(t *testing.T, r *sureRig, key, id string) {
 		}
 		return r.c.Run(args...)
 	})
-	if f, err := r.boss.Place(c, control.RealClock, n); err != nil || !f.Queued || f.Waits == "" || f.Waits == keptForNext {
+	// On the rig's clock: a note stamped a wall-clock second after r.now is not due at r.now plus the collect window.
+	clk := control.Clock{Now: func() time.Time { return r.now }, Sleep: func(time.Duration) {}}
+	if f, err := r.boss.Place(c, clk, n); err != nil || !f.Queued || f.Waits == "" || f.Waits == keptForNext {
 		t.Fatalf("Place(%s) = %+v, %v", id, f, err)
 	}
 }
@@ -989,39 +991,49 @@ func TestStopHandoffAfterPendingTransfer(t *testing.T) {
 				}
 				return "", errors.New("unexpected tmux call")
 			})
-			want := stage == "queued"
+			wantQueued := stage == "queued"
+			wantTaken := stage == "held" || stage == "in flight"
+			wantStoppable := wantQueued || wantTaken
 			pending, err := readPending(r.path)
 			r.must(err)
-			if want {
+			if wantQueued {
 				if len(pending) != 2 || pending[0].HandoffID != h.ID || pending[1].HandoffID != "H10" {
 					t.Fatalf("unexpected pending records: %+v", pending)
 				}
 				pending = pending[1:]
+			} else if wantTaken {
+				pending = nil
 			}
-			if got := StoppableHandoffs(c, sock, []Handoff{h})[h.ID]; got != want {
-				t.Errorf("stoppable = %v, want %v", got, want)
+			if got := StoppableHandoffs(c, sock, []Handoff{h})[h.ID]; got != wantStoppable {
+				t.Errorf("stoppable = %v, want %v", got, wantStoppable)
 			}
 			res, err := StopHandoff(c, sock, h.ID, "/stop", r.now)
 			r.must(err)
-			if res.CancelledQueued != want || (res.CancelState == CancelConfirmed) != want {
-				t.Errorf("stop = %s, queued = %v, want %v", res.Message, res.CancelledQueued, want)
+			if res.CancelledQueued != wantQueued || (res.CancelState == CancelConfirmed) != wantQueued {
+				t.Errorf("stop = %s, queued = %v, want %v", res.Message, res.CancelledQueued, wantQueued)
+			}
+			if wantTaken && (res.CancelState != CancelUnverified || !res.NoteSent) {
+				t.Errorf("taken stop = %+v, want CancelUnverified + NoteSent=true", res)
 			}
 			if got, err := readPending(r.path); err != nil || !slices.Equal(got, pending) {
 				t.Errorf("pending after stop = %+v, %v, want %+v", got, err, pending)
 			}
 			r.must(r.boss.pull(r.now))
 			s := r.state()
-			if want && (len(s.Notes) != 1 || s.Notes[0].HandoffID != "H10") {
+			if wantQueued && (len(s.Notes) != 1 || s.Notes[0].HandoffID != "H10") {
 				t.Errorf("remaining queue = %+v, want only H10", s.Notes)
 			}
-			if !want && len(s.Notes) != 0 {
+			if wantTaken && (len(s.Notes) != 1 || s.Notes[0].Key != "stop:"+h.ID) {
+				t.Errorf("taken stop queue = %+v, want stop note only", s.Notes)
+			}
+			if !wantQueued && !wantTaken && len(s.Notes) != 0 {
 				t.Errorf("unexpected redelivery: %+v", s.Notes)
 			}
-			if stage == "held" && (s.Held == nil || len(s.Held.Notes) != 1 || s.Held.Notes[0].HandoffID != h.ID) {
-				t.Errorf("held batch changed: %+v", s.Held)
+			if stage == "held" && (s.Held == nil || len(s.Held.Notes) != 1 || s.Held.Notes[0].HandoffID != h.ID || !s.Held.Notes[0].Gone) {
+				t.Errorf("held batch not marked Gone: %+v", s.Held)
 			}
-			if stage == "in flight" && (s.InFlight == nil || len(s.InFlight.Notes) != 1 || s.InFlight.Notes[0].HandoffID != h.ID || s.InFlight.Notes[0].Gone) {
-				t.Errorf("in-flight batch changed: %+v", s.InFlight)
+			if stage == "in flight" && (s.InFlight == nil || len(s.InFlight.Notes) != 1 || s.InFlight.Notes[0].HandoffID != h.ID || !s.InFlight.Notes[0].Gone) {
+				t.Errorf("in-flight batch not marked Gone: %+v", s.InFlight)
 			}
 		})
 	}

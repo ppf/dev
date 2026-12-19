@@ -1,0 +1,40 @@
+\x1b[1m\x1b[33mExpanded Tool Permission Editor\x1b[0m
+\x1b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+\x1b[39m  \x1b[1mFull Command:\x1b[0m
+\x1b[37m    printf 'first\n'\x1b[39m
+\x1b[37m    printf 'second\n'\x1b[39m
+\x1b[37m    \x1b[39m
+\x1b[37m    printf 'third\n' > lines.txt\x1b[39m
+\x1b[37m    echo done\x1b[39m
+
+
+\x1b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+\x1b[39m  \x1b[1mRequested Permission (Editable):\x1b[0m
+  \x1b[94m>\x1b[39m \x1b[7mp\x1b[0mrintf 'first\n'
+    printf 'second\n'
+
+    printf 'third\n' > lines.txt
+    echo done
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  \x1b[1m\x1b[94menter\x1b[0m\x1b[90m confirm · \x1b[1m\x1b[94mesc\x1b[0m\x1b[90m back · \x1b[1m\x1b[94mpgup/pgdown\x1b[0m\x1b[90m scroll Full Command\x1b[39m
+\x1b[90mesc to cancel\x1b[39m                                            \x1b[32maccept-edits\x1b[2m\x1b[39m · Gemini Neon · low · \x1b[0m\x1b[33m⚑ 1 needs you\x1b[2m\x1b[39m · alt+[ agents

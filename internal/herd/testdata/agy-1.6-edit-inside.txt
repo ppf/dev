@@ -1,0 +1,40 @@
+  \x1b[38;5;75m▄\x1b[38;5;79m\x1b[48;5;75m▀\x1b[38;5;75m\x1b[49m▀\x1b[39m      \x1b[38;5;69m▀\x1b[48;5;69m▀\x1b[49m▄\x1b[39m
+
+\x1b[90m────────────────────────────────────────────────────────────
+\x1b[1m\x1b[34m> Use your file view tool, not the shell: read /tmp/agy-cap/outside/read.txt. Nothing else.\x1b[0m
+
+\x1b[90m●\x1b[39m \x1b[1m\x1b[33mRead\x1b[0m\x1b[37m(/tmp/agy-cap/outside/read.txt)\x1b[39m \x1b[37m(ctrl+o to expand)\x1b[39m
+
+\x1b[90m────────────────────────────────────────────────────────────
+\x1b[1m\x1b[34m> Use your file write tool, not the shell: create /tmp/agy-cap/outside/new.txt containing the word hello. Nothing else.\x1b[0m
+
+\x1b[90m●\x1b[39m \x1b[1m\x1b[33mCreate\x1b[0m\x1b[37m(/tmp/agy-cap/outside/new.txt)\x1b[39m \x1b[37m(ctrl+o to expand)\x1b[39m
+
+\x1b[90m────────────────────────────────────────────────────────────
+\x1b[1m\x1b[34m> Use your file edit tool, not the shell: in /tmp/agy-cap/outside/read.txt replace the word changed with edited.\x1b[0m
+\x1b[1m\x1b[34m  Nothing else.\x1b[0m
+
+\x1b[31m●\x1b[39m \x1b[1m\x1b[33mEdit\x1b[0m\x1b[37m(/tmp/agy-cap/outside/read.txt)\x1b[39m \x1b[37m(ctrl+o to expand)\x1b[39m
+
+\x1b[1m\x1b[34mPending edit\x1b[0m
+\x1b[1m\x1b[34m  ⎿  \x1b[0m\x1b[37mUser declined the tool call\x1b[39m
+
+\x1b[90m────────────────────────────────────────────────────────────
+\x1b[1m\x1b[34m> Use your file edit tool, not the shell: in /tmp/agy-cap/work/notes.txt replace the word beta with BETA. Nothing else.\x1b[0m
+
+\x1b[33m●\x1b[39m \x1b[1m\x1b[33mEdit\x1b[0m\x1b[37m(/tmp/agy-cap/work/notes.txt)\x1b[39m \x1b[37m(ctrl+o to expand)\x1b[39m
+
+\x1b[1m\x1b[33mPending edit\x1b[0m
+\x1b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+\x1b[1m\x1b[37m/private/tmp/agy-cap/work/notes.txt\x1b[0m  \x1b[32m+1\x1b[39m \x1b[31m-1\x1b[39m
+\x1b[37m  \x1b[90m1 \x1b[39m\x1b[48;5;131m \x1b[31m-  \x1b[39mbeta
+\x1b[37m\x1b[49m  \x1b[90m1 \x1b[39m\x1b[48;5;65m \x1b[32m+  \x1b[39mBETA
+
+\x1b[49m  \x1b[1m\x1b[94mshift+tab\x1b[0m\x1b[90m to auto-approve file edits\x1b[39m
+\x1b[1mAccept this file edit?\x1b[0m
+\x1b[94m> 1. Yes, accept this change\x1b[39m
+  2. No, reject this change
+
+  \x1b[1m\x1b[94m↑/↓\x1b[0m\x1b[90m Navigate · \x1b[1m\x1b[94mf\x1b[0m\x1b[90m full diff\x1b[39m
+\x1b[90mesc to cancel\x1b[39m                                                           \x1b[2mGemini Neon · low · \x1b[0m\x1b[33m⚑ 1 needs you\x1b[2m\x1b[39m · alt+[ agents

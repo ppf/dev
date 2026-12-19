@@ -1,10 +1,12 @@
 package todo
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -147,6 +149,218 @@ func TestReadEventsBad(t *testing.T) {
 	}
 }
 
+// Appending after a truncated final line preserves the torn bytes on their own line,
+// starts the next record on a new line, and keeps ReadEvents/readEvents reporting the exact bad line.
+func TestAppendEventsAfterTruncatedFinalLine(t *testing.T) {
+	setup := func(t *testing.T, initial string) string {
+		t.Helper()
+		store(t)
+		path, err := tallyPath()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(initial), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	e1 := Event{At: 100, Boss: "boss-a", ID: 1, Hash: "aaaaaa", Kind: TallyAnswered}
+	e3 := Event{At: 300, Boss: "boss-a", ID: 3, Hash: "cccccc", Kind: TallyAnswered}
+	line1Bytes, err := json.Marshal(e1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("truncated second line preserved and reported", func(t *testing.T) {
+		torn := `{"at":200,"boss":"boss-a"`
+		path := setup(t, string(line1Bytes)+"\n"+torn)
+		if err := appendEvents([]Event{e3}); err != nil {
+			t.Fatalf("appendEvents: %v", err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.HasSuffix(string(raw), "\n") {
+			t.Fatalf("file does not end with newline: %q", raw)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(lines) != 3 {
+			t.Fatalf("got %d lines (%q), want 3", len(lines), lines)
+		}
+		if lines[0] != string(line1Bytes) {
+			t.Errorf("line 1 = %q, want %q", lines[0], string(line1Bytes))
+		}
+		if lines[1] != torn {
+			t.Errorf("line 2 = %q, want preserved torn line %q", lines[1], torn)
+		}
+		var got Event
+		if err := json.Unmarshal([]byte(lines[2]), &got); err != nil {
+			t.Fatalf("line 3 invalid JSON %q: %v", lines[2], err)
+		}
+		if !reflect.DeepEqual(got, e3) {
+			t.Errorf("line 3 = %+v, want %+v", got, e3)
+		}
+		if _, err := ReadEvents(); err == nil || !strings.Contains(err.Error(), "line 2") {
+			t.Errorf("ReadEvents err = %v, want line 2", err)
+		}
+		if _, _, err := readEvents(func(list string) bool { return list == "boss-a" }); err == nil || !strings.Contains(err.Error(), "line 2") {
+			t.Errorf("readEvents(allowed) err = %v, want line 2", err)
+		}
+	})
+
+	t.Run("truncated first line preserved and reported", func(t *testing.T) {
+		torn := `{"at":100`
+		path := setup(t, torn)
+		if err := appendEvents([]Event{e3}); err != nil {
+			t.Fatalf("appendEvents: %v", err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(lines) != 2 || lines[0] != torn {
+			t.Fatalf("lines = %q, want [%q, <e3>]", lines, torn)
+		}
+		var got Event
+		if err := json.Unmarshal([]byte(lines[1]), &got); err != nil || !reflect.DeepEqual(got, e3) {
+			t.Errorf("line 2 = %q (%v), want %+v", lines[1], err, e3)
+		}
+		if _, err := ReadEvents(); err == nil || !strings.Contains(err.Error(), "line 1") {
+			t.Errorf("ReadEvents err = %v, want line 1", err)
+		}
+	})
+
+	t.Run("valid final line without newline stays readable", func(t *testing.T) {
+		setup(t, string(line1Bytes))
+		if err := appendEvents([]Event{e3}); err != nil {
+			t.Fatalf("appendEvents: %v", err)
+		}
+		got, err := ReadEvents()
+		if err != nil {
+			t.Fatalf("ReadEvents: %v", err)
+		}
+		want := []Event{e1, e3}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("events = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("empty file gets no leading newline", func(t *testing.T) {
+		setup(t, "")
+		if err := appendEvents([]Event{e1}); err != nil {
+			t.Fatalf("appendEvents: %v", err)
+		}
+		got, err := ReadEvents()
+		if err != nil {
+			t.Fatalf("ReadEvents: %v", err)
+		}
+		if !reflect.DeepEqual(got, []Event{e1}) {
+			t.Errorf("events = %+v, want [%+v]", got, e1)
+		}
+	})
+
+	t.Run("empty batch is a no-op", func(t *testing.T) {
+		torn := `{"at":100`
+		path := setup(t, torn)
+		if err := appendEvents(nil); err != nil {
+			t.Fatalf("appendEvents(nil): %v", err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != torn {
+			t.Errorf("file changed to %q, want %q", raw, torn)
+		}
+	})
+
+	t.Run("multi-event batch after truncated line", func(t *testing.T) {
+		torn := `{"at":100,"boss":"boss-a"`
+		path := setup(t, torn)
+		e2 := Event{At: 200, Boss: "boss-a", ID: 2, Hash: "bbbbbb", Kind: TallyAnswered}
+		if err := appendEvents([]Event{e2, e3}); err != nil {
+			t.Fatalf("appendEvents: %v", err)
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(lines) != 3 || lines[0] != torn {
+			t.Fatalf("lines = %q, want [%q, <e2>, <e3>]", lines, torn)
+		}
+		for i, want := range []Event{e2, e3} {
+			var got Event
+			if err := json.Unmarshal([]byte(lines[i+1]), &got); err != nil || !reflect.DeepEqual(got, want) {
+				t.Errorf("line %d = %q (%v), want %+v", i+2, lines[i+1], err, want)
+			}
+		}
+		if _, err := ReadEvents(); err == nil || !strings.Contains(err.Error(), "line 1") {
+			t.Errorf("ReadEvents err = %v, want line 1", err)
+		}
+	})
+
+	t.Run("scanner error reports exact line", func(t *testing.T) {
+		setup(t, string(line1Bytes)+"\n"+strings.Repeat("x", 70*1024)+"\n")
+		if _, err := ReadEvents(); err == nil || !strings.Contains(err.Error(), "line 2") {
+			t.Errorf("ReadEvents err = %v, want line 2", err)
+		}
+	})
+
+	t.Run("concurrent appends after truncated line add one separator", func(t *testing.T) {
+		torn := `{"at":100,"boss":"boss-a"`
+		path := setup(t, torn)
+		const n = 8
+		var wg sync.WaitGroup
+		errs := make(chan error, n)
+		for i := range n {
+			wg.Add(1)
+			go func(id int) {
+				defer wg.Done()
+				errs <- appendEvents([]Event{{At: int64(200 + id), Boss: "boss-a", ID: id + 1, Hash: "hhhhhh", Kind: TallyAnswered}})
+			}(i)
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("appendEvents: %v", err)
+			}
+		}
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+		if len(lines) != n+1 {
+			t.Fatalf("got %d lines, want %d (%q)", len(lines), n+1, lines)
+		}
+		if lines[0] != torn {
+			t.Errorf("line 1 = %q, want %q", lines[0], torn)
+		}
+		seen := map[int]bool{}
+		for i, line := range lines[1:] {
+			var e Event
+			if err := json.Unmarshal([]byte(line), &e); err != nil {
+				t.Fatalf("line %d invalid JSON %q: %v", i+2, line, err)
+			}
+			seen[e.ID] = true
+		}
+		if len(seen) != n {
+			t.Errorf("unique IDs = %d, want %d", len(seen), n)
+		}
+		if _, err := ReadEvents(); err == nil || !strings.Contains(err.Error(), "line 1") {
+			t.Errorf("ReadEvents err = %v, want line 1", err)
+		}
+	})
+}
+
 // An overrule refused, or a write the log can't take, leaves the log and the list as they were.
 func TestTallyRefusalsWriteNothing(t *testing.T) {
 	s := store(t)
@@ -191,5 +405,24 @@ func TestDecidedKind(t *testing.T) {
 		if got := tt.d.kind(); got != tt.want {
 			t.Errorf("%+v: %s, want %s", tt.d, got, tt.want)
 		}
+	}
+}
+
+// A filtered read's since is its first allowed event's time, 0 with none: another list's events give no time away.
+func TestReadEventsSinceOnlyAllowed(t *testing.T) {
+	store(t)
+	if err := appendEvents([]Event{
+		{At: 100, Boss: "boss-other", ID: 1, Hash: "aaaaaa", Kind: TallyBotAdded},
+		{At: 200, Boss: "boss-own", ID: 1, Hash: "bbbbbb", Kind: TallyBotAdded},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for list, want := range map[string]int64{"boss-own": 200, "boss-none": 0} {
+		if _, since, err := readEvents(func(l string) bool { return l == list }); err != nil || since != want {
+			t.Errorf("%s: since = %d, %v; want %d", list, since, err, want)
+		}
+	}
+	if _, since, err := readEvents(nil); err != nil || since != 100 {
+		t.Errorf("all: since = %d, %v; want 100", since, err)
 	}
 }

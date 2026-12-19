@@ -26,15 +26,13 @@ import (
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 )
 
 // bossStartTimeout bounds dev boss <project> --background for a channel's delivery.
 const bossStartTimeout = 2 * time.Minute
-
-// channelQuotaFloor is the Claude weekly limit share (percent) under which no channel starts or wakes a boss.
-const channelQuotaFloor = 10.0
 
 func newChannelsPollCmd() *cobra.Command {
 	var force, asJSON bool
@@ -43,14 +41,27 @@ func newChannelsPollCmd() *cobra.Command {
 		Short: "Check the active channels that are due and hand new messages to their project's boss",
 		Long: `Check every active (approved) channel whose project's check_minutes has passed since its last check
 (all of them with --force), and hand its new message IDs to the project's boss: started in the
-background when closed, at most ` + strconv.Itoa(channels.DailyLimit) + ` deliveries per channel a day, none while Claude's weekly limit
-is under 10%. Messages over a limit wait and go together with the next delivery; nothing is lost.
+background when closed, at most ` + strconv.Itoa(channels.DailyLimit) + ` deliveries per channel a day, none while Claude's limit
+is used up. Messages over a limit wait and go together with the next delivery; nothing is lost.
 Only the channel's name and the IDs' file reach the boss. A channel that stops answering warns once.
+It also starts the routines that are due (dev routines), in a process of their own, and
+removes dev's macOS notifications whose card, decision, failure or session is over.
 The launchd agent (dev channels install) runs this every minute.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev channels poll"); err != nil {
+				return err
+			}
+			// Before the mail check, in its own process: neither can stop or delay the other
+			if err := spawnRoutineTick(); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev routines: tick not started: %v\n", err)
+			}
 			// Each tick also wakes a closed manager when urgent or mature notes wait in pending, channels or not.
 			defer wakeManagerIfDue(cmd.Context(), tmux.New(), cmd.ErrOrStderr())
+			// Before the checks, which may take minutes to start a boss
+			if err := clearNotifications(cmd.Context(), tmux.New()); err != nil {
+				fmt.Fprintf(cmd.ErrOrStderr(), "⚠ dev channels: old notifications: %v\n", err)
+			}
 			store, err := loadChannelStore(cmd)
 			if err != nil {
 				return err
@@ -94,7 +105,7 @@ The launchd agent (dev channels install) runs this every minute.`,
 					}
 					return inbox.Taken(socket, herd.SessionName(project), deliveryID)
 				},
-				QuotaLow: claudeQuotaLow,
+				QuotaLow: claudeOut,
 				Deliver: func(ctx context.Context, d channels.Delivery) error {
 					return deliverToBoss(c, d, func(project string) error { return startChannelBoss(ctx, project) })
 				},
@@ -221,21 +232,23 @@ func startChannelBoss(ctx context.Context, project string) error {
 	return nil
 }
 
-// claudeQuotaLow reports Claude out, or its weekly limit under channelQuotaFloor; an unknown figure doesn't hold
-// delivery back.
-func claudeQuotaLow(ctx context.Context) bool {
+// claudeOut reports Claude's limit used up; an unknown figure doesn't hold delivery back.
+func claudeOut(ctx context.Context) bool { return poolOut(ctx, agent.Claude, "") }
+
+// poolOut reports the agent's limit for model used up; an unknown figure doesn't hold delivery back.
+func poolOut(ctx context.Context, kind, model string) bool {
 	r, err := limitsReader()
 	if err != nil {
 		return false
 	}
-	r.Allowed, r.Windows = []string{agent.Claude}, true
+	r.Allowed, r.Windows = []string{kind}, true
 	snap, _ := selector.ReadQuota(ctx, r)
 	if snap == nil {
 		return false
 	}
-	for _, p := range snap.Limits(r.MinRemainingPct, time.Now()) {
-		if p.Pool == agent.Claude {
-			return p.Out || p.Week.RemainingPct != nil && *p.Week.RemainingPct < channelQuotaFloor
+	for _, p := range snap.Limits(time.Now()) {
+		if p.Pool == selector.Pool(kind, model) {
+			return p.Out
 		}
 	}
 	return false
@@ -245,7 +258,7 @@ func claudeQuotaLow(ctx context.Context) bool {
 func channelWarner(log io.Writer) func(project, channel, text string) {
 	return func(project, channel, text string) {
 		fmt.Fprintf(log, "⚠ dev channels: %s/%s: %s\n", project, channel, text)
-		bin, err := exec.LookPath("terminal-notifier")
+		bin, err := notify.Notifier()
 		if err != nil {
 			return
 		}

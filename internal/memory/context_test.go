@@ -132,3 +132,35 @@ func TestRenderContextManagerIsolationAndState(t *testing.T) {
 		t.Fatalf("missing expected manager/global/state sections:\n%s", got)
 	}
 }
+
+func TestRenderContextCustomRead(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	for _, id := range []string{"a", "b", "c"} {
+		if _, _, err := SetTopic(root, "app", Topic{ID: id, Description: "desc " + id, Body: "body"}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := RenderContext(root, "app", ContextOptions{
+		MaxTopics: 1,
+		MaxBytes:  500,
+		Read:      "inspect with the list, show and search tools of the dev_memory MCP server",
+		ReadMore:  "use the list or search tool of the dev_memory MCP server",
+		Save:      "save with the save tool of the dev_memory MCP server",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(got, "list, show and search tools of the dev_memory MCP server") {
+		t.Errorf("missing custom Read in %q", got)
+	}
+	if !strings.Contains(got, "use the list or search tool of the dev_memory MCP server") {
+		t.Errorf("missing custom ReadMore in %q", got)
+	}
+	if strings.Contains(got, "dev memory show") || strings.Contains(got, "dev memory list") {
+		t.Errorf("leaked CLI read instruction in %q", got)
+	}
+	if len(got) > 500 {
+		t.Errorf("exceeded MaxBytes: len=%d", len(got))
+	}
+}

@@ -92,7 +92,7 @@ func TestPlainPairPageSendClaimedWithManagerScope(t *testing.T) {
 			if err := os.WriteFile(transcript, append(row, '\n'), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			g, err := gateHandOnFull(c, inbox.KindWork, text, "", "", "", "boss-dev", "Usuń linie bez danych.", false)
+			g, err := gateHandOnFull(c, inbox.KindWork, text, "", "", "", "boss-dev", text+"\nUsuń linie bez danych.", false)
 			if tc.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
 					t.Fatalf("gate err = %v, want %q", err, tc.wantErr)
@@ -120,6 +120,8 @@ func claudeManagerFake(sock, transcript, convID string) *tmux.Client {
 		case "display-message":
 			fmtStr := args[len(args)-1]
 			switch {
+			case fmtStr == tmux.Format[managerAgentRow]():
+				return tmux.FormatRow("manager", "claude", "claude"), nil
 			case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
 				return convID + "\x1f" + transcript + "\n", nil
 			case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":

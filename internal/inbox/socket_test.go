@@ -77,13 +77,14 @@ func TestSendWithoutListener(t *testing.T) {
 func TestSendFlight(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
+	due := now.Add(collectWindow)
 	_, _ = b.Add(note("a", "1"), now)
-	bt, paste, _ := b.TakeForSend(now, false)
+	bt, paste, _ := b.TakeForSend(due, false)
 	if len(bt.Notes) != 1 || paste {
 		t.Fatalf("first send took %d, paste %v", len(bt.Notes), paste)
 	}
 	_, _ = b.Add(note("b", "2"), now)
-	if bt, paste, _ := b.TakeForSend(now, false); len(bt.Notes) != 0 || paste {
+	if bt, paste, _ := b.TakeForSend(due, false); len(bt.Notes) != 0 || paste {
 		t.Errorf("sent %d while a batch is in flight, paste %v", len(bt.Notes), paste)
 	}
 	if pending, err := b.Pending(); err != nil || !pending {
@@ -92,37 +93,37 @@ func TestSendFlight(t *testing.T) {
 	if err := b.Arrived("some other prompt", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if got, _, _ := b.TakeForSend(now, false); len(got.Notes) != 0 {
+	if got, _, _ := b.TakeForSend(due, false); len(got.Notes) != 0 {
 		t.Error("another prompt cleared the batch in flight")
 	}
 	if err := b.Arrived(bt.Message(), time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	got, _, _ := b.TakeForSend(now, false)
+	got, _, _ := b.TakeForSend(due, false)
 	if got.String() != "[dev boss inbox] 1 worker update(s):\n- b finished: 2" {
 		t.Fatalf("after arrival: %q", got)
 	}
 
 	_, _ = b.Add(note("c", "3"), now)
-	if expired, _ := b.Expire(now.Add(time.Hour), time.Time{}); expired {
+	if expired, _ := b.Expire(due.Add(time.Hour), time.Time{}); expired {
 		t.Error("expired while the coordinator works")
 	}
 	// It worked on past the timeout: only its rest counts
-	rest := now.Add(time.Hour)
+	rest := due.Add(time.Hour)
 	if expired, _ := b.Expire(rest.Add(flightTimeout-time.Second), rest); expired {
 		t.Error("expired before the timeout into its rest")
 	}
-	if expired, _ := b.Expire(now.Add(flightTimeout-time.Second), now.Add(-time.Hour)); expired {
+	if expired, _ := b.Expire(due.Add(flightTimeout-time.Second), due.Add(-time.Hour)); expired {
 		t.Error("expired before the timeout after the send")
 	}
 	if expired, _ := b.Expire(rest.Add(flightTimeout), rest); !expired {
 		t.Fatal("not expired after the timeout")
 	}
 	// Claude drops a repeated message: the lost batch goes by paste
-	if got, paste, _ := b.TakeForSend(now, false); len(got.Notes) != 0 || !paste {
+	if got, paste, _ := b.TakeForSend(due, false); len(got.Notes) != 0 || !paste {
 		t.Errorf("after a lost batch: sent %d, paste %v", len(got.Notes), paste)
 	}
-	got, _ = b.TakeForPaste(now, false)
+	got, _ = b.TakeForPaste(due, false)
 	if got.String() != "[dev boss inbox] 2 worker update(s):\n- b finished: 2\n- c finished: 3" {
 		t.Errorf("pasted %q", got)
 	}
@@ -130,12 +131,12 @@ func TestSendFlight(t *testing.T) {
 	if err := b.Restore(got); err != nil {
 		t.Fatal(err)
 	}
-	if got, paste, _ := b.TakeForSend(now, false); len(got.Notes) != 0 || !paste {
+	if got, paste, _ := b.TakeForSend(due, false); len(got.Notes) != 0 || !paste {
 		t.Errorf("after a failed paste: sent %d, paste %v", len(got.Notes), paste)
 	}
-	_, _ = b.TakeForPaste(now.Add(pasteGap), false)
+	_, _ = b.TakeForPaste(due.Add(pasteGap), false)
 	_, _ = b.Add(note("d", "4"), now)
-	if got, paste, _ := b.TakeForSend(now, false); len(got.Notes) != 1 || paste {
+	if got, paste, _ := b.TakeForSend(due, false); len(got.Notes) != 1 || paste {
 		t.Errorf("after the paste: sent %d, paste %v", len(got.Notes), paste)
 	}
 }
@@ -143,13 +144,14 @@ func TestSendFlight(t *testing.T) {
 func TestUnsend(t *testing.T) {
 	b := testBox(t)
 	now := time.Unix(1000, 0)
+	due := now.Add(collectWindow)
 	_, _ = b.Add(note("a", "1"), now)
-	_, _, _ = b.TakeForSend(now, false)
+	_, _, _ = b.TakeForSend(due, false)
 	_, _ = b.Add(note("b", "2"), now)
 	if err := b.Unsend(); err != nil {
 		t.Fatal(err)
 	}
-	got, paste, _ := b.TakeForSend(now, false)
+	got, paste, _ := b.TakeForSend(due, false)
 	if got.String() != "[dev boss inbox] 2 worker update(s):\n- a finished: 1\n- b finished: 2" || paste {
 		t.Errorf("after unsend: %q, paste %v", got, paste)
 	}
@@ -486,13 +488,14 @@ func TestClaimPair(t *testing.T) {
 // A lost batch put back inside a longer collect window waits it out like any notes.
 func TestLostBatchNotDue(t *testing.T) {
 	defer func(d time.Duration) { collectWindow = d }(collectWindow)
-	collectWindow = 2 * flightTimeout
 	b := testBox(t)
 	now := time.Unix(1000, 0)
 	_, _ = b.Add(note("a", "1"), now)
+	collectWindow = 0
 	if bt, _, err := b.TakeForSend(now, false); err != nil || len(bt.Notes) != 1 {
 		t.Fatalf("sent %+v, %v", bt, err)
 	}
+	collectWindow = 2 * flightTimeout
 	later := now.Add(flightTimeout)
 	if expired, err := b.Expire(later, now); err != nil || !expired {
 		t.Fatalf("Expire = %v, %v", expired, err)

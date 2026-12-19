@@ -1,0 +1,247 @@
+package routines
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/config"
+	"golang.org/x/sys/unix"
+)
+
+type Store struct {
+	ConfigPath string
+	StateDir   string
+	// Now stamps approvals; nil: time.Now.
+	Now func() time.Time
+}
+
+func DefaultStore() (Store, error) {
+	path, err := config.DefaultPath()
+	if err != nil {
+		return Store{}, err
+	}
+	state, err := config.StateDir()
+	if err != nil {
+		return Store{}, err
+	}
+	return Store{ConfigPath: filepath.Join(filepath.Dir(path), "routines.toml"), StateDir: filepath.Join(state, "routines")}, nil
+}
+
+func (s Store) now() time.Time {
+	if s.Now != nil {
+		return s.Now().UTC()
+	}
+	return time.Now().UTC()
+}
+
+type Entry struct {
+	Definition
+	Approved *Definition
+	State    string
+	// ApprovedAt is when the last recorded approval or withdrawal was made.
+	ApprovedAt time.Time
+	revision   int
+}
+
+func (e Entry) Usable() bool { return e.State == "approved" }
+
+// Journal checksums pin record JSON. Never rename or reorder fields, and append new ones with omitempty.
+type record struct {
+	ID       string      `json:"ID"`
+	SHA256   string      `json:"SHA256"`
+	Withdraw bool        `json:"Withdraw"`
+	At       time.Time   `json:"At"`
+	Snapshot *Definition `json:"Snapshot,omitempty"`
+}
+
+// Keep the full history and its checksum in a single atomically replaced file.
+type journal struct {
+	Records  []record `json:"Records"`
+	Checksum string   `json:"Checksum"`
+}
+
+func (j journal) digest() (string, error) {
+	raw, err := json.Marshal(j.Records)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(raw)), nil
+}
+
+const approvals = "approvals.json"
+
+func (s Store) unavailable(err error) error {
+	return fmt.Errorf("routine approvals unavailable, no routine is approved: %s: %w. Moving the file aside returns every routine to waiting", filepath.Join(s.StateDir, approvals), err)
+}
+
+func readJournal(dir int) (journal, error) {
+	file, err := openOwn(dir, approvals, unix.O_RDONLY)
+	if errors.Is(err, unix.ENOENT) {
+		return journal{}, nil
+	}
+	if err != nil {
+		return journal{}, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return journal{}, err
+	}
+	var j journal
+	if err := json.Unmarshal(data, &j); err != nil {
+		return journal{}, fmt.Errorf("routine approvals: %w", err)
+	}
+	sum, err := j.digest()
+	if err != nil || sum != j.Checksum {
+		return journal{}, errors.New("damaged routine approvals")
+	}
+	for _, r := range j.Records {
+		if d := r.Snapshot; d != nil && (d.ID != r.ID || d.SHA256() != r.SHA256) {
+			return journal{}, errors.New("routine snapshot does not match approval")
+		}
+	}
+	return j, nil
+}
+
+func (j journal) save(dir int) error {
+	sum, err := j.digest()
+	if err != nil {
+		return err
+	}
+	j.Checksum = sum
+	data, err := json.Marshal(j)
+	if err != nil {
+		return err
+	}
+	return replaceFile(dir, approvals, data)
+}
+
+func (j journal) entry(d Definition) Entry {
+	e := Entry{Definition: d, State: "waiting"}
+	for i := len(j.Records) - 1; i >= 0; i-- {
+		r := j.Records[i]
+		if r.ID != d.ID {
+			continue
+		}
+		e.revision = i + 1
+		e.Approved = r.Snapshot
+		e.ApprovedAt = r.At
+		switch {
+		case r.Withdraw:
+			e.State = "withdrawn"
+		case r.SHA256 == d.SHA256():
+			e.State = "approved"
+		default:
+			e.State = "changed"
+		}
+		break
+	}
+	return e
+}
+
+const dirFlags = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+
+func (s Store) List() ([]Entry, error) {
+	defs, err := readDefinitions(s.ConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	var j journal
+	dir, err := s.openDir()
+	if err == nil {
+		defer func() { _ = unix.Close(dir) }()
+		j, err = readJournal(dir)
+		if err != nil {
+			return nil, s.unavailable(err)
+		}
+	} else if !errors.Is(err, unix.ENOENT) {
+		return nil, s.unavailable(err)
+	}
+	entries := make([]Entry, len(defs))
+	for i, d := range defs {
+		entries[i] = j.entry(d)
+	}
+	return entries, nil
+}
+
+func (s Store) Find(id string) (Entry, error) {
+	entries, err := s.List()
+	if err != nil {
+		return Entry{}, err
+	}
+	for _, e := range entries {
+		if e.ID == id {
+			return e, nil
+		}
+	}
+	return Entry{}, fmt.Errorf("routine %q not found in %s", id, s.ConfigPath)
+}
+
+func (s Store) Approve(shown Entry) error {
+	return s.update(func(j journal) (record, error) {
+		defs, err := readDefinitions(s.ConfigPath)
+		if err != nil {
+			return record{}, err
+		}
+		for _, d := range defs {
+			if d.ID != shown.ID {
+				continue
+			}
+			current := j.entry(d)
+			if current.revision != shown.revision || d.SHA256() != shown.SHA256() {
+				break
+			}
+			if current.Usable() {
+				return record{}, errors.New("routine already approved")
+			}
+			return record{ID: d.ID, SHA256: d.SHA256(), Snapshot: &d}, nil
+		}
+		return record{}, errors.New("routine definition or approval changed since it was shown")
+	})
+}
+
+// Revocation must still work when routines.toml is missing or broken.
+func (s Store) Withdraw(id string) error {
+	return s.update(func(j journal) (record, error) {
+		e := j.entry(Definition{ID: id})
+		if e.revision == 0 || e.State == "withdrawn" {
+			return record{}, fmt.Errorf("routine %q has no approval", id)
+		}
+		return record{ID: id, SHA256: j.Records[e.revision-1].SHA256, Snapshot: e.Approved, Withdraw: true}, nil
+	})
+}
+
+func (s Store) update(change func(journal) (record, error)) error {
+	if agent.InAgent() {
+		return errors.New("routine approval changes refused in an agent session")
+	}
+	if err := os.MkdirAll(s.StateDir, 0700); err != nil {
+		return s.unavailable(err)
+	}
+	dir, err := s.openDir()
+	if err != nil {
+		return s.unavailable(err)
+	}
+	defer func() { _ = unix.Close(dir) }()
+	if err := unix.Flock(dir, unix.LOCK_EX); err != nil {
+		return s.unavailable(err)
+	}
+	j, err := readJournal(dir)
+	if err != nil {
+		return s.unavailable(err)
+	}
+	r, err := change(j)
+	if err != nil {
+		return err
+	}
+	r.At = s.now()
+	j.Records = append(j.Records, r)
+	return j.save(dir)
+}

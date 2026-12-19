@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -18,6 +19,7 @@ import (
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/todo"
 )
 
@@ -64,6 +66,9 @@ type LiveDialog struct {
 	Head string `json:"head,omitempty"`
 	Body string `json:"body,omitempty"`
 	Note string `json:"note,omitempty"`
+	// DeniesAt: when (Unix), to a second or two, Claude answers the prompt itself, with a No, unless a key at the
+	// terminal stops its countdown
+	DeniesAt int64 `json:"denies_at,omitempty"`
 	// ReadOnly: no option can be sent from this device's page. Cut: from none, as dev doesn't see the whole prompt;
 	// Answered: from none any more, a key was sent
 	ReadOnly bool `json:"read_only"`
@@ -72,6 +77,37 @@ type LiveDialog struct {
 	Cut      bool   `json:"cut,omitempty"`
 	Answered bool   `json:"answered,omitempty"`
 	GotoCmd  string `json:"goto_cmd"`
+	// Questions are those of a Claude's AskUserQuestion that waits on the page, not in the terminal: whole, and answered
+	// with a QuestionReply that names Nonce (the call) and Key (its content)
+	Questions []LiveQuestion `json:"questions,omitempty"`
+	// Unseen: characters a reader can't see are written out in Questions, or in a Held prompt's text, as [U+202E]
+	Unseen bool `json:"unseen,omitempty"`
+	// Held: a permission prompt that waits on the page, as Questions do: the terminal shows none until a DialogReply
+	// with Terminal hands it over. Cwd is the folder its command runs in
+	Held bool   `json:"held,omitempty"`
+	Cwd  string `json:"cwd,omitempty"`
+}
+
+type LiveQuestion struct {
+	Question string               `json:"question"`
+	Header   string               `json:"header,omitempty"`
+	Multi    bool                 `json:"multi,omitempty"`
+	Options  []LiveQuestionOption `json:"options,omitempty"`
+	// NoText: it takes its options only, no answer in the user's own words
+	NoText bool `json:"no_text,omitempty"`
+}
+
+type LiveQuestionOption struct {
+	Label       string `json:"label"`
+	Desc        string `json:"desc,omitempty"`
+	Preview     string `json:"preview,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// waits is all a device without the right to answer d, a Codex approval, learns of it: who waits, where and since when.
+func (d LiveDialog) waits() LiveDialog {
+	return LiveDialog{Session: d.Session, Project: d.Project, Boss: d.Boss, Agent: d.Agent, Tool: d.Tool, OpenedAt: d.OpenedAt, GotoCmd: d.GotoCmd,
+		Held: d.Held, Answered: d.Answered, ReadOnly: true, NoRight: d.Held} // one in the terminal no device answers
 }
 
 // scrub puts all d shows of the prompt through f.
@@ -81,10 +117,37 @@ func (d *LiveDialog) scrub(f func(string) string) {
 		o := &d.Options[i] // a label goes on in its desc, and f may have to see both
 		o.Label, o.Desc, _ = strings.Cut(f(o.Label+"\n"+o.Desc), "\n")
 	}
-	d.Title, d.Head, d.Body, d.Note = f(d.Title), f(d.Head), f(d.Body), f(d.Note)
+	d.Title, d.Head, d.Body, d.Note, d.Cwd = f(d.Title), f(d.Head), f(d.Body), f(d.Note), f(d.Cwd)
+	d.Questions = slices.Clone(d.Questions)
+	for i := range d.Questions {
+		q := &d.Questions[i]
+		q.Question, q.Header, q.Options = f(q.Question), f(q.Header), slices.Clone(q.Options)
+		for k := range q.Options {
+			o := &q.Options[k]
+			o.Label, o.Desc, o.Preview = f(o.Label), f(o.Desc), f(o.Preview)
+		}
+	}
 }
 
-// DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash.
+// QuestionReply answers the questions the page showed, told by their call (nonce) and content (key), one pick each; or
+// with Terminal opens their dialog in the terminal.
+type QuestionReply struct {
+	Session  string         `json:"session"`
+	Nonce    string         `json:"nonce"`
+	Key      string         `json:"key"`
+	Picks    []pageask.Pick `json:"picks"`
+	Terminal bool           `json:"terminal"`
+}
+
+func (r *QuestionReply) check() string {
+	if r.Nonce == "" || r.Key == "" || r.Terminal == (len(r.Picks) > 0) {
+		return "send the nonce and key of the questions shown, and picks or terminal"
+	}
+	return ""
+}
+
+// DialogReply is an option for the prompt the page showed, told by its session, nonce, key and command hash; or with
+// Terminal, for a Held one, no option: its dialog opens in the terminal.
 type DialogReply struct {
 	Session       string `json:"session"`
 	Nonce         string `json:"nonce"`
@@ -92,11 +155,12 @@ type DialogReply struct {
 	CommandSHA256 string `json:"command_sha256"`
 	Option        int    `json:"option"`
 	Confirmed     bool   `json:"confirmed"`
+	Terminal      bool   `json:"terminal"`
 }
 
 func (r *DialogReply) check() string {
-	if r.Session == "" || r.Nonce == "" || r.Key == "" || r.Option < 1 {
-		return "send the session, nonce, key, command_sha256 and option of the prompt shown"
+	if r.Session == "" || r.Nonce == "" || r.Key == "" || r.Option < 0 || r.Terminal == (r.Option > 0) {
+		return "send the session, nonce, key, command_sha256 and option of the prompt shown, or terminal for one held on the page"
 	}
 	return ""
 }
@@ -111,6 +175,9 @@ const (
 
 type DialogReplyResult struct {
 	Result string `json:"result"`
+	// CountedOut, with ReplyGone: the prompt's countdown was over, so Claude denied it itself, unless somebody answered
+	// at the terminal first. A field, not a result: a page loaded before it was added knows only the results above.
+	CountedOut bool `json:"counted_out,omitempty"`
 }
 
 // RunningBoss is a read-only summary of one running dev boss session for the /manager side menu (#657).
@@ -129,6 +196,15 @@ type RunningWorker struct {
 	State string `json:"state"`
 	Agent string `json:"agent"`
 	Task  string `json:"task,omitempty"`
+	// Model and Effort are what it was started with; "" when not given.
+	Model  string `json:"model,omitempty"`
+	Effort string `json:"effort,omitempty"`
+	// ActiveAt and StuckSince are moments in unix seconds (control.Agent), so the state doesn't change by the minute.
+	ActiveAt   int64 `json:"active_at,omitempty"`
+	StuckSince int64 `json:"stuck_since,omitempty"`
+	// StepsDone of Steps, as the worker reported them; Steps is 0 when it didn't.
+	StepsDone int `json:"steps_done,omitempty"`
+	Steps     int `json:"steps,omitempty"`
 }
 
 const (
@@ -150,11 +226,18 @@ type BossLine struct {
 
 // ManagerHandoffRating mirrors R2 (#705) decision rating fields for the /manager Decisions inbox.
 type ManagerHandoffRating struct {
-	Verdict string `json:"verdict"`
-	WhyNot  string `json:"why_not,omitempty"`
-	Actor   string `json:"actor"`
-	Via     string `json:"via"`
-	At      int64  `json:"at"`
+	Verdict      string `json:"verdict"`
+	WhyNot       string `json:"why_not,omitempty"`
+	Actor        string `json:"actor"`
+	Via          string `json:"via"`
+	At           int64  `json:"at"`
+	Unverified   bool   `json:"unverified,omitempty"`
+	SourceLabel  string `json:"source_label,omitempty"`
+	BatchID      string `json:"batch_id,omitempty"`
+	Mode         string `json:"mode,omitempty"`
+	Bot          string `json:"bot,omitempty"`
+	UserQuote    string `json:"user_quote,omitempty"`
+	ConfirmQuote string `json:"confirm_quote,omitempty"`
 }
 
 // ManagerHandoff is a no-card handoff shown in the /manager Decisions inbox.
@@ -283,6 +366,9 @@ type ManagerState struct {
 	ActiveBosses  int           `json:"active_bosses"`
 	Bosses        []RunningBoss `json:"bosses,omitempty"`
 	StreamVersion string        `json:"stream_version,omitempty"`
+	// DialogsVersion and DecisionsVersion change with the prompts and the decision journals: the page reads those only then
+	DialogsVersion   string `json:"dialogs_version,omitempty"`
+	DecisionsVersion string `json:"decisions_version,omitempty"`
 	// Context is the share of its context window in use, percent; nil when unknown
 	Context *int `json:"context,omitempty"`
 	// Clear is its latest clear, running or ended within a day; nil for none
@@ -305,6 +391,14 @@ type ManagerState struct {
 	TestMode bool `json:"test_mode,omitempty"`
 	// AnswersPrompts: the requesting device may answer permission prompts.
 	AnswersPrompts bool `json:"answers_prompts,omitempty"`
+	// AnswersQuestions: it may answer Claude's own questions, and turn them on the page on and off.
+	AnswersQuestions bool `json:"answers_questions,omitempty"`
+	// QuestionsOff: the user turned them off, so they open in the terminal.
+	QuestionsOff bool `json:"questions_off,omitempty"`
+	// ApprovalsOff: the same of the Codex approvals, for a device with AnswersPrompts.
+	ApprovalsOff bool `json:"approvals_off,omitempty"`
+	// MayRate: the requesting device may rate decisions/handoffs and overrule decisions.
+	MayRate bool `json:"may_rate,omitempty"`
 }
 
 // ClearCheck is why the manager can't be cleared now, none when it can, and its context share.
@@ -331,6 +425,7 @@ type ManagerMessage struct {
 	Text        string                `json:"text"`
 	Images      []ManagerMessageImage `json:"images,omitempty"`
 	Via         string                `json:"via,omitempty"`
+	Note        string                `json:"note,omitempty"`
 	ToolSummary string                `json:"tool_summary,omitempty"`
 	endOffset   int64
 }
@@ -424,11 +519,9 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 	var out []ManagerMessage
 	seenUUID := map[string]bool{}
 	var lastCursor string
-	var lastSess string
-
-	for idx := startIdx; idx < len(sessions); idx++ {
+	tailTruncated := false
+	for idx := startIdx; idx < len(sessions) && len(out) <= limit; idx++ {
 		sess := sessions[idx]
-		lastSess = sess.SessionID
 		if idx > startIdx {
 			out = append(out, ManagerMessage{
 				ID:        "divider:" + sess.SessionID,
@@ -438,6 +531,9 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 				Kind:      "divider",
 				Text:      "— New conversation (" + sess.SessionID + ") —",
 			})
+			if len(out) > limit {
+				break
+			}
 		}
 		if sess.TranscriptPath == "" {
 			lastCursor = makeCursor(sess.SessionID, 0)
@@ -447,13 +543,21 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 		var nextOff int64
 		var err error
 		parse := parseClaudeRows
-		if isAgySession(sess) {
+		if strings.EqualFold(sess.Agent, "codex") {
+			parse = parseCodexRows
+		} else if isAgySession(sess) {
 			parse = parseAgyRows
 		}
-		if idx == startIdx && cOff >= 0 {
-			msgs, nextOff, err = readSessionDelta(sess.SessionID, sess.TranscriptPath, cOff, seenUUID, scrub, scrubUser, parse)
+		if cOff >= 0 {
+			off := cOff
+			if idx > startIdx {
+				off = 0
+			}
+			msgs, nextOff, err = readSessionDelta(sess.SessionID, sess.TranscriptPath, off, limit-len(out), seenUUID, scrub, scrubUser, parse)
 		} else {
-			msgs, nextOff, err = readSessionTail(sess.SessionID, sess.TranscriptPath, limit, seenUUID, scrub, scrubUser, parse)
+			var trunc bool
+			msgs, nextOff, trunc, err = readSessionTail(sess.SessionID, sess.TranscriptPath, limit, seenUUID, scrub, scrubUser, parse)
+			tailTruncated = tailTruncated || trunc
 		}
 		if err != nil {
 			if os.IsNotExist(err) {
@@ -467,12 +571,33 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 	}
 
 	hasMore := false
-	if cursor == "" && len(out) > limit {
-		hasMore = true
-		out = out[len(out)-limit:]
+	if cOff < 0 && len(out) > limit {
+		start := len(out) - limit
+		// Keep sibling messages emitted from the same transcript line (e.g. :media + inbox_pill or :media + later text)
+		// together across initial load and stale-cursor reload boundaries.
+		if cutOff, cutSess := out[start].endOffset, out[start].SessionID; cutOff > 0 {
+			for start > 0 && out[start-1].SessionID == cutSess && out[start-1].endOffset == cutOff {
+				start--
+			}
+		}
+		hasMore = start > 0 || tailTruncated
+		out = out[start:]
 	} else if len(out) > limit {
 		hasMore = true
-		out = out[:limit]
+		cut := limit
+		if droppedOff, droppedSess := out[cut].endOffset, out[cut].SessionID; droppedOff > 0 {
+			for cut > 0 && out[cut-1].SessionID == droppedSess && out[cut-1].endOffset == droppedOff {
+				cut--
+			}
+			if cut == 0 {
+				// A single transcript line emitted more than limit messages (e.g. limit=1 on :media + inbox_pill):
+				// return the whole line atomically so advancing lastCursor never drops sibling messages.
+				for cut < len(out) && out[cut].SessionID == droppedSess && out[cut].endOffset == droppedOff {
+					cut++
+				}
+			}
+		}
+		out = out[:cut]
 		last := out[len(out)-1]
 		if last.Kind == "divider" && last.endOffset == 0 {
 			if len(out) > 1 {
@@ -493,7 +618,7 @@ func ReadManagerFeed(sessions []ManagerSession, cursor string, limit int, homeDi
 		Messages:   out,
 		NextCursor: lastCursor,
 		HasMore:    hasMore,
-		SessionID:  lastSess,
+		SessionID:  sessions[len(sessions)-1].SessionID,
 	}, nil
 }
 
@@ -511,6 +636,7 @@ func ComputeStreamVersion(sessions []ManagerSession, openQuestions int, dialogs 
 	for _, b := range bosses {
 		_, _ = fmt.Fprintf(h, "b:%s:%s:%s:%d|", b.Name, b.State, b.Label, b.WorkersWorking)
 		for _, w := range b.Workers {
+			w.ActiveAt = 0 // each tool call moves it: the page asks for it while it shows it
 			_, _ = fmt.Fprintf(h, "w:%#v|", w)
 		}
 		if b.Line != nil {
@@ -542,11 +668,13 @@ func StreamVersionWithHandoffs(base string, handoffs []ManagerHandoff, policy *M
 		_, _ = fmt.Fprintf(h, "p:%v:%s:%d:%d:%d|", policy.RequireCards, policy.Reason, policy.WindowTotal, policy.WindowFalseStarts, policy.ConsecutiveFalse)
 	}
 	for _, x := range handoffs {
-		rv, ra, rw := "", int64(0), ""
+		rv, ra, rw, rvia, ract, rbid := "", int64(0), "", "", "", ""
+		runv := false
 		if x.Rating != nil {
 			rv, ra, rw = x.Rating.Verdict, x.Rating.At, x.Rating.WhyNot
+			rvia, ract, rbid, runv = x.Rating.Via, x.Rating.Actor, x.Rating.BatchID, x.Rating.Unverified
 		}
-		_, _ = fmt.Fprintf(h, "h:%s:%v:%v:%s:%d:%s:%d:%s|", x.ID, x.Stoppable, x.FalseStart, x.CancelState, x.StoppedAt, rv, ra, rw)
+		_, _ = fmt.Fprintf(h, "h:%s:%v:%v:%s:%d:%s:%d:%s:%s:%s:%s:%v|", x.ID, x.Stoppable, x.FalseStart, x.CancelState, x.StoppedAt, rv, ra, rw, rvia, ract, rbid, runv)
 	}
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
@@ -582,6 +710,13 @@ func StreamVersionWithDecisions(base string, stamps []DecisionJournalStamp) stri
 	return hex.EncodeToString(h.Sum(nil)[:8])
 }
 
+// DialogsVersion is a hash of the whole prompts list and whether it was read in full.
+func DialogsVersion(dialogs []LiveDialog, err error) string {
+	body, _ := json.Marshal(dialogs)
+	sum := sha256.Sum256(fmt.Appendf(body, "|%v", err != nil))
+	return hex.EncodeToString(sum[:8])
+}
+
 type rowParser func(sessionID string, complete []byte, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string) []ManagerMessage
 
 func isAgySession(sess ManagerSession) bool {
@@ -594,24 +729,25 @@ func isAgySession(sess ManagerSession) bool {
 
 // readSessionTail reads the transcript back from its end until it has more than limit messages or reached its start:
 // a manager can run tools for megabytes without writing a word. It holds one chunk at a time, longer only for a longer line.
-func readSessionTail(sessionID, path string, limit int, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
+func readSessionTail(sessionID, path string, limit int, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, bool, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	defer func() { _ = f.Close() }()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	var out []ManagerMessage
 	var nextOff int64 // after the last complete line
+	var truncated bool
 	chunk := int64(maxFeedReadBytes)
 	for end := info.Size(); end > 0 && len(out) <= limit; {
 		start := max(0, end-chunk)
 		data := make([]byte, end-start)
 		if _, err := f.ReadAt(data, start); err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
 		data = data[:bytes.LastIndexByte(data, '\n')+1]
 		if nextOff == 0 && len(data) > 0 {
@@ -628,11 +764,12 @@ func readSessionTail(sessionID, path string, limit int, seen map[string]bool, sc
 		}
 		out = append(parse(sessionID, data, start, seen, scrub, scrubUser), out...)
 		end, chunk = start, maxFeedReadBytes
+		truncated = end > 0
 	}
-	return out, nextOff, nil
+	return out, nextOff, truncated, nil
 }
 
-func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
+func readSessionDelta(sessionID, path string, fromOff int64, limit int, seen map[string]bool, scrub, scrubUser func(string) string, parse rowParser) ([]ManagerMessage, int64, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, 0, err
@@ -646,13 +783,20 @@ func readSessionDelta(sessionID, path string, fromOff int64, seen map[string]boo
 	if _, err := f.Seek(fromOff, io.SeekStart); err != nil {
 		return nil, 0, err
 	}
-	data, err := io.ReadAll(f)
-	if err != nil {
-		return nil, 0, err
+	reader := bufio.NewReader(io.LimitReader(f, info.Size()-fromOff))
+	var out []ManagerMessage
+	for len(out) <= limit {
+		line, err := reader.ReadBytes('\n')
+		if err == io.EOF {
+			break
+		} // Leave a partial line for the next poll.
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, parse(sessionID, line, fromOff, seen, scrub, scrubUser)...)
+		fromOff += int64(len(line))
 	}
-	// Only advance offset through the last complete newline-terminated JSON line.
-	complete := data[:bytes.LastIndexByte(data, '\n')+1]
-	return parse(sessionID, complete, fromOff, seen, scrub, scrubUser), fromOff + int64(len(complete)), nil
+	return out, fromOff, nil
 }
 
 var (
@@ -688,13 +832,7 @@ func formatUserFeedMessage(text string, imageCount int, scrubUser func(string) s
 	s = scrubUser(s)
 	s = webShotPathRe.ReplaceAllString(s, "[image]")
 	s = claudeImgRe.ReplaceAllString(s, "[image]")
-	for {
-		next := multiImgSepRe.ReplaceAllString(s, "[image] $1")
-		if next == s {
-			break
-		}
-		s = next
-	}
+	s = collapseImageMarkers(s)
 	s = strings.TrimSpace(s)
 	have := strings.Count(s, "[image]") + len(images)
 	if imageCount > have {
@@ -708,19 +846,171 @@ func formatUserFeedMessage(text string, imageCount int, scrubUser func(string) s
 	return s, images
 }
 
-func cleanAgyUserInput(raw string) string {
+func collapseImageMarkers(s string) string {
+	for {
+		next := multiImgSepRe.ReplaceAllString(s, "[image] $1")
+		if next == s {
+			return s
+		}
+		s = next
+	}
+}
+
+func appendFeedImages(text string, images []ManagerMessageImage, extraWebIDs []string, extraOpaque int) (string, []ManagerMessageImage) {
+	if len(extraWebIDs) > 0 {
+		seen := make(map[string]bool, len(images)+len(extraWebIDs))
+		for _, im := range images {
+			seen[im.ID] = true
+		}
+		for _, id := range extraWebIDs {
+			if !seen[id] {
+				seen[id] = true
+				images = append(images, ManagerMessageImage{ID: id})
+			}
+		}
+	}
+	if extraOpaque > 0 {
+		markers := strings.TrimSpace(strings.Repeat("[image] ", extraOpaque))
+		if text == "" {
+			text = markers
+		} else {
+			text = collapseImageMarkers(markers + "\n\n" + text)
+		}
+	}
+	return text, images
+}
+
+// extractMediaItems pulls allowlisted web-* screenshot IDs from structured media/local_images entries
+// and counts remaining non-web attachments without ever exposing local filesystem paths.
+func extractMediaItems(items []json.RawMessage) (webIDs []string, opaque int) {
+	seen := map[string]bool{}
+	addIDs := func(s string) bool {
+		if strings.TrimSpace(s) == "" {
+			return false
+		}
+		_, ids := inbox.ExtractWebScreenshotIDs(s)
+		if len(ids) == 0 {
+			return false
+		}
+		for _, id := range ids {
+			if !seen[id] {
+				seen[id] = true
+				webIDs = append(webIDs, id)
+			}
+		}
+		return true
+	}
+	for _, raw := range items {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+			continue
+		}
+		var str string
+		if json.Unmarshal(trimmed, &str) == nil {
+			if !addIDs(str) {
+				opaque++
+			}
+			continue
+		}
+		var obj struct {
+			URI      string `json:"uri"`
+			Path     string `json:"path"`
+			FilePath string `json:"file_path"`
+		}
+		if json.Unmarshal(trimmed, &obj) == nil {
+			if !addIDs(obj.URI) && !addIDs(obj.Path) && !addIDs(obj.FilePath) {
+				opaque++
+			}
+			continue
+		}
+		opaque++
+	}
+	return webIDs, opaque
+}
+
+func extractAgyMedia(raw json.RawMessage) (webIDs []string, opaque int) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) || bytes.Equal(trimmed, []byte("[]")) || bytes.Equal(trimmed, []byte("{}")) {
+		return nil, 0
+	}
+	var items []json.RawMessage
+	if json.Unmarshal(trimmed, &items) == nil {
+		return extractMediaItems(items)
+	}
+	return extractMediaItems([]json.RawMessage{trimmed})
+}
+
+// Read chat from event_msg to avoid duplicate turns and private context in response_item.
+func parseCodexRows(sessionID string, complete []byte, fromOff int64, _ map[string]bool, _, scrubUser func(string) string) []ManagerMessage {
+	var out []ManagerMessage
+	for line := range bytes.Lines(complete) {
+		fromOff += int64(len(line))
+		var row struct {
+			Type      string
+			Timestamp time.Time
+			Payload   struct {
+				Type        string
+				Message     string
+				Images      []json.RawMessage
+				LocalImages []json.RawMessage `json:"local_images"`
+			}
+		}
+		if !bytes.Contains(line, []byte(`"event_msg"`)) || json.Unmarshal(line, &row) != nil || row.Type != "event_msg" {
+			continue
+		}
+		msg := ManagerMessage{ID: fmt.Sprintf("%s:codex:%d", sessionID, fromOff), SessionID: sessionID, Kind: "chat", endOffset: fromOff}
+		if !row.Timestamp.IsZero() {
+			msg.Timestamp = row.Timestamp.Unix()
+		}
+		body := strings.TrimSpace(row.Payload.Message)
+		switch row.Payload.Type {
+		case "user_message":
+			if isInboxBurst(body) {
+				continue
+			}
+			msg.Role = "user"
+			localWebIDs, localOpaque := extractMediaItems(row.Payload.LocalImages)
+			msg.Text, msg.Images = formatUserFeedMessage(body, 0, scrubUser)
+			extraOpaque := max(0, len(row.Payload.Images)+localOpaque-strings.Count(msg.Text, "[image]"))
+			msg.Text, msg.Images = appendFeedImages(msg.Text, msg.Images, localWebIDs, extraOpaque)
+		case "agent_message":
+			msg.Role = "manager"
+			msg.Text = scrubUser(body)
+		default:
+			continue
+		}
+		if msg.Text != "" || len(msg.Images) > 0 {
+			out = append(out, msg)
+		}
+	}
+	return out
+}
+
+func cleanAgyUserInput(raw string, hasMedia bool) string {
 	s := strings.TrimSpace(raw)
+	body, found := "", false
 	if start := strings.Index(s, "<USER_REQUEST>"); start >= 0 {
 		rest := s[start+len("<USER_REQUEST>"):]
 		if end := strings.LastIndex(rest, "</USER_REQUEST>"); end >= 0 {
-			body, _ := inbox.StripAgyPageMarker(rest[:end])
-			return strings.TrimSpace(body)
+			body, found = rest[:end], true
 		}
 	}
-	s = agyMetaRe.ReplaceAllString(s, "")
-	s = agySettingsRe.ReplaceAllString(s, "")
-	body, _ := inbox.StripAgyPageMarker(s)
+	if !found {
+		s = agyMetaRe.ReplaceAllString(s, "")
+		body = agySettingsRe.ReplaceAllString(s, "")
+	}
+	body, nonce := inbox.StripAgyPageMarker(body)
+	if nonce == "" {
+		body, _ = inbox.StripAgyImageMarker(body, hasMedia)
+	}
 	return strings.TrimSpace(body)
+}
+
+func attachedMediaNote(count int) string {
+	if count == 1 {
+		return "zdjęcie dołączone do wiadomości poniżej"
+	}
+	return "zdjęcia dołączone do wiadomości poniżej"
 }
 
 // parseAgyRows reads manager stream messages from agy transcript_full.jsonl lines starting at fromOff.
@@ -751,6 +1041,7 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 			Type      string            `json:"type"`
 			CreatedAt string            `json:"created_at"`
 			Content   string            `json:"content"`
+			Media     json.RawMessage   `json:"media"`
 			ToolCalls []json.RawMessage `json:"tool_calls"`
 		}
 		if err := json.Unmarshal(line, &row); err != nil {
@@ -788,11 +1079,27 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 				endOffset: endOffset,
 			})
 		case "USER_INPUT":
-			trimmed := cleanAgyUserInput(row.Content)
-			if trimmed == "" {
+			mediaWebIDs, mediaOpaque := extractAgyMedia(row.Media)
+			hasMedia := len(mediaWebIDs) > 0 || mediaOpaque > 0
+			trimmed := cleanAgyUserInput(row.Content, hasMedia)
+			if trimmed == "" && !hasMedia {
 				continue
 			}
-			if isInboxBurst(trimmed) {
+			if trimmed != "" && isInboxBurst(trimmed) {
+				if hasMedia {
+					mediaText, mediaImages := appendFeedImages("", nil, mediaWebIDs, mediaOpaque)
+					out = append(out, ManagerMessage{
+						ID:        id + ":media",
+						SessionID: sessionID,
+						Timestamp: ts,
+						Role:      "user",
+						Kind:      "chat",
+						Text:      mediaText,
+						Images:    mediaImages,
+						Note:      attachedMediaNote(len(mediaImages) + mediaOpaque),
+						endOffset: endOffset,
+					})
+				}
 				if pill := summarizeInboxBurst(trimmed); pill != "" {
 					out = append(out, ManagerMessage{
 						ID:        id,
@@ -806,7 +1113,37 @@ func parseAgyRows(sessionID string, complete []byte, fromOff int64, seen map[str
 				}
 				continue
 			}
+			if trimmed == "" {
+				formatted, images := appendFeedImages("", nil, mediaWebIDs, mediaOpaque)
+				out = append(out, ManagerMessage{
+					ID:        id,
+					SessionID: sessionID,
+					Timestamp: ts,
+					Role:      "user",
+					Kind:      "chat",
+					Text:      formatted,
+					Images:    images,
+					endOffset: endOffset,
+				})
+				continue
+			}
 			formatted, images := formatUserFeedMessage(trimmed, 0, scrubUser)
+			// Keep opaque .user_uploaded/ attachments from an earlier pending tray separate from a later text turn
+			// rather than attributing them to the later caption's bubble.
+			if mediaOpaque > 0 {
+				opaqueText, _ := appendFeedImages("", nil, nil, mediaOpaque)
+				out = append(out, ManagerMessage{
+					ID:        id + ":media",
+					SessionID: sessionID,
+					Timestamp: ts,
+					Role:      "user",
+					Kind:      "chat",
+					Text:      opaqueText,
+					Note:      attachedMediaNote(mediaOpaque),
+					endOffset: endOffset,
+				})
+			}
+			formatted, images = appendFeedImages(formatted, images, mediaWebIDs, 0)
 			if formatted == "" && len(images) == 0 {
 				continue
 			}

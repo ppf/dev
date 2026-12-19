@@ -161,6 +161,10 @@ func runServeTest(parent context.Context, addr string, out, stderr io.Writer) er
 
 	var actions atomic.Int64
 	cfg := serveTestConfig(tm, stderr)
+	// The notifications row shows once the test data has the switch on; a test device can't subscribe
+	if dir, err := authDir(); err == nil {
+		cfg.PushGuard, cfg.PushDir = serve.TestGuard, dir
+	}
 	if cfg.ManagerTranscribe != nil {
 		defer cfg.ManagerTranscribe.Close()
 	}
@@ -498,8 +502,11 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		Done: func(boss string, id int, text string) error {
 			return pageDoneWith(c, stderr, boss, id, text)
 		},
-		Start: func(boss string, id int, text string) error {
+		Start: func(boss string, id int, text string) (int64, error) {
 			return pageStartWith(c, stderr, boss, id, text)
+		},
+		Unstart: func(boss string, id int, text string, at int64) (string, error) {
+			return pageUnstartWith(c, stderr, boss, id, text, at)
 		},
 		Doing: func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error {
 			return pageDoingWith(c, stderr, boss, id, text, seen, doing, stop)
@@ -510,8 +517,8 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		Overrule: func(boss string, id int, text, option, reason string, device *openbot.Device) error {
 			return pageOverruleWith(c, stderr, boss, id, text, option, reason, device)
 		},
-		Schedule: func(boss string, id int, text, priority string, startAt, due int64) error {
-			return pageScheduleWith(c, stderr, boss, id, text, priority, startAt, due)
+		Schedule: func(boss string, id int, text, priority string, startAt, due int64, from *int64) error {
+			return pageScheduleWith(c, stderr, boss, id, text, priority, startAt, due, from)
 		},
 		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
 		ManagerStateWithLimit: stateWithLimitFn,
@@ -535,8 +542,10 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		ManagerSetPolicy: func(requireCards bool, device *openbot.Device) (serve.ManagerHandOnPolicy, error) {
 			return pageManagerSetPolicyWith(c, time.Now, requireCards, device)
 		},
-		ManagerLimits: testPageLimits(time.Now),
-		ManagerClear:  func() error { return errTestNoAgent },
+		ManagerLimits:       testPageLimits(time.Now),
+		ManagerRules:        managerRules,
+		ManagerWithdrawRule: managerWithdrawRule,
+		ManagerClear:        func() error { return errTestNoAgent },
 		ClearCheck: func() (serve.ClearCheck, error) {
 			return serve.ClearCheck{Reasons: []string{"test server runs no real agent"}}, nil
 		},
@@ -547,6 +556,7 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 		AnswersGuard:     serve.TestGuard,
 		ManagerSendGuard: serve.TestGuard,
 		ManagerRateGuard: serve.TestGuard,
+		MayRate:          func(*http.Request) bool { return true },
 		Pair:             serve.TestPairRefused(),
 		Page:             web.Handler(),
 	}
@@ -565,7 +575,7 @@ func testPageLimits(now func() time.Time) func() ([]selector.PoolLimits, error) 
 		if err != nil {
 			return nil, err
 		}
-		return snap.Limits(r.MinRemainingPct, r.Now), nil
+		return snap.Limits(r.Now), nil
 	}
 }
 

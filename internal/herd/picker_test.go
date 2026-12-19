@@ -85,6 +85,10 @@ func screens(t *testing.T, files ...string) (*tmux.Client, *[]string) {
 			}
 			return golden(t, f), nil
 		}
+		if args[0] == "set-option" && args[4] == control.OptSent {
+			// Before each key (TestDialogKeys)
+			return "", nil
+		}
 		sent = append(sent, strings.Join(args[3:], " "))
 		return "", nil
 	})
@@ -774,7 +778,8 @@ func TestCardClicksAcrossCards(t *testing.T) {
 	if cmd == nil || m.box.session != "b" || m.drafts["a"].ed.String() != "half" {
 		t.Fatalf("click on b's No: box %q drafts %v", m.box.session, m.drafts)
 	}
-	if cmd(); len(sent) != 1 || !strings.Contains(sent[0], "-t %6 ") || !strings.HasSuffix(sent[0], "-l 4") {
+	// The mark goes before the key
+	if cmd(); len(sent) != 2 || !strings.Contains(sent[1], "-t %6 ") || !strings.HasSuffix(sent[1], "-l 4") {
 		t.Errorf("sent %q, want 4 to b's pane %%6", sent)
 	}
 	x, y = cellOf(t, m, "2 Green")

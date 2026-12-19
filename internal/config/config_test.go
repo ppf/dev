@@ -6,10 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
-
-	"github.com/BurntSushi/toml"
 )
 
 func TestBotSwitch(t *testing.T) {
@@ -113,66 +112,115 @@ func TestBotNamesUnicodeEquivalent(t *testing.T) {
 	}
 }
 
-func TestBotTodoConfig(t *testing.T) {
-	path := write(t, "projects.toml", `[[project]]
-name = "disabled"
-path = "/tmp/disabled"
+// What bots may do is the project's switches: all off by default, none read from another, bot_all switching on none.
+func TestBotSwitches(t *testing.T) {
+	keys := []string{BotTodo, BotTodoDone, BotTodoHistory, BotTodoStart, BotDecisionRatings}
+	for _, on := range keys {
+		projects, err := Load(write(t, "projects.toml", "bot_all = true\n[[project]]\nname = 'dev'\npath = '/tmp/dev'\n"+on+" = true\n[[project]]\nname = 'vitay'\npath = '/tmp/vitay'\n"), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range keys {
+			if err := projects[0].BotSwitchErr(key); (err == nil) != (key == on) {
+				t.Errorf("%s on: dev's %s = %v", on, key, err)
+			}
+			if err := projects[1].BotSwitchErr(key); err == nil || !strings.Contains(err.Error(), key+` is off for project "vitay"`) {
+				t.Errorf("%s on for dev: vitay's %s = %v", on, key, err)
+			}
+		}
+	}
+}
 
-[[project]]
-name = "open"
-path = "/tmp/open"
-bot_todo = true
-
-[[project]]
-name = "restricted"
-path = "/tmp/restricted"
-bot_todo = true
-bot_todo_agents = ["Planista", "Planner2"]
-
-[[project]]
-name = "empty_allowlist"
-path = "/tmp/empty"
-bot_todo = true
-bot_todo_agents = []
-`)
-	projects, err := Load(path, nil)
+// bot_decision_ratings is off by default, is refused at load on any project but exactly "dev", and opens no list read.
+func TestBotDecisionRatingsSwitch(t *testing.T) {
+	projects, err := Load(write(t, "projects.toml", "bot_all = true\n[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot = true\nbot_todo = true\n"), nil)
 	if err != nil {
-		t.Fatalf("Load: %v", err)
+		t.Fatal(err)
 	}
-	disabled, _ := Find(projects, "disabled")
-	if disabled.BotTodo || disabled.BotTodoAllowed("Planista") || disabled.BotEnabled() {
-		t.Errorf("disabled: BotTodo=%t Allowed=%t BotEnabled=%t", disabled.BotTodo, disabled.BotTodoAllowed("Planista"), disabled.BotEnabled())
+	if err := projects[0].BotSwitchErr(BotDecisionRatings); err == nil {
+		t.Error("bot_decision_ratings on by default")
 	}
-	open, _ := Find(projects, "open")
-	if !open.BotTodo || open.BotEnabled() {
-		t.Errorf("open: BotTodo=%t BotEnabled=%t, want true/false", open.BotTodo, open.BotEnabled())
+	projects, err = Load(write(t, "projects.toml", "[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_decision_ratings = true\n"), nil)
+	if err != nil || projects[0].BotSwitchErr(BotDecisionRatings) != nil || projects[0].BotSwitchOn() {
+		t.Fatalf("dev with only bot_decision_ratings: %v, BotSwitchOn %v", err, err == nil && projects[0].BotSwitchOn())
 	}
-	if !open.BotTodoAllowed("Planista") || !open.BotTodoAllowed("Other") || open.BotTodoAllowed("") || open.BotTodoAllowed("  ") {
-		t.Errorf("open BotTodoAllowed unexpected results")
+	for _, name := range []string{"vitay", "client-x", "DEV", "Dev", "manager", "group/dev", "dev2"} {
+		_, err := Load(write(t, "projects.toml", "[[project]]\nname = '"+name+"'\npath = '/tmp/x'\nbot_decision_ratings = true\n"), nil)
+		if err == nil || !strings.Contains(err.Error(), `bot_decision_ratings is only allowed on project "dev"`) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	restricted, _ := Find(projects, "restricted")
-	if !restricted.BotTodo || restricted.BotEnabled() {
-		t.Errorf("restricted: BotTodo=%t BotEnabled=%t, want true/false", restricted.BotTodo, restricted.BotEnabled())
-	}
-	if !restricted.BotTodoAllowed("Planista") || !restricted.BotTodoAllowed("Planner2") || restricted.BotTodoAllowed("planista") || restricted.BotTodoAllowed("Other") {
-		t.Errorf("restricted BotTodoAllowed did not enforce allowlist")
-	}
-	emptyAllow, _ := Find(projects, "empty_allowlist")
-	if !emptyAllow.BotTodo || emptyAllow.BotTodoAgents == nil || len(*emptyAllow.BotTodoAgents) != 0 {
-		t.Fatalf("empty_allowlist: BotTodo=%t BotTodoAgents=%v, want true and non-nil empty slice", emptyAllow.BotTodo, emptyAllow.BotTodoAgents)
-	}
-	if emptyAllow.BotTodoAllowed("Planista") || emptyAllow.BotTodoAllowed("Other") {
-		t.Errorf("empty_allowlist BotTodoAllowed should deny all agents when bot_todo_agents = []")
-	}
+}
 
-	for _, bad := range []string{
-		`bot_todo_agents = [""]`,
-		`bot_todo_agents = ["   "]`,
-		`bot_todo_agents = ["Planista\nEvil"]`,
+// A file with an old key, whatever it holds and wherever it is, loads for every reader; the switches the key stood
+// for stay off until it is gone, and the refusal names both.
+func TestOldBotKeys(t *testing.T) {
+	const top, project, channel, selector, models = "top", "project", "channel", "selector", "models"
+	all := []string{BotTodo, BotTodoDone, BotTodoHistory, BotTodoStart, BotDecisionRatings}
+	for _, old := range []struct {
+		key     string
+		off     []string
+		project bool // in dev's entry it leaves the other project alone
+	}{
+		{"bot_todo_done_agents", []string{BotTodoDone, BotTodoHistory}, false},
+		{"bot_todo_read_agents", []string{BotTodoHistory}, false},
+		{"bot_todo_agents", []string{BotTodo, BotTodoHistory}, true},
+		{"bot_todo_start_agents", []string{BotTodoStart}, true},
+		{"Bot_Todo_Agents", []string{BotTodo, BotTodoHistory}, true}, // the decoder takes keys in any case
 	} {
-		p := write(t, "projects.toml", "[[project]]\nname = 'x'\npath = '/tmp/x'\nbot_todo = true\n"+bad+"\n")
-		if _, err := Load(p, nil); err == nil {
-			t.Errorf("%s: expected error", bad)
+		for _, value := range []string{`["Planner"]`, `[]`, `[""]`, `["a\tb"]`, `"Planner"`, `7`, `[1, "x"]`, `{ a = 1 }`} {
+			for _, place := range []string{top, project, channel, selector, models} {
+				at := func(where string) string {
+					if where == place {
+						return old.key + " = " + value + "\n"
+					}
+					return ""
+				}
+				body := at(top) + "manager_auto_start = false\nbot_todo_start_enabled = true\n[selector]\nmax_codex_high = 3\n" + at(selector) +
+					"[selector.models]\nclaude = ['opus']\n" + at(models) +
+					"[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_todo = true\nbot_todo_done = true\nbot_todo_history = true\nbot_todo_start = true\nbot_decision_ratings = true\n" + at(project) +
+					"[[project.channel]]\nname = 'test'\ntype = 'fake'\n" + at(channel) +
+					"[[project]]\nname = 'other'\npath = '/tmp/other'\ngroup = 'g'\nbot_todo = true\nbot_todo_done = true\nbot_todo_history = true\n"
+				t.Run(old.key+"/"+value+"/"+place, func(t *testing.T) {
+					path := write(t, "projects.toml", body)
+					projects, err := Load(path, nil)
+					if err != nil || len(projects) != 2 || len(projects[0].Channels) != 1 {
+						t.Fatalf("Load = %+v, %v", projects, err)
+					}
+					if pol, err := LoadBotTodoStartPolicy(path); err != nil || !pol.Enabled {
+						t.Errorf("LoadBotTodoStartPolicy = %+v, %v", pol, err)
+					}
+					if cfg, err := ManagerAutoStart(path); err != nil || cfg.Enabled {
+						t.Errorf("ManagerAutoStart = %+v, %v", cfg, err)
+					}
+					if _, err := ManagerAutoCompact(path); err != nil {
+						t.Errorf("ManagerAutoCompact: %v", err)
+					}
+					if sel, err := Selector(path); err != nil || len(sel.Models) != 1 || sel.MaxCodexHigh == nil || *sel.MaxCodexHigh != 3 {
+						t.Errorf("Selector = %+v, %v", sel, err)
+					}
+					if g, err := Groups(path); err != nil || g["other"] != "g" {
+						t.Errorf("Groups = %v, %v", g, err)
+					}
+					if got := OldBotKeys(projects); !reflect.DeepEqual(got, []string{strings.ToLower(old.key)}) {
+						t.Errorf("OldBotKeys = %v", got)
+					}
+					ownOnly := old.project && (place == project || place == channel)
+					for i, p := range projects {
+						for _, key := range all {
+							err := p.BotSwitchErr(key)
+							if (key == BotTodoStart || key == BotDecisionRatings) && i == 1 {
+								continue // dev's alone
+							}
+							if want := slices.Contains(old.off, key) && (i == 0 || !ownOnly); !want && err != nil {
+								t.Errorf("%s: %s = %v, want on", p.Name, key, err)
+							} else if want && (err == nil || !strings.Contains(err.Error(), "old key "+strings.ToLower(old.key)+": remove it and set "+key+" = true")) {
+								t.Errorf("%s: %s = %v, want the old key and the switch named", p.Name, key, err)
+							}
+						}
+					}
+				})
+			}
 		}
 	}
 }
@@ -461,16 +509,17 @@ func TestManagerAutoCompact(t *testing.T) {
 
 func TestSelectorConfig(t *testing.T) {
 	project := "[[project]]\nname = \"a\"\npath = \"/a\"\n"
-	if got, err := Selector(filepath.Join(t.TempDir(), "missing.toml")); err != nil || got.MinRemainingPct != nil || got.Order != nil {
+	if got, err := Selector(filepath.Join(t.TempDir(), "missing.toml")); err != nil || got.Order != nil {
 		t.Fatalf("missing file = %+v, %v", got, err)
 	}
-	if got, err := Selector(write(t, "unset.toml", project)); err != nil || got.MinRemainingPct != nil || got.Order != nil {
+	if got, err := Selector(write(t, "unset.toml", project)); err != nil || got.Order != nil {
 		t.Fatalf("unset = %+v, %v", got, err)
 	}
 	valid := `[selector]
 min_remaining_pct = 15
 max_codex_workers = 4
 max_codex_high = 2
+claude_on_fable = true
 
 [selector.order]
 scoped-code = ["agy:gemini-4-neon-medium", "codex:gpt-6.3-astra"]
@@ -484,8 +533,17 @@ agy = ["gemini-4-neon", "gemini-4-hydrogen"]
 	if err != nil {
 		t.Fatalf("valid err = %v", err)
 	}
-	if got.MinRemainingPct == nil || *got.MinRemainingPct != 15 {
-		t.Fatalf("MinRemainingPct = %v, want 15", got.MinRemainingPct)
+	if !got.ClaudeOnFable {
+		t.Fatal("ClaudeOnFable = false, want true")
+	}
+	if off, err := Selector(write(t, "fable-off.toml", "[selector]\nmin_remaining_pct = 15\n"+project)); err != nil || off.ClaudeOnFable {
+		t.Fatalf("claude_on_fable left out = %v, %v; want false", off.ClaudeOnFable, err)
+	}
+	// It does nothing now, so no value of it stops a start
+	for _, v := range []string{"0", "15", "-1", "101", "12.5", `"ten"`} {
+		if got, err := Selector(write(t, "old.toml", "[selector]\nmin_remaining_pct = "+v+"\nmax_codex_high = 2\n"+project)); err != nil || got.MinRemainingPct == nil || got.MaxCodexHigh == nil {
+			t.Errorf("min_remaining_pct = %s: %+v, %v; want it read and the rest kept", v, got, err)
+		}
 	}
 	if got.MaxCodexWorkers == nil || *got.MaxCodexWorkers != 4 {
 		t.Fatalf("MaxCodexWorkers = %v, want 4", got.MaxCodexWorkers)
@@ -519,8 +577,6 @@ codex = ["gpt-6.3-astra"]
 
 	for name, content := range map[string]string{
 		"unknown key":                     "[selector]\nfoo = 1\n" + project,
-		"negative min_remaining_pct":      "[selector]\nmin_remaining_pct = -1\n" + project,
-		"over 100 min_remaining_pct":      "[selector]\nmin_remaining_pct = 101\n" + project,
 		"manager_autocompact in selector": "[selector]\nmanager_autocompact = 200000\n" + project,
 		"empty selector.models list":      "[selector.models]\ncodex = []\n" + project,
 		"blank model in selector.models":  "[selector.models]\ncodex = [\"  \"]\n" + project,
@@ -797,71 +853,6 @@ path = "/b"
 	}
 }
 
-func TestBotTodoReadAgents(t *testing.T) {
-	for _, data := range []string{
-		`bot_todo_read_agents = ["  "]`,
-		`bot_todo_read_agents = ["a\tb"]`,
-		"[[project]]\nname = 'a'\npath = '/tmp/a'\nbot_todo_read_agents = ['Reader']",
-	} {
-		if _, err := Load(write(t, "projects.toml", data), nil); err == nil || !strings.Contains(err.Error(), "bot_todo_read_agents") {
-			t.Errorf("Load(%q): %v", data, err)
-		}
-	}
-	var f file
-	if _, err := toml.Decode(`bot_todo_read_agents = ["Reader"]`, &f); err != nil {
-		t.Fatal(err)
-	}
-	var buf strings.Builder
-	if err := toml.NewEncoder(&buf).Encode(f); err != nil {
-		t.Fatal(err)
-	}
-	var got map[string][]string
-	if _, err := toml.Decode(buf.String(), &got); err != nil || !reflect.DeepEqual(got["bot_todo_read_agents"], []string{"Reader"}) {
-		t.Fatalf("round trip: %s, %v", buf.String(), err)
-	}
-}
-
-func TestBotTodoDoneAgents(t *testing.T) {
-	if got, err := BotTodoDoneAgents(filepath.Join(t.TempDir(), "none.toml")); got != nil || err != nil {
-		t.Fatalf("no file: %v, %v", got, err)
-	}
-	path := write(t, "projects.toml", `bot_todo_done_agents = ["Czyściciel"]
-[[project]]
-name = "in"
-path = "/tmp/in"
-[[project]]
-name = "out"
-path = "/tmp/out"
-bot_todo_done = false
-`)
-	got, err := BotTodoDoneAgents(path)
-	if err != nil || !reflect.DeepEqual(got, []string{"Czyściciel"}) {
-		t.Fatalf("BotTodoDoneAgents = %v, %v", got, err)
-	}
-	projects, err := Load(path, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for name, off := range map[string]bool{"in": false, "out": true} {
-		if p, _ := Find(projects, name); p.BotTodoDoneOff() != off {
-			t.Errorf("%s: BotTodoDoneOff = %t, want %t", name, p.BotTodoDoneOff(), off)
-		}
-	}
-	if got, err := BotTodoDoneAgents(write(t, "projects.toml", "[[project]]\nname = 'a'\npath = '/tmp/a'\n")); got != nil || err != nil {
-		t.Fatalf("unset: %v, %v", got, err)
-	}
-	misplaced := write(t, "projects.toml", "[[project]]\nname = 'a'\npath = '/tmp/a'\nbot_todo_done_agents = ['Czyściciel']\n")
-	if _, err := BotTodoDoneAgents(misplaced); err == nil || !strings.Contains(err.Error(), "misplaced") {
-		t.Errorf("misplaced: BotTodoDoneAgents = %v", err)
-	}
-	if _, err := Load(misplaced, nil); err == nil || !strings.Contains(err.Error(), "misplaced") {
-		t.Errorf("misplaced: Load = %v", err)
-	}
-	if _, err := BotTodoDoneAgents(write(t, "projects.toml", "bot_todo_done_agents = ['  ']\n")); err == nil {
-		t.Error("an empty entry was taken")
-	}
-}
-
 func TestManagerAutoStart(t *testing.T) {
 	// Missing file -> defaults (enabled=true, claude -> agy)
 	got, err := ManagerAutoStart(filepath.Join(t.TempDir(), "none.toml"))
@@ -919,6 +910,97 @@ path = "/tmp/a"
 		}
 		if _, err := Load(misplaced, nil); err == nil || !strings.Contains(err.Error(), "misplaced") {
 			t.Errorf("misplaced %s: Load = %v", key, err)
+		}
+	}
+}
+
+func TestBotTodoStartConfig(t *testing.T) {
+	// Missing file defaults to off.
+	if on, err := LoadBotTodoStartPolicy(filepath.Join(t.TempDir(), "missing.toml")); err != nil || on.Enabled {
+		t.Fatalf("missing file: (%v, %v), want (false, nil)", on, err)
+	}
+
+	// bot_all and bot_todo do not enable bot_todo_start.
+	pDefault := write(t, "projects.toml", `
+bot_all = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo = true
+`)
+	if on, err := LoadBotTodoStartPolicy(pDefault); err != nil || on.Enabled {
+		t.Fatalf("default enabled: (%v, %v), want (false, nil)", on, err)
+	}
+	projects, err := Load(pDefault, nil)
+	if err != nil || len(projects) != 1 || projects[0].BotSwitchErr(BotTodoStart) == nil {
+		t.Fatalf("default project: %+v, %v", projects, err)
+	}
+
+	pValid := write(t, "projects.toml", `
+bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+`)
+	if pol, err := LoadBotTodoStartPolicy(pValid); err != nil || !pol.Enabled || len(pol.Projects) != 1 || pol.Projects[0].BotSwitchErr(BotTodoStart) != nil {
+		t.Fatalf("enabled: %+v, %v", pol, err)
+	}
+
+	// Project other than dev rejected when bot_todo_start = true.
+	pOther := write(t, "projects.toml", `
+bot_todo_start_enabled = true
+[[project]]
+name = "other"
+path = "/tmp/other"
+bot_todo_start = true
+`)
+	if _, err := Load(pOther, nil); err == nil || !strings.Contains(err.Error(), `only allowed on project "dev"`) {
+		t.Errorf("non-dev bot_todo_start: got %v", err)
+	}
+
+	// Misplaced bot_todo_start_enabled under [[project]] or [selector] rejected in both LoadBotTodoStartPolicy and Load.
+	for _, body := range []string{
+		"[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_todo_start_enabled = true\n",
+		"[selector]\nbot_todo_start_enabled = true\n",
+	} {
+		pm := write(t, "projects.toml", body)
+		if _, err := LoadBotTodoStartPolicy(pm); err == nil || !strings.Contains(err.Error(), "misplaced") {
+			t.Errorf("misplaced LoadBotTodoStartPolicy(%q): %v", body, err)
+		}
+		if _, err := Load(pm, nil); err == nil || !strings.Contains(err.Error(), "misplaced") {
+			t.Errorf("misplaced Load(%q): %v", body, err)
+		}
+	}
+
+	// Finding 3: case-colliding project names refused when either uses bot_todo or bot_todo_start (even with OpenBot off).
+	for _, cfgBody := range []string{
+		`bot_todo_start_enabled = true
+[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo_start = true
+[[project]]
+name = "DEV"
+path = "/tmp/DEV"
+`,
+		`[[project]]
+name = "dev"
+path = "/tmp/dev"
+bot_todo = true
+[[project]]
+name = "DEV"
+path = "/tmp/DEV"
+`,
+		"[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_todo_done = true\n[[project]]\nname = 'DEV'\npath = '/tmp/DEV'\n",
+		"[[project]]\nname = 'dev'\npath = '/tmp/dev'\nbot_todo_history = true\n[[project]]\nname = 'DEV'\npath = '/tmp/DEV'\n",
+	} {
+		pc := write(t, "projects.toml", cfgBody)
+		if _, err := Load(pc, nil); err == nil || !strings.Contains(err.Error(), `differ only by case`) {
+			t.Errorf("case collision accepted in Load:\n%s\nerr=%v", cfgBody, err)
+		}
+		if _, err := LoadBotTodoStartPolicy(pc); err == nil || !strings.Contains(err.Error(), `differ only by case`) {
+			t.Errorf("case collision accepted in LoadBotTodoStartPolicy:\n%s\nerr=%v", cfgBody, err)
 		}
 	}
 }

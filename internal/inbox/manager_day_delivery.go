@@ -17,10 +17,8 @@ import (
 )
 
 var (
-	errDayOwner         = errors.New("manager day owner changed or unavailable")
-	errDayBusy          = errors.New("manager day delivery deferred: inbox or pane busy")
-	errDayEffectUnknown = errors.New("manager morning effect unconfirmed: reconcile before retrying")
-	errDayDone          = errors.New("manager morning effect already complete")
+	errDayOwner = errors.New("manager day owner changed or unavailable")
+	errDayBusy  = errors.New("manager day delivery deferred: inbox or pane busy")
 )
 
 // Serialize terminal input with ordinary deliveries, without blocking hooks on the inbox state lock.
@@ -33,7 +31,7 @@ func (b Box) lockDispatch() (*os.File, error) {
 		return nil, err
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		f.Close()
+		_ = f.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
 			return nil, errDayBusy
 		}
@@ -65,17 +63,10 @@ func (t dayTarget) takeWithDay(c *tmux.Client, current Box) (Batch, error) {
 		if s.Held != nil || len(s.Notes) == 0 {
 			return nil
 		}
-		stamp, err := tmux.Display[dayStamp](c, t.pane)
-		if err != nil {
+		if err := t.checkStamp(c, current); err != nil {
 			return err
 		}
-		if stamp.Socket != current.socket || stamp.ID+"-"+stamp.Created != current.session || stamp.Name != Manager || stamp.Role != "coordinator" || stamp.Conversation != t.conversation || stamp.Off == "off" {
-			return errDayOwner
-		}
-		bt = s.take()
-		bt.id = batchID("h")
-		s.Held = bt.flight(time.Now())
-		s.Held.PID = os.Getpid()
+		bt = s.holdBatch(time.Now())
 		return nil
 	})
 	if err != nil {
@@ -231,7 +222,7 @@ func (t dayTarget) submit(c *tmux.Client, clk control.Clock) (string, error) {
 		if err != nil {
 			return err
 		}
-		defer lock.Close()
+		defer func() { _ = lock.Close() }()
 		now := clk.Now()
 		if available, err := b.dayStatus(now.Format(time.DateOnly)); !available {
 			return err
@@ -280,7 +271,7 @@ func (t dayTarget) submit(c *tmux.Client, clk control.Clock) (string, error) {
 		if _, err := c.Run("set-buffer", "-b", buf, "--", prompt); err != nil {
 			return rollback(err)
 		}
-		defer c.Run("delete-buffer", "-b", buf)
+		defer func() { _, _ = c.Run("delete-buffer", "-b", buf) }()
 		if _, err := t.ready(c, clk.Now(), ""); err != nil {
 			return rollback(err)
 		}
@@ -309,4 +300,15 @@ func (t dayTarget) submit(c *tmux.Client, clk control.Clock) (string, error) {
 		err = errors.Join(err, warning)
 	}
 	return submitted, err
+}
+
+func (t dayTarget) checkStamp(c *tmux.Client, current Box) error {
+	stamp, err := tmux.Display[dayStamp](c, t.pane)
+	if err != nil {
+		return err
+	}
+	if stamp.Socket != current.socket || stamp.ID+"-"+stamp.Created != current.session || stamp.Name != Manager || stamp.Role != "coordinator" || stamp.Conversation != t.conversation || stamp.Off == "off" {
+		return errDayOwner
+	}
+	return nil
 }

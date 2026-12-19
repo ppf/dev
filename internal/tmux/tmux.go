@@ -4,6 +4,7 @@ package tmux
 import (
 	"bytes"
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -21,9 +22,10 @@ import (
 // ErrNoSocket is returned when a test binary tries to reach the user's default tmux server.
 var ErrNoSocket = errors.New("tmux: socket override (-L) required under test")
 
-// Error is a failed tmux invocation with its full argv and stderr.
+// Error is a failed tmux invocation with its full argv, stdout and stderr.
 type Error struct {
 	Args   []string
+	Stdout string
 	Stderr string
 	Err    error
 }
@@ -45,6 +47,12 @@ func IsNoServer(err error) bool {
 		strings.Contains(e.Stderr, "error connecting") && strings.Contains(e.Stderr, "No such file or directory"))
 }
 
+// IsDuplicateSession reports a failed new-session whose name another call took first.
+func IsDuplicateSession(err error) bool {
+	e, ok := errors.AsType[*Error](err)
+	return ok && strings.Contains(e.Stderr, "duplicate session")
+}
+
 // IsNoTarget reports a failed tmux call whose -t target names no session or window.
 func IsNoTarget(err error) bool {
 	e, ok := errors.AsType[*Error](err)
@@ -58,15 +66,40 @@ func IsNoSession(err error) bool {
 	return ok && strings.Contains(e.Stderr, "no current target")
 }
 
+// TimedOut reports a tmux call killed at the client's time limit (WithTimeout): its exit status says nothing of the
+// server, least of all that a session is gone.
+func TimedOut(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
 type runner func(args, env []string, dir string) (stdout, stderr []byte, err error)
 
 // Client runs tmux commands against one server.
 type Client struct {
-	socket string
-	config string
-	env    []string
-	run    runner
-	fake   bool // run is a test double: no tmux process starts, so no socket is needed
+	socket  string
+	config  string
+	env     []string
+	run     runner
+	fake    bool // run is a test double: no tmux process starts, so no socket is needed
+	timeout time.Duration
+}
+
+// WithTimeout returns a shallow copy of c whose tmux subprocess calls are bounded by d.
+func (c *Client) WithTimeout(d time.Duration) *Client {
+	if c == nil {
+		return nil
+	}
+	cp := *c
+	cp.timeout = d
+	return &cp
+}
+
+// Timeout returns the per-command timeout configured on c (0 means unbounded).
+func (c *Client) Timeout() time.Duration {
+	if c == nil {
+		return 0
+	}
+	return c.timeout
 }
 
 // New returns a client for the server tmux itself picks (TMUX env, else default socket).
@@ -99,15 +132,32 @@ func NewIsolated(socket, config string, env ...string) *Client {
 
 // NewFake returns a client whose commands go to run instead of tmux, for unit tests in other packages.
 // run gets the command's arguments and returns its stdout or an error; an *Error it returns stands for
-// tmux printing its Stderr and failing with its Err. Interactive is refused under test.
+// tmux printing its Stderr and failing with its Err. Pane options missing at a row's end read as unset, as tmux prints
+// them, so a new last one (never one amid the others) needs no change to the rows tests write. Interactive is refused under test.
 func NewFake(run func(args []string) (string, error)) *Client {
 	return &Client{fake: true, run: func(args, _ []string, _ string) ([]byte, []byte, error) {
 		out, err := run(args)
 		if e, ok := errors.AsType[*Error](err); ok {
 			return []byte(out), []byte(e.Stderr), e.Err
 		}
-		return []byte(out), nil, err
+		return []byte(unsetOptions(args, out)), nil, err
 	}}
+}
+
+// unsetOptions ends out's short rows with the empty values of the options they miss, when args end in a Format.
+func unsetOptions(args []string, out string) string {
+	if len(args) == 0 || !strings.HasSuffix(args[len(args)-1], "}"+Sep) || !strings.HasSuffix(out, rowEnd) {
+		return out
+	}
+	names := strings.Split(strings.TrimSuffix(args[len(args)-1], Sep), Sep)
+	rows := strings.Split(strings.TrimSuffix(out, rowEnd), rowEnd)
+	for i, row := range rows {
+		missing := names[min(strings.Count(row, Sep)+1, len(names)):]
+		if !slices.ContainsFunc(missing, func(name string) bool { return !strings.HasPrefix(name, "#{@") }) {
+			rows[i] += strings.Repeat(Sep, len(missing))
+		}
+	}
+	return strings.Join(rows, rowEnd) + rowEnd
 }
 
 // Env returns the environment of an isolated client's child processes (nil for New: they inherit).
@@ -117,17 +167,31 @@ func (c *Client) Env() []string {
 
 // Run executes one tmux command (or a ";"-chained list) and returns its stdout.
 func (c *Client) Run(args ...string) (string, error) {
-	return c.runIn("", args)
+	return c.runIn("", c.env, args)
+}
+
+// ToolMarkers are the variables Codex and Antigravity set in the shells of their tool calls (agent.ToolMarkers).
+var ToolMarkers = []string{"CODEX_THREAD_ID", "CODEX_SANDBOX", "ANTIGRAVITY_AGENT"}
+
+// IsToolMarker reports kv, a KEY=value of an environment, setting one of ToolMarkers.
+func IsToolMarker(kv string) bool {
+	k, _, _ := strings.Cut(kv, "=")
+	return slices.Contains(ToolMarkers, k)
 }
 
 // RunFromHome is Run from the home directory, for commands that may start the server: it keeps the starting
-// client's directory, and once that is removed tmux 3.8 starts every pane in it, whatever -c says.
+// client's directory, and once that is removed tmux 3.8 starts every pane in it, whatever -c says. It keeps the
+// client's environment too, so ToolMarkers are left out: else each of the user's own panes would count as an agent's.
 func (c *Client) RunFromHome(args ...string) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-	return c.runIn(home, args)
+	env := c.env
+	if env == nil {
+		env = os.Environ()
+	}
+	return c.runIn(home, slices.DeleteFunc(slices.Clone(env), IsToolMarker), args)
 }
 
 // ServerDir returns the tmux server's working directory: where it was started, or a pane's directory tmux 3.8
@@ -146,7 +210,14 @@ func (c *Client) ServerDir() (string, error) {
 		return os.Readlink("/proc/" + pid + "/cwd")
 	}
 	// Absolute: popups and run-shell get the tmux server's PATH
-	out, err := exec.Command("/usr/sbin/lsof", "-a", "-p", pid, "-d", "cwd", "-Fn").Output()
+	ctx := context.Background()
+	if c.timeout > 0 {
+		// lsof waits on a dead mount as tmux does on a hung server
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, c.timeout)
+		defer cancel()
+	}
+	out, err := exec.CommandContext(ctx, "/usr/sbin/lsof", "-a", "-p", pid, "-d", "cwd", "-Fn").Output()
 	if err != nil {
 		if e, ok := errors.AsType[*exec.ExitError](err); ok {
 			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(e.Stderr)))
@@ -161,14 +232,20 @@ func (c *Client) ServerDir() (string, error) {
 	return "", fmt.Errorf("lsof on the tmux server (pid %s): no cwd in %q", pid, out)
 }
 
-func (c *Client) runIn(dir string, args []string) (string, error) {
+func (c *Client) runIn(dir string, env, args []string) (string, error) {
 	if c.socket == "" && !c.fake && testing.Testing() {
 		return "", ErrNoSocket
 	}
 	argv := c.argv(args)
-	stdout, stderr, err := c.run(argv, c.env, dir)
+	var stdout, stderr []byte
+	var err error
+	if !c.fake && c.timeout > 0 {
+		stdout, stderr, err = execTmuxTimeout(c.timeout, argv, env, dir)
+	} else {
+		stdout, stderr, err = c.run(argv, env, dir)
+	}
 	if err != nil {
-		return "", &Error{Args: argv, Stderr: strings.TrimSpace(string(stderr)), Err: err}
+		return "", &Error{Args: argv, Stdout: string(stdout), Stderr: strings.TrimSpace(string(stderr)), Err: err}
 	}
 	return string(stdout), nil
 }
@@ -190,13 +267,31 @@ func SessionTarget(name string) string {
 }
 
 func execTmux(args, env []string, dir string) ([]byte, []byte, error) {
+	return execTmuxContext(context.Background(), args, env, dir)
+}
+
+func execTmuxTimeout(timeout time.Duration, args, env []string, dir string) ([]byte, []byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	return execTmuxContext(ctx, args, env, dir)
+}
+
+func execTmuxContext(ctx context.Context, args, env []string, dir string) ([]byte, []byte, error) {
 	// -u: in a non-UTF-8 locale outside tmux the client prints control characters (Query's \x1f) as "_"
-	cmd := exec.Command("tmux", append([]string{"-u"}, args...)...)
+	cmd := exec.CommandContext(ctx, "tmux", append([]string{"-u"}, args...)...)
+	if _, ok := ctx.Deadline(); ok {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.WaitDelay = 500 * time.Millisecond
+	}
 	cmd.Env, cmd.Dir = env, dir
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err := cmd.Run()
+	if err != nil && ctx.Err() != nil {
+		err = errors.Join(ctx.Err(), err)
+	}
 	return stdout.Bytes(), stderr.Bytes(), err
 }
 

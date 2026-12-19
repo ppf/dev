@@ -727,6 +727,26 @@ func TestOverdueFacts(t *testing.T) {
 	if v := ansi.Strip(New(futureOther, (&recorder{}).actions(), false).View(Width, 40, at)); !strings.Contains(v, "ticks itself 14:00") {
 		t.Errorf("future other item view:\n%s", v)
 	}
+	// Both Due and Until past: Until must render "overdue since", never future tense
+	bothPast := Item{Boss: "boss-dev", Shown: todo.Shown{
+		ID: 4, Text: "Both past", Status: sidebar.StatusYours,
+		Due: at.Add(-3 * time.Hour).Unix(), Until: at.Add(-time.Hour).Unix(), Overdue: true,
+	}}
+	bothRaw := New(bothPast, (&recorder{}).actions(), false).View(Width, 40, at)
+	if !strings.Contains(bothRaw, sidebar.Gold+"overdue since 11:00") {
+		t.Errorf("both past view missing Gold overdue since 11:00:\n%s", bothRaw)
+	}
+	if strings.Contains(ansi.Strip(bothRaw), "overdue at") || strings.Contains(ansi.Strip(bothRaw), "ticks itself") {
+		t.Errorf("both past view should not render future tense:\n%s", ansi.Strip(bothRaw))
+	}
+	// Due past, Until still in the future: Until keeps future tense
+	duePastUntilFuture := Item{Boss: "boss-dev", Shown: todo.Shown{
+		ID: 5, Text: "Due past", Status: sidebar.StatusYours,
+		Due: at.Add(-3 * time.Hour).Unix(), Until: at.Add(2 * time.Hour).Unix(), Overdue: true,
+	}}
+	if v := ansi.Strip(New(duePastUntilFuture, (&recorder{}).actions(), false).View(Width, 40, at)); !strings.Contains(v, "overdue at 14:00") {
+		t.Errorf("due past + future until view:\n%s", v)
+	}
 }
 
 func TestScheduleFacts(t *testing.T) {

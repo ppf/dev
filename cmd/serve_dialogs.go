@@ -6,11 +6,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -19,6 +22,8 @@ import (
 	"github.com/ppf/dev/internal/desktop"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/pageask"
+	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -27,19 +32,89 @@ import (
 // answersLog is the file in authDir with every answer sent, or refused, from the page: one JSON object a line.
 const answersLog = "answers.log"
 
-// optAnswered is the pane option with the nonce of the last prompt a key was sent to from the page: never a second one,
-// from another dev serve or after a restart neither.
+// optAnswered is the pane option with the nonce of the last prompt the page answered (a key, or for an OpenCode worker
+// a reply to its server): never a second one, from another dev serve or after a restart neither.
 const optAnswered = "@dev_answered"
 
-// dialogs reads the prompts open on c's panes for /manager, and answers Claude's permission prompts there.
+// optAnsweredForm is optAnswered of an OpenCode worker's forms: a permission request it shows and gets answered before
+// a form does not take the form's mark.
+const optAnsweredForm = "@dev_answered_form"
+
+// dialogs reads the prompts open on c's panes for /manager, and answers Claude's, Antigravity's and OpenCode's permission prompts there.
 type dialogs struct {
 	c   *tmux.Client
 	clk control.Clock
 	log string
+	// held is the questions waiting on the page; nil: none
+	held func() ([]pageask.Held, error)
+	// approvals answers a held approval (pageQuestions.replyApproval); nil: none is
+	approvals func(serve.DialogReply, *answerEntry, func() bool) (serve.DialogReplyResult, bool, error)
+	// counts is, by pane, the prompt that counts down there and when Claude denies it
+	mu     sync.Mutex
+	counts map[string]countdown
+}
+
+type countdown struct {
+	nonce string
+	at    int64 // when Claude denies it
+	// out: it was gone when its time was up, and counting at the look before
+	out bool
+}
+
+// countdownSlack: a look reads a second more or less than the one before.
+const countdownSlack = 2
+
+// deniesAt is when Claude denies pane's prompt nonce itself, with left seconds on its screen now. The first look's time
+// stays: with a second more or less each look would be another list to the page.
+func (d *dialogs) deniesAt(pane, nonce string, left int) int64 {
+	at := d.clk.Now().Unix() + int64(left)
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if c, ok := d.counts[pane]; ok && c.nonce == nonce && !c.out && max(c.at-at, at-c.at) <= countdownSlack {
+		return c.at
+	}
+	if d.counts == nil {
+		d.counts = map[string]countdown{}
+	}
+	d.counts[pane] = countdown{nonce: nonce, at: at}
+	return at
+}
+
+// uncounted notes that pane shows no prompt counting down, and the prompt open there, if any. One that counted and is
+// open still was stopped by a key; one gone before its time was answered.
+func (d *dialogs) uncounted(pane, open string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c, ok := d.counts[pane]
+	if !ok || c.out {
+		return
+	}
+	if open == c.nonce || d.clk.Now().Unix() < c.at {
+		delete(d.counts, pane)
+		return
+	}
+	c.out = true
+	d.counts[pane] = c
+}
+
+// countedOut is whether pane's prompt nonce was gone when its countdown was over: Claude denied it itself, unless it
+// was answered at the terminal since the last look. No hook of Claude's says which.
+func (d *dialogs) countedOut(pane, nonce string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c, ok := d.counts[pane]
+	return ok && c.out && c.nonce == nonce
 }
 
 func newDialogs(c *tmux.Client, log string) *dialogs {
 	return &dialogs{c: c, clk: control.Clock{Now: time.Now, Sleep: time.Sleep}, log: log}
+}
+
+// newHeldDialogs lists, for a command, the prompts and the questions the running dev serve holds.
+func newHeldDialogs(c *tmux.Client) *dialogs {
+	d := newDialogs(c, "")
+	d.held = heldElsewhere
+	return d
 }
 
 type dialogPane struct {
@@ -54,11 +129,17 @@ type dialogPane struct {
 	StateCmd  string `tmux:"@agent_cmd"`
 	StatePID  string `tmux:"@agent_pid"`
 	Answered  string `tmux:"@dev_answered"`
-	InMode    int    `tmux:"pane_in_mode"`
-	Synced    bool   `tmux:"pane_synchronized"`
+	// AnsweredForm is the last form's ID, as Answered
+	AnsweredForm string `tmux:"@dev_answered_form"`
+	InMode       int    `tmux:"pane_in_mode"`
+	Synced       bool   `tmux:"pane_synchronized"`
+	// The last ones: an OpenCode worker's session and the request, or the form, it waits on
+	OpenCode string `tmux:"@opencode_session"`
+	Ask      string `tmux:"@opencode_ask"`
+	Form     string `tmux:"@opencode_form"`
 }
 
-// list is every open dialog, read-only where /manager can't answer it; full commands of closed ones are dropped.
+// list is every open dialog, with an error too for the panes it couldn't read; read-only where /manager can't answer it; full commands of closed ones are dropped.
 func (d *dialogs) list() ([]serve.LiveDialog, error) {
 	detailDir, _ := agent.QuestionDetailDir()
 	rows, err := tmux.Query[dialogPane](d.c, "list-panes", "-a")
@@ -72,16 +153,21 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 		return nil, err
 	}
 	var out []serve.LiveDialog
+	var errs []error
 	active := map[string]string{}
 	socket := ""
 	for _, r := range rows {
 		socket = cmp.Or(socket, r.Socket)
-		if r.Question == "" {
+		if r.Question == "" { // no prompt any more: a countdown there is over
+			d.uncounted(r.Pane, "")
 			continue
 		}
 		v, ok, err := d.read(r.Pane, detailDir)
 		if err != nil { // maybe still open: its record stays, whatever its nonce
 			active[r.Pane] = ""
+		}
+		if err != nil && !strings.Contains(err.Error(), "can't find pane") {
+			errs = append(errs, fmt.Errorf("%s: %w", r.Session, err))
 		}
 		if err != nil || !ok {
 			continue
@@ -95,7 +181,26 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 	if detailDir != "" && socket != "" {
 		_ = agent.PruneQuestionDetails(detailDir, socket, active)
 	}
-	return out, nil
+	if d.held != nil {
+		held, err := d.held()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the questions on the page: %w", err))
+		}
+		for _, h := range held {
+			if i := slices.IndexFunc(rows, func(r dialogPane) bool { return r.Pane == h.Pane && r.Socket == h.Socket }); i >= 0 {
+				// A dialog open in that pane meanwhile is another call's, though the pane's mark names h
+				for k := range out {
+					if out[k].Nonce == h.ID && out[k].Session == rows[i].Session && !out[k].Held {
+						out[k].Nonce = ""
+					}
+				}
+				dlg := heldDialog(h, rows[i])
+				dlg.Boss = startedBy(rows, rows[i].StartedBy)
+				out = append(out, dlg)
+			}
+		}
+	}
+	return out, errors.Join(errs...)
 }
 
 // startedBy is the name of the session v, a @dev_started_by value, names; "" for none or one gone.
@@ -117,6 +222,10 @@ type dialogView struct {
 	pane    dialogPane
 	capture string
 	shown   bool // the pane's question is the one on screen
+	// ask is set for an OpenCode worker's request: answered through its server, not with a key
+	ask *openCodeAsk
+	// form is set for an OpenCode worker's form: answered through its server too
+	form *openCodeForm
 }
 
 // look is pane and its screen, read in one tmux command: nothing can change between the two.
@@ -130,6 +239,17 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	r, capture, err := d.look(pane)
 	if err != nil {
 		return v, false, err
+	}
+	defer func() {
+		if v.dlg.DeniesAt == 0 {
+			d.uncounted(pane, v.dlg.Nonce)
+		}
+	}()
+	if (r.Ask != "" || r.Form != "") && agent.OpenCodeCommand(r.Command) && agent.Trusted(agent.OpenCode, r.StateCmd, r.Command) != "" {
+		if r.Ask != "" {
+			return d.readOpenCode(r, capture)
+		}
+		return d.readOpenCodeForm(r, capture)
 	}
 	q, ok := agent.ParseQuestion(r.Question)
 	if !ok {
@@ -166,6 +286,9 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	recorded = recorded && v.shown && detail.Nonce == q.Nonce && detail.Tool == q.Tool
 	prompt, whole := herd.ParsePermission(capture)
 	claude := agent.ClaudeCommand(r.Command) && agent.Trusted(agent.Claude, r.StateCmd, r.Command) != "" && runs(r.StatePID, detail.OpenedAt)
+	if claude && whole && prompt.Counting {
+		v.dlg.DeniesAt = d.deniesAt(r.Pane, q.Nonce, prompt.DeniesIn)
+	}
 	if claude && whole && recorded && detail.Event == "PermissionRequest" && q.Nonce != "" && prompt.Asks(detail) && !prompt.Typing {
 		v.dlg.Head, v.dlg.Body, v.dlg.Note = prompt.Head, prompt.Body, prompt.Note
 		v.dlg.CommandSHA256, v.dlg.OpenedAt = detail.CommandSHA256, detail.OpenedAt
@@ -177,7 +300,23 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 		v.dlg.ReadOnly = v.dlg.Answered
 		return v, true, nil
 	}
-	v.dlg.Cut = claude && !whole && strings.HasPrefix(dv.Title, "Do you want")
+	agy := agent.AgyCommand(r.Command) && agent.Trusted(agent.Agy, r.StateCmd, r.Command) != ""
+	agyPrompt, agyWhole, agyCut := herd.ParseAgyPermission(capture)
+	if agy && agyWhole && v.shown && q.Nonce != "" && agyPrompt.Asks(q) {
+		v.dlg.Head, v.dlg.Body = agyPrompt.Head, agyPrompt.Body
+		sum := sha256.Sum256([]byte(agyPrompt.Body))
+		v.dlg.CommandSHA256 = hex.EncodeToString(sum[:])
+		v.dlg.Options = nil
+		for _, o := range agyPrompt.Options {
+			if screen.AgyOnce(o.Label) {
+				v.dlg.Options = append(v.dlg.Options, serve.LiveDialogOption{Num: o.Num, Label: o.Label})
+			}
+		}
+		v.dlg.Answered = r.Answered == q.Nonce
+		v.dlg.ReadOnly = v.dlg.Answered || len(v.dlg.Options) == 0
+		return v, true, nil
+	}
+	v.dlg.Cut = (claude && !whole && strings.HasPrefix(dv.Title, "Do you want")) || (agy && agyCut)
 	scrub := homeScrubber()
 	switch {
 	case claude && whole: // the screen has all of it, and the record may be another call's
@@ -193,6 +332,9 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 	}
 	if v.dlg.Command == "" {
 		v.dlg.Body = scrub(dv.Above)
+		if v.dlg.DeniesAt != 0 { // not the line that ticks
+			v.dlg.Body = scrub(strings.Join(slices.DeleteFunc([]string{prompt.Head, prompt.Body, prompt.Note}, func(s string) bool { return s == "" }), "\n"))
+		}
 	}
 	v.dlg.Title = scrub(v.dlg.Title)
 	for i, o := range v.dlg.Options {
@@ -252,12 +394,12 @@ type answerEntry struct {
 
 // nothingSent is the refusal for a failure before the key: what dev couldn't do, err only in the server's output.
 func nothingSent(what string, err error) error {
-	log.Printf("dev serve: answer to a permission prompt, nothing was sent: %s: %v", what, err)
+	log.Printf("dev serve: an answer, nothing was sent: %s: %v", what, err)
 	return serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: " + what)}
 }
 
-// reply answers the prompt req was shown with the option picked there. The prompt on screen is read again right before
-// the key: any difference (nonce, dialog or command) sends nothing. Every reply that comes here is logged, a refused one
+// reply answers the prompt req was shown with the option picked there. The prompt on screen (an OpenCode worker's: on
+// its server) is read again right before the key: any difference (nonce, dialog or command) sends nothing. Every reply that comes here is logged, a refused one
 // too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it; may
 // checks the device's right again after that wait.
 func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
@@ -285,6 +427,15 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 		}
 	}()
 
+	if d.approvals != nil {
+		if res, ok, err := d.approvals(req, &entry, may); ok {
+			return res, err
+		}
+	}
+	if req.Terminal { // only a prompt held on the page goes to the terminal
+		res.Result = serve.ReplyGone
+		return res, nil
+	}
 	detailDir, err := agent.QuestionDetailDir()
 	if err != nil {
 		return res, nothingSent("can't read the prompt's record", err)
@@ -306,6 +457,7 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 			return res, nothingSent("can't read the worker's pane", err)
 		}
 		if err != nil || !ok {
+			res.CountedOut = res.CountedOut || err == nil && d.countedOut(r.Pane, req.Nonce)
 			continue
 		}
 		if v.dlg.Nonce != req.Nonce || v.dlg.Key != req.Key || v.dlg.CommandSHA256 != req.CommandSHA256 {
@@ -318,7 +470,7 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 		}
 		return d.press(v, req, &entry)
 	}
-	res.Result = gone
+	res.Result, res.CountedOut = gone, res.CountedOut && gone == serve.ReplyGone
 	return res, nil
 }
 
@@ -330,19 +482,26 @@ func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry)
 	}
 	dlg, pane := v.dlg, v.pane.Pane
 	switch {
+	case v.form != nil:
+		return refuse(http.StatusConflict, "this is a question, not a permission prompt: answer it with its own form")
 	case dlg.Answered:
 		return refuse(http.StatusConflict, "answered from the page already: check the worker")
 	case dlg.ReadOnly:
 		return refuse(http.StatusConflict, "this prompt can't be answered from the page: answer it in the terminal")
-	case req.Option < 1 || req.Option > len(dlg.Options):
+	}
+	optIdx := slices.IndexFunc(dlg.Options, func(o serve.LiveDialogOption) bool { return o.Num == req.Option })
+	if optIdx < 0 {
 		return refuse(http.StatusBadRequest, "no such option")
 	}
-	opt := dlg.Options[req.Option-1]
+	opt := dlg.Options[optIdx]
 	if entry.Answer = opt.Label; opt.Permanent {
 		entry.Answer = "permanent"
 		if !req.Confirmed {
 			return refuse(http.StatusBadRequest, "this option allows more than this one call: confirm it first")
 		}
+	}
+	if v.ask != nil {
+		return d.answerOpenCode(v, req)
 	}
 	switch {
 	case v.pane.InMode > 0: // a count

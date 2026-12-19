@@ -42,7 +42,7 @@ The manager's hand-on tally is another count: dev agent handoffs.`,
 			if days < 1 {
 				return fmt.Errorf("--days is %d: at least 1", days)
 			}
-			return printTally(cmd.OutOrStdout(), cmd.ErrOrStderr(), tmux.New(), days, asJSON, time.Now())
+			return printTally(cmd.OutOrStdout(), cmd.ErrOrStderr(), todoTmux(), days, asJSON, time.Now())
 		},
 	}
 	cmd.Flags().IntVar(&days, "days", 7, "how many days back to count")

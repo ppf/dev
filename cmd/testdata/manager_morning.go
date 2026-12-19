@@ -26,6 +26,7 @@ func main() {
 	if e != nil {
 		panic(e)
 	}
+	fmt.Fprintln(log, "MORNING", os.Getenv("DEV_MANAGER_MORNING"))
 	st := exec.Command("stty", "raw", "-echo")
 	st.Stdin = os.Stdin
 	if e := st.Run(); e != nil {
@@ -59,14 +60,15 @@ func main() {
 			os.Exit(1)
 		}
 	}
+	session, source := "fake1034", "startup"
 	hook := func(event, state, input string) {
-		raw, _ := json.Marshal(map[string]any{"hookEventName": event, "conversationId": "fake1034", "cwd": os.Getenv("PWD"), "transcriptPath": d + "/fake.jsonl", "invocationNum": 0, "lastUserInput": input, "fullyIdle": true, "terminationReason": "NO_TOOL_CALL"})
+		raw, _ := json.Marshal(map[string]any{"hookEventName": event, "conversationId": session, "cwd": os.Getenv("PWD"), "transcriptPath": d + "/fake.jsonl", "invocationNum": 0, "lastUserInput": input, "fullyIdle": true, "terminationReason": "NO_TOOL_CALL"})
 		c := exec.Command(d+"/bin/dev", "state", "--agy", state)
 		if claude {
 			if event == "PreInvocation" {
 				event = "UserPromptSubmit"
 			}
-			raw, _ = json.Marshal(map[string]any{"hook_event_name": event, "session_id": "fake1034", "source": "startup", "permission_mode": "default", "prompt": input, "transcript_path": d + "/fake.jsonl", "cwd": os.Getenv("PWD")})
+			raw, _ = json.Marshal(map[string]any{"hook_event_name": event, "session_id": session, "source": source, "permission_mode": "default", "prompt": input, "transcript_path": d + "/fake.jsonl", "cwd": os.Getenv("PWD")})
 			c = exec.Command(d+"/bin/dev", "state", state)
 		}
 		c.Stdin = bytes.NewReader(raw)
@@ -80,11 +82,10 @@ func main() {
 		if bytes.Contains(out, []byte("Morning review ")) {
 			fmt.Fprintln(log, "REVIEW")
 			if mode == "plan" {
-				if !bytes.Contains(out, []byte("dev todo show --print manager 1")) || !strings.Contains(todo("show", "--print", "manager", "1", "--question", title), "B at 09:00 then A by 12:00. Question #3?") {
+				if !bytes.Contains(out, []byte("B at 09:00")) || !strings.Contains(todo("show", "--print", "manager", "1", "--question", title), "B at 09:00 then A by 12:00. Question #3?") {
 					fmt.Fprintln(log, "ERROR plan", string(out))
 					os.Exit(1)
 				}
-				todo("done", "1", "--result", "Reviewed B then A, question #3 open")
 			}
 		}
 		fmt.Fprintln(log, event, "rules", bytes.Contains(out, []byte("FIXTURE1034")))
@@ -144,6 +145,13 @@ func main() {
 			s += string(b)
 			continue
 		}
+		if s == "/clear" {
+			session, source = "fresh1034", "clear"
+			hook("SessionStart", "idle", "")
+			fmt.Fprintln(log, "CLEARED")
+			s = ""
+			continue
+		}
 		if strings.TrimSpace(s) != "" {
 			fmt.Fprintln(log, "PASTED", strings.HasPrefix(s, "[dev boss inbox] manager morning "))
 			time.Sleep(200 * time.Millisecond)
@@ -157,6 +165,15 @@ func main() {
 			}
 			if mode == "missing" {
 				continue
+			}
+			if mode == "crash" {
+				hold := fmt.Sprintf("%d %d %s fixture", os.Getpid(), time.Now().Add(time.Minute).Unix(), session)
+				if err := exec.Command("tmux", "set-option", "-p", "-t", os.Getenv("TMUX_PANE"), "@dev_handoff", hold).Run(); err != nil {
+					panic(err)
+				}
+				hook("PreInvocation", "working", s)
+				fmt.Fprintln(log, "CRASH")
+				os.Exit(1)
 			}
 			hook("PreInvocation", "working", s)
 			hook("Stop", "idle", "")

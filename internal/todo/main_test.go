@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/ppf/dev/internal/agent"
 )
 
 // Every list's events go to the tally log in the state directory, whatever the list's own path: never the user's.
@@ -14,6 +16,11 @@ func TestMain(m *testing.M) {
 	}
 	if err := os.Setenv("XDG_STATE_HOME", dir); err != nil {
 		panic(err)
+	}
+	for _, k := range agent.ToolMarkers {
+		if err := os.Unsetenv(k); err != nil {
+			panic(err)
+		}
 	}
 	code := m.Run()
 	if err := os.RemoveAll(dir); err != nil {

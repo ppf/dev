@@ -1,9 +1,12 @@
 package tmux
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -82,6 +85,31 @@ func TestIsolatedSocketAndConfigOverride(t *testing.T) {
 	}
 }
 
+// A server started from a Codex or Antigravity tool call hands its panes none of their markers.
+func TestRunFromHomeDropsToolMarkers(t *testing.T) {
+	for _, k := range ToolMarkers {
+		t.Setenv(k, "1")
+	}
+	t.Setenv("CODEX_HOME", "/Users/me/.codex")
+	for name, c := range map[string]*Client{
+		"inherited": {fake: true},
+		"isolated":  NewIsolated("sock", ""),
+	} {
+		run, calls := fake("", "", nil)
+		c.run = run
+		if _, err := c.RunFromHome("start-server"); err != nil {
+			t.Fatal(err)
+		}
+		env := (*calls)[0].env
+		if i := slices.IndexFunc(env, IsToolMarker); i >= 0 {
+			t.Errorf("%s: the server gets %s", name, env[i])
+		}
+		if !slices.Contains(env, "CODEX_HOME=/Users/me/.codex") {
+			t.Errorf("%s: the server lost CODEX_HOME", name)
+		}
+	}
+}
+
 func TestErrorWrapping(t *testing.T) {
 	exitErr := &exec.ExitError{}
 	c := NewIsolated("sock", "")
@@ -101,6 +129,15 @@ func TestErrorWrapping(t *testing.T) {
 	if want := "tmux -L sock has-session -t =nope:: "; !strings.HasPrefix(err.Error(), want) ||
 		!strings.HasSuffix(err.Error(), ": can't find session: =nope:") {
 		t.Errorf("Error() = %q", err.Error())
+	}
+
+	c.run, _ = fake("%1\t$9\t100\n", "invalid option: @bad\n", exitErr)
+	_, err = c.Run("new-session", ";", "set-option", "@bad", "1")
+	if !errors.As(err, &tmuxErr) {
+		t.Fatalf("chained err = %T %v, want *Error", err, err)
+	}
+	if tmuxErr.Stdout != "%1\t$9\t100\n" {
+		t.Errorf("Stdout = %q, want %q", tmuxErr.Stdout, "%1\t$9\t100\n")
 	}
 }
 
@@ -320,5 +357,30 @@ func TestNewFake(t *testing.T) {
 	}
 	if err := c.Interactive("attach-session"); !errors.Is(err, ErrNoSocket) {
 		t.Errorf("Interactive err = %v, want ErrNoSocket", err)
+	}
+}
+
+func TestClientWithTimeout(t *testing.T) {
+	dir := t.TempDir()
+	fakeTmux := filepath.Join(dir, "tmux")
+	if err := os.WriteFile(fakeTmux, []byte("#!/bin/sh\nsleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	base := NewIsolated("sock-timeout", "")
+	if base.Timeout() != 0 {
+		t.Fatalf("base.Timeout() = %s, want 0", base.Timeout())
+	}
+	bounded := base.WithTimeout(150 * time.Millisecond)
+	if base.Timeout() != 0 || bounded.Timeout() != 150*time.Millisecond {
+		t.Fatalf("WithTimeout mutated base (%s) or wrong bounded (%s)", base.Timeout(), bounded.Timeout())
+	}
+	start := time.Now()
+	if _, err := bounded.Run("list-sessions"); err == nil || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("hung tmux under WithTimeout = %v, want context.DeadlineExceeded", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("hung tmux took %s under 150ms WithTimeout", elapsed)
 	}
 }

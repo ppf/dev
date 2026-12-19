@@ -98,6 +98,21 @@ func TestServeBoard(t *testing.T) {
 	if out := dev(user, "todo", "--all", "--json"); json.Unmarshal([]byte(out), &want) != nil {
 		t.Fatalf("❌ --all --json: %s", out)
 	}
+	// The board's own mark, which the command's frozen JSON lacks: both items wait for the user
+	waiting := 0
+	lists, _ := board.Lists.([]any)
+	for _, l := range lists {
+		items, _ := l.(map[string]any)["items"].([]any)
+		for _, it := range items {
+			if m := it.(map[string]any); m["waiting"] == true {
+				waiting++
+				delete(m, "waiting")
+			}
+		}
+	}
+	if waiting != 2 {
+		t.Errorf("❌ %d board items wait for the user, want 2:\n%s", waiting, body)
+	}
 	if !reflect.DeepEqual(board.Lists, want) {
 		t.Errorf("❌ board lists differ from dev todo --all --json:\n%s", body)
 	}

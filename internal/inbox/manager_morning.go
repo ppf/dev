@@ -27,10 +27,10 @@ func MorningUnavailable(c *tmux.Client, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("manager not ready: %w", err)
 	}
-	return errors.New("manager not ready, morning marked complete but effects unverified: inspect with dev goto manager")
+	return errors.New("manager not ready, morning summary saved: restart the manager to display it")
 }
 
-// ManagerMorning may submit only to the original fresh pane. An existing manager is status-only.
+// ManagerMorning may submit only to the original fresh pane. Recovery never types into an existing manager.
 func ManagerMorning(c *tmux.Client, clk control.Clock, pane, session string, deadline time.Time) (string, error) {
 	a, err := control.Resolve(c, Manager)
 	if err != nil {
@@ -48,7 +48,10 @@ func ManagerMorning(c *tmux.Client, clk control.Clock, pane, session string, dea
 	}
 	now := clk.Now()
 	if available, err := b.Box.dayStatus(now.Format(time.DateOnly)); !available {
-		return b.Box.priorMorning(c, a.Pane, now, err)
+		if err != nil && !errors.Is(err, errDayPending) && !errors.Is(err, errDayUnconfirmed) {
+			return "", err
+		}
+		return b.Box.publishMorning(c, a.Pane, now, "", "")
 	}
 	if session == "" {
 		return "", errors.New("manager morning not sent to an existing session: run dev goto manager and request the plan manually only if it has not started")
@@ -72,16 +75,23 @@ func ManagerMorning(c *tmux.Client, clk control.Clock, pane, session string, dea
 		return "", errors.New("manager morning not sent: startup timeout, inspect the manager manually")
 	}
 	prompt, err := t.submit(c, clk)
+	now = clk.Now()
 	if err != nil {
-		if errors.Is(err, errDayPending) || errors.Is(err, errDayUnconfirmed) || errors.Is(err, errDayEffectUnknown) {
-			return morningStatus(err)
+		if errors.Is(err, errDayUnconfirmed) {
+			return "", err
+		}
+		if errors.Is(err, errDayPending) {
+			return b.Box.publishMorning(c, a.Pane, now, "", "")
 		}
 		return "", fmt.Errorf("manager morning not sent: run dev goto manager and check for a draft before requesting the plan manually: %w", err)
 	}
 	if prompt == "" {
-		return morningStatus(nil)
+		return b.Box.publishMorning(c, a.Pane, now, "", "")
 	}
 	date, _, _ := strings.Cut(strings.TrimPrefix(prompt, dayPrefix), " ")
+	if date != now.Format(time.DateOnly) {
+		return "", errDayUnconfirmed
+	}
 	for {
 		d, err := readDay(b.Box.dayPath(date), date)
 		if err != nil || !d.matches(b.Box, pane, st.Session, prompt) {
@@ -91,23 +101,16 @@ func ManagerMorning(c *tmux.Client, clk control.Clock, pane, session string, dea
 			if _, err := t.checkOwner(c); err != nil {
 				return "", errors.Join(errDayUnconfirmed, err)
 			}
-			_, err := d.status()
-			return morningStatus(err)
+			if d.Summary != "" {
+				return d.Summary, nil
+			}
+			if !clk.Now().Before(deadline) {
+				return b.Box.publishMorning(c, a.Pane, now, "", "")
+			}
 		}
 		if !clk.Now().Before(deadline) {
 			return "", errDayUnconfirmed
 		}
 		clk.Sleep(50 * time.Millisecond)
-	}
-}
-
-func morningStatus(err error) (string, error) {
-	switch {
-	case errors.Is(err, errDayPending):
-		return errDayPending.Error(), nil
-	case err == nil:
-		return "manager morning marked complete, effects unverified: inspect with dev goto manager", nil
-	default:
-		return "", err
 	}
 }

@@ -261,15 +261,37 @@ func TestAgentStartFromAgyTrust(t *testing.T) {
 	d.T("set-option", "-p", "-t", xPane, "@agent_cmd", "claude")
 	d.T("set-option", "-p", "-t", xPane, "@agent_state", "idle")
 	d.T("set-option", "-p", "-t", xPane, "@agent_session", "old-xover-id")
-	crossEnv := d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "crossRepo", crossRepo, "agy", "codex"))...)
+	configEnv := writeProjectWithAgents(t, "crossRepo", crossRepo, "agy", "codex", "opencode")
+	crossEnv := d.scriptEnv(append(gitEnv, configEnv)...)
 	crossEnv = append(crossEnv, "TMUX_PANE="+coord)
+
+	// An OpenCode that lists neither plan model dev starts by default: refused before anything is closed or made
+	writeFile(t, filepath.Join(stubs, "opencode"), "#!/bin/sh\necho google-ai-plan/gemini-4-neon\n")
+	if err := os.Chmod(filepath.Join(stubs, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, refused, code := devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "opencode", "--timeout", "30s")
+	if _, err := d.Try("has-session", "-t", "=crossRepo-xover:"); err != nil || code != "1" || !strings.Contains(refused, "lists neither gemini-helium nor gemini-4-hydrogen") {
+		t.Fatalf("❌ --from opencode without a plan model: exit %s, worker gone %v: %s", code, err, refused)
+	}
+	_, refused, code = devAgent(crossEnv, "", "start", "crossRepo", "fresh", "--agent", "opencode", "--model", "gemini-4-carbon", "--timeout", "30s")
+	if _, err := d.Try("has-session", "-t", "=crossRepo-fresh:"); err == nil || code != "1" || !strings.Contains(refused, `unknown --model "gemini-4-carbon" for opencode`) {
+		t.Fatalf("❌ start opencode on a model it doesn't list: exit %s, session made %v: %s", code, err == nil, refused)
+	}
 
 	codexHome := tempDir(t)
 	writeFile(t, filepath.Join(codexHome, "config.toml"), "broken")
 	d.T("set-environment", "-g", "CODEX_HOME", codexHome)
-	_, refused, code := devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "codex", "--timeout", "30s")
-	if _, err := d.Try("has-session", "-t", "=crossRepo-xover:"); err != nil || code != "1" || !strings.Contains(refused, "codex worker rules: codex config "+filepath.Join(codexHome, "config.toml")) {
+	_, refused, code = devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "codex", "--timeout", "30s")
+	if _, err := d.Try("has-session", "-t", "=crossRepo-xover:"); err != nil || code != "1" || !strings.Contains(refused, "codex rules: codex config "+filepath.Join(codexHome, "config.toml")) {
 		t.Fatalf("❌ --from codex with a broken config.toml: exit %s, worker gone %v: %s", code, err, refused)
+	}
+	writeFile(t, filepath.Join(codexHome, "config.toml"), "")
+	global := filepath.Join(strings.TrimPrefix(configEnv, "XDG_CONFIG_HOME="), "dev/memory/_global/AGENTS.md")
+	writeFile(t, global, strings.Repeat("x", 32769))
+	_, refused, code = devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "codex", "--timeout", "30s")
+	if _, err := d.Try("has-session", "-t", "=crossRepo-xover:"); err != nil || code != "1" || !strings.Contains(refused, global) {
+		t.Fatalf("unsafe global rules: exit %s, worker gone %v: %s", code, err, refused)
 	}
 	out, errOut, status := devAgent(crossEnv, "", "start", "--from", "crossRepo-xover", "--agent", "agy", "--model", "gemini-3.8-flash-high", "--json", "--timeout", "30s")
 	if status != "0" || !strings.Contains(errOut, "asks whether to trust "+crossWt) {
@@ -308,4 +330,50 @@ func runDev(env []string, stdin string, args ...string) (string, string, string)
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()
 	return out.String(), errOut.String(), errStatus(err)
+}
+
+// While opencode lists only the stand-in for gemini-helium: a reviewer started on the stand-in is found again by
+// the start that made it, and a takeover that fails names a retry asking for gemini-helium, which the row holds.
+func TestAgentStartOpenCodeStandIn(t *testing.T) {
+	d := newDevServer(t, "set -g @dev_notify off\nset -g @dev_restored 1\n")
+	stubs := filepath.SplitList(d.path)[0]
+	d.T("new-session", "-d", "-s", "coord", "sleep 600")
+	d.T("set-option", "-t", "=coord:", "@dev_herd", "1")
+	coord := d.T("display", "-t", "=coord:", "-p", "#{pane_id}")
+	coordID := d.T("display", "-t", "=coord:", "-p", "#{session_id}")
+	repo := newRepo(t, "", "")
+	worker := func(wt, agentCmd, model string) {
+		t.Helper()
+		dir := filepath.Join(repo, ".claude", "worktrees", wt)
+		git(t, repo, "worktree", "add", "-q", "-b", wt, dir, "origin/main")
+		session := "standin-" + wt
+		d.T("new-session", "-d", "-s", session, "-c", dir, sleeper(t, agentCmd), "600")
+		pane := d.T("display", "-t", "="+session+":", "-p", "#{pane_id}")
+		waitFor(t, session+" running", func() bool { return d.T("display", "-t", pane, "-p", "#{pane_current_command}") == agentCmd })
+		d.T("set-option", "-t", "="+session+":", "@project", "standin")
+		d.T("set-option", "-t", "="+session+":", "@dev_started_by", coordID)
+		if model != "" {
+			d.T("set-option", "-t", "="+session+":", "@dev_model", model)
+		}
+		d.T("set-option", "-p", "-t", pane, "@agent_cmd", agentCmd)
+		d.T("set-option", "-p", "-t", pane, "@agent_state", "idle")
+		d.T("set-option", "-p", "-t", pane, "@agent_session", "old-"+wt)
+	}
+	worker("rev", "opencode", "gemini-4-hydrogen")
+	worker("easy", "claude", "")
+	env := append(d.scriptEnv(append(gitEnv, writeProjectWithAgents(t, "standin", repo, "claude", "opencode"))...), "TMUX_PANE="+coord)
+	writeFile(t, filepath.Join(stubs, "opencode"), "#!/bin/sh\necho google-ai-plan/gemini-4-hydrogen\n")
+	if err := os.Chmod(filepath.Join(stubs, "opencode"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out, errOut, status := devAgent(env, "", "start", "standin", "rev", "--review-of", "claude", "--agent", "opencode", "--no-quota", "--json", "--timeout", "30s")
+	if status != "0" || !strings.Contains(out, `"model": "gemini-4-hydrogen"`) {
+		t.Errorf("❌ review start run again on the stand-in: exit %s: %q %q", status, out, errOut)
+	}
+
+	_, errOut, status = devAgent(env, "", "start", "--from", "standin-easy", "--kind", "easy", "--agent", "opencode", "--no-quota", "--timeout", "5s")
+	if want := "retry with\n   dev agent start standin easy --model gemini-helium --kind easy "; status == "0" || !strings.Contains(errOut, want) {
+		t.Errorf("❌ failed takeover onto the stand-in = exit %s, %q; want %q in it", status, errOut, want)
+	}
 }

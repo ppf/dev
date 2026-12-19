@@ -97,21 +97,71 @@ func pageDoneWith(c *tmux.Client, stderr io.Writer, boss string, id int, text st
 	return nil
 }
 
-func pageStart(stderr io.Writer) func(boss string, id int, text string) error {
-	return func(boss string, id int, text string) error {
+func pageStart(stderr io.Writer) func(boss string, id int, text string) (int64, error) {
+	return func(boss string, id int, text string) (int64, error) {
 		return pageStartWith(tmux.New(), stderr, boss, id, text)
 	}
 }
 
-func pageStartWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string) error {
+func pageStartWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string) (at int64, err error) {
 	if err := clearTold(c, boss); err != nil {
-		return err
+		return 0, err
 	}
-	_, err := startItem(c, boss, id, text, stderr)
-	if errors.As(err, new(notStarted)) {
-		return serve.Refused{Code: http.StatusConflict, Err: err}
+	res, err := startItemWith(c, startOpts{Boss: boss, ID: id, Question: text, Warn: stderr})
+	switch {
+	case errors.As(err, new(notStarted)):
+		return 0, serve.Refused{Code: http.StatusConflict, Err: err}
+	case err != nil:
+		return 0, refused(err)
 	}
-	return refused(err)
+	return res.Item.Started.At, nil
+}
+
+// pageUnstart takes the user's hand-over of their own item back from the web page.
+func pageUnstart(stderr io.Writer) func(boss string, id int, text string, at int64) (string, error) {
+	return func(boss string, id int, text string, at int64) (string, error) {
+		return pageUnstartWith(tmux.New(), stderr, boss, id, text, at)
+	}
+}
+
+func pageUnstartWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string, at int64) (untold string, err error) {
+	if err := clearTold(c, boss); err != nil {
+		return "", err
+	}
+	s, err := pageList(c, stderr, boss)
+	if err != nil {
+		return "", err
+	}
+	was, err := s.WithJournalActor("user", "page").TakeBackStart(id, text, at, time.Now())
+	if err != nil {
+		return "", refused(err)
+	}
+	if was == nil {
+		return "", nil
+	}
+	told := false
+	socket, err := tmuxSocket(c)
+	if err == nil {
+		again := func() (bool, error) { return s.StartedNow(id, time.Now()) }
+		told, err = inbox.TakeBackStart(c, control.RealClock, socket, *was, boss, id, text, again)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "⚠ dev todo: #%d taken back, %s told: %v: %v\n", id, was.To, told, err)
+	}
+	if !told {
+		return was.To, nil
+	}
+	return "", nil
+}
+
+// pageList is boss's list for a change of an open item on it, a closed boss's too.
+func pageList(c *tmux.Client, stderr io.Writer, boss string) (todo.Store, error) {
+	s, _, err := listStore(boss, true, stderr)
+	if err != nil && !errors.As(err, new(unreadList)) && !running(c, boss) {
+		log.Printf("dev serve: %v", err)
+		return s, serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with an open item", boss)}
+	}
+	return s, err
 }
 
 // pageDoing is dev todo doing --question from the web page, refused once the item's doing or start changed since the page read it.
@@ -145,15 +195,27 @@ func pageReopen(stderr io.Writer) func(boss string, id int, text string, device 
 }
 
 func pageReopenWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string, device *openbot.Device) error {
-	if err := clearTold(c, boss); err != nil {
-		return err
+	_, err := pageReopenNoteWith(c, stderr, boss, id, text, device)
+	return err
+}
+
+// pageReopenNote is pageReopen returning any user-facing hand-on withdrawal notice (e.g. "already sent").
+func pageReopenNote(stderr io.Writer) func(boss string, id int, text string, device *openbot.Device) (string, error) {
+	return func(boss string, id int, text string, device *openbot.Device) (string, error) {
+		return pageReopenNoteWith(tmux.New(), stderr, boss, id, text, device)
 	}
-	_, err := reopenItemWith(c, boss, id, text, todo.ViaPage, device, stderr)
+}
+
+func pageReopenNoteWith(c *tmux.Client, stderr io.Writer, boss string, id int, text string, device *openbot.Device) (string, error) {
+	if err := clearTold(c, boss); err != nil {
+		return "", err
+	}
+	_, note, err := reopenItemDetailed(c, boss, id, text, todo.ViaPage, device, stderr)
 	if errors.As(err, new(noReopenList)) && !errors.As(err, new(unreadList)) && !running(c, boss) {
 		log.Printf("dev serve: %v", err)
-		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with a ticked item", boss)}
+		return "", serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with a ticked item", boss)}
 	}
-	return refused(err)
+	return note, refused(err)
 }
 
 // pageOverrule is dev todo overrule --question from the web page: its boss must run, to be told.
@@ -179,25 +241,21 @@ func pageOverruleWith(c *tmux.Client, stderr io.Writer, boss string, id int, tex
 }
 
 // pageSchedule updates priority, start_at and due on an open item from the web page.
-func pageSchedule(stderr io.Writer) func(boss string, id int, text, priority string, startAt, due int64) error {
-	return func(boss string, id int, text, priority string, startAt, due int64) error {
-		return pageScheduleWith(tmux.New(), stderr, boss, id, text, priority, startAt, due)
+func pageSchedule(stderr io.Writer) func(boss string, id int, text, priority string, startAt, due int64, from *int64) error {
+	return func(boss string, id int, text, priority string, startAt, due int64, from *int64) error {
+		return pageScheduleWith(tmux.New(), stderr, boss, id, text, priority, startAt, due, from)
 	}
 }
 
-func pageScheduleWith(c *tmux.Client, stderr io.Writer, boss string, id int, text, priority string, startAt, due int64) error {
+func pageScheduleWith(c *tmux.Client, stderr io.Writer, boss string, id int, text, priority string, startAt, due int64, from *int64) error {
 	if err := clearTold(c, boss); err != nil {
 		return err
 	}
-	s, _, err := listStore(boss, true, stderr)
-	switch {
-	case err != nil && !errors.As(err, new(unreadList)) && !running(c, boss):
-		log.Printf("dev serve: %v", err)
-		return serve.Refused{Code: http.StatusNotFound, Err: fmt.Errorf("no list for %s: not running, and no closed list with an open item", boss)}
-	case err != nil:
+	s, err := pageList(c, stderr, boss)
+	if err != nil {
 		return err
 	}
-	if err := s.WithJournalActor("user", "page").SetSchedule(id, text, priority, startAt, due, time.Now()); err != nil {
+	if err := s.WithJournalActor("user", "page").SetScheduleFrom(id, text, priority, startAt, due, from, time.Now()); err != nil {
 		return refused(err)
 	}
 	return nil
@@ -400,7 +458,7 @@ func pageManagerAdmitLocked(
 				return serve.ManagerSendResult{}, err
 			}
 		}
-		out, derr := deliverManagerMessage(c, clk, promptFn, socket, a, st, clientMsgID, text, targetPaths, imageHashes, pageDev, pics)
+		out, derr := deliverManagerMessage(d.context(), c, clk, promptFn, socket, a, st, clientMsgID, text, targetPaths, imageHashes, pageDev, pics)
 		if derr != nil {
 			if errors.Is(derr, inbox.ErrUserSendConflict) {
 				return serve.ManagerSendResult{}, serve.Refused{Code: http.StatusConflict, Err: derr}
@@ -579,12 +637,25 @@ func toServeRating(r *inbox.HandoffRating) *serve.ManagerHandoffRating {
 	if r == nil {
 		return nil
 	}
+	scrub := homeScrubber()
+	unverified := !r.IsPersonal() && r.Verdict != inbox.RatingCleared
+	sourceLabel := ""
+	if unverified {
+		sourceLabel = inbox.ChatUnverifiedLabelPL
+	}
 	return &serve.ManagerHandoffRating{
-		Verdict: r.Verdict,
-		WhyNot:  r.WhyNot,
-		Actor:   r.Actor,
-		Via:     r.Via,
-		At:      r.At,
+		Verdict:      r.Verdict,
+		WhyNot:       scrub(r.WhyNot),
+		Actor:        r.Actor,
+		Via:          r.Via,
+		At:           r.At,
+		Unverified:   unverified,
+		SourceLabel:  sourceLabel,
+		BatchID:      r.BatchID,
+		Mode:         r.Mode,
+		Bot:          r.Bot,
+		UserQuote:    scrub(r.UserQuote),
+		ConfirmQuote: scrub(r.ConfirmQuote),
 	}
 }
 
@@ -646,6 +717,7 @@ func pageManagerRateDecisionWith(c *tmux.Client, nowFn func() time.Time, project
 		Verdict: verdict,
 		WhyNot:  scrub(cleanWhyNot),
 		Pick:    scrub(cleanPick),
+		Actor:   ev.Actor,
 		Via:     ev.Via,
 	}
 	msg := fmt.Sprintf("Zapisano ocenę „Zgadzam się” dla %s:%d.", project, seq)

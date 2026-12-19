@@ -58,8 +58,8 @@ Claude and GPT models	Five Hour Limit Remaining	100%	1970-01-01T00:00:00Z
 		t.Errorf("week disabled: claude = %+v, err = %v; want the 5 hours' 100%%", cl, err)
 	}
 	_, cl, err = ParseAgyUsage(strings.NewReplacer(fiveHour, "disabled\t", "50%\t2026-12-13T11:34:00Z", "disabled\t").Replace(raw))
-	if err == nil || !strings.Contains(err.Error(), "agy-claude") || cl.Known {
-		t.Errorf("both disabled: claude = %+v, err = %v; want no figure and an error", cl, err)
+	if err != nil || cl.Known || cl.Source != SourceAgy || cl.FiveHour == nil || !cl.FiveHour.Disabled || cl.Week == nil || !cl.Week.Disabled {
+		t.Errorf("both disabled: claude = %+v, err = %v; want no error, Known=false, both windows disabled", cl, err)
 	}
 
 	for _, bad := range []struct{ old, new, pool string }{
@@ -566,11 +566,11 @@ func TestRunCodexRateLimits(t *testing.T) {
 	}
 }
 
-// A cached Codex figure below the configured threshold is read again, so a reset counts at once.
+// A cached low Codex figure is read again, so a reset counts at once.
 func TestCodexCacheThreshold(t *testing.T) {
-	now, dir, used := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC), t.TempDir(), 80
+	now, dir, used := time.Date(2026, 12, 6, 22, 0, 0, 0, time.UTC), t.TempDir(), 95
 	read := func() float64 {
-		q, _ := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"codex"}, MinRemainingPct: 30, Now: now,
+		q, _ := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"codex"}, Now: now,
 			RunCodex: func(context.Context, string) ([]byte, error) {
 				return []byte(`{"rateLimits":{"primary":{"usedPercent":` + strconv.Itoa(used) + `}}}`), nil
 			}})
@@ -579,8 +579,8 @@ func TestCodexCacheThreshold(t *testing.T) {
 	}
 	first := read()
 	used = 0
-	if second := read(); first != 20 || second != 100 {
-		t.Errorf("%v, then %v after the reset; want 20, 100", first, second)
+	if second := read(); first != 5 || second != 100 {
+		t.Errorf("%v, then %v after the reset; want 5, 100", first, second)
 	}
 }
 
@@ -601,7 +601,7 @@ func TestOpenCodePool(t *testing.T) {
 	if q := read(now); q.Known || q.Error != openCodeBlind {
 		t.Fatalf("no hit: %+v, want unknown and blind", q)
 	}
-	if err := Log(Entry{Event: "rate_limit", Session: "dev-o", Agent: "opencode", Model: "gemini-4-hydrogen", Time: now}); err != nil {
+	if err := Log(Entry{Event: "rate_limit", Session: "dev-o", Agent: "opencode", Model: "gemini-helium", Time: now}); err != nil {
 		t.Fatal(err)
 	}
 	snap, _ := ReadQuota(context.Background(), QuotaReader{StateDir: devStateDir, Allowed: []string{"opencode"}, Now: now.Add(59 * time.Minute)})
@@ -611,7 +611,7 @@ func TestOpenCodePool(t *testing.T) {
 	if q := read(now.Add(time.Hour)); q.Known {
 		t.Errorf("an hour after the hit: %+v, want unknown", q)
 	}
-	if Pool("opencode", "gemini-4-neon") != "opencode" || ModelFamily(Option{Agent: "opencode", Model: "gemini-4-hydrogen"}) != "google" {
+	if Pool("opencode", "gemini-4-neon") != "opencode" || ModelFamily(Option{Agent: "opencode", Model: "gemini-helium"}) != "google" {
 		t.Error("opencode is its own pool, of Google's family")
 	}
 	if f, err := AuthorFamily("opencode"); err != nil || f != "google" {

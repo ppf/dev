@@ -15,6 +15,7 @@ import (
 )
 
 func TestMemoryWriter(t *testing.T) {
+	t.Setenv(agent.CodexManagerEnv, "")
 	cfg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
 	if err := os.MkdirAll(filepath.Join(cfg, "dev"), 0o755); err != nil {
@@ -53,6 +54,9 @@ func TestMemoryWriter(t *testing.T) {
 		{name: "agy on vitay", pane: "%1", row: "agy\tvitay-w\tvitay\t\t", open: []string{"vitay"}},
 		{name: "Codex vitay boss without @project", pane: "%1", row: "codex\tboss-vitay\t\tcoordinator\tcodex", removes: []string{}},
 		{name: "manager on agy", pane: "%1", row: "agy\tmanager\tmanager\tcoordinator\tagy"},
+		{name: "manager on Codex", pane: "%1", row: "codex\tmanager\tmanager\tcoordinator\tcodex"},
+		{name: "manager on Codex wrapper without @project", pane: "%1", row: "sh\tmanager\t\tcoordinator\tcodex"},
+		{name: "user shell beside Codex manager", pane: "%2", row: "zsh\tmanager\t\t\tcodex", open: all},
 		{name: "agy calling itself claude", pane: "%1", marker: "claude", row: "agy\town-w\town\t\t", open: own},
 		{name: "the mark closes what the pane leaves open", pane: "%1", marker: "codex", row: "zsh\town-w\town\t\t", open: codex, removes: own},
 		{name: "Codex without its pane", marker: "codex", refused: "no TMUX_PANE"},
@@ -208,6 +212,7 @@ func TestAgyMemoryDenyLinkedRoot(t *testing.T) {
 }
 
 func TestMemoryWriterClosed(t *testing.T) {
+	t.Setenv(agent.CodexManagerEnv, "")
 	cfg := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", cfg)
 	mem, projects := filepath.Join(cfg, "dev", "memory"), filepath.Join(cfg, "dev", "projects.toml")

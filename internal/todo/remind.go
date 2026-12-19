@@ -147,6 +147,11 @@ func (s Store) Remind(l List, ticked []Ticked, conversation string, now time.Tim
 	return text, err
 }
 
+// StartPreview renders the exact start text without marking any items shown.
+func (l List) StartPreview(kept bool, age string, ticked []Ticked, now time.Time) string {
+	return l.startReminder(kept, age, ticked, now)
+}
+
 // StartRemind is l's start reminder (startReminder), what it names kept for the next Remind in conversation; the text
 // holds even with err, the shown file not written.
 func (s Store) StartRemind(l List, kept bool, age string, ticked []Ticked, conversation string, now time.Time) (text string, err error) {

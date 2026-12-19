@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -14,6 +15,52 @@ import (
 
 	"github.com/ppf/dev/internal/tmux"
 )
+
+func TestMarkedLookup(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
+	stub := "#!/bin/sh\n[ ! -f called ] || exit 1\ntouch called\necho -trimpath=false\n"
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte(stub), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", Marked(Agy, `sh -c 'echo "$GOFLAGS"'`, true))
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil || string(out) != "-trimpath -trimpath=false\n" {
+		t.Errorf("single lookup: %q, %v", out, err)
+	}
+	cmd = exec.Command("sh", "-c", Marked(Codex, "echo launched", true))
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err == nil || len(out) > 0 {
+		t.Errorf("launched after lookup failed: %q, %v", out, err)
+	}
+}
+
+func TestMarkedGoFlags(t *testing.T) {
+	dir := t.TempDir()
+	const flags = `-mod=readonly --trimpath=false "-ldflags=-X main.v=$(false)"`
+	file := filepath.Join(dir, "goenv")
+	if err := os.WriteFile(file, []byte("GOFLAGS="+flags+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOENV", file)
+	t.Setenv("GOFLAGS", "")
+	for _, kind := range []string{Claude, Agy, Codex, OpenCode} {
+		// Model Codex's filtered shell, which receives only its explicit override.
+		worker := tmux.ShellJoin("sh", "-c", `
+			if [ "$DEV_AGENT" = codex ]; then
+				[ "$1" = -c ] || exit 1
+				GOFLAGS="${2#shell_environment_policy.set.GOFLAGS=}" go env GOFLAGS
+			else
+				go env GOFLAGS
+			fi
+		`, "worker")
+		script := Marked(kind, worker, true) + ` && test -z "$GOFLAGS"`
+		out, err := exec.Command("sh", "-c", script).CombinedOutput()
+		if err != nil || strings.TrimSpace(string(out)) != "-trimpath "+flags {
+			t.Errorf("%s child or parent flags: %q, %v", kind, out, err)
+		}
+	}
+}
 
 func TestResolve(t *testing.T) {
 	tests := []struct {
@@ -170,6 +217,55 @@ func TestInterrupted(t *testing.T) {
 	}
 }
 
+func TestCleared(t *testing.T) {
+	now = func() time.Time { return time.Unix(100, 0) }
+	t.Cleanup(func() { now = time.Now })
+	var calls [][]string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		calls = append(calls, args)
+		return "", nil
+	})
+	if err := Cleared(c, "%1", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"if-shell", "-F", "-t", "%1", "#{&&:#{==:#{@agent_state},},#{==:#{pane_current_command},claude}}",
+		"set-option -p -t %1 @agent_state waiting ; set-option -p -t %1 @agent_waiting_for not_ready ; set-option -p -t %1 @agent_since 100 ; set-option -p -t %1 @agent_active 100 ; " +
+			"set-option -pF -t %1 @agent_cmd '#{pane_current_command}'"}
+	if len(calls) != 1 || !slices.Equal(calls[0], want) {
+		t.Errorf("calls = %q, want one: %q", calls, want)
+	}
+}
+
+func TestRecordClearStart(t *testing.T) {
+	for _, tt := range []struct {
+		source, session string
+		guarded         bool
+	}{
+		{"clear", "s1", true},
+		{"resume", "s1", false}, // a crash may have left its own session working
+		{"clear", "", false},
+	} {
+		var calls [][]string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			calls = append(calls, args)
+			return "", nil
+		})
+		if err := Record(c, "%1", Idle, Session{tt.session, `/t/a "b" $c.jsonl`}, Hook{Event: "SessionStart", Source: tt.source}); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 1 {
+			t.Fatalf("%s %q: calls = %q, want one", tt.source, tt.session, calls)
+		}
+		guarded := slices.Equal(calls[0][:min(5, len(calls[0]))], []string{"if-shell", "-F", "-t", "%1", "#{!=:#{@agent_session},s1}"})
+		if guarded != tt.guarded {
+			t.Errorf("%s %q: guarded = %v: %q", tt.source, tt.session, guarded, calls[0])
+		}
+		if want := `"@agent_transcript" "/t/a \"b\" \$c.jsonl"`; guarded && !strings.HasSuffix(calls[0][5], want) {
+			t.Errorf("writes = %s, want them to end in %s", calls[0][5], want)
+		}
+	}
+}
+
 func TestAgyPermission(t *testing.T) {
 	now = func() time.Time { return time.Unix(100, 0) }
 	t.Cleanup(func() { now = time.Now })
@@ -183,12 +279,12 @@ func TestAgyPermission(t *testing.T) {
 			return "", nil
 		})
 		q, recorded, err := AgyPermission(c, "%1", "50", "7", "55", "Bash", `echo "$HOME" \ x`, "Run this command?")
-		if err != nil || recorded != (claim == "agy-dialog-100000000000") || q.Ask() != `allow Bash: echo "$HOME" \ x` {
+		if err != nil || recorded != (claim == "agy-dialog-100000000000") || q.Nonce != "agy-dialog-100000000000" || q.Ask() != `allow Bash: echo "$HOME" \ x` {
 			t.Errorf("claim %s: AgyPermission = %+v, %v, %v", claim, q, recorded, err)
 		}
 		want := []string{"if-shell", "-F", "-t", "%1", "#{&&:#{==:#{@agent_state},working},#{&&:#{==:#{@agent_since},50},#{&&:#{==:#{@agent_prompts},7},#{==:#{@agent_active},55}}}}",
 			"set-option -p -t %1 @agent_state waiting ; set-option -p -t %1 @agent_since 100 ; set-option -p -t %1 @agent_waiting_for permission_prompt ; " +
-				`set-option -p -t %1 @agent_question "{\"tool\":\"Bash\",\"command\":\"echo \\\"\$HOME\\\" \\\\ x\",\"description\":\"Run this command?\"}" ; ` +
+				`set-option -p -t %1 @agent_question "{\"tool\":\"Bash\",\"nonce\":\"agy-dialog-100000000000\",\"command\":\"echo \\\"\$HOME\\\" \\\\ x\",\"description\":\"Run this command?\"}" ; ` +
 				"set-option -p -t %1 @agent_agy_claim agy-dialog-100000000000"}
 		if len(calls) != 2 || !slices.Equal(calls[0], want) {
 			t.Errorf("calls = %q, want first: %q", calls, want)
@@ -219,7 +315,7 @@ func TestResumeCommand(t *testing.T) {
 	if err := os.WriteFile(transcript, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	settings := `{"hooks":{"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
+	settings := `{"env":{"BASH_MAX_OUTPUT_LENGTH":"12000"},"hooks":{"PreToolUse":[{"hooks":[{"command":"'/bin/dev' 'question' '--page'","statusMessage":"The question waits on the manager page (dev)","timeout":86460,"type":"command"}],"matcher":"AskUserQuestion"}],"SessionStart":[{"hooks":[{"command":"'/bin/dev' 'state' 'idle'","timeout":5,"type":"command"}],"matcher":"compact"}]},"remoteControlAtStartup":false}`
 	noRC := tmux.ShellJoin("--settings", settings)
 	both := Start{Model: "sonnet", Effort: "medium"}
 	dir := t.TempDir()
@@ -234,12 +330,12 @@ func TestResumeCommand(t *testing.T) {
 		{"transcript gone", Claude, "s", transcript + ".gone", false, Start{}, `'claude' '--remote-control=dev-x'`, false, true},
 		{"no id", Claude, "", transcript, false, Start{}, `'claude' '--remote-control=dev-x'`, false, true},
 		{"id unsafe to type", Claude, "s; rm -rf ~", transcript, false, Start{}, `'claude' '--remote-control=dev-x'`, false, true},
-		{"a worker resumes without Remote Control", Claude, "s", transcript, true, Start{}, `'claude' '--resume' 's' ` + noRC, true, true},
-		{"a fresh worker too", Claude, "", transcript, true, Start{}, `'claude' ` + noRC, false, true},
+		{"a worker resumes without Remote Control", Claude, "s", transcript, true, Start{}, `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--resume' 's' ` + noRC, true, true},
+		{"a fresh worker too", Claude, "", transcript, true, Start{}, `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' ` + noRC, false, true},
 		{"unknown kind", "codex", "s", transcript, false, Start{}, "", false, false},
-		{"a resume keeps the model itself, so only the effort", Claude, "s", transcript, true, both, `'claude' '--resume' 's' '--effort' 'medium' ` + noRC, true, true},
+		{"a resume keeps the model itself, so only the effort", Claude, "s", transcript, true, both, `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--resume' 's' '--effort' 'medium' ` + noRC, true, true},
 		{"a resume started with a model alone", Claude, "s", transcript, false, Start{Model: "sonnet"}, `'claude' '--resume' 's' '--remote-control=dev-x'`, true, true},
-		{"a fresh agent gets the model too", Claude, "s", transcript + ".gone", true, both, `'claude' '--model' 'sonnet' '--effort' 'medium' ` + noRC, false, true},
+		{"a fresh agent gets the model too", Claude, "s", transcript + ".gone", true, both, `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--model' 'sonnet' '--effort' 'medium' ` + noRC, false, true},
 		{"a model is typed as one argument", Claude, "", transcript, false, Start{Model: "claude-opus-5-5[1m]"}, `'claude' '--model' 'claude-opus-5-5[1m]' '--remote-control=dev-x'`, false, true},
 		{"agy resumes with model and effort", Agy, "conv-1", transcript, true, Start{Model: "gemini-4-neon-medium", Effort: "medium"}, `'agy' '--resume' 'conv-1' '--model' 'gemini-4-neon-medium' '--effort' 'medium'`, true, true},
 		{"agy transcript gone starts fresh", Agy, "conv-1", transcript + ".gone", true, Start{Model: "gemini-4-neon-medium"}, `'agy' '--model' 'gemini-4-neon-medium'`, false, true},
@@ -251,11 +347,28 @@ func TestResumeCommand(t *testing.T) {
 			if tt.worker {
 				exe = "/bin/dev"
 			}
-			got, resumed, err := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", dir, exe, tt.start)
+			got, resumed, err := ResumeCommand(tt.kind, tt.id, tt.transcript, "dev-x", dir, exe, "", tt.start)
 			if got != tt.want || resumed != tt.resumed || (err == nil) != tt.ok {
 				t.Errorf("ResumeCommand = %q, %v, %v; want %q, %v, ok %v", got, resumed, err, tt.want, tt.resumed, tt.ok)
 			}
 		})
+	}
+}
+
+func TestResumeCommandSubagent(t *testing.T) {
+	transcript := filepath.Join(t.TempDir(), "s.jsonl")
+	if err := os.WriteFile(transcript, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ name, exe, subagent, wantPrefix string }{
+		{"a resumed worker's subagents on the model given", "/bin/dev", "fable", "CLAUDE_CODE_SUBAGENT_MODEL=fable 'claude' '--resume' 's' "},
+		{"none given: sonnet", "/bin/dev", "", "CLAUDE_CODE_SUBAGENT_MODEL=sonnet 'claude' '--resume' 's' "},
+		{"not a worker: no subagent model", "", "fable", "'claude' '--resume' 's' "},
+	} {
+		got, resumed, err := ResumeCommand(Claude, "s", transcript, "dev-x", t.TempDir(), tt.exe, tt.subagent, Start{Model: "fable"})
+		if err != nil || !resumed || !strings.HasPrefix(got, tt.wantPrefix) {
+			t.Errorf("%s: ResumeCommand = %q, %v, %v; want prefix %q", tt.name, got, resumed, err, tt.wantPrefix)
+		}
 	}
 }
 
@@ -536,7 +649,11 @@ func TestRecordHook(t *testing.T) {
 	}{
 		{"state", Working, Hook{Event: "PostToolUse"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"prompt counted", Working, Hook{Event: "UserPromptSubmit"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command} ; " +
-			"set-option -pF -t %1 @agent_prompts #{e|+:#{@agent_prompts},1}"},
+			"set-option -pF -t %1 @agent_prompts #{e|+:#{@agent_prompts},1} ; set-option -p -t %1 @agent_prompt_at 100"},
+		{"a task's end is no prompt", Working, Hook{Event: "UserPromptSubmit", Prompt: "<task-notification>\n<task-id>b1</task-id>"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command} ; " +
+			"set-option -pF -t %1 @agent_prompts #{e|+:#{@agent_prompts},1} ; if-shell -F -t %1 #{==:#{@dev_wait_prompts},#{e|-:#{@agent_prompts},1}} set-option -pF -t %1 @dev_wait_prompts '#{@agent_prompts}'"},
+		{"a cleared session keeps the count its last turn left", Idle, Hook{Event: "SessionStart", Source: "clear"}, "set-option -p -t %1 @agent_state idle ; " +
+			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context"},
 		{"a turn's end clears the question", Idle, Hook{Event: "Stop"}, "set-option -p -t %1 @agent_state idle ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"waiting records why", Waiting, Hook{Event: "Notification", NotificationType: "permission_prompt"}, "set-option -p -t %1 @agent_state waiting ; " +
 			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -p -t %1 @agent_waiting_for permission_prompt"},
@@ -560,6 +677,9 @@ func TestRecordHook(t *testing.T) {
 		{"gh pr view leaves it", Working, prHook("PostToolUse", "gh pr view --json state"), "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"a failed gh pr create leaves it", Working, prHook("PostToolUseFailure", "gh pr create"), "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"clear keeps the count", Clear, Hook{}, "set-option -pu -t %1 @agent_state ; set-option -pu -t %1 @agent_cmd ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context ; set-option -pu -t %1 @agent_since ; set-option -pu -t %1 @agent_active ; set-option -pu -t %1 @agent_question ; set-option -pu -t %1 @agent_socket ; set-option -pu -t %1 @agent_mode ; set-option -pu -t %1 @agent_pid"},
+		{"a Codex conversation is kept apart", Working, Hook{Event: "PostToolUse", CodexSession: "thread-1"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
+		{"a session's end keeps its count for a clear", Clear, Hook{Event: "SessionEnd"}, "set-option -pu -t %1 @agent_state ; set-option -pu -t %1 @agent_cmd ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context ; set-option -pu -t %1 @agent_since ; set-option -pu -t %1 @agent_active ; set-option -pu -t %1 @agent_question ; set-option -pu -t %1 @agent_socket ; set-option -pu -t %1 @agent_mode ; set-option -pu -t %1 @agent_pid ; " +
+			"set-option -pF -t %1 @agent_ended_background #{@agent_background} ; set-option -pu -t %1 @agent_background"},
 		{"socket, pid and mode recorded", Working, Hook{Event: "PostToolUse", PermissionMode: "auto", Socket: "/tmp/cc-socks/1.sock", PID: "42"}, "set-option -p -t %1 @agent_state working ; " +
 			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -p -t %1 @agent_socket /tmp/cc-socks/1.sock ; set-option -p -t %1 @agent_pid 42 ; set-option -p -t %1 @agent_mode auto"},
 		{"a notification keeps the mode", Waiting, Hook{Event: "Notification", NotificationType: "idle_prompt", Socket: "/s"}, "set-option -p -t %1 @agent_state waiting ; " +
@@ -593,9 +713,19 @@ func TestRecordHook(t *testing.T) {
 			}
 			switch tt.hook.Event {
 			case "SessionStart", "UserPromptSubmit":
-				want += " ; set-option -pu -t %1 @agent_background"
+				if tt.hook.Source == "clear" {
+					want += " ; set-option -pF -t %1 @agent_background #{@agent_ended_background}"
+				} else {
+					want += " ; set-option -pu -t %1 @agent_background"
+				}
+				if tt.hook.Event == "SessionStart" {
+					want += " ; set-option -pu -t %1 @agent_ended_background"
+				}
 			case "Stop":
 				want += " ; set-option -p -t %1 @agent_background "
+			}
+			if tt.hook.CodexSession != "" {
+				want += " ; set-option -p -t %1 @agent_codex_session " + tt.hook.CodexSession
 			}
 			if err := Record(c, "%1", tt.state, Session{}, tt.hook); err != nil || got != want+noSession {
 				t.Errorf("Record ran %q, %v; want %q", got, err, tt.want)
@@ -782,6 +912,34 @@ func TestOwnCodex(t *testing.T) {
 	}
 }
 
+// The rollout a hook names is the pane's turn only when the pane's own codex ran it for its own thread.
+func TestCodexRollout(t *testing.T) {
+	old := processes
+	defer func() { processes = old }()
+	const id = "01a274f0-12ca-7760-bbca-af9b1ce27ce3"
+	const path = "/s/rollout-2026-12-14T15-23-40-" + id + ".jsonl"
+	self := strconv.Itoa(os.Getpid())
+	own, nested := self+" 100 dev\n100 1 codex\n", self+" 102 dev\n102 100 codex\n100 1 codex\n"
+	for _, tt := range []struct{ name, input, ps, want string }{
+		{"own", `{"session_id":"` + id + `","turn_id":"t1","transcript_path":"` + path + `"}`, own, path},
+		{"a nested codex exec's", `{"session_id":"` + id + `","turn_id":"t1","transcript_path":"` + path + `"}`, nested, ""},
+		{"a subagent's", `{"session_id":"` + id + `","turn_id":"t1","transcript_path":"` + path + `","agent_id":"x"}`, own, ""},
+		{"another thread's", `{"session_id":"01a27503-ed82-7432-9d08-faecbad5e534","turn_id":"t1","transcript_path":"` + path + `"}`, own, ""},
+		{"no turn id", `{"session_id":"` + id + `","transcript_path":"` + path + `"}`, own, ""},
+		{"none kept", `{"session_id":"` + id + `","turn_id":"t1","transcript_path":null}`, own, ""},
+	} {
+		processes = func() ([]byte, error) { return []byte(tt.ps), nil }
+		c := tmux.NewFake(func([]string) (string, error) { return "100\tcodex\n", nil })
+		wantTurn := ""
+		if tt.want != "" {
+			wantTurn = "t1"
+		}
+		if got, turn, err := CodexRollout(c, "%1", []byte(tt.input)); got != tt.want || turn != wantTurn || err != nil {
+			t.Errorf("%s: %q, turn %q, %v; want %q, turn %q", tt.name, got, turn, err, tt.want, wantTurn)
+		}
+	}
+}
+
 func TestCodexPaneErrors(t *testing.T) {
 	for _, stderr := range []string{"no server running on /tmp/tmux-501/default", "no current target"} {
 		none := tmux.NewFake(func([]string) (string, error) {
@@ -887,6 +1045,49 @@ func TestClaudeArgvProofEnv(t *testing.T) {
 	}
 }
 
+func TestClaudeArgvWorkerOutputLimit(t *testing.T) {
+	argv := ClaudeArgv("dev-x", "/bin/dev")
+	settingsIdx := -1
+	for i, arg := range argv {
+		if arg == "--settings" {
+			settingsIdx = i
+			break
+		}
+	}
+	if settingsIdx < 0 || settingsIdx+1 >= len(argv) {
+		t.Fatalf("ClaudeArgv(%q, %q) has no --settings argument", "dev-x", "/bin/dev")
+	}
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(argv[settingsIdx+1]), &settings); err != nil {
+		t.Fatalf("json.Unmarshal of settings: %v", err)
+	}
+	env, ok := settings["env"].(map[string]any)
+	if !ok {
+		t.Fatalf("settings has no env object or it isn't a map")
+	}
+	bashLimit, ok := env["BASH_MAX_OUTPUT_LENGTH"]
+	if !ok {
+		t.Fatalf("env has no BASH_MAX_OUTPUT_LENGTH")
+	}
+	if bashLimit != WorkerBashOutputLimit {
+		t.Errorf("env.BASH_MAX_OUTPUT_LENGTH = %q, want %q", bashLimit, WorkerBashOutputLimit)
+	}
+	if _, ok := settings["remoteControlAtStartup"]; !ok || settings["remoteControlAtStartup"] != false {
+		t.Error("settings.remoteControlAtStartup is not false")
+	}
+	if _, ok := settings["hooks"]; !ok {
+		t.Error("settings.hooks is missing")
+	}
+
+	t.Setenv(ProofEnv, "")
+	argvNoWorker := ClaudeArgv("dev-x", "")
+	for _, arg := range argvNoWorker {
+		if arg == "--settings" {
+			t.Errorf("ClaudeArgv(%q, %q) under %s=\"\" has --settings argument: %v", "dev-x", "", ProofEnv, argvNoWorker)
+		}
+	}
+}
+
 // Any agent dev knows marks its pane: Claude Code's own variable, or the marker dev sets for the rest; a bot marker
 // counts too.
 func TestInAgent(t *testing.T) {
@@ -905,6 +1106,42 @@ func TestInAgent(t *testing.T) {
 			t.Errorf("CLAUDECODE=%q %s=%q %s=%q %s=%q: %v, want %v", tt.claude, MarkerEnv, tt.marker,
 				OpenBotMarkerEnv, tt.openBot, BotMarkerEnv, tt.bot, got, tt.want)
 		}
+	}
+}
+
+// A Codex or Antigravity dev did not start is an agent by the variable it sets in its tools' shells; the user's own
+// settings for them, and an emptied marker, are not one. A bot built on either stays a bot.
+func TestInAgentToolMarkers(t *testing.T) {
+	clean := func(t *testing.T) {
+		for _, k := range append([]string{"CLAUDECODE", MarkerEnv, CodexManagerEnv, OpenBotMarkerEnv, BotMarkerEnv}, ToolMarkers...) {
+			t.Setenv(k, "")
+		}
+	}
+	for _, tt := range []struct {
+		key, val string
+		want     bool
+	}{
+		{"CODEX_THREAD_ID", "01a2880b-8c9f-7f00-a5ca-7fecf64b2a9c", true},
+		{"CODEX_SANDBOX", "seatbelt", true},
+		{"ANTIGRAVITY_AGENT", "1", true},
+		{"CODEX_HOME", "/Users/me/.codex", false},
+		{"CODEX_SHELL", "1", false},
+		{"ANTIGRAVITY_SERVER_CSRF_TOKEN", "x", false},
+	} {
+		t.Run(tt.key, func(t *testing.T) {
+			clean(t)
+			if InAgent() {
+				t.Fatal("a clean environment is an agent's")
+			}
+			t.Setenv(tt.key, tt.val)
+			if got := InAgent(); got != tt.want {
+				t.Errorf("InAgent = %v, want %v", got, tt.want)
+			}
+			t.Setenv(BotMarkerEnv, "1")
+			if !BotCaller() {
+				t.Error("a bot with it is no BotCaller")
+			}
+		})
 	}
 }
 
@@ -1249,5 +1486,118 @@ func TestCodexMemoryNoneForVitay(t *testing.T) {
 		if got, err := CodexMemory("vitay", session); err != nil || got != nil {
 			t.Errorf("CodexMemory(vitay, %s) = %q, %v; want none", session, got, err)
 		}
+	}
+}
+
+func TestCodexWorkerMemory(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", "/c")
+	t.Setenv("XDG_STATE_HOME", "/s")
+	want := []string{"-c", `mcp_servers.dev_memory={command="` + exe + `",args=["memory", "mcp", "x", "x-fix"],default_tools_approval_mode="approve",env={XDG_CONFIG_HOME="/c",XDG_STATE_HOME="/s",DEV_CODEX_MEMORY_WORKER="1"}}`}
+	if got, err := CodexWorkerMemory("x", "x-fix"); err != nil || !slices.Equal(got, want) {
+		t.Errorf("CodexWorkerMemory = %q, %v; want %q", got, err, want)
+	}
+	for _, tc := range []struct{ project, session string }{
+		{"vitay", "vitay-fix"},
+		{"vitay", "vitay"},
+		{"vitay", "boss-vitay"},
+		{"manager", "manager"},
+		{"x", "manager"},
+		{"_global", "_global-fix"},
+		{"x", "boss-x"},
+		{"x", "other-fix"},
+		{"x", "x2"},
+		{"", "x-fix"},
+		{"x", ""},
+	} {
+		if got, err := CodexWorkerMemory(tc.project, tc.session); err != nil || got != nil {
+			t.Errorf("CodexWorkerMemory(%q, %q) = %q, %v; want nil", tc.project, tc.session, got, err)
+		}
+	}
+}
+
+func TestCodexApprovalHook(t *testing.T) {
+	// The exact value from the task background for /opt/dev
+	const wantValue = `hooks.PermissionRequest=[{hooks=[{type="command",command="'/opt/dev' 'question' '--codex'",timeout=86460}]}]`
+	tests := []struct {
+		name, exe string
+		want      []string
+	}{
+		{"/opt/dev", "/opt/dev", []string{"-c", wantValue}},
+		{"/a b/dev", "/a b/dev", []string{"-c", `hooks.PermissionRequest=[{hooks=[{type="command",command="'/a b/dev' 'question' '--codex'",timeout=86460}]}]`}},
+		{`/a"b/dev`, `/a"b/dev`, []string{"-c", `hooks.PermissionRequest=[{hooks=[{type="command",command="'/a\"b/dev' 'question' '--codex'",timeout=86460}]}]`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := CodexApprovalHook(tt.exe)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("CodexApprovalHook(%q) = %v, want %v", tt.exe, got, tt.want)
+			}
+		})
+	}
+}
+
+// An approval's pane is the hook's TMUX_PANE only when that pane's own codex runs the hook in its directory: never the
+// match by directory, even where it would name the very same pane.
+func TestCodexHookPane(t *testing.T) {
+	self := strconv.Itoa(os.Getpid())
+	orig := processes
+	t.Cleanup(func() { processes = orig })
+	real, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(real, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	spaced := real + " "
+	if err := os.Mkdir(spaced, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name, envPane, ps, pid, path, cwd string
+		want                              bool
+	}{
+		{"run by the pane's codex", "%9", self + " 100 dev\n100 1 codex\n", "100", real, real, true},
+		{"its folder through a symlink", "%9", self + " 100 dev\n100 1 codex\n", "100", real, link, true},
+		{"a folder that isn't absolute", "%9", self + " 100 dev\n100 1 codex\n", "100", real, "link", false},
+		{"in another directory", "%9", self + " 100 dev\n100 1 codex\n", "100", "/elsewhere", real, false},
+		// The shared daemon runs another session's hook with the TMUX_PANE of the pane that started it
+		{"the only codex pane there, not its own", "%9", self + " 103 dev\n103 1 /x/app-server-daemon/bin/codex\n100 1 codex\n", "100", real, real, false},
+		{"pane gone", "%9", self + " 100 dev\n100 1 codex\n", "", real, real, false},
+		{"no TMUX_PANE", "", self + " 100 dev\n100 1 codex\n", "100", real, real, false},
+		{"the pane in a folder with a space more at its end", "%9", self + " 100 dev\n100 1 codex\n", "100", spaced, real, false},
+		{"a folder with a space at its end", "%9", self + " 100 dev\n100 1 codex\n", "100", spaced, spaced, true},
+		{"a folder with a line's end at its end", "%9", self + " 100 dev\n100 1 codex\n", "100", real + "\n", real, false},
+		{"a folder that isn't there", "%9", self + " 100 dev\n100 1 codex\n", "100", real, filepath.Join(real, "gone"), false},
+	} {
+		processes = func() ([]byte, error) { return []byte(tt.ps), nil }
+		asked := 0
+		c := tmux.NewFake(func(args []string) (string, error) {
+			asked++
+			switch {
+			case args[0] == "display-message" && args[len(args)-1] == "#{pane_current_path}":
+				return tt.path + "\n", nil
+			case args[0] == "display-message" && tt.pid == "":
+				return "", &tmux.Error{Stderr: "can't find pane: %9", Err: errors.New("exit status 1")}
+			case args[0] == "display-message":
+				return tt.pid + "\tcodex\n", nil
+			}
+			t.Errorf("%s: tmux was asked %q, as for a match by directory", tt.name, args)
+			return tmux.FormatRow("%9", "codex", real, ""), nil
+		})
+		if got, err := CodexHookPane(c, tt.cwd, tt.envPane); got != tt.want || err != nil {
+			t.Errorf("%s: CodexHookPane = %v, %v; want %v", tt.name, got, err, tt.want)
+		}
+		if (tt.envPane == "" || !filepath.IsAbs(tt.cwd)) && asked != 0 {
+			t.Errorf("%s: tmux was asked %d times", tt.name, asked)
+		}
+	}
+	if _, err := CodexHookPane(tmux.NewFake(func([]string) (string, error) { return "", errors.New("boom") }), real, "%9"); err == nil {
+		t.Error("a failing tmux: no error")
 	}
 }

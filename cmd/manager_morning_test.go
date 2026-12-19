@@ -5,7 +5,6 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -16,13 +15,17 @@ import (
 	"time"
 
 	"github.com/creack/pty"
-	"github.com/ppf/dev/internal/tmux"
 )
 
 func TestManagerMorning(t *testing.T) {
 	bin := t.TempDir()
 	for name, src := range map[string]string{"dev": "..", "fake": "testdata/manager_morning.go"} {
-		if out, err := exec.Command("go", "build", "-o", filepath.Join(bin, name), src).CombinedOutput(); err != nil {
+		if cmdTestGoModCache == "" {
+			t.Fatal("missing verified module cache")
+		}
+		build := exec.Command("go", "build", "-ldflags=-X=github.com/ppf/dev/internal/notify.underTest=1", "-o", filepath.Join(bin, name), src)
+		build.Env = append(os.Environ(), "GOMODCACHE="+cmdTestGoModCache, "GOCACHE="+cmdTestGoCache)
+		if out, err := build.CombinedOutput(); err != nil {
 			t.Fatalf("%v %s", err, out)
 		}
 	}
@@ -32,7 +35,7 @@ func TestManagerMorning(t *testing.T) {
 	}
 	slots := make(chan struct{}, 3)
 	for _, kind := range []string{"agy", "claude"} {
-		for _, scene := range []string{"plan", "existing", "exited", "concurrent", "switch-agent", "interactive", "background", "nonterminal", "draft", "suggestion", "dialog", "missing", "no-id", "wake", "attached", "no-start"} {
+		for _, scene := range []string{"crash", "clear", "plan", "existing", "exited", "concurrent", "switch-agent", "interactive", "background", "nonterminal", "draft", "suggestion", "dialog", "missing", "no-id", "wake", "attached", "no-start"} {
 			if scene == "no-start" && kind != "agy" {
 				continue
 			}
@@ -47,7 +50,14 @@ func TestManagerMorning(t *testing.T) {
 }
 
 func testMorningStart(t *testing.T, bin, mux, kind, scene string) {
-	home := t.TempDir()
+	home, err := os.MkdirTemp(cmdTestTmuxDir, "morning-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err = filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, dir := range []string{"bin", "config/dev/manager/.agents", "state", "data", "cache", "tmp", "run", "codex"} {
 		if err := os.MkdirAll(filepath.Join(home, dir), 0700); err != nil {
 			t.Fatal(err)
@@ -86,7 +96,7 @@ exec /bin/sh "$@"
 		"TMPDIR=" + home + "/tmp", "TMUX_TMPDIR=" + home,
 		"DEV_PROOF=1", "DEV_NO_SERVE=1", "DEV_MANAGER_AUTO_START=0", "TERM=xterm-256color", "LC_ALL=en_US.UTF-8", "SCENE=" + scene,
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	command := func(exe string, args ...string) *exec.Cmd {
 		c := exec.CommandContext(ctx, exe, args...)
@@ -119,7 +129,7 @@ exec /bin/sh "$@"
 		}
 	}()
 
-	tm("set", "-g", "default-shell", home+"/bin/bash", ";", "set", "-g", "base-index", "1", ";", "set", "-g", "@sidebar_hidden", "1", ";", "set", "-g", "@dev_notify", "off")
+	tm("set", "-g", "@resurrect-dir", home+"/resurrect", ";", "set", "-g", "default-shell", home+"/bin/bash", ";", "set", "-g", "base-index", "1", ";", "set", "-g", "@sidebar_hidden", "1", ";", "set", "-g", "@dev_notify", "off")
 	events := func() string {
 		data, err := os.ReadFile(home + "/events")
 		if err != nil && !os.IsNotExist(err) {
@@ -144,8 +154,8 @@ exec /bin/sh "$@"
 		args = append(args, "--auto-started")
 	}
 	run := func() *exec.Cmd {
-		c := command(os.Args[0], append([]string{"-test.run=^TestMorningLauncher$", "--"}, args...)...)
-		c.Env = append(c.Env, "MORNING_HELPER=1")
+		c := command(home+"/bin/dev", append([]string{"boss"}, args...)...)
+		c.Env = append(c.Env, "DEV_MANAGER_MORNING=1")
 		return c
 	}
 	record := func() string {
@@ -159,15 +169,24 @@ exec /bin/sh "$@"
 		var r struct {
 			Received bool
 			Effect   string
+			Summary  string
 		}
 		data, err := os.ReadFile(files[0])
-		if err != nil || len(files) != 1 || json.Unmarshal(data, &r) != nil || r.Effect != "pending" {
+		if err != nil || len(files) != 1 || json.Unmarshal(data, &r) != nil || (r.Effect != "pending" && r.Effect != "done") {
 			t.Fatal(files, err)
+		}
+		if r.Summary != "" && r.Effect == "done" {
+			return r.Summary
 		}
 		if r.Received {
 			return "received"
 		}
 		return "unconfirmed"
+	}
+	if scene == "existing" {
+		tm("set-environment", "-g", "DEV_MANAGER_MORNING", "1")
+	} else {
+		tm("set-environment", "-g", "DEV_MANAGER_MORNING", "0")
 	}
 	if scene == "existing" {
 		out, err := command(home+"/bin/dev", "boss", "manager", "--background", "--agent", kind, "--no-serve", "--timeout", "4s").CombinedOutput()
@@ -186,11 +205,11 @@ exec /bin/sh "$@"
 			t.Fatal(err)
 		}
 		defer func() {
-			f.Close()
-			c.Process.Kill()
-			c.Wait()
+			_ = f.Close()
+			_ = c.Process.Kill()
+			_ = c.Wait()
 		}()
-		go io.Copy(io.Discard, f)
+		go func() { _, _ = io.Copy(io.Discard, f) }()
 		wait(func() bool {
 			return strings.Contains(tm("list-sessions", "-F", "#{session_name}:#{session_attached}"), "manager:1")
 		})
@@ -200,7 +219,7 @@ exec /bin/sh "$@"
 		if scene == "interactive" && tm("display", "-p", "-t", "=manager:", "#{@dev_boss_pane}") != "coordinator" {
 			t.Fatal("lost coordinator focus")
 		}
-		if scene == "interactive" && record() != "received" {
+		if scene == "interactive" && !strings.HasPrefix(record(), "Morning review") {
 			t.Fatal("attached without receipt", events())
 		}
 	}
@@ -216,12 +235,15 @@ exec /bin/sh "$@"
 				success = true
 			}
 		}
-		if !success || record() != "received" {
+		if !success || !strings.HasPrefix(record(), "Morning review") {
 			t.Fatal("no successful start", events())
 		}
 	}
 	out, err := run().CombinedOutput()
 
+	if scene == "existing" && !strings.Contains(events(), "MORNING 0") || scene == "plan" && !strings.Contains(events(), "MORNING 1") {
+		t.Fatal("stale server setting", events())
+	}
 	if strings.Contains(string(out), "KEEP") || strings.Contains(string(out), "its screen:") {
 		t.Fatal("readiness output exposed the pane")
 	}
@@ -236,26 +258,51 @@ exec /bin/sh "$@"
 			t.Fatal("automatic wake", err, events())
 		}
 		return
-	case "missing", "exited":
+	case "crash", "missing", "exited":
 		if err == nil || !strings.Contains(string(out), "unconfirmed") {
 			t.Fatal(err, events())
 		}
+		if scene == "crash" {
+			wait(func() bool { return strings.Contains(events(), "CRASH") })
+			if strings.Contains(tm("list-sessions", "-F", "#{session_name}"), "manager") {
+				tm("kill-session", "-t", "=manager:")
+			}
+			if record() != "received" {
+				t.Fatal("expected receipt before publication", record())
+			}
+		}
 		retry, err := run().CombinedOutput()
-		if err == nil || !strings.Contains(string(retry), "unconfirmed") || strings.Contains(string(retry), "its screen:") || strings.Contains(string(retry), "not sent") || strings.Count(events(), "PASTED") != 1 || record() != "unconfirmed" {
+		if err != nil || !strings.HasPrefix(record(), "Morning review") || !strings.Contains(string(retry), record()) || strings.Count(events(), "PASTED") != 1 {
 			t.Fatal("retry", err, string(retry), events())
 		}
+		saved := record()
+		again, err := run().CombinedOutput()
+		if err != nil || saved != record() || !strings.Contains(string(again), saved) || strings.Count(events(), "PASTED") != 1 {
+			t.Fatal("recovery changed", err, events())
+		}
+		t.Logf("%s recovered once, identical replay, one paste", scene)
 		return
 	}
-	if err != nil || record() != "received" || !strings.Contains(string(out), "completion pending") {
-		t.Fatal("no receipt", err, events())
+	if err != nil || !strings.HasPrefix(record(), "Morning review") || !strings.Contains(string(out), record()) {
+		t.Fatal("no receipt", err, string(out), events())
 	}
 	wait(func() bool {
 		_, after, ok := strings.Cut(events(), "before-hook 0::0")
 		return ok && strings.Contains(after, "Stop rules")
 	})
+	saved := record()
+	if scene == "clear" {
+		tm("send-keys", "-t", "=manager:", "/clear", "Enter")
+		wait(func() bool { return strings.Contains(events(), "CLEARED") })
+	}
+	again, retryErr := run().CombinedOutput()
+	if retryErr != nil || !strings.Contains(string(again), saved) || saved != record() {
+		t.Fatal("different summary", retryErr, string(again))
+	}
+	t.Logf("%s first and repeat identical, one summary", scene)
 	if scene == "plan" {
 		status, err := run().CombinedOutput()
-		if err != nil || !strings.Contains(string(status), "completion pending: result present on #1, author and effects unverified") {
+		if err != nil || !strings.Contains(string(status), record()) || !strings.Contains(record(), "B at 09:00 then A by 12:00") {
 			t.Fatal(err, string(status), events())
 		}
 	}
@@ -263,7 +310,7 @@ exec /bin/sh "$@"
 		tm("kill-session", "-t", "=manager:")
 		args[1] = map[string]string{"agy": "claude", "claude": "agy"}[kind]
 		out, err := run().CombinedOutput()
-		if err != nil || !strings.Contains(string(out), "completion pending") {
+		if err != nil || !strings.Contains(string(out), record()) {
 			t.Fatal(err, string(out))
 		}
 		wait(func() bool { return strings.Count(events(), "SessionStart") == 2 })
@@ -277,27 +324,7 @@ exec /bin/sh "$@"
 	if scene == "no-start" && !strings.Contains(events(), "PreInvocation rules true") {
 		t.Fatal("missing startup context", events())
 	}
-	if strings.Count(events(), "REVIEW") != 1 || strings.Count(events(), "PASTED true") != 1 || strings.Count(events(), "INPUT ") != 2 || strings.Contains(events(), "ERROR") {
+	if strings.Count(events(), "REVIEW") != 1 || strings.Count(events(), "PASTED true") != 1 || scene != "clear" && strings.Count(events(), "INPUT ") != 2 || strings.Contains(events(), "ERROR") {
 		t.Fatal(events())
-	}
-}
-
-// TestMain resets XDG paths. The helper must use the same private state as the fake hook.
-func TestMorningLauncher(t *testing.T) {
-	if os.Getenv("MORNING_HELPER") != "1" {
-		return
-	}
-	home := os.Getenv("HOME")
-	if os.Getenv("TMUX_TMPDIR") != home || os.Getenv("DEV_PROOF") != "1" || home == "" {
-		t.Fatal("missing isolation")
-	}
-	t.Setenv("XDG_CONFIG_HOME", home+"/config")
-	t.Setenv("XDG_STATE_HOME", home+"/state")
-	c := tmux.NewIsolated("default", "/dev/null")
-	cmd := herdCommand(c, true)
-	cmd.SetArgs(flag.Args())
-	cmd.SilenceUsage = true
-	if err := cmd.Execute(); err != nil {
-		t.Fail()
 	}
 }

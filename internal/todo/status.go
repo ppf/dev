@@ -41,6 +41,8 @@ type Owner struct {
 	Stopped []string
 	// OnWorkers are the live bosses' working workers by name while they rest (WorkerCounts)
 	OnWorkers map[string]int
+	// Live is the full live-session snapshot when provided by bot eligibility callers, so closed-boss checks can still spot surviving workers.
+	Live []sidebar.Session
 }
 
 // WorkerCounts reads the working workers of resting bosses once for a set of live sessions.

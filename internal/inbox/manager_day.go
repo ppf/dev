@@ -22,15 +22,16 @@ var errDayPending = errors.New("manager morning received, completion pending: in
 
 // The day belongs to the manager across sessions. Only the original recipient can acknowledge it.
 type managerDay struct {
-	Date         string       `json:"date"`
-	Socket       string       `json:"socket"`
-	Session      string       `json:"session"`
-	Pane         string       `json:"pane"`
-	Conversation string       `json:"conversation"`
-	Attempt      string       `json:"attempt"`
-	Received     bool         `json:"received"`
-	Effect       string       `json:"effect"`
-	Plan         *morningPlan `json:"plan,omitempty"`
+	Date         string `json:"date"`
+	Socket       string `json:"socket"`
+	Session      string `json:"session"`
+	Pane         string `json:"pane"`
+	Conversation string `json:"conversation"`
+	Attempt      string `json:"attempt"`
+	Received     bool   `json:"received"`
+	Effect       string `json:"effect"`
+	HookIssued   bool   `json:"hook_issued,omitempty"`
+	Summary      string `json:"summary,omitempty"`
 }
 
 func (d managerDay) prompt() string {
@@ -58,7 +59,7 @@ func readDay(path, date string) (managerDay, error) {
 	if d.Date != date || d.Socket == "" || d.Session == "" || d.Pane == "" || d.Conversation == "" || d.Attempt == "" {
 		return d, fmt.Errorf("invalid manager day record for %s", date)
 	}
-	if d.Effect != "pending" && !(d.Effect == "aborted" && !d.Received) && !(d.Received && (d.Effect == "started" || d.Effect == "done")) {
+	if d.HookIssued && (!d.Received || d.Summary == "") || (d.Summary != "") != (d.Effect == "done") || (d.Effect != "pending" && d.Effect != "done" && !(d.Effect == "aborted" && !d.Received)) {
 		return d, fmt.Errorf("invalid manager day effect for %s", date)
 	}
 	return d, nil
@@ -80,14 +81,12 @@ func (d managerDay) status() (available bool, err error) {
 	switch {
 	case d.Effect == "aborted":
 		return true, nil
+	case d.Effect == "done":
+		return false, nil
 	case !d.Received:
 		return false, errDayUnconfirmed
-	case d.Effect == "started":
-		return false, errDayEffectUnknown
-	case d.Effect == "pending":
-		return false, errDayPending
 	default:
-		return false, nil
+		return false, errDayPending
 	}
 }
 
@@ -101,7 +100,7 @@ func (b Box) claimManagerDay(pane, conversation string, now time.Time) (string, 
 	if err != nil {
 		return "", err
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	if available, err := b.dayStatus(date); !available {
 		return "", err
 	}
@@ -127,7 +126,7 @@ func (t dayTarget) abortDay(now time.Time, prompt string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	d, err := readDay(path, date)
 	if err != nil {
 		return err
@@ -154,7 +153,7 @@ func (b Box) receiveDay(pane, conversation, prompt string) error {
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	defer func() { _ = lock.Close() }()
 	d, err := readDay(path, date)
 	if err != nil {
 		return err

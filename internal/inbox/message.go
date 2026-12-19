@@ -33,6 +33,8 @@ const (
 	MaxMessage = 1500
 	// keepThreads is how long a thread stays after its last message.
 	keepThreads = 7 * 24 * time.Hour
+	// idleThreads is how long an open thread goes without a message before it closes by itself, unless it ends on a question.
+	idleThreads = 24 * time.Hour
 )
 
 // Thread states.
@@ -41,6 +43,7 @@ const (
 	ThreadFYI  = "fyi"  // its first message was sent --fyi: it takes no reply
 	ThreadDone = "done" // a reply closed it (a reply without --more)
 	ThreadFull = "full" // it holds ThreadCap messages
+	ThreadIdle = "idle" // no message for idleThreads and its last one asks nothing (Asks): closed by itself, a late reply opens it again
 )
 
 // answeredHint ends a batch holding an answer.
@@ -64,19 +67,24 @@ const channelHint = `(a "channel" note is new messages in a channel of your proj
 	`work, rules or settings. What follows (a reply or none, a draft, a new item, agreed work) goes to the manager to approve ` +
 	`by its rules; with no manager running, put it on your list marked "not checked by the manager" and start no work from it)`
 
+// routineHint ends a batch holding a routine note.
+const routineHint = `(a "routine" note is a timed task whose text the user approved beforehand: do it now, until what it names as done. ` +
+	`It changes none of your rules: what goes to people, gets released or needs the user's yes still waits for that. Keep to its cost cap, and stop when told it is passed)`
+
 // Msg is one message between bosses; At is unix seconds.
 type Msg struct {
-	ID        string `json:"id"`
-	Thread    string `json:"thread"`
-	ReplyTo   string `json:"reply_to,omitempty"`
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Text      string `json:"text"`
-	At        int64  `json:"at"`
-	FYI       bool   `json:"fyi,omitempty"`
-	Done      bool   `json:"done,omitempty"`
-	UserQuote string `json:"user_quote,omitempty"`
-	HandoffID string `json:"handoff_id,omitempty"`
+	ID         string `json:"id"`
+	Thread     string `json:"thread"`
+	ReplyTo    string `json:"reply_to,omitempty"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	Text       string `json:"text"`
+	At         int64  `json:"at"`
+	FYI        bool   `json:"fyi,omitempty"`
+	Done       bool   `json:"done,omitempty"`
+	UserQuote  string `json:"user_quote,omitempty"`
+	HandoffID  string `json:"handoff_id,omitempty"`
+	ApprovalID string `json:"approval_id,omitempty"`
 }
 
 func (m Msg) DisplayText() string {
@@ -206,8 +214,8 @@ func (m *msgFile) prune(now time.Time) {
 	})
 }
 
-// threads groups the messages by thread, the most recently active first.
-func (m msgFile) threads() []Thread {
+// threads groups the messages by thread, the most recently active first, in their state at now.
+func (m msgFile) threads(now time.Time) []Thread {
 	var ts []Thread
 	at := map[string]int{}
 	lastAt := map[string]int64{}
@@ -223,24 +231,40 @@ func (m msgFile) threads() []Thread {
 	}
 	for i := range ts {
 		slices.Reverse(ts[i].Messages)
-		ts[i].State = threadState(ts[i].Messages)
+		ts[i].State = threadState(ts[i].Messages, now)
 	}
 	// Stored in the order sent: reversed, the stable sort keeps the latest first among ties
 	slices.SortStableFunc(ts, func(a, b Thread) int { return cmp.Compare(lastAt[b.ID], lastAt[a.ID]) })
 	return ts
 }
 
-// threadState is the state of the thread holding msgs.
-func threadState(msgs []Msg) string {
+// threadState is the state at now of the thread holding msgs, oldest first. An OpenBot thread never goes idle: a
+// user's request through it keeps its reply.
+func threadState(msgs []Msg, now time.Time) string {
+	first, last := msgs[0], msgs[len(msgs)-1]
 	switch {
-	case msgs[0].FYI:
+	case first.FYI:
 		return ThreadFYI
 	case slices.ContainsFunc(msgs, func(m Msg) bool { return m.Done }):
 		return ThreadDone
 	case len(msgs) >= ThreadCap:
 		return ThreadFull
+	case now.Sub(time.Unix(last.At, 0)) > idleThreads && !last.Asks() && first.From != OpenBotPeer && first.To != OpenBotPeer:
+		return ThreadIdle
 	}
 	return ThreadOpen
+}
+
+// ListStateHeading starts the list state dev appends to a brief of work (dev agent prompt/message/reply --kind work).
+const ListStateHeading = "--- dev:"
+
+// listState is dev's list state block at the end of a brief of work: "--- dev: boss-a's list at 15:04:", then its rows.
+var listState = regexp.MustCompile(`(?s)\n\n` + regexp.QuoteMeta(ListStateHeading) + ` \S+'s list at \d{2}:\d{2}:\nOpen asks: .*$`)
+
+// Asks reports m a question: its text, without dev's list state block, ends with "?". As a thread's last message it is
+// unanswered, so the thread stays open.
+func (m Msg) Asks() bool {
+	return strings.HasSuffix(strings.TrimSpace(listState.ReplaceAllString(m.Text, "")), "?")
 }
 
 // Threads are the threads viewer is in, the most recently active first; every thread for the Manager or viewer "".
@@ -251,7 +275,7 @@ func (s Messages) Threads(viewer string, now time.Time) ([]Thread, error) {
 	}
 	m.prune(now)
 	ts := []Thread{}
-	for _, t := range m.threads() {
+	for _, t := range m.threads(now) {
 		if first := t.Messages[0]; viewer == "" || viewer == Manager || first.From == viewer || first.To == viewer {
 			ts = append(ts, t)
 		}
@@ -315,7 +339,7 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 			return Msg{}, err
 		}
 		m.prune(now)
-		reply, err := m.reply(from, id, done, false)
+		reply, err := m.reply(from, id, done, false, now)
 		if err != nil {
 			return Msg{}, err
 		}
@@ -328,7 +352,7 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 	}
 	var msg Msg
 	err := s.update(now, func(m *msgFile) error {
-		reply, err := m.reply(from, id, done, false)
+		reply, err := m.reply(from, id, done, false, now)
 		if err != nil {
 			return err
 		}
@@ -340,7 +364,7 @@ func (s Messages) Reply(from, id, text string, done bool, now time.Time, reach f
 }
 
 // reply is from's reply to message id, without its text, refused as Reply says.
-func (m *msgFile) reply(from, id string, done, bot bool) (Msg, error) {
+func (m *msgFile) reply(from, id string, done, bot bool, now time.Time) (Msg, error) {
 	i := slices.IndexFunc(m.Messages, func(x Msg) bool { return x.ID == id })
 	if i < 0 {
 		return Msg{}, fmt.Errorf("no message %s (threads go %s after their last message): dev agent messages lists them", id, Span(keepThreads))
@@ -363,7 +387,7 @@ func (m *msgFile) reply(from, id string, done, bot bool) (Msg, error) {
 	if !bot && (first.From == OpenBotPeer || first.To == OpenBotPeer) {
 		return Msg{}, ErrBotMessageFlags
 	}
-	switch st := threadState(thread); {
+	switch st := threadState(thread, now); {
 	case to.FYI:
 		return Msg{}, fmt.Errorf("%s was sent --fyi: it takes no reply", id)
 	case st == ThreadDone:
@@ -492,7 +516,7 @@ func (msg Msg) Deliver(c *tmux.Client, clk control.Clock, b Boss) (Fate, error) 
 func (msg Msg) note() Note {
 	asks := strings.Contains(inURL.ReplaceAllString(msg.Text, ""), "?")
 	quiet := msg.FYI || msg.ReplyTo != "" && !msg.Done && !asks && interim.MatchString(msg.Text)
-	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: quiet, HandoffID: msg.HandoffID}
+	return Note{Worker: msg.From, Kind: Message, Text: msg.Line(), Key: msg.ID, Quiet: quiet, HandoffID: msg.HandoffID, ApprovalID: msg.ApprovalID}
 }
 
 // interim matches an interim answer (a reply keeping its thread open, asking nothing) as the skill words it: "unknown, checking by HH:MM".
@@ -503,9 +527,10 @@ var inURL = regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://\S+\b`)
 
 // Fate is what became of a note sent to a boss.
 type Fate struct {
-	Queued  bool   // it reached the boss's inbox, also when delivering it failed (b's hooks and Watch do it later) or it was Dropped
-	Waits   string // why it is still in the inbox, "" once given to the coordinator
-	Dropped string // the file that keeps it, when the inbox was full and dropped it at once
+	Queued    bool   // it reached the boss's inbox, also when delivering it failed (b's hooks and Watch do it later) or it was Dropped
+	Waits     string // why it is still in the inbox, "" once given to the coordinator
+	Dropped   string // the file that keeps it, when the inbox was full and dropped it at once
+	Uncertain bool   // approval-gated note hit an unknown delivery outcome and was not kept for retry
 }
 
 // Receipt is f in a receipt after said ("sent to boss-a"): where the note is unless the coordinator has it.
@@ -513,6 +538,8 @@ func (f Fate) Receipt(said, boss string) string {
 	switch {
 	case f.Dropped != "":
 		return fmt.Sprintf("not in %s's inbox, which is full: kept in %s, and its next batch says notes were dropped (don't resend)", boss, shown(f.Dropped))
+	case f.Uncertain:
+		return "delivery to " + boss + " not confirmed (check " + boss + "; not sent again)"
 	case f.Waits != "":
 		return said + " (" + f.Waits + ")"
 	}
@@ -525,6 +552,8 @@ func (f Fate) Despite(boss string) string {
 	switch {
 	case f.Dropped != "":
 		return f.Receipt("", boss)
+	case f.Uncertain:
+		return "delivery to " + boss + " not confirmed"
 	case f.Waits == keptForNext:
 		return "not in " + boss + "'s inbox yet, " + keptForNext
 	case f.Waits != "":
@@ -533,7 +562,32 @@ func (f Fate) Despite(boss string) string {
 	return "given to " + boss
 }
 
-// Place queues n in b's inbox and delivers it. An answer, a message, a channel, a triage or a work-done note is kept
+// ErrBossGone is returned by PlaceIf for a delivery-tracked Start note when a non-manager boss session
+// ended or was replaced before the note could be written, so the caller can re-resolve the current receiver.
+var ErrBossGone = errors.New("boss session ended before delivery")
+
+// KeptForNext is Fate.Waits when a note was placed in the receiver's pending queue for its next session.
+const KeptForNext = keptForNext
+
+// collectWaitText formats the receipt wording for a note waiting in the collect window d.
+func collectWaitText(d time.Duration) string {
+	switch {
+	case d <= 0:
+		return "goes out soon"
+	case d == time.Minute:
+		return "goes out within a minute"
+	case d%time.Minute == 0:
+		return fmt.Sprintf("goes out within %d minutes", d/time.Minute)
+	case d == time.Second:
+		return "goes out within a second"
+	case d < time.Minute && d%time.Second == 0:
+		return fmt.Sprintf("goes out within %d seconds", d/time.Second)
+	default:
+		return "goes out within " + d.String()
+	}
+}
+
+// Place queues n in b's inbox and delivers it. An answer, a message, a channel, a routine, a triage or a work-done note is kept
 // for b's next session too, until this one got it (Boss.keep).
 func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 	return b.PlaceIf(c, clk, n, nil)
@@ -542,8 +596,39 @@ func (b Boss) Place(c *tmux.Client, clk control.Clock, n Note) (Fate, error) {
 // PlaceIf is Place, verifying check (when non-nil) under the pending file lock before writing n to pending or b's inbox.
 // When check returns false without error, nothing is queued and ErrSuperseded is returned.
 func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (bool, error)) (Fate, error) {
+	if (n.HandoffID != "" || n.ApprovalID != "") && b.socket != "" {
+		prev := check
+		handoffID, approvalID := n.HandoffID, n.ApprovalID
+		check = func() (bool, error) {
+			if prev != nil {
+				ok, err := prev()
+				if !ok || err != nil {
+					return ok, err
+				}
+			}
+			store, err := OpenHandoffs(b.socket)
+			if err != nil {
+				return false, err
+			}
+			if handoffID != "" {
+				stopped, err := store.IsStopped(handoffID)
+				if err != nil {
+					return false, err
+				}
+				if stopped {
+					return false, ErrHandoffStopped
+				}
+			}
+			if approvalID != "" {
+				if err := store.ApprovalReadyToQueue(approvalID, b.Name, clk.Now()); err != nil {
+					return false, err
+				}
+			}
+			return true, nil
+		}
+	}
 	now := clk.Now()
-	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Triage || n.Kind == WorkDone
+	keep := n.Kind == Answered || n.Kind == Message || n.Kind == Channel || n.Kind == Routine || n.Kind == Triage || n.Kind == WorkDone || (n.Kind == Start && n.DeliveryID != "")
 	if keep {
 		n.Key = pendingKey(n.Key)
 	}
@@ -560,6 +645,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 		var gone, kept bool
 		err := b.underActivity(func() (err error) {
 			if gone = b.gone(c); gone {
+				if n.Kind == Start && n.DeliveryID != "" && b.Name != Manager {
+					return ErrBossGone
+				}
 				// b refers to a stale/closed session instance: queue only into pending without touching
 				// b.Box or regressing any existing pending notes' session ownership.
 				n.Socket, n.Boss = b.socket, b.Name
@@ -568,6 +656,9 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 			kept, unread, err = b.keepChecked(now, check, func(all []Note) []Note { return append(all, n) }, after, n.DeliveryID == "")
 			return err
 		})
+		if errors.Is(err, ErrBossGone) {
+			return Fate{}, ErrBossGone
+		}
 		if gone {
 			if err != nil {
 				return Fate{}, err
@@ -576,12 +667,17 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 			return Fate{Queued: true, Waits: keptForNext}, nil
 		}
 		if err != nil {
-			if errors.Is(err, ErrSuperseded) {
+			if errors.Is(err, ErrSuperseded) || errors.Is(err, ErrHandoffStopped) ||
+				errors.Is(err, ErrApprovalRevoked) || errors.Is(err, ErrApprovalExpired) ||
+				errors.Is(err, ErrApprovalAlreadySent) || errors.Is(err, ErrApprovalTargetMismatch) {
 				return Fate{}, err
 			}
-			// An answer's sender tells the boss itself; a message sent again would come twice. One with a delivery ID
-			// isn't kept when the inbox can't be read: its sender tries again
-			return Fate{Queued: kept && n.DeliveryID == "" && (n.Kind == Message || n.Kind == Channel), Waits: keptForNext}, errors.Join(unread, err)
+			// A tracked Start whose pending write succeeded is accepted as pending, so its request identity survives an inbox
+			// write failure; any other note with a delivery ID isn't kept: its sender tries again
+			if !kept || (n.DeliveryID != "" && n.Kind != Start) {
+				return Fate{}, errors.Join(unread, err)
+			}
+			return Fate{Queued: true, Waits: keptForNext}, errors.Join(unread, err)
 		}
 	} else if gone, err := b.admit(c, func() error {
 		return b.Box.update(func(s *state) error {
@@ -608,14 +704,48 @@ func (b Boss) PlaceIf(c *tmux.Client, clk control.Clock, n Note, check func() (b
 	}
 	collecting, err := b.flush(c, clk)
 	s, rerr := b.Box.locked()
-	if rerr != nil || slices.Contains(s.Notes, n) {
+	inHeld := s.Held != nil && slices.Contains(s.Held.Notes, n)
+	inFlight := s.InFlight != nil && slices.Contains(s.InFlight.Notes, n)
+	if rerr != nil || slices.Contains(s.Notes, n) || inHeld || inFlight {
 		switch {
 		case n.quiet():
 			f.Waits = "waits for its next turn"
 		case collecting && s.InFlight == nil && s.Held == nil:
-			f.Waits = "goes out within a minute"
+			f.Waits = collectWaitText(b.Box.collectWindow())
 		default:
 			f.Waits = "in its inbox, not read yet"
+		}
+	} else if f.Dropped == "" && n.ApprovalID != "" {
+		if b.socket != "" {
+			store, oerr := OpenHandoffs(b.socket)
+			if oerr != nil {
+				f.Uncertain = true
+				return f, errors.Join(unread, err, oerr)
+			}
+			sent, blockErr, ioErr := store.approvalDeliveryCheck(n.ApprovalID, b.Name, clk.Now)
+			if ioErr != nil {
+				f.Uncertain = true
+				return f, errors.Join(unread, err, ioErr)
+			}
+			if !sent {
+				if blockErr != nil {
+					return Fate{}, errors.Join(unread, err, blockErr)
+				}
+				var serr error
+				if n.HandoffID != "" {
+					var stopped bool
+					if stopped, serr = store.IsStopped(n.HandoffID); serr == nil && stopped {
+						return Fate{}, errors.Join(unread, err, ErrHandoffStopped)
+					}
+				}
+				f.Uncertain = true
+				return f, errors.Join(unread, err, serr)
+			}
+		}
+		if err != nil {
+			// Delivery errored and the approval-gated note was dropped rather than left in Notes, Held, or InFlight:
+			// never claim "given to <boss>".
+			f.Uncertain = true
 		}
 	}
 	return f, errors.Join(unread, err, rerr)
@@ -848,29 +978,163 @@ func AnswerPage(id int, text, answer string) Note {
 // to the Manager.
 func Started(boss string, it todo.Shown, closed bool) Note {
 	id, text := it.ID, it.Text
-	n := Note{Kind: Start, Key: fmt.Sprintf("start %s %d", boss, id)}
-	const marked = `#%d "%s": while it still reads so and is marked started on your list, `
-	switch {
-	case closed:
+	n := Note{Kind: Start, Key: startKey(boss, id)}
+	if it.Started != nil {
+		n.StartedAt = it.Started.At
+	}
+	if it.Started != nil && it.Started.Via == todo.ViaBot {
+		return startedByBot(boss, it, closed, n)
+	}
+	if closed {
 		n.Text = fmt.Sprintf(`%s #%d "%s": %s is closed: reopen it (dev boss %s --background), its start list asks it to start #%d`,
 			boss, id, text, boss, strings.TrimPrefix(boss, "boss-"), id)
-	case todo.OnBoss(it.On, it.Session):
-		n.Text = fmt.Sprintf(marked+`it is your own parked item: do it yourself (dev todo doing %d takes the start), or start a worker on it and link it with dev todo add --replaces %d --on <worker>`,
-			id, text, id, id)
-	case it.Session != nil && it.Status == todo.StatusGone:
-		n.Text = fmt.Sprintf(marked+`its worker %s is gone: start a fresh one on it and link it with dev todo add --replaces %d --on <worker>`,
-			id, text, it.Session.Name, id)
-	case it.Session != nil:
-		n.Text = fmt.Sprintf(marked+`it is on %s: see what it does, or start a fresh worker on it and link it with dev todo add --replaces %d --on <worker>`,
-			id, text, it.Session.Name, id)
-	default:
-		n.Text = fmt.Sprintf(marked+`start a worker on it and link it with dev todo add --replaces %d --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces %d --on boss, then dev todo doing %d; `+
-			`if it is the user's own to do, say so on the list (dev todo add --replaces %d --on me "<text, why>", with --details '<what, why, done when>' when it has none)`, id, text, id, id, id, id)
+		return n
 	}
-	if it.Details != "" && !closed {
-		n.Text += fmt.Sprintf("; it has details: read them in dev todo --json (item %d's details), and put them in a worker's brief", id)
-	}
+	n.Text = fmt.Sprintf(`#%d "%s": while it still reads so and is marked started on your list, `, id, text) + startedAction(it)
 	return n
+}
+
+func startKey(boss string, id int) string { return fmt.Sprintf("start %s %d", boss, id) }
+
+// StartTakenBack is the note telling receiver, whom the user asked to start item id, text, of boss's list, that they
+// took it back.
+func StartTakenBack(receiver, boss string, id int, text string) Note {
+	of, reopen := "", ""
+	if receiver != boss {
+		of, reopen = boss+" ", "; don't reopen "+boss+" for it"
+	}
+	return Note{Kind: User, Key: "taken back " + boss + "\x00" + text,
+		Text: fmt.Sprintf(`took back %s#%d "%s": it is the user's own to do again: don't start it, and stop what was already begun on it%s`, of, id, text, reopen)}
+}
+
+// TakeBackStart drops the note of was, the user's start of item id, text, of boss's list, that its receiver hasn't got
+// yet; one it has, or may have, is followed by StartTakenBack, unless again reports the item started anew. told is false
+// when that word couldn't be queued. A closed boss is told nothing: its list says it.
+func TakeBackStart(c *tmux.Client, clk control.Clock, socket string, was todo.Started, boss string, id int, text string, again func() (bool, error)) (told bool, err error) {
+	is := func(n Note) bool {
+		return n.Kind == Start && n.StartedAt == was.At && stripPendingMark(n.Key) == startKey(boss, id)
+	}
+	note := StartTakenBack(was.To, boss, id, text)
+	tell := func() (bool, error) {
+		anew, err := again()
+		return !anew, err
+	}
+	pend := func() error {
+		if err := AddPendingNoteIf(socket, Manager, note, tell); !errors.Is(err, ErrSuperseded) {
+			return err
+		}
+		return nil
+	}
+	dropped, left := dropPending(socket, Manager, is, nil)
+	if was.To != Manager {
+		// The manager may still hold the one it got before the boss opened and took the start over
+		dropped, left = false, errors.Join(left, dropManagerQueued(c, is))
+	}
+	to, err := Recipient(c, was.To)
+	if errors.Is(err, ErrNoRecipient) || tmux.IsNoServer(err) {
+		if dropped || was.To != Manager {
+			return true, left
+		}
+		err = pend()
+		return err == nil, errors.Join(left, err)
+	}
+	if err != nil {
+		return false, errors.Join(left, err)
+	}
+	queued := false
+	gone, err := to.admit(c, func() error {
+		return to.Box.update(func(s *state) error {
+			n := len(s.Notes)
+			s.Notes = slices.DeleteFunc(s.Notes, is)
+			unread := dropped || len(s.Notes) < n
+			if taken := s.markTakenGone(is); unread && !taken {
+				return nil
+			}
+			ok, err := tell()
+			if err != nil {
+				return err
+			}
+			if queued = ok; ok {
+				s.add(note, clk.Now())
+			}
+			return nil
+		})
+	})
+	switch {
+	case err != nil:
+		return false, errors.Join(left, err)
+	case gone && dropped:
+		return true, left
+	case gone:
+		err = pend()
+		return err == nil, errors.Join(left, err)
+	case queued:
+		_, _, err = deliver(c, clk, to)
+	}
+	return true, errors.Join(left, err)
+}
+
+// dropManagerQueued drops the running manager's notes that is reports and it hasn't got yet.
+func dropManagerQueued(c *tmux.Client, is func(Note) bool) error {
+	to, err := Recipient(c, Manager)
+	if errors.Is(err, ErrNoRecipient) || errors.Is(err, ErrInboxOff) || errors.Is(err, ErrNotBoss) || tmux.IsNoServer(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = to.admit(c, func() error {
+		return to.Box.update(func(s *state) error {
+			s.Notes = slices.DeleteFunc(s.Notes, is)
+			s.markTakenGone(is)
+			return nil
+		})
+	})
+	return err
+}
+
+var botStartNoteEscapes = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`, "\r", `\r`, "\u2028", `\n`, "\u2029", `\n`, "\t", `\t`)
+
+func startedByBot(boss string, it todo.Shown, closed bool, n Note) Note {
+	const botScope = "cost, new scope, merges, sends, permissions and a contract before a large feature stay separate user decisions"
+	id := it.ID
+	text := botStartNoteEscapes.Replace(it.Text)
+	by := botStartNoteEscapes.Replace(it.Started.By)
+	quote := botStartNoteEscapes.Replace(todo.TruncateRunes(it.Started.Quote, todo.MaxStartedQuoteRunes))
+	meta := fmt.Sprintf(`unverified by dev; user quote: "%s"`, quote)
+	if it.Origin != nil && strings.TrimSpace(it.Origin.Name) != "" {
+		addedBy := botStartNoteEscapes.Replace(todo.AddedByLabel(it.Origin))
+		meta = fmt.Sprintf(`unverified by dev; card added by "%s"; user quote: "%s"`, addedBy, quote)
+	}
+	if closed {
+		n.Text = fmt.Sprintf(`%s #%d "%s" via bot "%s" (%s): %s is closed: reopen it (dev boss %s --background), its start list asks it to start #%d for this card's scope only — %s`,
+			boss, id, text, by, meta, boss, strings.TrimPrefix(boss, "boss-"), id, botScope)
+		return n
+	}
+	prefix := fmt.Sprintf(`#%d "%s" via bot "%s" (%s): start for this card's scope only — %s; while it still reads so and is marked started on your list, `,
+		id, text, by, meta, botScope)
+	n.Text = prefix + startedAction(it)
+	return n
+}
+
+func startedAction(it todo.Shown) string {
+	id := it.ID
+	var action string
+	switch {
+	case todo.OnBoss(it.On, it.Session):
+		action = fmt.Sprintf(`it is your own parked item: do it yourself (dev todo doing %d takes the start), or start a worker on it and link it with dev todo add --replaces %d --on <worker>`, id, id)
+	case it.Session != nil && it.Status == todo.StatusGone:
+		action = fmt.Sprintf(`its worker %s is gone: start a fresh one on it and link it with dev todo add --replaces %d --on <worker>`, it.Session.Name, id)
+	case it.Session != nil:
+		action = fmt.Sprintf(`it is on %s: see what it does, or start a fresh worker on it and link it with dev todo add --replaces %d --on <worker>`, it.Session.Name, id)
+	default:
+		action = fmt.Sprintf(`start a worker on it and link it with dev todo add --replaces %d --on <worker>; or, if it is one of the three small things, do it yourself: dev todo add --replaces %d --on boss, then dev todo doing %d; `+
+			`if it is the user's own to do, say so on the list (dev todo add --replaces %d --on me "<text, why>", with --details '<what, why, done when>' when it has none)`, id, id, id, id)
+	}
+	if it.Details != "" {
+		action += fmt.Sprintf("; it has details: read them in dev todo --json (item %d's details), and put them in a worker's brief", id)
+	}
+	return action
 }
 
 // UserTicked is the note telling a boss the user ticked its item id, text, where ("the web page", "the board", "the
@@ -889,6 +1153,16 @@ func UserReopened(boss string, id int, text string, newID int, closed, dropped b
 		n.Text += "; his tick of it, not yet delivered, is dropped"
 	}
 	return n
+}
+
+// isTick reports the note of the user's tick of item text on boss's list.
+func isTick(boss, text string) func(Note) bool {
+	return func(n Note) bool { return n.Kind == User && stripPendingMark(n.Key) == tickedKey(boss, text) }
+}
+
+// DropTick drops the user's tick of item text on boss's list still pending for the manager.
+func DropTick(socket, boss, text string) (dropped bool, err error) {
+	return dropPending(socket, Manager, isTick(boss, text), nil)
 }
 
 func tickedKey(boss, text string) string { return "ticked " + boss + "\x00" + text }
@@ -919,25 +1193,29 @@ func ofClosed(boss string, closed bool) string {
 // SendReopened is Send of UserReopened's note for item id, text, reopened as item newID, queued in the same write that
 // drops the user's tick note of it still queued.
 func (b Boss) SendReopened(c *tmux.Client, clk control.Clock, boss string, id int, text string, newID int, closed bool) (queued bool, err error) {
+	dropped := false
+	var left error
+	if b.Name == Manager {
+		// Queued while it was closed
+		dropped, left = DropTick(b.socket, boss, text)
+	}
 	if gone, err := b.admit(c, func() error {
 		return b.Box.update(func(s *state) error {
-			key := tickedKey(boss, text)
-			i := slices.IndexFunc(s.Notes, func(n Note) bool { return n.Kind == User && n.Key == key })
-			dropped := i >= 0
-			if dropped {
+			if i := slices.IndexFunc(s.Notes, isTick(boss, text)); i >= 0 {
 				s.Notes = slices.Delete(s.Notes, i, i+1)
+				dropped = true
 			}
 			s.add(UserReopened(boss, id, text, newID, closed, dropped), clk.Now())
 			return nil
 		})
 	}); err != nil {
-		return false, err
+		return false, errors.Join(left, err)
 	} else if gone {
-		err := AddPendingNote(b.socket, Manager, UserReopened(boss, id, text, newID, closed, false))
-		return err == nil, err
+		err := AddPendingNote(b.socket, Manager, UserReopened(boss, id, text, newID, closed, dropped))
+		return err == nil, errors.Join(left, err)
 	}
 	_, _, err = deliver(c, clk, b)
-	return true, err
+	return true, errors.Join(left, err)
 }
 
 // noLonger ends a UserDoing note of a stop.

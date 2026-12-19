@@ -19,7 +19,7 @@ import (
 // The page's requests have Codex and agy asked at most every 5 minutes, one ask at a time, and never wait for it.
 func TestPageLimits(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
-	withConfig(t, "[selector]\nmin_remaining_pct = 50\n")
+	withConfig(t, "")
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		pool := func(left float64, at time.Time, why string) selector.PoolQuota {
@@ -41,8 +41,8 @@ func TestPageLimits(t *testing.T) {
 			if r.CacheOnly {
 				return &selector.QuotaSnapshot{FetchedAt: r.Now, Pools: map[string]selector.PoolQuota{"agy-gemini": cached, "claude": {}}}, nil
 			}
-			if !r.Windows || r.MinRemainingPct != 50 {
-				t.Errorf("asked with %+v; want windows and the configured threshold", r)
+			if !r.Windows {
+				t.Errorf("asked with %+v; want windows", r)
 			}
 			asks = append(asks, time.Since(start))
 			q, saved := answer(r.Now)

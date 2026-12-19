@@ -23,11 +23,10 @@ import (
 	"github.com/ppf/dev/internal/triage"
 )
 
-const botDoneConfig = `bot_todo_done_agents = ["Czyściciel"]
-
-[[project]]
+const botDoneConfig = `[[project]]
 name = "dev"
 path = "/tmp/dev"
+bot_todo_done = true
 
 [[project]]
 name = "optout"
@@ -36,7 +35,7 @@ bot_todo_done = false
 `
 
 // botDoneEnv is an OpenBot caller with botDoneConfig, no tmux server but sessions (each a live session's name, with
-// "=<list>:<n>" its --item mark), desktop app sessions running as running says, and no PR looked up.
+// "=<list>:<n>" its --item mark), desktop app sessions in dev's folder running as running says, and no PR looked up.
 func botDoneEnv(t *testing.T, sessions []string, running map[string]bool) string {
 	t.Helper()
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
@@ -59,7 +58,7 @@ func botDoneEnv(t *testing.T, sessions []string, running map[string]bool) string
 	botDesktopStates = func(ids []string) (map[string]desktop.State, error) {
 		out := map[string]desktop.State{}
 		for _, id := range ids {
-			out[id] = desktop.State{Running: running[id]}
+			out[id] = desktop.State{OriginCwd: "/tmp/dev", Running: running[id]}
 		}
 		return out, nil
 	}
@@ -124,7 +123,6 @@ func TestBotTodoDoneGuards(t *testing.T) {
 		code int
 		want string
 	}{
-		{"not allowlisted", done(n(plain), "--list", "boss-dev", "--by", "Planista", "--text", "Old task", "--reason", "stale now"), 3, "not in bot_todo_done_agents"},
 		{"manager list", done("1", "--list", "Manager", "--by", "Czyściciel", "--text", "x", "--reason", "stale now"), 3, "manager's list"},
 		{"bad list", done("1", "--list", "dev", "--by", "Czyściciel", "--text", "x", "--reason", "stale now"), 2, "want boss-<project>"},
 		{"no list file", done("1", "--list", "boss-ghost", "--by", "Czyściciel", "--text", "x", "--reason", "stale now"), 3, "no list boss-ghost"},
@@ -134,7 +132,7 @@ func TestBotTodoDoneGuards(t *testing.T) {
 		{"two items", done("1", "2", "--list", "boss-dev", "--by", "Czyściciel", "--text", "x", "--reason", "stale now"), 2, "accepts 1 arg"},
 		{"title changed", done(n(plain), "--list", "boss-dev", "--by", "Czyściciel", "--text", "Old", "--reason", "stale now"), 3, "look at the list again"},
 		{"question", done(n(ask), "--list", "boss-dev", "--by", "Czyściciel", "--text", "Proceed?", "--reason", "stale now"), 3, "question with options"},
-		{"opted out", done(n(optID), "--list", "boss-optout", "--by", "Czyściciel", "--text", "Opted out", "--reason", "stale now"), 3, "bot_todo_done is off"},
+		{"opted out", done(n(optID), "--list", "boss-optout", "--by", "Czyściciel", "--text", "Opted out", "--reason", "stale now"), 3, "no list boss-optout"},
 	} {
 		for _, marker := range []string{agent.OpenBotMarkerEnv, agent.BotMarkerEnv} {
 			t.Run(marker+"/"+tc.name, func(t *testing.T) {
@@ -290,21 +288,14 @@ func TestBotTodoLists(t *testing.T) {
 	if r := rows["local_abc"]; r.Kind != todo.KindDesktop || r.State != todo.StateStopped || len(r.Items) != 1 {
 		t.Errorf("local_abc = %+v", r)
 	}
-	if r := rows["boss-optout"]; r.State != todo.StateClosed || len(r.Items) != 1 || r.Items[0].Closable {
-		t.Errorf("boss-optout = %+v", r)
+	if r, ok := rows["boss-optout"]; ok {
+		t.Errorf("a project with bot_todo_done off listed: %+v", r)
 	}
-	out, _, err = execute(t, "", "bot", "todo", "lists", "--by", "Planista")
-	if got := botErr(t, out, err, 3); !strings.Contains(got, "bot_todo_done_agents") {
-		t.Errorf("not allowlisted: %q", got)
-	}
-}
-
-func TestBotTodoDoneOffWithoutAllowlist(t *testing.T) {
-	botDoneEnv(t, nil, nil)
-	withConfig(t, "[[project]]\nname = \"dev\"\npath = \"/tmp/dev\"\nbot_todo = true\n")
-	out, _, err := execute(t, "", "bot", "todo", "done", "1", "--list", "boss-dev", "--by", "Czyściciel", "--text", "x", "--reason", "stale now")
-	if got := botErr(t, out, err, 3); !strings.Contains(got, "not in bot_todo_done_agents") {
-		t.Errorf("error %q", got)
+	// App sessions not read: their lists are left out, and it says so
+	botDesktopStates = func([]string) (map[string]desktop.State, error) { return nil, errors.New("records unreadable") }
+	if out, _, err := execute(t, "", "bot", "todo", "lists", "--by", "Planista"); err != nil || strings.Contains(out, "local_abc") ||
+		!strings.Contains(out, "app sessions not read") || !strings.Contains(out, "boss-dev") {
+		t.Errorf("records unread: %v %q", err, out)
 	}
 }
 
@@ -444,7 +435,7 @@ func TestBotTodoDoneTakesOnlyTheCanonicalList(t *testing.T) {
 }
 
 // A desktop list's project comes from its app session's record: an opted-out one's is refused, a record not read is
-// refused, and a list with no record left (an orphan) is closed on.
+// refused, and so is a list with no record left (an orphan): its project isn't known.
 func TestBotTodoDoneDesktopProject(t *testing.T) {
 	botDoneEnv(t, nil, nil)
 	desk, err := todo.Desktop("local_opt")
@@ -459,7 +450,7 @@ func TestBotTodoDoneDesktopProject(t *testing.T) {
 	botDesktopStates = func([]string) (map[string]desktop.State, error) {
 		return map[string]desktop.State{"local_opt": {OriginCwd: "/tmp/optout"}}, nil
 	}
-	if out, err := done(); !strings.Contains(botErr(t, out, err, 3), "bot_todo_done is off") {
+	if out, err := done(); botErr(t, out, err, 3) != "no list local_opt" {
 		t.Errorf("opted out: %q", out)
 	}
 	botDesktopStates = func([]string) (map[string]desktop.State, error) { return nil, errors.New("records unreadable") }
@@ -467,8 +458,8 @@ func TestBotTodoDoneDesktopProject(t *testing.T) {
 		t.Errorf("records unread: %q", out)
 	}
 	botDesktopStates = func([]string) (map[string]desktop.State, error) { return map[string]desktop.State{}, nil }
-	if out, err := done(); err != nil {
-		t.Fatalf("orphan: %v %q", err, out)
+	if out, err := done(); botErr(t, out, err, 3) != "no list local_opt" {
+		t.Errorf("orphan: %q", out)
 	}
 }
 

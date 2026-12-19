@@ -23,7 +23,9 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/managerwake"
+	"github.com/ppf/dev/internal/notify"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -37,10 +39,37 @@ var managerWakeTrigger func(socket string, force bool, reason string)
 func newManagerCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "manager",
+		Args:  cobra.NoArgs,
+		RunE:  func(cmd *cobra.Command, _ []string) error { return cmd.Help() },
 		Short: "Manage the background manager session",
 		Long:  `Commands for operating the manager session (e.g. waking a closed manager under flock and quota checks).`,
 	}
-	cmd.AddCommand(newManagerWakeCmd())
+	cmd.AddCommand(newManagerWakeCmd(), &cobra.Command{
+		Use: "prepare-profile", Short: "Create the private Codex manager profile without signing in or trusting hooks", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev manager prepare-profile"); err != nil {
+				return err
+			}
+			home, err := managerhome.Prepare()
+			if err != nil {
+				return err
+			}
+			fmt.Fprintln(cmd.OutOrStdout(), home)
+			return nil
+		},
+	}, &cobra.Command{
+		Use: "check-profile", Short: "Verify Codex manager sign-in, hooks and tool list from the manager directory with CODEX_HOME set", Args: cobra.NoArgs,
+		RunE: func(*cobra.Command, []string) error {
+			if err := checkCurrentManagerProfile(true); err != nil {
+				return err
+			}
+			models, err := checkManagerTools(pathCodex)
+			if err != nil {
+				return err
+			}
+			return managerhome.WriteModels(os.Getenv("CODEX_HOME"), models)
+		},
+	}, newManagerMCPCmd())
 	return cmd
 }
 
@@ -59,6 +88,9 @@ Disabled when projects.toml sets manager_auto_start = false (or DEV_MANAGER_AUTO
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c := tmux.New()
+			if err := refuseCodexManager(c, "dev manager wake"); err != nil {
+				return err
+			}
 			w, err := newManagerWaker(c, cmd.ErrOrStderr(), timeout, false)
 			if err != nil {
 				return err
@@ -119,12 +151,6 @@ func newManagerWaker(c *tmux.Client, warn io.Writer, timeout time.Duration, wait
 	if err != nil {
 		return nil, err
 	}
-	floor := managerwake.DefaultQuotaFloor
-	if path, perr := config.DefaultPath(); perr == nil {
-		if sc, serr := config.Selector(path); serr == nil && sc.MinRemainingPct != nil && *sc.MinRemainingPct > 0 {
-			floor = *sc.MinRemainingPct
-		}
-	}
 	dailyCap := managerwake.DefaultDailyCap
 	if v := strings.TrimSpace(os.Getenv("DEV_MANAGER_WAKE_DAILY_CAP")); v != "" {
 		if n, nerr := strconv.Atoi(v); nerr == nil && n > 0 {
@@ -143,7 +169,6 @@ func newManagerWaker(c *tmux.Client, warn io.Writer, timeout time.Duration, wait
 		ServerKey:     config.ServerKey(socket),
 		Enabled:       cfg.Enabled,
 		Agents:        cfg.Agents,
-		QuotaFloor:    floor,
 		DailyCap:      dailyCap,
 		ErrorCooldown: cooldown,
 		WaitForLock:   waitForLock,
@@ -183,7 +208,7 @@ func newManagerWaker(c *tmux.Client, warn io.Writer, timeout time.Duration, wait
 	}, nil
 }
 
-// pickAgyManagerModel selects an available agy model belonging to pool ("agy-gemini" or "agy-claude")
+// pickAgyManagerModel selects an available agy model belonging to pool ("agy-gemini")
 // from `agy models`, preferring coordinator-grade models first.
 func pickAgyManagerModel(ctx context.Context, pool string, timeout time.Duration) (string, error) {
 	t := min(cmp.Or(timeout, 15*time.Second), 15*time.Second)
@@ -201,6 +226,9 @@ func pickAgyManagerModel(ctx context.Context, pool string, timeout time.Duration
 }
 
 func selectAgyModelForPool(models []string, pool string) (string, error) {
+	if pool != "agy-gemini" {
+		return "", fmt.Errorf("agy pool %s is not allowed (only agy-gemini)", pool)
+	}
 	var matching []string
 	for _, m := range models {
 		if selector.Pool(agent.Agy, m) == pool {
@@ -210,13 +238,7 @@ func selectAgyModelForPool(models []string, pool string) (string, error) {
 	if len(matching) == 0 {
 		return "", fmt.Errorf("no agy model found for pool %s", pool)
 	}
-	var preferred []string
-	switch pool {
-	case "agy-claude":
-		preferred = []string{"claude-opus-5-5-medium", "claude-opus-5-5-high"}
-	case "agy-gemini":
-		preferred = []string{"gemini-4-neon-high", "gemini-4-neon-medium", "gemini-4-hydrogen-high"}
-	}
+	preferred := []string{"gemini-4-neon-medium", "gemini-4-neon-high", "gemini-helium-high", "gemini-4-hydrogen-high"}
 	for _, want := range preferred {
 		if slices.Contains(matching, want) {
 			return want, nil
@@ -251,7 +273,7 @@ func startAutoManager(ctx context.Context, kind, model string, timeout time.Dura
 	return nil
 }
 
-// neutralWakeEnv strips agent/pane markers (TMUX_PANE, CLAUDECODE, DEV_AGENT, both bot markers) so a
+// neutralWakeEnv strips agent/pane markers (TMUX_PANE, CLAUDECODE, DEV_AGENT, both bot markers, agent.ToolMarkers) so a
 // wake spawned from inside a boss or a bot runs cleanly as a neutral background caller while
 // keeping the tmux server target (setting TMUX=<socket>,0,-1 when socket is provided).
 func neutralWakeEnv(base []string, socket string) []string {
@@ -259,8 +281,10 @@ func neutralWakeEnv(base []string, socket string) []string {
 		return strings.HasPrefix(kv, "TMUX_PANE=") ||
 			strings.HasPrefix(kv, "CLAUDECODE=") ||
 			strings.HasPrefix(kv, agent.MarkerEnv+"=") ||
+			strings.HasPrefix(kv, agent.CodexManagerEnv+"=") ||
 			strings.HasPrefix(kv, agent.OpenBotMarkerEnv+"=") ||
 			strings.HasPrefix(kv, agent.BotMarkerEnv+"=") ||
+			agent.IsToolMarker(kv) ||
 			(socket != "" && strings.HasPrefix(kv, "TMUX="))
 	})
 	if socket != "" {
@@ -354,7 +378,7 @@ func managerWarner(log io.Writer) func(text string) {
 		if log != nil {
 			fmt.Fprintf(log, "⚠ dev manager: %s\n", text)
 		}
-		bin, err := exec.LookPath("terminal-notifier")
+		bin, err := notify.Notifier()
 		if err != nil {
 			return
 		}

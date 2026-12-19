@@ -544,23 +544,35 @@ func TestFullInboxKeepsMessages(t *testing.T) {
 	}
 }
 
-// What the inbox can't take is kept, and said to be: an answer's sender is told to tell the boss. A pending file that
-// can't be read takes nothing.
+// What the inbox can't take is kept, and said to be: every kept kind without a delivery ID reports Queued=true.
+// A pending file that can't be read takes nothing.
 func TestPlaceBrokenInbox(t *testing.T) {
 	r := newSureRig(t, agent.Claude)
 	r.must(os.MkdirAll(filepath.Dir(r.boss.Box.path), 0o700))
 	r.must(os.WriteFile(r.boss.Box.path, []byte("{"), 0o600))
-	f, err := r.boss.Place(r.c, control.RealClock, Answer(1, "Ship?", "Yes"))
-	if f.Queued || err == nil || !strings.Contains(err.Error(), keptForNext) {
-		t.Errorf("answer: %+v, %v", f, err)
+	want := "not in boss-app's inbox yet, kept for its next session"
+	for _, tc := range []struct {
+		name string
+		note Note
+	}{
+		{"answer", Answer(1, "Ship?", "Yes")},
+		{"triage", Note{Kind: Triage, Key: "t1", Text: "triage"}},
+		{"workdone", Note{Kind: WorkDone, Key: "w1", Text: "done"}},
+		{"message", Msg{ID: "m1", From: Manager, Text: "x"}.note()},
+	} {
+		f, err := r.boss.Place(r.c, control.RealClock, tc.note)
+		if !f.Queued || err == nil || !strings.Contains(err.Error(), keptForNext) || f.Despite("boss-app") != want {
+			t.Errorf("%s: %+v, %v, %q", tc.name, f, err, f.Despite("boss-app"))
+		}
 	}
-	f, err = r.boss.Place(r.c, control.RealClock, Msg{ID: "m1", From: Manager, Text: "x"}.note())
-	if want := "not in boss-app's inbox yet, kept for its next session"; !f.Queued || err == nil || f.Despite("boss-app") != want {
-		t.Errorf("message: %+v, %v, %q", f, err, f.Despite("boss-app"))
+	// A note with a delivery ID is not kept when the inbox is unreadable so its sender retries.
+	f, err := r.boss.Place(r.c, control.RealClock, Note{Kind: Channel, Key: "ch1", DeliveryID: "d1", Text: "mail"})
+	if f.Queued || err == nil {
+		t.Errorf("with delivery ID: %+v, %v", f, err)
 	}
 	r.restart()
 	r.must(r.boss.pull(r.now))
-	if s := r.state(); len(s.Notes) != 2 {
+	if s := r.state(); len(s.Notes) != 4 {
 		t.Errorf("next session: %+v", s.Notes)
 	}
 	r.must(os.WriteFile(r.path, []byte("{"), 0o600))
@@ -1508,5 +1520,209 @@ func TestTriageNoteKeptThroughOverflowAndRestart(t *testing.T) {
 	r.must(r.boss.pull(r.now))
 	if got := triageIn(); got != 1 {
 		t.Fatalf("next session: %d triage notes, want 1: %+v", got, r.state().Notes)
+	}
+}
+
+func TestHeldTokenAndBackAndCheckExpiry(t *testing.T) {
+	r := newSureRig(t, agent.Claude)
+	r.keep(Answer(1, "Ship?", "Yes"))
+	if !strings.Contains(r.hook("Stop"), "Ship?") {
+		t.Fatal("not held by hook")
+	}
+	s := r.state()
+	if s.Held == nil || s.Held.Token != procToken {
+		t.Fatalf("Held = %+v, want Token=%q", s.Held, procToken)
+	}
+	// Simulate PID reuse: another process wrote s.Held with our PID and a different token.
+	r.must(r.boss.Box.update(func(st *state) error {
+		st.Held.Token = "other-process-token"
+		return nil
+	}))
+	r.must(HookPrinted(r.c, "%1"))
+	if st := r.state(); st.Held == nil {
+		t.Fatal("HookPrinted cleared Held owned by another token")
+	}
+	// Restore our token: HookPrinted clears it under one lock.
+	r.must(r.boss.Box.update(func(st *state) error {
+		st.Held.Token = procToken
+		return nil
+	}))
+	r.must(HookPrinted(r.c, "%1"))
+	if st := r.state(); st.Held != nil {
+		t.Fatalf("HookPrinted did not clear own Held: %+v", st.Held)
+	}
+
+	// Simulate crashed hook whose PID was reused by a live unrelated process (ppid):
+	// before flightTimeout it stays held; at flightTimeout backAndCheck must expire it.
+	r.keep(Answer(2, "Tag?", "No"))
+	if !strings.Contains(r.hook("Stop"), "Tag?") {
+		t.Fatal("second note not held")
+	}
+	r.must(r.boss.Box.update(func(st *state) error {
+		st.Held.PID = os.Getppid()
+		st.Held.Token = "reused-pid-token"
+		st.Held.At = r.now.Add(-flightTimeout + time.Second).Unix()
+		return nil
+	}))
+	if err := r.boss.backAndCheck(r.c, r.now); err != nil {
+		t.Fatalf("backAndCheck before timeout: %v", err)
+	}
+	if st := r.state(); st.Held == nil {
+		t.Fatal("backAndCheck expired Held before flightTimeout")
+	}
+	r.must(r.boss.Box.update(func(st *state) error {
+		st.Held.At = r.now.Add(-flightTimeout).Unix()
+		return nil
+	}))
+	if err := r.boss.backAndCheck(r.c, r.now); err != nil {
+		t.Fatalf("backAndCheck: %v", err)
+	}
+	if st := r.state(); st.Held != nil || len(st.Notes) != 1 || !strings.Contains(st.Notes[0].Text, "Tag?") {
+		t.Fatalf("after backAndCheck expiry: Held=%+v Notes=%+v", st.Held, st.Notes)
+	}
+}
+
+func TestPlaceIfWaitsWhenHeldOrInFlight(t *testing.T) {
+	for _, stage := range []string{"held", "inflight"} {
+		t.Run(stage, func(t *testing.T) {
+			r := newSureRig(t, agent.Claude)
+			clk := control.Clock{Now: func() time.Time { return r.now }, Sleep: func(time.Duration) {}}
+			moved := false
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if args[0] == "display-message" {
+					format := args[len(args)-1]
+					switch {
+					case strings.Contains(format, "@dev_resume_at"):
+						return tmux.FormatRow("", "0", "", "", "", "", "", "", "", "1"), nil
+					case strings.Contains(format, "@agent_socket"):
+						return tmux.FormatRow("", ""), nil
+					case strings.Contains(format, "@agent_state"):
+						if !moved {
+							moved = true
+							r.must(r.boss.Box.update(func(s *state) error {
+								if len(s.Notes) == 0 {
+									return nil
+								}
+								fl := &flight{Notes: slices.Clone(s.Notes), At: r.now.Unix(), ID: "f1"}
+								s.Notes = nil
+								if stage == "held" {
+									fl.PID = os.Getppid()
+									fl.Token = "other-token"
+									s.Held = fl
+								} else {
+									s.InFlight = fl
+								}
+								return nil
+							}))
+						}
+						return tmux.FormatRow("working", "1", "claude", "", "", "", "1700000000", ""), nil
+					}
+				}
+				return r.c.Run(args...)
+			})
+			f, err := r.boss.PlaceIf(c, clk, Answer(1, "Ship?", "Yes"), nil)
+			if err != nil {
+				t.Fatalf("PlaceIf: %v", err)
+			}
+			if !moved {
+				t.Fatalf("%s: flush never moved note out of s.Notes", stage)
+			}
+			st := r.state()
+			if len(st.Notes) != 0 || (stage == "held" && st.Held == nil) || (stage == "inflight" && st.InFlight == nil) {
+				t.Fatalf("%s: unexpected state Notes=%d Held=%v InFlight=%v", stage, len(st.Notes), st.Held, st.InFlight)
+			}
+			if !f.Queued || f.Waits != "in its inbox, not read yet" {
+				t.Fatalf("%s: Fate = %+v, want Queued=true Waits=%q", stage, f, "in its inbox, not read yet")
+			}
+		})
+	}
+}
+
+// A routine's task taken back is gone from the inbox of a session that pulled it meanwhile too, under the same lock.
+func TestDropPendingDeliveryReachesTheInbox(t *testing.T) {
+	id := "routine morning 2026-12-18"
+	pend := func(r *sureRig) {
+		r.t.Helper()
+		r.must(AddPendingNote(r.boss.socket, r.boss.Name, Note{Kind: Routine, Key: id, DeliveryID: id, Text: "the approved task"}))
+		// A manual start between the tick's look at the closed target and its taking the task back
+		r.restart()
+		r.must(r.boss.pull(r.now))
+		if len(r.state().Notes) != 1 {
+			r.t.Fatalf("the new session's inbox: %+v", r.state().Notes)
+		}
+	}
+	take := func(r *sureRig, open string) (bool, error) {
+		return DropPendingDelivery(r.boss.socket, r.boss.Name, id, open)
+	}
+	r := newSureRig(t, agent.Claude)
+	pend(r)
+	// An inbox that can't be changed keeps the note pending: the next try takes both
+	box, err := os.ReadFile(r.boss.Box.path)
+	r.must(err)
+	r.must(os.WriteFile(r.boss.Box.path, []byte("{"), 0o600))
+	gone, err := take(r, r.boss.Box.Base())
+	if waits, _ := HasPendingDelivery(r.boss.socket, r.boss.Name, id); gone || err == nil || !waits {
+		t.Fatalf("a damaged inbox: gone %v, %v, pending %v", gone, err, waits)
+	}
+	r.must(os.WriteFile(r.boss.Box.path, box, 0o600))
+	if gone, err := take(r, ""); !gone || err != nil {
+		t.Fatal(gone, err)
+	}
+	if out := r.hook("Stop"); len(r.state().Notes) != 0 || strings.Contains(out, "the approved task") {
+		t.Fatalf("taken back, and still given: %s", out)
+	}
+
+	// Nobody can print what a dead hook holds: unread again
+	r = newSureRig(t, agent.Claude)
+	pend(r)
+	r.hook("Stop")
+	r.kill()
+	if gone, err := take(r, r.boss.Box.Base()); !gone || err != nil || r.state().Held != nil || len(r.state().Notes) != 0 {
+		t.Fatalf("held by a dead hook: gone %v, %v, %+v", gone, err, r.state())
+	}
+}
+
+// A task on its way to the coordinator stays, pending too: lost on the way it comes again, and its run stays followed.
+func TestDropPendingDeliveryLeavesWhatIsOnItsWay(t *testing.T) {
+	id := "routine morning 2026-12-18"
+	for _, name := range []string{"held", "pasted", "socket", "codex"} {
+		for _, open := range []bool{true, false} {
+			t.Run(name+" open "+strconv.FormatBool(open), func(t *testing.T) {
+				r := newSureRig(t, agent.Claude)
+				r.must(AddPendingNote(r.boss.socket, r.boss.Name, Note{Kind: Routine, Key: id, DeliveryID: id, Text: "the approved task"}))
+				r.must(r.boss.pull(r.now))
+				bt, err := onWay[name].take(r.boss.Box, r.now)
+				r.must(err)
+				box := ""
+				if open {
+					box = r.boss.Box.Base()
+				}
+				gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id, box)
+				r.must(err)
+				waits, err := HasPendingDelivery(r.boss.socket, r.boss.Name, id)
+				r.must(err)
+				// What was sent into a closed session gets nowhere; a hook still alive prints
+				if left := open || name == "held"; gone || waits != left {
+					t.Fatalf("gone %v, pending %v", gone, waits)
+				} else if !left {
+					return
+				}
+				if name == "held" {
+					r.kill()
+					r.must(r.boss.pull(r.now))
+					if out := r.hook("Stop"); !strings.Contains(out, "the approved task") {
+						t.Fatalf("lost with its hook: %s", out)
+					}
+					return
+				}
+				r.must(onWay[name].got(r.boss.Box, bt, r.now))
+				if gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id, box); gone || err != nil {
+					t.Fatal("received, and reported gone", err)
+				}
+				if waits, err := HasPendingDelivery(r.boss.socket, r.boss.Name, id); waits || err != nil {
+					t.Fatalf("received, still pending: %v, %v", waits, err)
+				}
+			})
+		}
 	}
 }

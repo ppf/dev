@@ -186,8 +186,9 @@ func TestResurrectBoss(t *testing.T) {
 		return strings.Contains(string(log), coordinator+" claude")
 	})
 	log, _ := os.ReadFile(d.stubLog)
-	// Its compaction hook runs this dev
-	if line := strings.TrimSpace(string(log)); !strings.HasPrefix(line, coordinator+" claude --resume b1 --effort high --settings {\"hooks\":{\"SessionStart\":[{\"hooks\":[{\"command\":\"'"+devBin+"' 'state' 'idle'\"") ||
+	// Its question and compaction hooks run this dev
+	if line := strings.TrimSpace(string(log)); !strings.HasPrefix(line, coordinator+" claude --resume b1 --effort high --settings {\"hooks\":{\"PreToolUse\":[{\"hooks\":[{\"command\":\"'"+devBin+"' 'question' '--page'\"") ||
+		!strings.Contains(line, `"SessionStart":[{"hooks":[{"command":"'`+devBin+`' 'state' 'idle'"`) ||
 		!strings.Contains(line, `"matcher":"compact"}]}} --append-system-prompt-file `+d.promptFile("boss", "You are the coordinator")+" ") || !strings.HasSuffix(line, "--remote-control=boss-app") {
 		t.Errorf("coordinator command: %q", line)
 	}

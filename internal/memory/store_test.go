@@ -48,6 +48,14 @@ func TestSetGetListRemoveAndSearch(t *testing.T) {
 		t.Fatalf("expected secret error, got %v", err)
 	}
 
+	if _, _, err := SetTopic(root, "dev", Topic{
+		ID:          "bad_url_secret",
+		Description: "leak test",
+		Body:        "HTTPS://user:s3cr3" + "tp4ss@db.example.com/app",
+	}, now); err == nil || !strings.Contains(err.Error(), "credentials embedded in URL") {
+		t.Fatalf("expected uppercase URL secret error, got %v", err)
+	}
+
 	path, warn, err := SetTopic(root, "dev", Topic{
 		ID:          "feedback_test_rule",
 		Name:        "Test Rule: Polish ąęćłńóśźż",
@@ -269,4 +277,356 @@ func TestYAMLRoundTripPartialUpdateAndDanglingSymlink(t *testing.T) {
 	if _, err := GetTopicRaw(root, "dev", "escape"); err == nil {
 		t.Error("GetTopicRaw allowed out-of-scope symlink")
 	}
+}
+
+func TestCheckScopeContained(t *testing.T) {
+	base := t.TempDir()
+	missingRoot := filepath.Join(base, "no-root")
+	if err := CheckScopeContained(missingRoot, "own"); err != nil {
+		t.Fatalf("missing root: %v", err)
+	}
+	root := filepath.Join(base, "memory")
+	if err := os.MkdirAll(filepath.Join(root, "own"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(root, "own"); err != nil {
+		t.Fatalf("real scope dir: %v", err)
+	}
+	if err := CheckScopeContained(root, "missing-scope"); err != nil {
+		t.Fatalf("missing scope dir: %v", err)
+	}
+	if err := CheckScopeContained(root, "../escape"); err == nil {
+		t.Error("traversal scope accepted")
+	}
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(root, "linked"); err == nil {
+		t.Error("symlinked scope dir accepted")
+	}
+	if err := os.WriteFile(filepath.Join(root, "file-scope"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(root, "file-scope"); err == nil {
+		t.Error("non-dir scope accepted")
+	}
+	symRoot := filepath.Join(base, "sym-root")
+	if err := os.Symlink(root, symRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(symRoot, "own"); err == nil {
+		t.Error("symlinked root accepted")
+	}
+	if err := CheckScopeContained(symRoot+string(filepath.Separator), "own"); err == nil {
+		t.Error("symlinked root with trailing slash accepted")
+	}
+	otherDir := filepath.Join(root, "other")
+	if err := os.MkdirAll(otherDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	otherIdx := filepath.Join(otherDir, IndexFile)
+	if err := os.WriteFile(otherIdx, []byte("- [secret](secret.md) — OTHER_SECRET\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherIdx, filepath.Join(root, "own", IndexFile)); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckScopeContained(root, "own"); err == nil {
+		t.Error("symlinked MEMORY.md index accepted")
+	}
+}
+
+func TestSetTopicSymlinkEscape(t *testing.T) {
+	now := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+
+	t.Run("symlinked scope dir", func(t *testing.T) {
+		root := t.TempDir()
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(root, "escaped")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SetTopicWithOptions(root, "escaped", Topic{ID: "note", Body: "hi"}, SetOptions{BodySet: true}, now); err == nil {
+			t.Fatal("SetTopicWithOptions allowed symlinked scope dir")
+		}
+		entries, err := os.ReadDir(outside)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 0 {
+			t.Fatalf("outside dir was modified: %v", entries)
+		}
+	})
+
+	t.Run("symlinked root dir", func(t *testing.T) {
+		base := t.TempDir()
+		realRoot := filepath.Join(base, "real")
+		if err := os.MkdirAll(realRoot, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		symRoot := filepath.Join(base, "sym")
+		if err := os.Symlink(realRoot, symRoot); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SetTopicWithOptions(symRoot, "dev", Topic{ID: "note", Body: "hi"}, SetOptions{BodySet: true}, now); err == nil {
+			t.Fatal("SetTopicWithOptions allowed symlinked root dir")
+		}
+	})
+
+	t.Run("symlinked topic file", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideFile := filepath.Join(t.TempDir(), "victim.md")
+		if err := os.WriteFile(outsideFile, []byte("original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(scopeDir, "victim.md")
+		if err := os.Symlink(outsideFile, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		for _, replace := range []bool{false, true} {
+			if _, _, err := SetTopicWithOptions(root, "dev", Topic{ID: "victim", Body: "pwned"}, SetOptions{Replace: replace, BodySet: true}, now); err == nil {
+				t.Fatalf("SetTopicWithOptions(replace=%v) allowed symlinked topic file", replace)
+			}
+		}
+		got, err := os.ReadFile(outsideFile)
+		if err != nil || string(got) != "original" {
+			t.Fatalf("outside file modified: %q, %v", got, err)
+		}
+		if fi, err := os.Lstat(linkPath); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink was altered: %v, %v", fi, err)
+		}
+	})
+
+	t.Run("dangling symlink topic file", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(t.TempDir(), "missing.md"), filepath.Join(scopeDir, "dangling.md")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SetTopicWithOptions(root, "dev", Topic{ID: "dangling", Body: "hi"}, SetOptions{BodySet: true}, now); err == nil {
+			t.Fatal("SetTopicWithOptions allowed dangling symlink topic file")
+		}
+	})
+
+	t.Run("non-regular topic path", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "dev", "subdir.md"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SetTopicWithOptions(root, "dev", Topic{ID: "subdir", Body: "hi"}, SetOptions{BodySet: true}, now); err == nil {
+			t.Fatal("SetTopicWithOptions allowed directory at topic path")
+		}
+	})
+
+	t.Run("symlinked MEMORY.md", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideIdx := filepath.Join(t.TempDir(), "MEMORY.md")
+		if err := os.WriteFile(outsideIdx, []byte("keep\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideIdx, filepath.Join(scopeDir, IndexFile)); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SetTopicWithOptions(root, "dev", Topic{ID: "note", Body: "hi"}, SetOptions{BodySet: true}, now); err == nil {
+			t.Fatal("SetTopicWithOptions allowed symlinked MEMORY.md")
+		}
+		got, err := os.ReadFile(outsideIdx)
+		if err != nil || string(got) != "keep\n" {
+			t.Fatalf("outside MEMORY.md modified: %q, %v", got, err)
+		}
+		if _, err := os.Lstat(filepath.Join(scopeDir, "note.md")); !os.IsNotExist(err) {
+			t.Fatalf("topic file should not have been created: %v", err)
+		}
+	})
+
+	t.Run("symlinked .memory.lock", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideLock := filepath.Join(t.TempDir(), "outside.lock")
+		if err := os.Symlink(outsideLock, filepath.Join(scopeDir, ".memory.lock")); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := SetTopicWithOptions(root, "dev", Topic{ID: "note", Body: "hi"}, SetOptions{BodySet: true}, now); err == nil {
+			t.Fatal("SetTopicWithOptions allowed symlinked .memory.lock")
+		}
+		if _, err := os.Lstat(outsideLock); !os.IsNotExist(err) {
+			t.Fatalf("outside lock target should not have been created: %v", err)
+		}
+	})
+}
+
+func TestRemoveTopicSymlinkEscape(t *testing.T) {
+	t.Run("symlinked scope dir", func(t *testing.T) {
+		root := t.TempDir()
+		outside := t.TempDir()
+		outsideFile := filepath.Join(outside, "victim.md")
+		if err := os.WriteFile(outsideFile, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, "escaped")); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveTopic(root, "escaped", "victim"); err == nil {
+			t.Fatal("RemoveTopic allowed symlinked scope dir")
+		}
+		if _, err := os.Stat(outsideFile); err != nil {
+			t.Fatalf("outside file was removed: %v", err)
+		}
+	})
+
+	t.Run("symlinked root dir", func(t *testing.T) {
+		base := t.TempDir()
+		realRoot := filepath.Join(base, "real")
+		scopeDir := filepath.Join(realRoot, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		victim := filepath.Join(scopeDir, "victim.md")
+		if err := os.WriteFile(victim, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		symRoot := filepath.Join(base, "sym")
+		if err := os.Symlink(realRoot, symRoot); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveTopic(symRoot, "dev", "victim"); err == nil {
+			t.Fatal("RemoveTopic allowed symlinked root dir")
+		}
+		if _, err := os.Stat(victim); err != nil {
+			t.Fatalf("victim file was removed: %v", err)
+		}
+	})
+
+	t.Run("symlinked topic file", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		outsideFile := filepath.Join(t.TempDir(), "victim.md")
+		if err := os.WriteFile(outsideFile, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(scopeDir, "victim.md")
+		if err := os.Symlink(outsideFile, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveTopic(root, "dev", "victim"); err == nil {
+			t.Fatal("RemoveTopic allowed symlinked topic file")
+		}
+		if _, err := os.Stat(outsideFile); err != nil {
+			t.Fatalf("outside file was removed: %v", err)
+		}
+		if _, err := os.Lstat(linkPath); err != nil {
+			t.Fatalf("symlink was removed: %v", err)
+		}
+	})
+
+	t.Run("dangling symlink topic file", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(scopeDir, "dangling.md")
+		if err := os.Symlink(filepath.Join(t.TempDir(), "missing.md"), linkPath); err != nil {
+			t.Fatal(err)
+		}
+		err := RemoveTopic(root, "dev", "dangling")
+		if err == nil || !strings.Contains(err.Error(), "symlink") {
+			t.Fatalf("RemoveTopic on dangling symlink = %v, want symlink error", err)
+		}
+		if _, err := os.Lstat(linkPath); err != nil {
+			t.Fatalf("dangling symlink was removed: %v", err)
+		}
+	})
+
+	t.Run("symlinked MEMORY.md", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		topicPath := filepath.Join(scopeDir, "note.md")
+		if err := os.WriteFile(topicPath, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		outsideIdx := filepath.Join(t.TempDir(), "MEMORY.md")
+		if err := os.WriteFile(outsideIdx, []byte("- [note](note.md)\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideIdx, filepath.Join(scopeDir, IndexFile)); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveTopic(root, "dev", "note"); err == nil {
+			t.Fatal("RemoveTopic allowed symlinked MEMORY.md")
+		}
+		if _, err := os.Stat(topicPath); err != nil {
+			t.Fatalf("topic file was removed: %v", err)
+		}
+		got, err := os.ReadFile(outsideIdx)
+		if err != nil || string(got) != "- [note](note.md)\n" {
+			t.Fatalf("outside MEMORY.md modified: %q, %v", got, err)
+		}
+	})
+
+	t.Run("non-regular topic path", func(t *testing.T) {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "dev", "subdir.md"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveTopic(root, "dev", "subdir"); err == nil {
+			t.Fatal("RemoveTopic allowed directory at topic path")
+		}
+	})
+
+	t.Run("missing topic returns ErrNotExist without creating scope dir", func(t *testing.T) {
+		root := t.TempDir()
+		err := RemoveTopic(root, "missing", "nope")
+		if !os.IsNotExist(err) {
+			t.Fatalf("RemoveTopic missing = %v, want ErrNotExist", err)
+		}
+		if _, statErr := os.Lstat(filepath.Join(root, "missing")); !os.IsNotExist(statErr) {
+			t.Fatalf("scope dir should not have been created: %v", statErr)
+		}
+	})
+
+	t.Run("symlinked .memory.lock", func(t *testing.T) {
+		root := t.TempDir()
+		scopeDir := filepath.Join(root, "dev")
+		if err := os.MkdirAll(scopeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		topicPath := filepath.Join(scopeDir, "note.md")
+		if err := os.WriteFile(topicPath, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		outsideLock := filepath.Join(t.TempDir(), "outside.lock")
+		if err := os.Symlink(outsideLock, filepath.Join(scopeDir, ".memory.lock")); err != nil {
+			t.Fatal(err)
+		}
+		if err := RemoveTopic(root, "dev", "note"); err == nil {
+			t.Fatal("RemoveTopic allowed symlinked .memory.lock")
+		}
+		if _, err := os.Stat(topicPath); err != nil {
+			t.Fatalf("topic file was removed: %v", err)
+		}
+		if _, err := os.Lstat(outsideLock); !os.IsNotExist(err) {
+			t.Fatalf("outside lock target should not have been created: %v", err)
+		}
+	})
 }

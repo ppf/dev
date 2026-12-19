@@ -148,24 +148,25 @@ func TestManagerDayConcurrentDispatchAndEffect(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := rec.prompt()
-	do := func() error { effects.Add(1); return nil }
 	if err := b.receiveDay("%1", "another-conversation", p); !errors.Is(err, errDayOwner) {
 		t.Fatal(err)
 	}
-	if err := f.runEffect(f.client, now, p, do); !errors.Is(err, errDayUnconfirmed) {
+	if _, err := f.prepareMorning(f.client, p, now); !errors.Is(err, errDayOwner) {
 		t.Fatal("wrong receipt", err)
 	}
 	if err := b.receiveDay("%1", "fake", p); err != nil {
 		t.Fatal(err)
 	}
 	f.current = "other"
-	if err := f.runEffect(f.client, now, p, do); !errors.Is(err, errDayOwner) {
+	if _, err := f.prepareMorning(f.client, p, now); !errors.Is(err, errDayOwner) {
 		t.Fatal("stale owner", err)
 	}
 	f.current = "fake"
 	for range 8 {
 		wg.Go(func() {
-			if err := f.runEffect(f.client, now, p, do); err != nil && !errors.Is(err, errDayDone) && !errors.Is(err, errDayEffectUnknown) {
+			if result, err := f.prepareMorning(f.client, p, now); err == nil && result != dayReplay {
+				effects.Add(1)
+			} else if err != nil {
 				t.Error(err)
 			}
 		})
@@ -174,32 +175,6 @@ func TestManagerDayConcurrentDispatchAndEffect(t *testing.T) {
 	rec, err = readDay(b.dayPath(date), date)
 	if err != nil || rec.Effect != "done" || effects.Load() != 1 {
 		t.Fatalf("completion %s effects %d: %v", rec.Effect, effects.Load(), err)
-	}
-}
-
-func TestManagerDayUncertainEffect(t *testing.T) {
-	f := newDayFixture(t)
-	now := time.Now()
-	b := f.boss.Box
-	p, err := b.claimManagerDay("%1", "fake", now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := b.receiveDay("%1", "fake", p); err != nil {
-		t.Fatal(err)
-	}
-	calls := 0
-	for range 2 {
-		err := f.runEffect(f.client, now, p, func() error { calls++; return errors.New("lost result") })
-		if !errors.Is(err, errDayEffectUnknown) {
-			t.Fatal(err)
-		}
-	}
-	if calls != 1 {
-		t.Fatalf("effects %d", calls)
-	}
-	if p, err := b.claimManagerDay("%1", "fake", now); p != "" || !errors.Is(err, errDayEffectUnknown) {
-		t.Fatal("blind retry", err)
 	}
 }
 
@@ -229,7 +204,7 @@ func TestManagerDayHookCrashBeforePrint(t *testing.T) {
 	if err != nil || len(bt.Notes) != 1 || bt.Notes[0].Text != "other" {
 		t.Fatal("restored wrong batch", err)
 	}
-	if p, err := b.claimManagerDay("%1", "fake", now); !errors.Is(err, errDayPending) || p != "" {
+	if p, err := b.claimManagerDay("%1", "fake", now); err != nil || p != "" {
 		t.Fatal("replayed day", err)
 	}
 }
@@ -277,9 +252,8 @@ func TestManagerDayRefusesInvalidEffect(t *testing.T) {
 	if err := b.receiveDay("%1", "fake", p); err != nil {
 		t.Fatal(err)
 	}
-	do := func() error { t.Error("unexpected effect"); return nil }
 	f.role = "previews"
-	if err := f.runEffect(f.client, now, p, do); !errors.Is(err, errDayOwner) {
+	if _, err := f.prepareMorning(f.client, p, now); !errors.Is(err, errDayOwner) {
 		t.Errorf("lost role: %v", err)
 	}
 	f.role = "coordinator"
@@ -292,7 +266,7 @@ func TestManagerDayRefusesInvalidEffect(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.runEffect(f.client, now, p, do); err == nil {
+	if _, err := f.prepareMorning(f.client, p, now); err == nil {
 		t.Fatal("accepted null effect")
 	}
 }
@@ -391,51 +365,4 @@ func TestManagerDaySerializesOrdinaryDelivery(t *testing.T) {
 	if err != nil || s.Held != nil || len(s.Notes) != 0 || s.InFlight != nil {
 		t.Fatal("ordinary message still pending", err)
 	}
-}
-
-// Synthetic effect only. Real manager outcomes cannot be inferred from a hook return.
-func (t dayTarget) runEffect(c *tmux.Client, now time.Time, prompt string, effect func() error) error {
-	b := t.boss.Box
-	date := now.Format(time.DateOnly)
-	path := b.dayPath(date)
-	advance := func(from, to string) error {
-		lock, err := lockPath(path)
-		if err != nil {
-			return err
-		}
-		defer lock.Close()
-		d, err := readDay(path, date)
-		if err != nil {
-			return err
-		}
-		if !d.matches(b, t.pane, t.conversation, prompt) {
-			return errDayOwner
-		}
-		if !d.Received {
-			return errDayUnconfirmed
-		}
-		if d.Effect == "done" {
-			return errDayDone
-		}
-		if d.Effect != from {
-			return errDayEffectUnknown
-		}
-		d.Effect = to
-		return writeDurableJSON(path, d)
-	}
-	if err := t.boss.underActivity(func() error {
-		if _, err := t.checkOwner(c); err != nil {
-			return err
-		}
-		return advance("pending", "started")
-	}); err != nil {
-		return err
-	}
-	if err := effect(); err != nil {
-		return errors.Join(errDayEffectUnknown, err)
-	}
-	if err := advance("started", "done"); err != nil {
-		return errors.Join(errDayEffectUnknown, err)
-	}
-	return nil
 }

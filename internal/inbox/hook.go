@@ -48,6 +48,7 @@ func clearEarlierPicks(c *tmux.Client, marks []Asking, picks []agent.Pick) error
 
 // bossEvent is the part of the coordinator's own hook input BossHook reads.
 type bossEvent struct {
+	Call       string          `json:"dev_call"`
 	Name       string          `json:"hook_event_name"`
 	StopActive bool            `json:"stop_hook_active"`
 	Prompt     string          `json:"prompt"`
@@ -73,11 +74,26 @@ func BossHook(c *tmux.Client, pane string, input []byte, hint Hint) (out string,
 // BossHookFor behaves like BossHook while passing the caller's known agentKind (e.g. agent.Claude or agent.Codex)
 // so SessionStart memory injection never falls back to a less strict privacy policy if tmux options are absent.
 func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint) (out string, busy bool, err error) {
+	return BossHookWithRules(c, pane, agentKind, "", input, hint)
+}
+
+// BossHookWithRules takes the Codex manager's launch rules from herd, which imports inbox.
+func BossHookWithRules(c *tmux.Client, pane, agentKind, rules string, input []byte, hint Hint) (out string, busy bool, err error) {
 	var e bossEvent
 	if json.Unmarshal(input, &e) != nil {
 		return "", false, nil
 	}
 	if e.Name == "SessionStart" {
+		if agentKind == agent.Codex && (e.Source == "startup" || e.Source == "compact" || e.Source == "resume" || e.Source == "clear") {
+			v, err := view(c, pane)
+			if err != nil {
+				return "", false, err
+			}
+			if v.Name == Manager {
+				out, err = restoreCodexManager(c, pane, v, e, rules, hint)
+				return out, false, err
+			}
+		}
 		var ferr error
 		switch e.Source {
 		case "clear", "startup":
@@ -203,6 +219,22 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}
+	if len(bt.Notes) > 0 {
+		var droppedIDs []string
+		var droppedAny bool
+		var ferr error
+		bt, droppedIDs, droppedAny, ferr = b.filterStoppedBatch(bt)
+		if ferr != nil {
+			return "", false, errors.Join(werr, ferr, b.Box.Restore(bt))
+		}
+		if droppedAny {
+			confirmStoppedHandoffs(b.socket, droppedIDs)
+			if empty, ferr := b.finishEmptyOrQuiet(bt, e.Name == "Stop"); empty {
+				bt.Notes = nil
+				werr = errors.Join(werr, ferr)
+			}
+		}
+	}
 	// Track active no-card handoff on this boss pane across turn boundaries:
 	// - Stop with no pending notes ends the turn -> clear @dev_active_handoff.
 	// - Stop blocking on a batch carrying a handoff -> stamp @dev_active_handoff at curPrompts.
@@ -233,41 +265,85 @@ func BossHookFor(c *tmux.Client, pane, agentKind string, input []byte, hint Hint
 	if len(bt.Notes) == 0 && actionNote == "" && (e.Name != "UserPromptSubmit" || !strings.Contains(e.Prompt, Header)) {
 		return "", false, werr
 	}
-	text := bt.String()
-	if actionNote != "" {
-		if text == "" {
-			text = actionNote
-		} else {
-			text = actionNote + "\n\n" + text
-		}
-	}
 	var list string
 	var listErr error
 	if len(bt.Notes) > 0 || (e.Name == "UserPromptSubmit" && strings.Contains(e.Prompt, Header)) {
 		list, listErr = openList(c, pane, e.Session)
 	}
 	listErr = errors.Join(werr, listErr)
-	switch {
-	case text == "":
-		text = list
-	case list != "":
-		text += "\n\n" + list
-	}
-	if text == "" {
-		return "", false, listErr
-	}
-	var v any = map[string]any{"decision": "block", "reason": text}
-	if e.Name == "UserPromptSubmit" {
-		v = promptContext(text)
-	}
-	data, err := json.Marshal(v)
-	if err != nil {
-		if rerr := b.Box.Restore(bt); rerr != nil {
-			return "", false, rerr
+	buildPayload := func() (string, any) {
+		text := bt.String()
+		if actionNote != "" {
+			if text == "" {
+				text = actionNote
+			} else {
+				text = actionNote + "\n\n" + text
+			}
 		}
-		return "", false, err
+		if len(bt.Notes) > 0 || (e.Name == "UserPromptSubmit" && strings.Contains(e.Prompt, Header)) {
+			switch {
+			case text == "":
+				text = list
+			case list != "":
+				text += "\n\n" + list
+			}
+		}
+		if text == "" {
+			return "", nil
+		}
+		var v any = map[string]any{"decision": "block", "reason": text}
+		if e.Name == "UserPromptSubmit" {
+			v = promptContext(text)
+		}
+		return text, v
 	}
-	return string(data), e.Name == "Stop", listErr
+	for range len(bt.Notes) + 1 {
+		text, v := buildPayload()
+		if text == "" {
+			return "", false, listErr
+		}
+		var data []byte
+		blocked, merr := b.withBatchApprovals(bt, time.Now, func() (bool, error) {
+			var jerr error
+			data, jerr = json.Marshal(v)
+			return jerr == nil, jerr
+		})
+		if len(blocked) > 0 {
+			var unconfirmed []Note
+			var derr error
+			bt, unconfirmed, derr = b.dropBlockedApprovals(bt, blocked)
+			rerr := b.reportUnconfirmedApprovals(c, control.RealClock, unconfirmed)
+			if derr != nil {
+				if len(BatchHandoffIDs(bt)) > 0 {
+					ClearBossActiveHandoff(c, pane)
+				}
+				return "", false, errors.Join(listErr, derr, rerr, b.Box.Restore(bt))
+			}
+			listErr = errors.Join(listErr, rerr)
+			if empty, ferr := b.finishEmptyOrQuiet(bt, e.Name == "Stop"); empty {
+				bt.Notes = nil
+				listErr = errors.Join(listErr, ferr)
+				if e.Name == "Stop" {
+					ClearBossActiveHandoff(c, pane)
+				}
+			}
+			continue
+		}
+		if merr != nil {
+			if len(BatchHandoffIDs(bt)) > 0 {
+				ClearBossActiveHandoff(c, pane)
+			}
+			return "", false, errors.Join(listErr, merr, b.Box.Restore(bt))
+		}
+		return string(data), e.Name == "Stop", listErr
+	}
+	if len(bt.Notes) > 0 {
+		if len(BatchHandoffIDs(bt)) > 0 {
+			ClearBossActiveHandoff(c, pane)
+		}
+		return "", false, errors.Join(listErr, errors.New("inbox: approval filter loop exhausted"), b.Box.Restore(bt))
+	}
+	return "", false, listErr
 }
 
 // openList is the open to do list of the boss session pane is in, after its items ticked by themselves, told once
@@ -312,12 +388,13 @@ func drainPending(c *tmux.Client, pane string) error {
 		return err
 	}
 	now := time.Now()
-	var carryErr error
 	if v.Name == Manager && v.ID != "" && v.Created != "" {
-		carryErr = carryPriorManager(v.Socket, sessionKey)
+		if err := carryPriorManager(v.Socket, sessionKey); err != nil {
+			return err
+		}
 	}
 	b := Boss{Name: v.Name, Box: box, socket: v.Socket}
-	return errors.Join(carryErr, b.pull(now), b.recoverRelays(v.Socket, now))
+	return errors.Join(b.pull(now), b.recoverRelays(v.Socket, now))
 }
 
 // drainPending moves the notes queued for boss while it was closed into b, its inbox, in one write; one b took before,
@@ -409,6 +486,20 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 	}
 	last, lerr := lastSession(c, pane, source, time.Now())
 	memCtx := ""
+	var memErr error
+	if includeMem && kind == agent.Codex && source == "startup" {
+		var name string
+		name, memErr = c.Run("display-message", "-p", "-t", pane, "#{session_name}")
+		if memErr != nil || strings.TrimSpace(name) == Manager {
+			includeMem = false
+			if memErr == nil {
+				memCtx, memErr = codexManagerContext()
+			}
+			if memErr != nil {
+				memCtx += "\n[dev] Startup context is incomplete. Report the error before acting: " + memErr.Error()
+			}
+		}
+	}
 	if includeMem {
 		memCtx = memoryContextForPane(c, pane, kind)
 	}
@@ -418,9 +509,9 @@ func startListFor(c *tmux.Client, pane, source, session, kind string, includeMem
 		// The boss still gets what it owes and its handoff, and why its list is missing
 		data, jerr := json.Marshal(hookContext("SessionStart", strings.TrimSpace(owed+"\n"+handoff)+
 			"\ndev couldn't give your list and notes ("+err.Error()+"): run dev todo and dev todo note."))
-		return string(data), errors.Join(verr, eerr, oerr, herr, lerr, err, jerr)
+		return string(data), errors.Join(verr, eerr, oerr, herr, lerr, memErr, err, jerr)
 	}
-	return out, errors.Join(verr, eerr, oerr, herr, lerr, err)
+	return out, errors.Join(verr, eerr, oerr, herr, lerr, memErr, err)
 }
 
 // lastSession writes a coordinator's last-session files on a fresh start or /clear, a boss's starting a new session in
@@ -477,6 +568,10 @@ func lastSession(c *tmux.Client, pane, source string, now time.Time) (string, er
 // bosses the manager closed lately, the fyi sent it lately and its own open threads, still active or waiting on it; all
 // of this tmux server.
 func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
+	return managerHistory(c, now, managerThreads)
+}
+
+func managerHistory(c *tmux.Client, now time.Time, threads func([]Thread, map[string]bool, time.Time) string) (string, error) {
 	_, err := WriteGone(c, now)
 	var lines []string
 	dir, derr := LastSessionDir()
@@ -526,7 +621,7 @@ func managerLastLine(c *tmux.Client, now time.Time) (string, error) {
 			lines = append(lines, "Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one):\n- "+
 				strings.Join(fyis, "\n- "))
 		}
-		if line := managerThreads(m.openThreads(Manager, now), running, now); line != "" {
+		if line := threads(m.openThreads(Manager, now), running, now); line != "" {
 			lines = append(lines, line)
 		}
 	}
@@ -557,7 +652,7 @@ func managerThreads(open []Thread, running map[string]bool, now time.Time) strin
 		parts = append(parts, "Your open threads: "+strings.Join(fresh, "; ")+".")
 	}
 	if len(waiting) > 0 {
-		parts = append(parts, "Idle over 24 h and on your turn: "+strings.Join(waiting, "; ")+".")
+		parts = append(parts, "Open threads quiet over 24 h, on your turn: "+strings.Join(waiting, "; ")+".")
 	}
 	if len(parts) > 0 {
 		parts = append(parts, answerOpenThreads+" Yours carry --kind; one with a closed boss waits for its next start.")
@@ -721,12 +816,21 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		return nil
 	}
 	var askErr error
-	if n.Kind == Decision {
+	if n.Kind == Decision && e.Call != "1" {
 		// Claude's own message ("Claude needs your permission") doesn't say what it asks; it still goes out
 		// when the dialog can't be read
 		var text string
 		if text, askErr = asked(c, w.Question, pane); text != "" {
 			n.Text, n.Key = text, Decision+"\x00"+text
+		}
+	}
+	if n.OnPage {
+		n.OnPage = false
+		// Watch passes a teammate over; a worker of a coordinator outside tmux is that one's to ask about
+		if ok && !mate && w.Outside == "" {
+			var err error
+			n.OnPage, err = b.Box.pageFirst(w.Session, w.Since, clk.Now())
+			askErr = errors.Join(askErr, err)
 		}
 	}
 	if mate {
@@ -740,7 +844,8 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		ownRow = rows[own]
 		wt = wait.FromOptions(ownRow.WaitUntil, ownRow.WaitReason)
 	}
-	retry, outageErr := outageHook(c, clk.Now(), ownRow, e, ok, w.Herd != "")
+	firstCall := e.Call == "1" && (ownRow.Prompts == "" || ownRow.Prompts == "0" || ownRow.Prompts == "1")
+	retry, outageErr := outageHook(c, clk.Now(), ownRow, e, ok && !firstCall, w.Herd != "")
 	if retry != "" {
 		n.Text += "; " + retry
 	}
@@ -762,7 +867,7 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 			n.Kind, n.Text, n.Quiet = Waits, wt.Phrase(clk.Now())+", dev wakes it then", false
 			n.Key = n.Kind + "\x00" + n.Text
 		}
-	case e.Name == "StopFailure" && ok && agent.ClaudeCommand(ownRow.Command):
+	case e.Name == "StopFailure" && ok && !firstCall && agent.ClaudeCommand(ownRow.Command):
 		// Only a boss's Watch resumes a Claude worker
 		var resume string
 		if resume, resumeErr = scheduleResume(c, clk.Now(), pane, input); resume != "" {
@@ -789,14 +894,17 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 	}
 	var spillErr error
 	var handErr error
-	if ok && n.Kind == Decision && w.Herd == "" && w.Outside == "" {
+	// The user took its question from the manager page to the terminal: no one relays it. A note that itself says the
+	// page has it (the hook that holds a Codex approval there) still goes out, in place of the one a hook before it sent
+	theirs := n.Kind == Decision && !n.OnPage && agent.UserAnswers(w.Answers, w.Question) != ""
+	if ok && !theirs && n.Kind == Decision && w.Herd == "" && w.Outside == "" {
 		n.Handed, handErr = handOver(c, clk, b, w, n)
 	}
 	if ok && n.Kind != Decision {
 		// The worker moved on: its hand-over mark goes, or a decision of the same second (@agent_since) would match it
 		handErr = b.Box.unhand(w.Session)
 	}
-	if w.Herd == "" || up(n.Kind) || e.Name == "UserPromptSubmit" {
+	if !theirs && (w.Herd == "" || up(n.Kind) || e.Name == "UserPromptSubmit") {
 		if ok {
 			if n.Kind == Finished {
 				if text, err := b.Box.spill(n); text != n.Text {
@@ -815,7 +923,20 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 		summary = clean(summary)
 	}
 	// After the boss's note, which a pane that can't take its own doesn't hold up; a new prompt has none
-	return errors.Join(askErr, outageErr, resumeErr, spillErr, handErr, err, setNote(c, pane, summary))
+	// The review line before the note that says finished: a close between the two reads no earlier turn's line
+	reviewErr := setReview(c, pane, n)
+	return errors.Join(askErr, outageErr, resumeErr, spillErr, handErr, err, reviewErr, setNote(c, pane, summary))
+}
+
+// setReview records on pane (OptReview) the review line the whole message of finished note n ends with, read before
+// its whitespace is collapsed; any other note, and a new prompt, unsets it.
+func setReview(c *tmux.Client, pane string, n Note) error {
+	if rounds, notFixed, ok := selector.ReviewFields(n.full); ok && n.Kind == Finished {
+		_, err := c.Run("set-option", "-p", "-t", pane, OptReview, fmt.Sprintf("review: rounds=%d not_fixed=%d", rounds, notFixed))
+		return err
+	}
+	_, err := c.Run("set-option", "-pu", "-t", pane, OptReview)
+	return err
 }
 
 // queueClosedManagerHook queues a boss's urgent hook note (Asks, Decision, Failed) to the closed
@@ -889,12 +1010,14 @@ func recordAsked(c *tmux.Client, pane string, w workerView, n Note, event string
 // logRateLimit writes a StopFailure at a rate limit, error raw, of session's agent pane r to the selector log; limited
 // reports one.
 func logRateLimit(session string, r paneRow, raw json.RawMessage) (limited bool, err error) {
-	entry := selector.Entry{Event: "rate_limit", Session: session, Project: r.Project, Agent: agent.Claude}
+	// Claude's model and account too: a Fable worker's hit ends claude_on_fable for its account for a while. The hook
+	// runs in the session's own environment, so the account is the session's
+	entry := selector.Entry{Event: "rate_limit", Session: session, Project: r.Project, Agent: agent.Claude, Model: r.Model, Account: selector.ClaudeAccount()}
 	switch {
 	case agent.AgyCommand(r.Command) && isRateLimitError(raw):
-		entry.Agent, entry.Model = agent.Agy, r.Model
+		entry.Agent, entry.Model, entry.Account = agent.Agy, r.Model, ""
 	case agent.OpenCodeCommand(r.Command) && openCodeLimit(raw):
-		entry.Agent, entry.Model = agent.OpenCode, r.Model
+		entry.Agent, entry.Model, entry.Account = agent.OpenCode, r.Model, ""
 	case string(raw) != `"rate_limit"`:
 		return false, nil
 	}
@@ -968,6 +1091,9 @@ func handOver(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note) (
 	}
 	// One per wait: a dialog read or not, its Notification and PermissionRequest are one question
 	n.Of, n.Key = b.Name, Decision+"\x00"+w.Since
+	if coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex {
+		n.DirectOnly = true
+	}
 	if gone, err := m.admit(c, func() error {
 		_, err := m.Box.Add(n, clk.Now())
 		return err
@@ -978,6 +1104,18 @@ func handOver(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note) (
 		s.health(w.Session).Handed = w.Since
 		return nil
 	}), Deliver(c, clk, m))
+}
+
+// pageFirst leaves worker's wait since to the /manager page: Watch has it asked once PageWait old (observe). ok reports
+// that it will: Watch went over the workers within watchedWithin, in a process still there. Else it is asked at once.
+func (b Box) pageFirst(worker, since string, now time.Time) (ok bool, err error) {
+	err = b.update(func(s *state) error {
+		if ok = unix(since) != 0 && now.Sub(time.Unix(s.Watched, 0)) <= watchedWithin && alive(s.Watcher); ok {
+			s.health(worker).Page = since
+		}
+		return nil
+	})
+	return ok && err == nil, err
 }
 
 // HandedToManager reports the decision worker pane shows, in trusted state, as one handOver gave the live Manager:
@@ -1056,6 +1194,9 @@ func deliverNote(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note
 	if n.Kind == Decision {
 		// Record already moved @agent_since into this wait: two dialogs alike in one turn are two notes
 		n.Key += "\x00" + w.Since
+		if b.Name == Manager && coordinatorKind(c, tmux.SessionTarget(Manager)) == agent.Codex {
+			n.DirectOnly = true
+		}
 	}
 	var added bool
 	gone, err := b.admit(c, func() (aerr error) {

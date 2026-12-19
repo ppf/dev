@@ -64,6 +64,12 @@ func withTerminal(t *testing.T, on bool) {
 	orig := hasTerminal
 	t.Cleanup(func() { hasTerminal = orig })
 	hasTerminal = func() bool { return on }
+	origWidth := routineWidth
+	t.Cleanup(func() { routineWidth = origWidth })
+	routineWidth = func(out io.Writer) (int, bool) {
+		width, known := origWidth(out)
+		return width, known || on
+	}
 }
 
 func TestRulesCLILifecycle(t *testing.T) {
@@ -230,6 +236,9 @@ func TestRulesAgentAndTerminalGuards(t *testing.T) {
 		{"CLAUDECODE", "1"},
 		{agent.MarkerEnv, agent.Codex},
 		{agent.MarkerEnv, agent.Agy},
+		{"CODEX_THREAD_ID", "01a2880b"},
+		{"CODEX_SANDBOX", "seatbelt"},
+		{"ANTIGRAVITY_AGENT", "1"},
 	} {
 		t.Run(env.key+"="+env.val, func(t *testing.T) {
 			t.Setenv("CLAUDECODE", "")

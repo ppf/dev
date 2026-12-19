@@ -68,7 +68,7 @@ func TestManagerMorningOwnerAndReceipt(t *testing.T) {
 					t.Fatal(status, err)
 				}
 			case "delayed ID":
-				if err != nil || !strings.Contains(status, "pending") || f.enters != 1 {
+				if err != nil || !strings.Contains(status, "Morning review") || f.enters != 1 {
 					t.Fatal(status, err)
 				}
 			default:
@@ -85,10 +85,48 @@ func TestManagerMorningOwnerAndReceipt(t *testing.T) {
 					t.Fatal(err)
 				}
 				status, err = ManagerMorning(f.client, clk, "", "", deadline)
-				if err != nil || !strings.Contains(status, "pending") || f.enters != 1 {
+				if err != nil || !strings.Contains(status, "Morning review") || f.enters != 1 {
 					t.Fatal(status, err)
 				}
 			}
 		})
+	}
+}
+
+func TestManagerMorningMidnightReceipt(t *testing.T) {
+	f := newDayFixture(t)
+	f.current = ""
+	now := time.Date(2026, 12, 19, 23, 59, 59, 990000000, time.Local)
+	b := f.boss.Box
+	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(d time.Duration) {
+		now = now.Add(d)
+		f.current = "fake"
+		if f.enters == 0 {
+			return
+		}
+		date := now.Format(time.DateOnly)
+		rec, err := readDay(b.dayPath(date), date)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !rec.Received {
+			if err := b.receiveDay(f.pane, f.current, rec.prompt()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}}
+	got, err := ManagerMorning(f.client, clk, f.pane, b.session, now.Add(time.Second))
+	if err != nil || !strings.Contains(got, "Morning review 2026-12-20") || f.enters != 1 {
+		t.Fatal(got, err)
+	}
+}
+
+func TestManagerMorningMidnightDraft(t *testing.T) {
+	f := newDayFixture(t)
+	now := time.Date(2026, 12, 19, 23, 59, 59, 990000000, time.Local)
+	clk := control.Clock{Now: func() time.Time { return now }, Sleep: func(d time.Duration) { now = now.Add(d) }}
+	got, err := ManagerMorning(f.client, clk, f.pane, f.boss.Box.session, now.Add(time.Second))
+	if !errors.Is(err, errDayUnconfirmed) || got != "" || f.enters != 0 || !strings.Contains(f.draft, "2026-12-19") {
+		t.Fatal(got, err, f.enters, f.draft)
 	}
 }

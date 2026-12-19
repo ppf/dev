@@ -37,9 +37,20 @@ func agyState(cmd *cobra.Command, c *tmux.Client, pane string, input []byte, sta
 	case agent.AgySessionStart:
 		return ev.Input, agent.Idle, true, false
 	case agent.AgyAsk:
+		call, err := inbox.CallPane(c, pane)
+		if err != nil {
+			fail(err)
+		}
+		if call || err != nil {
+			// ReadChecked needs the tool name until PostToolUse.
+			ev.Question = agent.Question{Tool: agent.AskUserQuestion}
+		}
 		if err := agent.RecordQuestion(c, pane, ev.Question); err != nil {
 			fail(err)
 			return nil, "", false, false
+		}
+		if call || err != nil {
+			return ev.Input, agent.Waiting, true, false
 		}
 		if err := inbox.CountDialog(c, pane, ev.Question, time.Now()); err != nil {
 			fail(err)
@@ -148,7 +159,9 @@ func newAgyDialogCmd() *cobra.Command {
 				}
 				capture, err := c.Run("capture-pane", "-p", "-t", pane)
 				if err == nil {
-					recorded, err = inbox.AgyPermission(c, clk, pane, st, capture)
+					recorded, err = inbox.AgyPermissionOnPage(c, clk, pane, st, capture, func() (bool, error) {
+						return cardOnPage(c, pane)
+					})
 				}
 				if err != nil && !recorded {
 					return logged(err)

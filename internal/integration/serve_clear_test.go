@@ -55,10 +55,11 @@ func newClearPage(t *testing.T) *clearPage {
 	return p
 }
 
-// serve starts a dev serve with the marks of a Claude session in the manager's own pane.
+// serve starts a dev serve with the marks of a Claude, a Codex and an Antigravity session in the manager's own pane.
 func (p *clearPage) serve() {
 	p.t.Helper()
-	p.url, p.srv = runServe(p.t, p.server, "CLAUDECODE=1", "DEV_AGENT=claude", "TMUX_PANE="+p.manager)
+	p.url, p.srv = runServe(p.t, p.server, "CLAUDECODE=1", "DEV_AGENT=claude", "CODEX_THREAD_ID=x", "CODEX_SANDBOX=seatbelt",
+		"ANTIGRAVITY_AGENT=1", "TMUX_PANE="+p.manager)
 	p.browser = p.paired(serve.ScopeBoard, serve.ScopeManager)
 }
 
@@ -199,17 +200,12 @@ func (p *clearPage) items() []todo.Shown {
 	return l.Items
 }
 
-// offer has dev put its offer on the manager's list.
+// offer puts an older dev's offer on the list of the manager, at rest.
 func (p *clearPage) offer() todo.Shown {
 	p.t.Helper()
 	p.T("set-option", "-p", "-t", p.manager, "@agent_since", strconv.FormatInt(time.Now().Add(-bossclear.IdleLimit-time.Minute).Unix(), 10))
-	if err := bossclear.Offer(p.tmux, control.RealClock, p.manager); err != nil {
-		p.t.Fatal(err)
-	}
+	oldOffer(p.t, p.list(), time.Now())
 	items := p.items()
-	if len(items) == 0 || !items[len(items)-1].ClearOffer {
-		p.t.Fatalf("❌ no offer: %+v", items)
-	}
 	return items[len(items)-1]
 }
 
@@ -470,10 +466,6 @@ func TestServeClearFailures(t *testing.T) {
 	}
 	open()
 	waitFor(t, "the manager rests", func() bool { return p.T("display", "-t", p.manager, "-p", "#{@agent_state}") == "idle" })
-	p.offer()
-	if items := p.items(); len(items) != 2 || items[0].Result != "offered again by dev" || items[1].Done {
-		t.Fatalf("❌ the offer after a killed clear, put again: %+v", items)
-	}
 	if code, body := p.do(p.browser, http.MethodPost, "v1/manager/clear", ""); code != http.StatusOK {
 		t.Fatalf("❌ the press after a killed clear: %d %s", code, body)
 	}

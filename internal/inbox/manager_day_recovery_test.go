@@ -194,12 +194,12 @@ func TestManagerDayBusyDispatch(t *testing.T) {
 	go func() { _, err := f.deliver(f.client, control.RealClock); result <- err }()
 	select {
 	case err := <-result:
-		lock.Close()
+		_ = lock.Close()
 		if !errors.Is(err, errDayBusy) {
 			t.Fatal(err)
 		}
 	case <-time.After(time.Second):
-		lock.Close()
+		_ = lock.Close()
 		<-result
 		t.Fatal("waited behind ordinary send")
 	}
@@ -219,7 +219,7 @@ func TestManagerDayPendingCompletion(t *testing.T) {
 	if p, err := b.claimManagerDay("%1", "fake", now); p != "" || err == nil || !strings.Contains(err.Error(), "pending") {
 		t.Fatal("receipt looks complete", err)
 	}
-	if err := f.runEffect(f.client, now, p, func() error { return nil }); err != nil {
+	if _, err := f.prepareMorning(f.client, p, now); err != nil {
 		t.Fatal(err)
 	}
 	if p, err := b.claimManagerDay("%1", "fake", now); p != "" || err != nil {
@@ -237,7 +237,7 @@ func TestManagerDayShortTakeLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer probe.Close()
+	defer func() { _ = probe.Close() }()
 	calls := 0
 	c := tmux.NewFake(func(a []string) (string, error) {
 		if err := syscall.Flock(int(probe.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); errors.Is(err, syscall.EWOULDBLOCK) {
@@ -380,7 +380,7 @@ func TestManagerDayInterruptedAfterReceipt(t *testing.T) {
 				}
 				date := now.Format(time.DateOnly)
 				d, err := readDay(b.dayPath(date), date)
-				if err != nil || !d.Received || d.Plan != nil || d.Effect != "pending" {
+				if err != nil || !d.Received || d.Summary != "" || d.Effect != "pending" {
 					t.Fatal(d, err)
 				}
 				state, err := b.locked()
