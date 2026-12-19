@@ -340,6 +340,7 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 						b.Lost()
 						continue
 					}
+					b.Back()
 					if l == firstUp {
 						if err := fx.ready(api, parent, logf); err != nil {
 							// No TUI: no state, so dev agent start times out naming this log
