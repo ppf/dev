@@ -83,6 +83,9 @@ type Config struct {
 	ManagerDecisions    func(ManagerDecisionsQuery) (ManagerDecisionsResponse, error)
 	ManagerRateDecision func(project string, seq uint64, verdict, whyNot, pick string, device *openbot.Device) (ManagerDecisionRateResult, error)
 	ManagerSetPolicy    func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
+	// ManagerRules is the decision rules as dev rules lists and dev rules show prints them, of project and of all
+	// projects, or every rule when project is empty.
+	ManagerRules func(project string) (ManagerRulesResponse, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
 	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
@@ -189,6 +192,7 @@ func Handler(cfg Config) http.Handler {
 		writeError(w, http.StatusBadRequest, "invalid image id")
 	})))
 	mux.Handle("GET /v1/manager/limits", mgrGuard(http.HandlerFunc(cfg.managerLimits)))
+	mux.Handle("GET /v1/manager/rules", mgrGuard(http.HandlerFunc(cfg.managerRules)))
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/dialogs/reply", answersGuard(fromPage(http.HandlerFunc(cfg.managerDialogReply))))
 	mux.Handle("POST /v1/manager/questions/reply", questionsGuard(fromPage(http.HandlerFunc(cfg.questionReply))))
