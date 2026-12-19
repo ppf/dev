@@ -3,6 +3,7 @@
 package integration
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/bossclear"
 	"github.com/ppf/dev/internal/control"
 )
@@ -307,6 +309,9 @@ func TestAgentClear(t *testing.T) {
 		write(dir, "save.md", handoff(dir))
 		write(dir, "nostart", "")
 		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-late", "", "start hook isn't done within 2s", "the proof prompt to send by hand first")
+		if got := opt(p, "@agent_state"); got != "idle" {
+			t.Errorf("❌ state with the empty box up = %q, want idle", got)
+		}
 		if out, e, st := dev(manager, "agent", "list"); st != "0" || !strings.Contains(out, "boss-late") {
 			t.Errorf("❌ dev agent list lacks boss-late: exit %s: %s\n%s", st, e, out)
 		}
@@ -326,6 +331,9 @@ func TestAgentClear(t *testing.T) {
 		stopped(t, env, []string{"--stall", "2s"}, manager, "boss-dialog", "", "start hook isn't done within 2s", "the proof prompt to send by hand first")
 		if out, e, st := dev(manager, "agent", "list"); st != "0" || !strings.Contains(out, "boss-dialog") {
 			t.Errorf("❌ dev agent list lacks boss-dialog: exit %s: %s\n%s", st, e, out)
+		}
+		if got := opt(p, "@agent_state") + " " + opt(p, "@agent_waiting_for"); got != "waiting not_ready" {
+			t.Errorf("❌ state with a dialog up = %q, want waiting not_ready", got)
 		}
 		send := func() (string, string) {
 			_, e, st := dev(manager, "agent", "prompt", "boss-dialog", "--kind", "own", "by hand")
@@ -360,6 +368,12 @@ func TestAgentClear(t *testing.T) {
 		hook("idle", "SessionStart", "s1")
 		if got := opt(p, "@agent_state") + " " + opt(p, "@agent_session"); got != "working s1" {
 			t.Errorf("❌ state and session = %q, want working s1", got)
+		}
+		if err := errors.Join(agent.Cleared(s.tmux, p, opt(p, "pane_current_command")), agent.ClearedReady(s.tmux, p)); err != nil {
+			t.Fatal(err)
+		}
+		if got := opt(p, "@agent_state"); got != "working" {
+			t.Errorf("❌ recording the cleared pane turned a working one %q", got)
 		}
 		hook("clear", "SessionEnd", "s1")
 		hook("idle", "SessionStart", "s2")

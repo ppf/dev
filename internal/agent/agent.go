@@ -449,7 +449,8 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 		}
 		args = append(args, cmd...)
 	}
-	if h.Event == "SessionStart" && h.Source == "clear" && s.ID != "" {
+	clearStart := h.Event == "SessionStart" && h.Source == "clear" && s.ID != ""
+	if clearStart {
 		for i, arg := range args {
 			if arg != ";" {
 				args[i] = tmuxQuote(arg)
@@ -459,7 +460,8 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 		args = []string{"if-shell", "-F", "-t", pane, "#{!=:#{@agent_session}," + s.ID + "}", strings.Join(args, " ")}
 	}
 	_, err := c.Run(args...)
-	if state == Clear || slices.Contains(TurnBounds, h.Event) {
+	// Not at /clear's start: its SessionEnd did, and a question since is the new conversation's
+	if state == Clear || slices.Contains(TurnBounds, h.Event) && !clearStart {
 		if sock := TmuxSocketFromEnv(); sock != "" {
 			if dir, derr := QuestionDetailDir(); derr == nil {
 				_ = RemoveQuestionDetail(dir, sock, pane)

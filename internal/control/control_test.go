@@ -735,7 +735,8 @@ func TestPromptCleared(t *testing.T) {
 		{"its hook came", []Status{hooked}, []string{dialog}, false, nil},
 	} {
 		for name, send := range map[string]func(*tmux.Client) error{
-			"Prompt": func(c *tmux.Client) error { _, err := Prompt(c, fakeClock(), "%1", "go"); return err },
+			"Prompt":               func(c *tmux.Client) error { _, err := Prompt(c, fakeClock(), "%1", "go"); return err },
+			"CheckPromptWaitReady": func(c *tmux.Client) error { return CheckPromptWaitReady(c, "%1") },
 			"PromptWait": func(c *tmux.Client) error {
 				_, err := PromptWait(c, fakeClock(), "%1", "go", time.Second, time.Minute)
 				if errors.Is(err, ErrStalled) {
@@ -749,7 +750,7 @@ func TestPromptCleared(t *testing.T) {
 				if err := send(r.client()); !errors.Is(err, tt.err) {
 					t.Fatalf("err %v, want %v", err, tt.err)
 				}
-				if sent := r.pasted != ""; sent != (tt.err == nil) {
+				if sent := r.pasted != ""; sent != (tt.err == nil && name != "CheckPromptWaitReady") {
 					t.Errorf("pasted %q on %v", r.pasted, tt.err)
 				}
 				if settled := strings.Contains(strings.Join(r.cmds, "\n"), "#{==:#{@agent_waiting_for},not_ready}} set-option -p -t %1 @agent_state idle"); settled != tt.settled {
@@ -757,6 +758,25 @@ func TestPromptCleared(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestPromptWaitClearTimeoutBeforeStall(t *testing.T) {
+	before := status("idle", "1")
+	before.Session = "s0"
+	r := &promptRig{statuses: []Status{before, {Command: "claude"}}}
+	_, err := PromptWait(r.client(), fakeClock(), "%1", "/clear", 10*time.Second, 5*time.Second)
+	if !errors.Is(err, ErrTimeout) || !strings.Contains(strings.Join(r.cmds, "\n"), "@agent_waiting_for not_ready") {
+		t.Errorf("err %v, want ErrTimeout and the pane registered: %q", err, r.cmds)
+	}
+}
+
+// A pane Claude left not ready, now running Codex: the leftover reason isn't Codex's.
+func TestCheckClearedBoxOtherAgent(t *testing.T) {
+	r := &promptRig{}
+	st := Status{Command: "codex", State: agent.Idle, StateCmd: "codex", WaitingFor: agent.NotReady}
+	if err := checkClearedBox(r.client(), "%1", st); err != nil {
+		t.Error(err)
 	}
 }
 

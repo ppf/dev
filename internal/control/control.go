@@ -646,7 +646,7 @@ func emptyBox(c *tmux.Client, pane string) (bool, error) {
 // checkClearedBox refuses a pane recorded idle from its screen after /clear (agent.ClearedReady) that shows no empty
 // input box any more: until a hook records its session, none would have reported a dialog.
 func checkClearedBox(c *tmux.Client, pane string, st Status) error {
-	if st.Trusted() != agent.Idle || st.Session != "" || st.WaitingFor != agent.NotReady {
+	if !agent.ClaudeCommand(st.Command) || st.Trusted() != agent.Idle || st.Session != "" || st.WaitingFor != agent.NotReady {
 		return nil
 	}
 	ready, err := emptyBox(c, pane)
@@ -1147,18 +1147,21 @@ func promptWait(c *tmux.Client, clk Clock, pane, text string, stall, timeout tim
 			if !clearing(st) {
 				return false, errGone
 			}
-			// SessionEnd unset the pane's state: without one no dev agent command finds the pane until a hook lands
-			err := agent.Cleared(c, pane, before.Command)
-			if err == nil {
-				_, err = ReadChecked(c, pane)
-			}
-			return false, errors.Join(fmt.Errorf("%w within %s", errClearing, stall), err)
+			return false, fmt.Errorf("%w within %s", errClearing, stall)
 		}
 		if !running && elapsed >= stall {
 			return false, fmt.Errorf("%w within %s", ErrStalled, stall)
 		}
 		return false, nil
 	})
+	if st.Trusted() == "" && clearing(st) && (errors.Is(err, errClearing) || errors.Is(err, ErrTimeout)) {
+		// SessionEnd unset the pane's state: without one no dev agent command finds the pane until a hook lands
+		cerr := agent.Cleared(c, pane, before.Command)
+		if cerr == nil {
+			_, cerr = ReadChecked(c, pane)
+		}
+		err = errors.Join(err, cerr)
+	}
 	if errors.Is(err, ErrTimeout) && !taken {
 		err = unpicked{err}
 	}
