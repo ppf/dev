@@ -431,8 +431,26 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
 	questions := dialogs.onPage(dir, auth)
 	questionsRun := questions.run
+	autoPerm := newAutoPermService(dialogs, questions, dir)
+	autoModeRun := autoPerm.run
 	if kind == serve.LAN { // no device may answer here: leave the questions to another dev serve
 		questionsRun = nil
+		autoModeRun = nil
+	}
+	dialogReply := func(req serve.DialogReply, device *openbot.Device, may func() bool) (serve.DialogReplyResult, error) {
+		res, err := dialogs.reply(req, device, may)
+		if err == nil && (res.Result == serve.ReplySent || res.Result == serve.ReplyOpen) {
+			resetAutoModeOnUserDialogIntervention(req.Session, req.Nonce)
+		}
+		return res, err
+	}
+	baseQuestionReply := routeQuestionReply(dialogs, questions)
+	questionReply := func(req serve.QuestionReply, device *openbot.Device, may func() bool) (serve.DialogReplyResult, error) {
+		res, err := baseQuestionReply(req, device, may)
+		if err == nil && (res.Result == pageask.Sent || res.Result == serve.ReplySent) {
+			resetAutoModeOnUserDialogIntervention(req.Session, req.Nonce)
+		}
+		return res, err
 	}
 	dialogsFn := dialogs.list
 	drainer := newManagerDrainer(tmux.New())
@@ -461,7 +479,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerDialogs:         dialogsFn,
 		MayAnswerDialogs:       auth.MayAnswer,
 		MayRate:                auth.MayRate,
-		ManagerDialogReply:     dialogs.reply,
+		ManagerDialogReply:     dialogReply,
 		ScrubHome:              screenHomeScrubber(),
 		ManagerSend:            drainer.Send,
 		ManagerQueueRemove:     drainer.Remove,
@@ -485,11 +503,12 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		AnswersGuard:           answersGuard,
 		QuestionsGuard:         questionsGuard,
 		MayAnswerQuestions:     auth.MayAnswerQuestions,
-		QuestionReply:          routeQuestionReply(dialogs, questions),
+		QuestionReply:          questionReply,
 		QuestionsOff:           func() (bool, error) { return pageask.Off(dir) },
 		ApprovalsOff:           func() (bool, error) { return pageask.OffApprovals(dir) },
 		QuestionsSwitch:        questions.flip,
 		QuestionsRun:           questionsRun,
+		AutoModeRun:            autoModeRun,
 		PushGuard:              pushGuard,
 		PushDir:                dir,
 		ManagerSendGuard:       mgrGuard,
@@ -1317,6 +1336,9 @@ func listenAndServe(ctx context.Context, stop func(), ln net.Listener, cfg serve
 	}
 	if cfg.QuestionsRun != nil {
 		go cfg.QuestionsRun(base)
+	}
+	if cfg.AutoModeRun != nil {
+		go cfg.AutoModeRun(base, actions)
 	}
 	h := serve.Handler(cfg)
 	counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

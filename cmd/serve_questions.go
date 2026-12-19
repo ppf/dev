@@ -36,6 +36,8 @@ type pageQuestions struct {
 	ours     atomic.Bool // this dev serve holds them, not another one on dir
 	// sessions is the names of the sessions pane of the tmux server of socket is in now; none once it is gone
 	sessions func(socket, pane string) ([]string, error)
+	// paneInfo is the dialogPane rows matching (socket, pane); used by checked Auto Mode replies.
+	paneInfo func(socket, pane string) ([]dialogPane, error)
 }
 
 // newPageQuestions holds questions while allowed says a device may answer them, approvals while allowedApprovals does.
@@ -64,13 +66,25 @@ func newPageQuestions(c *tmux.Client, dir, log string, allowed, allowedApprovals
 		}
 		return names, err
 	}
+	p.paneInfo = func(socket, pane string) (matched []dialogPane, err error) {
+		rows, err := tmux.Query[dialogPane](c, "list-panes", "-a")
+		for _, r := range rows {
+			if r.Pane == pane && r.Socket == socket {
+				matched = append(matched, r)
+			}
+		}
+		if tmux.IsNoServer(err) {
+			err = nil
+		}
+		return matched, err
+	}
 	return p
 }
 
 // onPage holds questions and approvals in dir as auth's devices may answer them; d lists them, and answers the approvals.
 func (d *dialogs) onPage(dir string, auth *serve.Auth) *pageQuestions {
 	p := newPageQuestions(d.c, dir, d.log, auth.AnyMayAnswerQuestions, auth.AnyMayAnswer)
-	d.held, d.approvals = p.list, p.replyApproval
+	d.held, d.approvals = p.list, p.replyApprovalChecked
 	return p
 }
 
@@ -185,7 +199,11 @@ type questionEntry struct {
 
 // reply answers the questions req was shown, or opens them in the terminal. Each reply is logged before the page hears of
 // it; without a log to write to nothing is sent.
-func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
+func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, may func() bool) (serve.DialogReplyResult, error) {
+	return p.replyChecked(req, device, may, nil)
+}
+
+func (p *pageQuestions) replyChecked(req serve.QuestionReply, device *openbot.Device, may func() bool, check func(serve.LiveDialog) error) (res serve.DialogReplyResult, err error) {
 	file, err := os.OpenFile(p.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return res, nothingSent("can't write the log of answers", err)
@@ -214,11 +232,32 @@ func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, m
 	switch {
 	case !p.ours.Load():
 		return res, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: this dev serve doesn't hold the questions: it is just starting (try again in a moment), or another one on this Mac does (answer on its page)")}
-	case !may():
-		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer questions")}
 	case p.approval(req.Nonce).Approval != nil:
 		// Its own right, which this route never checks: not to the terminal either
 		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("nothing was sent: an approval is answered with the right to answer permission prompts")}
+	}
+	if check != nil {
+		if h, ok := p.heldQuestion(req.Nonce); ok {
+			if h.Digest != req.Key {
+				res.Result = pageask.Changed
+				return res, nil
+			}
+			r, matched, perr := p.matchPane(h.Socket, h.Pane, req.Session)
+			if perr != nil {
+				return res, nothingSent("can't read the panes", perr)
+			}
+			if !matched {
+				res.Result = pageask.Changed
+				return res, nil
+			}
+			if cerr := check(heldDialog(h, r)); cerr != nil {
+				return res, cerr
+			}
+		}
+	}
+	switch {
+	case !may():
+		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer questions")}
 	case req.Terminal:
 		res.Result, err = p.broker.ToTerminal(req.Nonce, req.Key)
 	default:
@@ -228,6 +267,32 @@ func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, m
 		return res, serve.Refused{Code: http.StatusBadRequest, Err: fmt.Errorf("nothing was sent: %w", err)}
 	}
 	return res, nil
+}
+
+func (p *pageQuestions) heldQuestion(id string) (pageask.Held, bool) {
+	held, _ := p.list()
+	for _, h := range held {
+		if h.ID == id && h.Approval == nil {
+			return h, true
+		}
+	}
+	return pageask.Held{}, false
+}
+
+func (p *pageQuestions) matchPane(socket, pane, session string) (dialogPane, bool, error) {
+	if p.paneInfo == nil {
+		return dialogPane{}, false, nil
+	}
+	rows, err := p.paneInfo(socket, pane)
+	if err != nil {
+		return dialogPane{}, false, err
+	}
+	for _, r := range rows {
+		if r.Session == session {
+			return r, true, nil
+		}
+	}
+	return dialogPane{}, false, nil
 }
 
 // approval is the call held as id, by this dev serve or another on dir, if it is an approval; else its Approval is nil.
@@ -246,7 +311,11 @@ func (p *pageQuestions) approval(id string) pageask.Held {
 // the reply's line there, may the device's right to answer permission prompts, the only one that counts here. It does
 // nothing unless req names the session whose pane holds the approval now, and only a reply that names the command shown,
 // by its hash, to a card that had buttons allows or denies.
-func (p *pageQuestions) replyApproval(req serve.DialogReply, entry *answerEntry, may func() bool) (res serve.DialogReplyResult, ok bool, err error) {
+func (p *pageQuestions) replyApproval(req serve.DialogReply, entry *answerEntry, may func() bool) (serve.DialogReplyResult, bool, error) {
+	return p.replyApprovalChecked(req, entry, may, nil)
+}
+
+func (p *pageQuestions) replyApprovalChecked(req serve.DialogReply, entry *answerEntry, may func() bool, check func(serve.LiveDialog, *serve.DialogReply) error) (res serve.DialogReplyResult, ok bool, err error) {
 	h := p.approval(req.Nonce)
 	a := h.Approval
 	if a == nil {
@@ -263,9 +332,32 @@ func (p *pageQuestions) replyApproval(req serve.DialogReply, entry *answerEntry,
 		entry.Session = strings.Join(in, ", ")
 	}
 	sum := sha256.Sum256([]byte(a.Command))
-	switch {
-	case !p.ours.Load():
+	if !p.ours.Load() {
 		return res, true, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: another dev serve on this Mac holds the approval: answer on its page")}
+	}
+	if check != nil {
+		switch {
+		case len(in) == 0:
+			res.Result = serve.ReplyGone
+			return res, true, nil
+		case !here || req.Key != h.Digest || req.CommandSHA256 != hex.EncodeToString(sum[:]):
+			res.Result = serve.ReplyChanged
+			return res, true, nil
+		}
+		r, matched, perr := p.matchPane(h.Socket, h.Pane, req.Session)
+		if perr != nil {
+			return res, true, nothingSent("can't read the panes", perr)
+		}
+		if !matched {
+			res.Result = serve.ReplyChanged
+			return res, true, nil
+		}
+		if cerr := check(heldDialog(h, r), &req); cerr != nil {
+			return res, true, cerr
+		}
+		entry.Option = req.Option
+	}
+	switch {
 	case !may():
 		return res, true, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer permission prompts")}
 	case len(in) == 0:
@@ -275,7 +367,7 @@ func (p *pageQuestions) replyApproval(req serve.DialogReply, entry *answerEntry,
 	case req.Terminal:
 		entry.Answer = "terminal"
 		res.Result, err = p.broker.ToTerminal(req.Nonce, req.Key)
-	case req.Option > len(approvalOptions) || req.CommandSHA256 != hex.EncodeToString(sum[:]) || !approvalOnPage(*a):
+	case req.Option < 1 || req.Option > len(approvalOptions) || req.CommandSHA256 != hex.EncodeToString(sum[:]) || !approvalOnPage(*a):
 		res.Result = serve.ReplyChanged
 	default:
 		entry.Answer = approvalOptions[req.Option-1]

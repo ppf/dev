@@ -144,3 +144,13 @@ func resetAutoModeOnUserIntervention(boss string, itemID int) {
 	project := strings.TrimPrefix(boss, "boss-")
 	_ = store.RecordUserIntervention(project, itemID, time.Now())
 }
+
+// resetAutoModeOnUserDialogIntervention resets the shared consecutive fuse and clears dialog escalations on manual reply.
+// Always called after answers.log flock is released.
+func resetAutoModeOnUserDialogIntervention(session, nonce string) {
+	store, err := auto.Open()
+	if err != nil {
+		return
+	}
+	_ = store.RecordUserDialogIntervention(session, nonce, time.Now())
+}

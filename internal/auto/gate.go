@@ -14,11 +14,14 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// Known Auto Mode V1 action identifiers for [project.auto_mode].allow_actions.
+// Known Auto Mode action identifiers.
 const (
-	ActionTodoAnswer   = "todo_answer"
-	ActionMergeGreenPR = "merge_green_pr"
-	ActionMailSelfOnly = "mail_self_only"
+	ActionTodoAnswer          = "todo_answer"
+	ActionMergeGreenPR        = "merge_green_pr"
+	ActionMailSelfOnly        = "mail_self_only"
+	ActionPermissionAllowOnce = "permission_allow_once"
+	ActionPermissionDeny      = "permission_deny"
+	ActionQuestionAnswer      = "question_answer"
 )
 
 // Machine-readable deterministic gate refusal codes.
@@ -28,8 +31,11 @@ const (
 	GateBotMismatch          = "bot_mismatch"
 	GateProjectDisabled      = "project_disabled"
 	GateTodoDisabled         = "todo_disabled"
+	GatePermissionDisabled   = "permission_disabled"
 	GateHandOn               = "hand_on"
 	GateClearOffer           = "clear_offer"
+	GateReadOnly             = "read_only"
+	GatePermanentOption      = "permanent_option"
 	GateInvisibleChars       = "invisible_chars"
 	GateMaxConsecutive       = "max_consecutive"
 	GateActionNotAllowed     = "action_not_allowed"
@@ -37,6 +43,8 @@ const (
 	GateMailCCBCCNotEmpty    = "mail_cc_bcc_not_empty"
 	GateEscalated            = "escalated"
 	GateRevMismatch          = "rev_mismatch"
+	GateDialogChanged        = "dialog_changed"
+	GateInvalidChoice        = "invalid_choice"
 )
 
 // ErrRequestIDConflict is returned when a --request-id is reused with different decision parameters.

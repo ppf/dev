@@ -213,17 +213,24 @@ func formAnswer(f opencode.Form, picks []pageask.Pick) (map[string]any, error) {
 // server, any other to the Claude hook holding them.
 func routeQuestionReply(d *dialogs, p *pageQuestions) func(serve.QuestionReply, *openbot.Device, func() bool) (serve.DialogReplyResult, error) {
 	return func(req serve.QuestionReply, device *openbot.Device, may func() bool) (serve.DialogReplyResult, error) {
-		if strings.HasPrefix(req.Nonce, formPrefix) {
-			return d.replyForm(req, device, may)
-		}
-		return p.reply(req, device, may)
+		return routeQuestionReplyChecked(d, p, req, device, may, nil)
 	}
 }
 
-// replyForm answers the OpenCode form req was shown. As for a prompt (reply): the form is read from the worker's
+func routeQuestionReplyChecked(d *dialogs, p *pageQuestions, req serve.QuestionReply, device *openbot.Device, may func() bool, check func(serve.LiveDialog) error) (serve.DialogReplyResult, error) {
+	if strings.HasPrefix(req.Nonce, formPrefix) {
+		return d.replyFormChecked(req, device, may, check)
+	}
+	if p == nil {
+		return serve.DialogReplyResult{}, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: this dev serve doesn't hold the questions")}
+	}
+	return p.replyChecked(req, device, may, check)
+}
+
+// replyFormChecked answers the OpenCode form req was shown. As for a prompt (reply): the form is read from the worker's
 // server again right before, and any difference sends nothing; each reply is logged, without its texts; the log's lock
 // makes it one at a time, and may checks the device's right again after that wait.
-func (d *dialogs) replyForm(req serve.QuestionReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
+func (d *dialogs) replyFormChecked(req serve.QuestionReply, device *openbot.Device, may func() bool, check func(serve.LiveDialog) error) (res serve.DialogReplyResult, err error) {
 	file, err := os.OpenFile(d.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return res, nothingSent("can't write the log of answers", err)
@@ -277,6 +284,11 @@ func (d *dialogs) replyForm(req serve.QuestionReply, device *openbot.Device, may
 		if v.dlg.Key != req.Key {
 			gone = pageask.Changed
 			continue
+		}
+		if check != nil {
+			if cerr := check(v.dlg); cerr != nil {
+				return res, cerr
+			}
 		}
 		switch {
 		case !may():
