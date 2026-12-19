@@ -54,15 +54,13 @@ func questionsServer(t *testing.T, kind serve.Kind) (*httptest.Server, *pageQues
 	t.Setenv("XDG_STATE_HOME", state)
 	dir := filepath.Join(state, "dev", "serve")
 	cfg := serveConfig(io.Discard, dir, kind)
-	auth := serve.Auth{Dir: dir, BindKind: kind}
-	p := newPageQuestions(nil, dir, filepath.Join(dir, "answers.log"), auth.AnyMayAnswerQuestions, auth.AnyMayAnswer)
+	prompts := newDialogs(tmux.NewFake(func([]string) (string, error) { return "", nil }), filepath.Join(dir, "answers.log")) // no pane has one
+	p := prompts.onPage(dir, &serve.Auth{Dir: dir, BindKind: kind})
 	p.broker.Known = func(_, pane string) bool { return pane == "%1" }
 	p.sessions = func(_, pane string) ([]string, error) { return map[string][]string{"%1": {"asker"}}[pane], nil }
 	running := make(chan struct{})
 	p.broker.OnRun = func() { p.ours.Store(true); close(running) }
 	cfg.QuestionReply, cfg.QuestionsSwitch = p.reply, p.flip
-	prompts := newDialogs(tmux.NewFake(func([]string) (string, error) { return "", nil }), p.log) // no pane has one
-	prompts.approvals = p.replyApproval
 	cfg.ManagerDialogReply = prompts.reply
 	cfg.ManagerDialogs = func() ([]serve.LiveDialog, error) {
 		held, err := p.list()
@@ -522,6 +520,8 @@ func codexHookTmux(t *testing.T, own *bool) *hookTmux {
 			note = "none"
 		} else if n.OnPage {
 			note = "page"
+		} else if where, _ := h.userAnswers(); where != "" {
+			return nil // as WorkerHook: the user has it
 		}
 		h.mu.Lock()
 		h.notes = append(h.notes, note)
@@ -734,6 +734,22 @@ func TestCodexApprovalsOneToTerminal(t *testing.T) {
 		if where, notes := h.userAnswers(); where != agent.InTerminal || h.opts[agent.OptUserAnswers] != taken.ID+" "+agent.InTerminal || notes != "page page" {
 			t.Errorf("named first %v: the other allowed, the user answers %q by %q, notes %q", namedFirst, where, h.opts[agent.OptUserAnswers], notes)
 		}
+	}
+}
+
+// A hook stopped while it holds (Codex interrupted) takes its mark and sends no note: no dialog opens.
+func TestCodexApprovalStopped(t *testing.T) {
+	_, _, dir := questionsServer(t, serve.Loopback)
+	h := codexHookTmux(t, nil)
+	c := questionTmux()
+	if err := agent.MarkApproval(c, "%1", "Bash", "a", strconv.Itoa(os.Getpid()), ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := leavePage(c, dir, "%1", "Bash", "a", []byte(codexHookInput(t, "/w", "ls", "Why")), pageHold{held: true, stopped: true}); err != nil {
+		t.Fatal(err)
+	}
+	if where, notes := h.userAnswers(); where != "" || notes != "" || len(h.opts) != 0 {
+		t.Errorf("stopped, the user answers %q, notes %q, options %v", where, notes, h.opts)
 	}
 }
 

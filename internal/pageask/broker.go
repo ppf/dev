@@ -96,8 +96,9 @@ type holding struct {
 }
 
 type ended struct {
-	how string
-	at  time.Time
+	how      string
+	at       time.Time
+	approval bool
 }
 
 // Broker holds the questions and the Codex approvals whose hooks reach its socket, in dev serve.
@@ -293,7 +294,7 @@ func (b *Broker) end(h *holding, how string) {
 	if b.ended == nil {
 		b.ended = map[string]ended{}
 	}
-	b.ended[h.ID] = ended{how, now}
+	b.ended[h.ID] = ended{how, now, h.Approval != nil}
 }
 
 func (b *Broker) serve(ctx context.Context, c *conn) {
@@ -400,6 +401,17 @@ func (b *Broker) find(id, digest string) (*holding, string) {
 		return nil, Taken
 	}
 	return h, ""
+}
+
+// ApprovalEnd is what became of the approval id, as an answer too late is told; "" for one held still, or never.
+func (b *Broker) ApprovalEnd(id string) string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.ended[id].approval {
+		return ""
+	}
+	_, how := b.find(id, "")
+	return how
 }
 
 // Answer gives the question id, shown with digest, the picks: once, the first one wins. An error is the picks' own, or

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -220,10 +221,10 @@ func TestApprovalsRight(t *testing.T) {
 
 	// The pane went to another session, or is gone: a reply to the card of before does nothing
 	sessions := p.sessions
-	for _, in := range [][]string{{"mover"}, nil} {
+	for want, in := range map[string][]string{"changed": {"mover"}, "gone": nil} {
 		p.sessions = func(_, _ string) ([]string, error) { return in, nil }
 		for _, body := range []string{allow, approvalReply(held, `"terminal":true`)} {
-			if code, got := answer(body, phone); code != http.StatusConflict || !strings.Contains(got, `"changed"`) {
+			if code, got := answer(body, phone); code != http.StatusConflict || !strings.Contains(got, `"`+want+`"`) {
 				t.Errorf("the pane in %q, %s: %d %s", in, body, code, got)
 			}
 		}
@@ -250,13 +251,23 @@ func TestApprovalsRight(t *testing.T) {
 	}
 	stillHeld("after the replies that don't match")
 
+	// The route's own look at the right passed, and then the reply waited for the log
+	for _, req := range []serve.DialogReply{{Option: 1}, {Terminal: true}} {
+		req.Session, req.Nonce, req.Key, req.CommandSHA256 = "asker", held.ID, held.Digest, sha(command)
+		var refused serve.Refused
+		if _, ok, err := p.replyApproval(req, &answerEntry{}, func() bool { return false }); !ok || !errors.As(err, &refused) || refused.Code != http.StatusForbidden {
+			t.Errorf("the right gone meanwhile, %+v: %v, %v", req, ok, err)
+		}
+	}
+	stillHeld("after the right went meanwhile")
+
 	if code, got := answer(allow, phone); code != http.StatusOK || !strings.Contains(got, `"sent"`) {
 		t.Errorf("allow: %d %s", code, got)
 	}
 	if got := <-out; got+"\n" != codexAllow {
 		t.Errorf("after allow the hook prints %s", got)
 	}
-	if code, got := answer(strings.Replace(allow, `"option":1`, `"option":2`, 1), phone); code != http.StatusConflict || strings.Contains(got, `"sent"`) {
+	if code, got := answer(strings.Replace(allow, `"option":1`, `"option":2`, 1), phone); code != http.StatusOK || !strings.Contains(got, `"taken"`) {
 		t.Errorf("a second answer: %d %s", code, got)
 	}
 
@@ -282,6 +293,9 @@ func TestApprovalsRight(t *testing.T) {
 	}
 	if got := <-out; got != "" {
 		t.Errorf("to the terminal the hook prints %s", got)
+	}
+	if _, got := answer(approvalReply(held, `"option":1`), phone); !strings.Contains(got, `"terminal"`) {
+		t.Errorf("allowed once it is in the terminal: %s", got)
 	}
 
 	// The right taken away: no reply any more, and the approval goes to the terminal
@@ -411,5 +425,50 @@ func TestHeldBesideOpenDialog(t *testing.T) {
 	got, err := p.d.list()
 	if err != nil || len(got) != 2 || got[0].Held || got[0].Nonce != "" || got[0].Key != open.Key || !got[1].Held || got[1].Nonce != open.Nonce {
 		t.Errorf("list: %+v, %v", got, err)
+	}
+}
+
+// Codex's own dialog, open once the user took its approval to the terminal, is a card of its screen for a device that
+// answers prompts; any other learns only that the session waits, with another approval held beside it too.
+func TestApprovalInTerminalUnread(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	p.command, p.stateCmd = "codex", "codex"
+	p.question = `{"tool":"Bash","nonce":"second","taken":"first"}`
+	p.screen = `› go
+    ▸ Running cat secret-file
+
+  Would you like to run the following command?
+
+  Environment: local
+
+  Reason: Secret reason?
+
+  $ cat secret-file
+
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with ` + "`cat secret-file`" + ` (p)
+  3. No, and tell Codex what to do differently (esc)
+
+  Press enter to confirm or esc to cancel
+`
+	held := []pageask.Held{{ID: "second", Digest: "dig", Socket: "/tmp/s", Pane: "%9", Approval: &pageask.Approval{Tool: "Bash", Command: "rm secret-two", Cwd: "/w"}}}
+	p.d.held = func() ([]pageask.Held, error) { return held, nil }
+	list := func(may bool) string {
+		t.Helper()
+		w := httptest.NewRecorder()
+		open := func(next http.Handler) http.Handler { return next }
+		serve.Handler(serve.Config{Guard: open, Pair: http.NotFoundHandler(), ManagerDialogs: p.d.list, MayAnswerDialogs: func(*http.Request) bool { return may },
+			MayAnswerQuestions: func(*http.Request) bool { return true }}).ServeHTTP(w, httptest.NewRequest(http.MethodGet, "http://127.0.0.1:1/v1/manager/dialogs", nil))
+		return w.Body.String()
+	}
+	if got := list(true); !strings.Contains(got, "cat secret-file") || !strings.Contains(got, "rm secret-two") || strings.Count(got, `"session"`) != 2 {
+		t.Errorf("a device that answers prompts sees %s", got)
+	}
+	for range 2 {
+		got := list(false)
+		if strings.Contains(strings.ToLower(got), "secret") || strings.Contains(got, `"nonce"`) || strings.Contains(got, `"key"`) || strings.Count(got, `"session": "w"`) != 1 {
+			t.Errorf("%d held beside it, a device with the right to questions sees %s", len(held), got)
+		}
+		held, p.question = nil, `{"tool":"Bash","nonce":"first"}`
 	}
 }

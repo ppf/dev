@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -109,6 +108,7 @@ type Config struct {
 	// QuestionsOff is whether the user turned the questions on the page off; QuestionsSwitch does it, with approvals for
 	// the Codex approvals held there too.
 	QuestionsOff    func() (bool, error)
+	ApprovalsOff    func() (bool, error) // QuestionsOff for those approvals
 	QuestionsSwitch func(on, approvals bool) error
 	// QuestionsRun holds the questions until ctx ends.
 	QuestionsRun func(ctx context.Context)
@@ -592,6 +592,12 @@ func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
 			st.QuestionsOff = true // as the broker takes it
 		}
 	}
+	if cfg.ApprovalsOff != nil && st.AnswersPrompts {
+		if st.ApprovalsOff, err = cfg.ApprovalsOff(); err != nil {
+			log.Printf("dev serve: the approvals' switch: %v", err)
+			st.ApprovalsOff = true
+		}
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }
@@ -652,7 +658,7 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prompts, questions := cfg.mayAnswer(r), cfg.mayAnswerQuestions(r)
-	shown := []LiveDialog{}
+	shown, told := []LiveDialog{}, map[string]bool{}
 	for _, d := range dialogs {
 		may := prompts
 		if len(d.Questions) > 0 {
@@ -660,10 +666,11 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case may:
-		case d.Held: // once a session: two of them look the same
-			if slices.ContainsFunc(shown, func(s LiveDialog) bool { return s.Held && s.Session == d.Session }) {
+		case d.Held || d.Agent == "Codex": // once a session: two of them look the same
+			if told[d.Session] {
 				continue
 			}
+			told[d.Session] = true
 			d = d.waits()
 		default:
 			d.NoRight, d.ReadOnly = !d.ReadOnly, true

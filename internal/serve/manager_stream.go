@@ -102,10 +102,10 @@ type LiveQuestionOption struct {
 	Recommended bool   `json:"recommended,omitempty"`
 }
 
-// waits is all a device without the right to answer d, a Held prompt, learns of it: who waits, and since when.
+// waits is all a device without the right to answer d, a Codex approval, learns of it: who waits, where and since when.
 func (d LiveDialog) waits() LiveDialog {
 	return LiveDialog{Session: d.Session, Project: d.Project, Boss: d.Boss, Agent: d.Agent, Tool: d.Tool, OpenedAt: d.OpenedAt, GotoCmd: d.GotoCmd,
-		Held: true, Answered: d.Answered, ReadOnly: true, NoRight: true}
+		Held: d.Held, Answered: d.Answered, ReadOnly: true, NoRight: d.Held} // one in the terminal no device answers
 }
 
 // scrub puts all d shows of the prompt through f.
@@ -393,6 +393,8 @@ type ManagerState struct {
 	AnswersQuestions bool `json:"answers_questions,omitempty"`
 	// QuestionsOff: the user turned them off, so they open in the terminal.
 	QuestionsOff bool `json:"questions_off,omitempty"`
+	// ApprovalsOff: the same of the Codex approvals, for a device with AnswersPrompts.
+	ApprovalsOff bool `json:"approvals_off,omitempty"`
 	// MayRate: the requesting device may rate decisions/handoffs and overrule decisions.
 	MayRate bool `json:"may_rate,omitempty"`
 }

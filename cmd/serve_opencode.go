@@ -96,7 +96,7 @@ func openCodePrompt(api *opencode.Client, p opencode.Permission) (openCodeText, 
 	body, cut := clip(c.body, maxOpenCodeBody)
 	c.whole = c.whole && !cut
 	if p.Action == "shell" { // an edit's patch has a blank at the end of each empty line
-		body = markCommand(body)
+		body, c.head = markCommand(body), markCommand(c.head)
 	}
 	c.title, c.head, c.body, c.note = markUnseen(c.title), markUnseen(c.head), markUnseen(body), markUnseen(c.note)
 	return c, err

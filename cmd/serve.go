@@ -422,8 +422,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
 	}
 	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
-	questions := newPageQuestions(tmux.New(), dir, dialogs.log, auth.AnyMayAnswerQuestions, auth.AnyMayAnswer)
-	dialogs.held, dialogs.approvals = questions.list, questions.replyApproval
+	questions := dialogs.onPage(dir, auth)
 	questionsRun := questions.run
 	if kind == serve.LAN { // no device may answer here: leave the questions to another dev serve
 		questionsRun = nil
@@ -480,6 +479,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		MayAnswerQuestions:    auth.MayAnswerQuestions,
 		QuestionReply:         questions.reply,
 		QuestionsOff:          func() (bool, error) { return pageask.Off(dir) },
+		ApprovalsOff:          func() (bool, error) { return pageask.OffApprovals(dir) },
 		QuestionsSwitch:       questions.flip,
 		QuestionsRun:          questionsRun,
 		PushGuard:             pushGuard,

@@ -75,6 +75,14 @@ func UnmarkApproval(c *tmux.Client, pane string) error {
 	return err
 }
 
+// NewApproval takes MarkApproval's InTerminal mark from pane as its Codex asks another approval: the one the user took
+// there came before, so the new one's note must not wait behind it. A call held on the page keeps its mark.
+func NewApproval(c *tmux.Client, pane string) error {
+	unset := "set-option -pu -t " + pane + " "
+	_, err := c.Run("if-shell", "-F", "-t", pane, "#{m:* "+InTerminal+",#{"+OptUserAnswers+"}}", unset+OptQuestion+" ; "+unset+OptUserAnswers)
+	return err
+}
+
 // TakenToTerminal is the call id of q, a dialog's PermissionRequest, which Claude sends without one, when the user took
 // that call from the manager page to the terminal; else "".
 func TakenToTerminal(c *tmux.Client, pane string, q Question) (string, error) {

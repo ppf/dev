@@ -63,6 +63,13 @@ func newPageQuestions(c *tmux.Client, dir, log string, allowed, allowedApprovals
 	return p
 }
 
+// onPage holds questions and approvals in dir as auth's devices may answer them; d lists them, and answers the approvals.
+func (d *dialogs) onPage(dir string, auth *serve.Auth) *pageQuestions {
+	p := newPageQuestions(d.c, dir, d.log, auth.AnyMayAnswerQuestions, auth.AnyMayAnswer)
+	d.held, d.approvals = p.list, p.replyApproval
+	return p
+}
+
 // run holds questions until ctx ends. Where it can't, they open in the terminal.
 func (p *pageQuestions) run(ctx context.Context) {
 	defer p.ours.Store(false)
@@ -230,7 +237,7 @@ func (p *pageQuestions) approval(id string) pageask.Held {
 }
 
 // replyApproval answers the held approval req names with its option, 1 to allow and 2 to deny, or opens its dialog in
-// the terminal; ok=false when req names none, and nothing was done. dialogs.reply calls it with the log open: entry is
+// the terminal, or says what became of one that is held no more; ok=false when req names none, and nothing was done. dialogs.reply calls it with the log open: entry is
 // the reply's line there, may the device's right to answer permission prompts, the only one that counts here. It does
 // nothing unless req names the session whose pane holds the approval now, and only a reply that names the command shown,
 // by its hash, to a card that had buttons allows or denies.
@@ -238,7 +245,8 @@ func (p *pageQuestions) replyApproval(req serve.DialogReply, entry *answerEntry,
 	h := p.approval(req.Nonce)
 	a := h.Approval
 	if a == nil {
-		return res, false, nil
+		res.Result = p.broker.ApprovalEnd(req.Nonce)
+		return res, res.Result != "", nil
 	}
 	entry.Tool = a.Tool
 	in, err := p.sessions(h.Socket, h.Pane)
@@ -255,6 +263,8 @@ func (p *pageQuestions) replyApproval(req serve.DialogReply, entry *answerEntry,
 		return res, true, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: another dev serve on this Mac holds the approval: answer on its page")}
 	case !may():
 		return res, true, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer permission prompts")}
+	case len(in) == 0:
+		res.Result = serve.ReplyGone
 	case !here:
 		res.Result = serve.ReplyChanged
 	case req.Terminal:

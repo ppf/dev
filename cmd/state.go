@@ -289,6 +289,11 @@ func newStateCmd() *cobra.Command {
 			if agy && hook.Event == "SessionStart" {
 				return nil
 			}
+			if codex && hook.Event == "PermissionRequest" {
+				if err := agent.NewApproval(c, pane); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
+				}
+			}
 			input, err = inbox.CallNotification(c, pane, hook, input)
 			if err != nil {
 				return err

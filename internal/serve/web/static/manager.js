@@ -1612,13 +1612,22 @@ async function replyQuestions(d, terminal) {
   await refreshAll(false);
 }
 
+// asksOff is whether all this device's switch turns is off already: one that answers Codex approvals too turns both.
+const asksOff = st => !!st.questions_off && (!st.answers_prompts || !!st.approvals_off);
+
+function askSwitchText(st) {
+  const asks = st.questions_off ? 'Pytania Claude otwierają się w terminalu' : 'Na pytania Claude odpowiadasz na tej stronie';
+  if (!st.answers_prompts || !st.approvals_off === !st.questions_off) return asks + '.';
+  return asks + (st.approvals_off ? ', zgody Codeksa otwierają się w terminalu.' : ', na zgody Codeksa odpowiadasz na tej stronie.');
+}
+
 function renderAskSwitch() {
   const row = byId('ask-switch'), st = ui.managerState;
   row.hidden = !ui.paired || !st?.answers_questions;
   if (row.hidden) return;
-  byId('ask-switch-text').textContent = st.questions_off ? 'Pytania Claude otwierają się w terminalu.' : 'Na pytania Claude odpowiadasz na tej stronie.';
+  byId('ask-switch-text').textContent = askSwitchText(st);
   const btn = byId('ask-switch-btn');
-  btn.textContent = st.questions_off ? 'Włącz na stronie' : 'Wyłącz';
+  btn.textContent = asksOff(st) ? 'Włącz na stronie' : 'Wyłącz';
   btn.disabled = ui.askSwitching;
 }
 
@@ -1628,7 +1637,7 @@ async function switchAsks() {
   renderAskSwitch();
   let error = 'Mac nie potwierdził zmiany. Sprawdź, czy działa.';
   try {
-    const res = await api('POST', '/v1/manager/questions/switch', { on: !!ui.managerState.questions_off }, REPLY_TIMEOUT_MS);
+    const res = await api('POST', '/v1/manager/questions/switch', { on: asksOff(ui.managerState) }, REPLY_TIMEOUT_MS);
     error = res.ok ? '' : res.data?.error || error;
   } catch {}
   ui.askSwitching = false;

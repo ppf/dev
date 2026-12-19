@@ -115,7 +115,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, answers_questions: ctx.answersQuestions || undefined, questions_off: ctx.questionsOff || undefined, may_rate: ctx.mayRateAllowed || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, answers_questions: ctx.answersQuestions || undefined, questions_off: ctx.questionsOff || undefined, approvals_off: ctx.approvalsOff || undefined, may_rate: ctx.mayRateAllowed || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion });
     }
     if (p.startsWith('/v1/manager/queue/') && opts.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/v1/manager/queue/'.length));
@@ -3937,7 +3937,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     await show({ ...ask, read_only: true, no_right: true, unseen: true });
     check('unseen characters are warned of', textOf(box).includes('niewidoczne znaki'));
 
-    const row = els['ask-switch'], btn = els['ask-switch-btn'];
+    const row = els['ask-switch'], btn = els['ask-switch-btn'], promptsWere = ctx.answersPrompts;
+    ctx.answersPrompts = false;
     ctx.questionsOff = false;
     await show();
     check('with the right the switch row shows what is on', row.hidden === false && els['ask-switch-text'].textContent === 'Na pytania Claude odpowiadasz na tej stronie.' && btn.textContent === 'Wyłącz');
@@ -3953,6 +3954,17 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     btn.on.click();
     await settle();
     check('a refusal is shown, and the row stays', JSON.stringify(ctx.switchPosts.at(-1)) === '{"on":false}' && btn.disabled === false && els['inbox-banner'].textContent.includes('dev serve is gone'));
+    // A device that answers Codex approvals too turns both: one press turns off whatever is still on
+    ctx.answersPrompts = true;
+    for (const [asks, approvals, text, label] of [[true, true, 'Pytania Claude otwierają się w terminalu.', 'Włącz na stronie'], [true, false, 'Pytania Claude otwierają się w terminalu, na zgody Codeksa odpowiadasz na tej stronie.', 'Wyłącz'],
+      [false, true, 'Na pytania Claude odpowiadasz na tej stronie, zgody Codeksa otwierają się w terminalu.', 'Wyłącz']]) {
+      [ctx.questionsOff, ctx.approvalsOff] = [asks, approvals];
+      await run('refreshAll(false)');
+      btn.on.click();
+      await settle();
+      check(`questions off ${asks}, approvals off ${approvals}: said, and one press turns off what is on`, els['ask-switch-text'].textContent === text && btn.textContent === label && ctx.switchPosts.at(-1).on === (label !== 'Wyłącz'));
+    }
+    [ctx.questionsOff, ctx.approvalsOff, ctx.answersPrompts] = [false, undefined, promptsWere];
     ctx.answersQuestions = false;
     await run('refreshAll(false)');
     check('without the right there is no switch row', row.hidden === true);
