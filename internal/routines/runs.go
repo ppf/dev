@@ -98,12 +98,12 @@ func (r Run) Outcome() string {
 var userID = os.Geteuid
 
 // own refuses an open file of another type than kind, or of another user.
-func own(fd int, kind uint32) error {
+func own(fd, kind int) error {
 	var st unix.Stat_t
 	switch err := unix.Fstat(fd, &st); {
 	case err != nil:
 		return err
-	case uint32(st.Mode)&unix.S_IFMT != kind:
+	case int(st.Mode)&unix.S_IFMT != kind:
 		return errors.New("must be a regular file")
 	case int(st.Uid) != userID():
 		return errors.New("belongs to another user")
