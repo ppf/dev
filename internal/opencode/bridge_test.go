@@ -857,7 +857,9 @@ func TestBridgeResyncInGrace(t *testing.T) {
 	readDown := func(s int) func(*Bridge) error {
 		return func(b *Bridge) error { return b.Resync(nil, nil, nil, nil, at(s)) }
 	}
-	newKid := func(b *Bridge) error { b.Back(); return b.Resync([]string{"ses_new"}, nil, nil, nil, at(3)) }
+	missed := func(s int, kid string) func(*Bridge) error {
+		return func(b *Bridge) error { b.Back(); return b.Resync([]string{kid}, nil, nil, nil, at(s)) }
+	}
 	tick := func(s int) func(*Bridge) error { return func(b *Bridge) error { return b.Tick(at(s)) } }
 	lost := func(b *Bridge) error { b.Lost(); return nil }
 	restart := func(b *Bridge) error { return b.Handle(kid[0], at(4)) }
@@ -880,7 +882,11 @@ func TestBridgeResyncInGrace(t *testing.T) {
 		{"a read with the stream still down", []Event{rootEnds, kidEnds},
 			[]func(*Bridge) error{lost, readDown(4), tick(5), resync(6, root), tick(60)}, []string{"started"}},
 		{"a subagent's whole turn missed", []Event{kidEnds},
-			[]func(*Bridge) error{lost, newKid, restart, tick(60)}, []string{"started"}},
+			[]func(*Bridge) error{lost, missed(3, "ses_new"), restart, tick(60)}, []string{"started"}},
+		{"another turn of a known subagent missed", []Event{kidEnds},
+			[]func(*Bridge) error{lost, missed(3, "ses_kid"), restart, tick(60)}, []string{"started"}},
+		{"lost twice: the deadline stays", []Event{kidEnds},
+			[]func(*Bridge) error{lost, missed(3, "ses_kid"), lost, missed(7, "ses_kid"), tick(8)}, []string{"started", "finished "}},
 		{"the subagent's end missed", []Event{rootEnds},
 			[]func(*Bridge) error{lost, resync(3, nil), restart, tick(60)}, []string{"started"}},
 		{"both ends missed", nil,
@@ -960,7 +966,7 @@ func TestBridgeRetriesTurnEnd(t *testing.T) {
 	}
 }
 
-// What a background subagent asks between a turn's end the pane didn't get and its next write is shown after that.
+// What a background subagent asks between a turn's end the pane didn't get and its next write is shown once, after that.
 func TestBridgeTurnEndKeepsLaterAsk(t *testing.T) {
 	fx := &fakeFx{}
 	b := NewBridge("ses_root", fx)
@@ -979,7 +985,7 @@ func TestBridgeTurnEndKeepsLaterAsk(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if want := []string{"started", "asked per_1 shell", "interrupted", "asked per_1 shell"}; !slices.Equal(fx.got, want) {
+	if want := []string{"started", "interrupted", "asked per_1 shell"}; !slices.Equal(fx.got, want) {
 		t.Fatalf("got %q, want %q", fx.got, want)
 	}
 }
