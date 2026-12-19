@@ -243,3 +243,27 @@ func TestForms(t *testing.T) {
 		t.Error("a server's error is no error")
 	}
 }
+
+func TestReplyForm(t *testing.T) {
+	var got string
+	status := http.StatusNoContent
+	c := fakeServer(t, "pw", func(w http.ResponseWriter, r *http.Request, body []byte) {
+		got = r.Method + " " + r.URL.Path + " " + string(body)
+		w.WriteHeader(status)
+		if status == http.StatusConflict {
+			_, _ = w.Write([]byte(`{"_tag":"FormAlreadySettledError","id":"frm_1"}`))
+		}
+	})
+	err := c.ReplyForm("ses_1", "frm_1", map[string]any{"q0": "Diff", "q1": []string{"Usage", "own"}})
+	if want := `POST /api/session/ses_1/form/frm_1/reply {"answer":{"q0":"Diff","q1":["Usage","own"]}}`; err != nil || got != want {
+		t.Errorf("sent %q, %v; want %q", got, err, want)
+	}
+	status = http.StatusConflict
+	if err := c.ReplyForm("ses_1", "frm_1", map[string]any{"q0": "Diff"}); !FormSettled(err) || !Unsent(err) {
+		t.Errorf("a settled form: %v", err)
+	}
+	status = http.StatusBadRequest
+	if err := c.ReplyForm("ses_1", "frm_1", nil); err == nil || FormSettled(err) {
+		t.Errorf("a refused answer: %v", err)
+	}
+}

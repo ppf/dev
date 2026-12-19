@@ -546,8 +546,8 @@ func answersDevice() (bool, error) {
 	return slices.ContainsFunc(devices, func(d serve.PairedDeviceInfo) bool { return d.Answers }), err
 }
 
-// AskedForm records the form's questions as what the pane waits on. Its card on /manager is read-only, so the boss is
-// told as of any question the user answers in the terminal.
+// AskedForm records the form's questions as what the pane waits on, and tells the boss whether the user can answer
+// them on /manager.
 func (fx *openCodeEffects) AskedForm(f opencode.Form) error {
 	if live, err := fx.live(); !live {
 		return paneError(err)
@@ -567,8 +567,13 @@ func (fx *openCodeEffects) AskedForm(f opencode.Form) error {
 	if _, err := fx.c.Run("set-option", "-p", "-t", fx.pane, opencode.OptForm, f.SessionID+" "+f.ID, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptAsk); err != nil {
 		return errors.Join(big, paneError(err))
 	}
-	return errors.Join(big, fx.record(agent.Waiting, map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
-		"title": "Asks a question", "message": q.Ask()}, true))
+	fields := map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
+		"title": "Asks a question", "message": q.Ask()}
+	onPage, err := formOnPage(f)
+	if onPage {
+		fields[inbox.OnPageField] = "1"
+	}
+	return errors.Join(big, err, fx.record(agent.Waiting, fields, true))
 }
 
 func formQuestion(f opencode.Form) agent.Question {
