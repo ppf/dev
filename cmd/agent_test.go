@@ -1231,7 +1231,7 @@ func TestPickOldFloorSetting(t *testing.T) {
 func TestAgentFromLowWeekRetryFullEffort(t *testing.T) {
 	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"} {
 		t.Setenv(k, "")
-		os.Unsetenv(k)
+		_ = os.Unsetenv(k)
 	}
 	repo := t.TempDir()
 	if resolved, err := filepath.EvalSymlinks(repo); err == nil {
