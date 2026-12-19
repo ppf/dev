@@ -254,17 +254,21 @@ func hasWorkflows(dir string) bool {
 	}
 }
 
-// observe updates the workers' health with one round's sights and queues their notes: stuck (no progress
-// while working, an unanswered decision), a repeat of an unanswered question, high context. live is the
-// sessions of the boss's workers; others' health goes. It returns the notes holding this round, for the
-// panes (OptNote): a stuck note each round it holds, so its minutes stay current, though queued once. A worker
-// that is itself a boss queues only the notes up reports. It sets stuckFrom in sights.
-func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []Note {
-	for name := range s.Workers {
-		if !live[name] {
+// prune drops the health of workers gone: in known, read before the panes were listed, not in live, the sessions
+// listed, and unchanged since. One changed may be of a worker started after the listing, its prompt open.
+func (s *state) prune(known map[string]*health, live map[string]bool) {
+	for name, was := range known {
+		if h := s.Workers[name]; !live[name] && h != nil && *h == *was {
 			delete(s.Workers, name)
 		}
 	}
+}
+
+// observe updates the workers' health with one round's sights and queues their notes: stuck (no progress
+// while working, an unanswered decision), a repeat of an unanswered question, high context. It returns the notes
+// holding this round, for the panes (OptNote): a stuck note each round it holds, so its minutes stay current, though
+// queued once. A worker that is itself a boss queues only the notes up reports. It sets stuckFrom in sights.
+func (s *state) observe(now time.Time, sights []sight) []Note {
 	var holding []Note
 	for i, w := range sights {
 		queue := func(n Note) {
@@ -450,11 +454,11 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 		return errors.Join(retryErr, err)
 	}
 	id := strings.TrimSpace(out)
-	rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
+	known, err := b.Box.workers() // before the panes, for prune
 	if err != nil {
 		return errors.Join(retryErr, err)
 	}
-	known, err := b.Box.workers()
+	rows, err := tmux.Query[paneRow](c, "list-panes", "-a")
 	if err != nil {
 		return errors.Join(retryErr, err)
 	}
@@ -661,7 +665,8 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	}
 	var holding []Note
 	if err := b.Box.update(func(s *state) error {
-		holding, s.Watched = s.observe(now, live, sights), now.Unix()
+		s.prune(known, live)
+		holding, s.Watched, s.Watcher = s.observe(now, sights), now.Unix(), os.Getpid()
 		return nil
 	}); err != nil {
 		return err

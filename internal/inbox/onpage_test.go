@@ -9,6 +9,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 // pageRig is a worker app-w under boss-app, under the Manager or not, its coordinators at work: their notes wait.
@@ -260,6 +261,69 @@ func TestOnPageNeedsWatch(t *testing.T) {
 	r.want("a round just within", r.took("%1"), pageFirstNote)
 	r.asks("%3", 3*time.Second+watchedWithin)
 	r.want("the last round too long ago", r.took("%1"), plainFirstNote)
+}
+
+// The previews closed just after a round: no round is to come, so the prompt is asked at once.
+func TestOnPageNeedsWatcher(t *testing.T) {
+	r := newPageRig(t, true)
+	r.watch("%2", 0)
+	dead, err := strconv.Atoi(deadPID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.box("%2").update(func(s *state) error { s.Watcher = dead; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	r.asks("%3", 5*time.Second)
+	r.want("the previews closed", r.took("%1"), plainFirstNote)
+}
+
+// A worker whose prompt came after a round listed the panes is asked about by the next ones: that round keeps its record.
+func TestOnPagePromptDuringRound(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		asked bool // a worker of its name asked before and closed
+	}{{"a new worker", false}, {"one of a closed worker's name", true}} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newPageRig(t, true)
+			r.watch("%2", 0)
+			if tt.asked {
+				r.asks("%3", time.Second)
+				r.took("%1")
+			}
+			all := r.panes
+			r.panes = slices.DeleteFunc(slices.Clone(all), func(p watchPane) bool { return p["pane_id"] == "%3" })
+			lists := 0
+			c := tmux.NewFake(func(args []string) (string, error) {
+				out, err := r.client.Run(args...)
+				if args[0] == "list-panes" && slices.Contains(args, "-a") {
+					if lists++; lists == 2 { // the first is retryOutages'
+						r.panes = all
+						r.asks("%3", 15*time.Second)
+					}
+				}
+				return out, err
+			})
+			if err := Watch(c, r.clock(15*time.Second), "%2"); err != nil {
+				t.Fatal(err)
+			}
+			r.want("at once", r.took("%1"), pageFirstNote)
+			r.watch("%2", 15*time.Second+PageWait)
+			r.want("after PageWait", r.took("%1"), pageAskNote)
+		})
+	}
+}
+
+// A closed worker's record goes with the next round.
+func TestWatchPrunesClosedWorker(t *testing.T) {
+	r := newPageRig(t, true)
+	r.watch("%2", 0)
+	r.asks("%3", time.Second)
+	r.panes = slices.DeleteFunc(r.panes, func(p watchPane) bool { return p["pane_id"] == "%3" })
+	r.watch("%2", 15*time.Second)
+	if ws, err := r.box("%2").workers(); err != nil || ws["app-w"] != nil {
+		t.Errorf("the closed worker's record: %+v, %v", ws["app-w"], err)
+	}
 }
 
 // A teammate's prompt, which Watch passes over, is asked at once.

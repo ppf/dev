@@ -693,8 +693,9 @@ type state struct {
 	Relayed []string `json:"relayed,omitempty"`
 	// Delivered tracks DeliveryIDs already accepted into this inbox so concurrent retries never duplicate a note.
 	Delivered []string `json:"delivered,omitempty"`
-	// Watched is when Watch last went over the workers (unix seconds)
+	// Watched is when Watch last went over the workers (unix seconds), Watcher the process it ran in
 	Watched int64 `json:"watched,omitempty"`
+	Watcher int   `json:"watcher,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }

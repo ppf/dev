@@ -1073,10 +1073,10 @@ func handOver(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note) (
 }
 
 // pageFirst leaves worker's wait since to the /manager page: Watch has it asked once PageWait old (observe). ok reports
-// that it will: Watch went over the workers within watchedWithin. Else it is asked at once.
+// that it will: Watch went over the workers within watchedWithin, in a process still there. Else it is asked at once.
 func (b Box) pageFirst(worker, since string, now time.Time) (ok bool, err error) {
 	err = b.update(func(s *state) error {
-		if ok = unix(since) != 0 && now.Sub(time.Unix(s.Watched, 0)) <= watchedWithin; ok {
+		if ok = unix(since) != 0 && now.Sub(time.Unix(s.Watched, 0)) <= watchedWithin && alive(s.Watcher); ok {
 			s.health(worker).Page = since
 		}
 		return nil

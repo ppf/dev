@@ -270,11 +270,7 @@ func (o *observer) ago(d time.Duration) string { return strconv.FormatInt(o.now.
 func (o *observer) round(d time.Duration, sights ...sight) (queued string, holding []string) {
 	o.t.Helper()
 	o.now = o.now.Add(d)
-	live := map[string]bool{}
-	for _, w := range sights {
-		live[w.Session] = true
-	}
-	for _, n := range o.s.observe(o.now, live, sights) {
+	for _, n := range o.s.observe(o.now, sights) {
 		holding = append(holding, n.String())
 	}
 	return o.s.take().String(), holding
@@ -303,7 +299,7 @@ func TestObserveProgress(t *testing.T) {
 	if got, _ := o.round(0, w); got != "[dev boss inbox] 1 worker update(s):\n- w high context: 85% used" {
 		t.Errorf("context in the stretch = %q", got)
 	}
-	if sights := []sight{w}; len(o.s.observe(o.now, map[string]bool{"w": true}, sights)) == 0 || sights[0].stuckFrom != o.now.Add(-StuckWorking).Unix() {
+	if sights := []sight{w}; len(o.s.observe(o.now, sights)) == 0 || sights[0].stuckFrom != o.now.Add(-StuckWorking).Unix() {
 		t.Errorf("stuckFrom = %d, want its last progress", sights[0].stuckFrom)
 	}
 	if got, holding2 := o.round(time.Minute, w); got != "" || len(holding2) != 1 || holding2[0] != "w stuck: no progress for 26m" || len(holding) != 1 {
@@ -402,9 +398,6 @@ func TestObserveAsksAgain(t *testing.T) {
 	}
 	if got, _ := o.round(time.Minute, idle); got != "" {
 		t.Errorf("right after: %q", got)
-	}
-	if got, _ := o.round(0); got != "" || len(o.s.Workers) != 0 {
-		t.Errorf("worker gone: %q, health %v", got, o.s.Workers)
 	}
 }
 
@@ -1373,9 +1366,9 @@ func TestGoSpentKept(t *testing.T) {
 func TestAddStampsTime(t *testing.T) {
 	now := time.Unix(100000, 0)
 	s := state{Last: map[string]string{}, Workers: map[string]*health{}}
-	s.observe(now, map[string]bool{"w": true}, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
+	s.observe(now, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
 	s.Workers["w"].ScreenAt = 1
-	s.observe(now, map[string]bool{"w": true}, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
+	s.observe(now, []sight{{paneRow: paneRow{Session: "w", Since: "1"}, trusted: agent.Working, screen: "x"}})
 	if len(s.Notes) != 1 || s.Notes[0].Kind != Stuck || s.Notes[0].At != now.Unix() {
 		t.Errorf("stuck note: %+v", s.Notes)
 	}
