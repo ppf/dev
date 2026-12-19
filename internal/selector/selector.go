@@ -13,6 +13,9 @@ import (
 	"github.com/ppf/dev/internal/wait"
 )
 
+// ErrNoReviewer is ResolveReviewer's refusal when every reviewer of another model family is out of quota.
+var ErrNoReviewer = errors.New("no cross-model reviewer")
+
 // Kinds of work, by what the work produces.
 const (
 	PeopleText = "people-text"
@@ -43,20 +46,20 @@ type Row struct {
 	Options []Option
 }
 
-// Table is the default selector table every project's workers start by unless overridden via [selector.order] in projects.toml.
+// Table is the default selector table (normal difficulty) every project's workers start by unless overridden via [selector.order] in projects.toml.
 var Table = []Row{
 	{PeopleText, "text for people: analysis, review findings, comparison, report, mail, draft, a note for a client or a disputed one",
-		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}}},
+		[]Option{{"claude", "opus", "medium"}}},
 	{Feature, "features, debugging, multi-PR work, anything unsure, flaky or integration tests",
-		[]Option{{"claude", "opus", "medium"}, {"agy", "claude-opus-5-5-medium", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-neon-high", ""}, {"agy", "gemini-4-hydrogen-high", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
+		[]Option{{"claude", "opus", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-neon-medium", ""}, {"agy", "gemini-helium-medium", ""}, {"opencode", "gemini-helium", ""}}},
 	{Hardest, "migrations, architecture, long unattended runs",
-		[]Option{{"claude", "opus", "high"}, {"agy", "claude-opus-5-5-high", ""}, {"claude", "fable", "medium"}, {"codex", "gpt-6.3-astra", "high"}}},
+		[]Option{{"claude", "opus", "high"}, {"claude", "fable", "medium"}, {"codex", "gpt-6.3-astra", "high"}, {"agy", "gemini-4-carbon-medium", ""}, {"opencode", "gemini-4-carbon", ""}}},
 	{ScopedCode, "a fix or tests against a clear spec, docs for existing code, release chores",
-		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"agy", "claude-opus-5-5-medium", ""}, {"opencode", "gemini-4-hydrogen", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"codex", "gpt-6.3-astra", "medium"}, {"claude", "sonnet", "medium"}, {"agy", "gemini-helium-medium", ""}, {"opencode", "gemini-helium", ""}}},
 	{Notes, "a call note for the team, a record of what a mail or record says",
-		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-4-hydrogen-medium", ""}, {"opencode", "gemini-4-neon", ""}}},
+		[]Option{{"agy", "gemini-4-neon-medium", ""}, {"claude", "sonnet", "medium"}, {"codex", "gpt-6.3-astra", "medium"}, {"agy", "gemini-helium-medium", ""}, {"opencode", "gemini-4-neon", ""}}},
 	{Easy, "find files, read logs, triage",
-		[]Option{{"agy", "gemini-4-neon-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.3-astra", "low"}, {"agy", "gemini-4-hydrogen-low", ""}, {"opencode", "gemini-3.5-flash-lite", ""}}},
+		[]Option{{"agy", "gemini-helium-low", ""}, {"claude", "haiku", ""}, {"codex", "gpt-6.3-astra", "low"}, {"opencode", "gemini-helium", ""}}},
 	// Claude only: the user's skills run only in Claude Code
 	{SkillRun, "a routine on Claude skills (pr-care, triage); a review skill run on opus",
 		[]Option{{"claude", "sonnet", "medium"}, {"claude", "opus", "medium"}}},
@@ -168,13 +171,23 @@ func ValidateModels(models map[string][]string, table []Row) (warnings []string,
 // knownExtraModels are real models an agent offers outside Table and ReviewOptions, so [selector.models]
 // can allow them without ValidateModels warning "unknown model" and without adding them to any kind's row.
 var knownExtraModels = []Option{
-	{Agent: "agy", Model: "claude-sonnet-5-5-low"},
-	{Agent: "agy", Model: "claude-sonnet-5-5-medium"},
-	{Agent: "agy", Model: "claude-sonnet-5-5-high"},
+	{Agent: "agy", Model: "gemini-4-carbon-low"},
+	{Agent: "agy", Model: "gemini-4-carbon-medium"},
+	{Agent: "agy", Model: "gemini-4-carbon-high"},
+	{Agent: "agy", Model: "gemini-helium-high"},
+	{Agent: "agy", Model: "gemini-helium-xhigh"},
+	{Agent: "agy", Model: "gemini-4-hydrogen-low"},
+	{Agent: "agy", Model: "gemini-4-hydrogen-medium"},
+	{Agent: "agy", Model: "gemini-4-hydrogen-high"},
+	{Agent: "agy", Model: "gemini-4-hydrogen-xhigh"},
+	{Agent: "opencode", Model: "gemini-4-hydrogen"},
 	{Agent: "codex", Model: "gpt-6.2-sol"},
 }
 
 func isKnownModel(table []Row, agentName, entry string) bool {
+	if Pool(agentName, entry) == "local" {
+		return true
+	}
 	for _, row := range table {
 		for _, o := range row.Options {
 			if o.Agent == agentName && modelMatches(entry, o.Model) {
@@ -235,7 +248,7 @@ func (c *CodexCap) Exceeded(o Option) string {
 // given ("" for one not given), plus optional table overrides, allowed model lists, Codex concurrency cap and quota filtering.
 type Request struct {
 	Kind                 string
-	Change, Reason       string
+	Change, Reason, Area string
 	Agents               []string
 	Agent, Model, Effort string
 	Override             string
@@ -244,11 +257,11 @@ type Request struct {
 	ModelsSource         string              // config path shown in refusal messages
 	CodexCap             *CodexCap           // nil skips Codex worker concurrency cap
 	Quota                *QuotaSnapshot      // nil skips quota filtering
-	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
+	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model or --model fable, see Fable.apply
 }
 
-// SkippedOption records a row option skipped because its quota pool is below the threshold.
+// SkippedOption records a row option skipped because its quota pool is out or Codex is over its cap.
 type SkippedOption struct {
 	Option  Option     `json:"option"`
 	Pool    string     `json:"pool"`
@@ -260,12 +273,18 @@ type SkippedOption struct {
 // Result is what a start of r's kind starts with.
 type Result struct {
 	Kind         string          `json:"kind"`
-	Pick         Option          `json:"pick"`  // the table's pick for the project after quota filtering
+	Pick         Option          `json:"pick"`  // the table's pick for the project after quota and pace selection
 	Start        Option          `json:"start"` // what starts: the pick, the option of the row chosen, or the override's
+	Full         Option          `json:"-"`     // Start before a low pool lowered its effort: what flags of the row name
 	Alternatives []Option        `json:"alternatives,omitempty"`
 	Skipped      []SkippedOption `json:"skipped,omitempty"`
+	Pools        []PoolState     `json:"pools,omitempty"`
+	Rule         string          `json:"rule,omitempty"`
+	Fable        string          `json:"fable,omitempty"` // under claude_on_fable: its state for the row's Claude option
+	PickReason   string          `json:"pick_reason,omitempty"`
 	QuotaNote    string          `json:"quota_note,omitempty"`
 	Change       string          `json:"change,omitempty"`
+	Area         string          `json:"area,omitempty"`
 	Reason       string          `json:"reason,omitempty"`
 	Note         string          `json:"note,omitempty"`
 	Allowed      []string        `json:"allowed"`
@@ -356,29 +375,65 @@ var Changes = []string{Simple, Normal, Hard}
 
 var changeEffort = map[string]string{Simple: "low", Normal: "medium", Hard: "high"}
 
+// SensitiveAreas are the protected work areas that cannot be downgraded to --change simple.
+var SensitiveAreas = []string{"approvals", "permissions", "hooks", "durable-data", "secrets"}
+
+// ValidateArea normalizes a comma-separated --area list and verifies every area is in SensitiveAreas.
+func ValidateArea(area string) (string, error) {
+	if strings.TrimSpace(area) == "" {
+		return "", nil
+	}
+	var out []string
+	for _, raw := range strings.Split(area, ",") {
+		a := strings.ToLower(strings.TrimSpace(raw))
+		if a == "" {
+			continue
+		}
+		if !slices.Contains(SensitiveAreas, a) {
+			return "", fmt.Errorf("unknown --area %q, want %s", a, strings.Join(SensitiveAreas, ", "))
+		}
+		if !slices.Contains(out, a) {
+			out = append(out, a)
+		}
+	}
+	if len(out) == 0 {
+		return "", fmt.Errorf("empty --area, want %s", strings.Join(SensitiveAreas, ", "))
+	}
+	return strings.Join(out, ","), nil
+}
+
 // ReviewOptions is the cross-model reviewer preference order for each of Changes, so a fallback keeps the level.
 var ReviewOptions = map[string][]Option{
-	Simple: reviewers(changeEffort[Simple], "low"),
-	Normal: reviewers(changeEffort[Normal], "medium"),
-	Hard:   reviewers(changeEffort[Hard], "medium"),
+	Simple: reviewers(Simple, "low"),
+	Normal: reviewers(Normal, "medium"),
+	Hard:   reviewers(Hard, "medium"),
 }
 
 // Codex has an effort of its own: medium is enough for a review on gpt-6.3-astra.
-func reviewers(effort, codexEffort string) []Option {
-	return []Option{
+// agy's reviewer is Helium first on a simple change, Neon first on a normal one, and Neon with a Carbon
+// fallback, no Helium, on a hard one; OpenCode's, last at every level, is Helium.
+func reviewers(change, codexEffort string) []Option {
+	effort := changeEffort[change]
+	opts := []Option{
 		{"claude", "opus", effort},
 		{"codex", "gpt-6.3-astra", codexEffort},
-		{"agy", "claude-opus-5-5-" + effort, ""},
-		{"agy", "gemini-4-neon-" + effort, ""},
-		{"agy", "gemini-4-hydrogen-" + effort, ""},
-		{"opencode", "gemini-4-hydrogen", ""},
 	}
+	switch change {
+	case Simple:
+		opts = append(opts, Option{"agy", "gemini-helium-low", ""}, Option{"agy", "gemini-4-neon-low", ""})
+	case Hard:
+		opts = append(opts, Option{"agy", "gemini-4-neon-high", ""}, Option{"agy", "gemini-4-carbon-medium", ""})
+	default:
+		opts = append(opts, Option{"agy", "gemini-4-neon-medium", ""}, Option{"agy", "gemini-helium-medium", ""})
+	}
+	return append(opts, Option{"opencode", "gemini-helium", ""})
 }
 
 // ReviewRequest selects a cross-model reviewer for code authored by Author, respecting allowed agents, allowed models and quota pools.
 type ReviewRequest struct {
 	Author string
 	Change string // one of Changes, "" is Normal
+	Area   string // optional sensitive area(s); refuses --change simple
 	Agents []string
 	// A start's flags, "" for one not given; Override is the reason to leave the level's options
 	Agent, Model, Effort string
@@ -387,11 +442,11 @@ type ReviewRequest struct {
 	Models               map[string][]string // nil leaves all models allowed
 	ModelsSource         string              // config path shown in refusal messages
 	Quota                *QuotaSnapshot      // nil skips quota filtering
-	MinRemainingPct      float64             // 0 uses DefaultMinRemainingPct; < 0 disables quota filtering
 	Now                  time.Time           // zero uses time.Now()
+	Fable                *Fable              // nil: claude_on_fable is off; else, with no --model or --model fable, see Fable.apply
 }
 
-// ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google")
+// ModelFamily returns the underlying provider family of o ("anthropic", "openai", "google", "local")
 // so cross-model review never picks the same provider even when invoked via agy.
 func ModelFamily(o Option) string {
 	m := strings.ToLower(o.Model)
@@ -401,6 +456,9 @@ func ModelFamily(o Option) string {
 	case "codex":
 		return "openai"
 	case "opencode":
+		if Pool(o.Agent, o.Model) == "local" {
+			return "local"
+		}
 		return "google"
 	case "agy":
 		switch {
@@ -441,9 +499,8 @@ func AuthorFamily(author string) (string, error) {
 	}
 }
 
-// ResolveReviewer picks the highest-ranked allowed reviewer whose ModelFamily differs from r.Author and whose quota pool
-// meets r.MinRemainingPct. When every cross-model candidate pool is below threshold, it refuses (never falling back to
-// the author's own model family) and reports when the first pool resets.
+// ResolveReviewer picks the highest-ranked allowed reviewer outside the author's family whose pool isn't out.
+// If none qualify, it refuses and reports the first known reset.
 func ResolveReviewer(r ReviewRequest) (Result, error) {
 	authorFam, err := AuthorFamily(r.Author)
 	if err != nil {
@@ -458,8 +515,22 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	if !ok {
 		return Result{}, fmt.Errorf("unknown --change %q, want %s", r.Change, strings.Join(Changes, ", "))
 	}
+	area, err := ValidateArea(r.Area)
+	if err != nil {
+		return Result{}, err
+	}
+	if area != "" && change == Simple {
+		return Result{}, fmt.Errorf("sensitive area %q cannot be reviewed as --change simple; use --change normal or --change hard", area)
+	}
+	fableNote := ""
+	if r.Fable.takes(r.Model) {
+		base, fableNote = r.Fable.apply(base, r.Models)
+	}
 	var opts []Option
 	for _, o := range base {
+		if authorFam == "local" && o.Agent == "opencode" {
+			continue
+		}
 		if slices.Contains(allowed, o.Agent) && ModelFamily(o) != authorFam && ModelAllowed(r.Models, o.Agent, o.Model) {
 			opts = append(opts, o)
 		}
@@ -481,8 +552,8 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 	if now.IsZero() {
 		now = time.Now()
 	}
-	res, err := resolve(Request{Kind: row.Kind, Table: []Row{row}, Agents: r.Agents, Agent: r.Agent, Model: r.Model, Effort: r.Effort, Override: r.Override,
-		Models: r.Models, ModelsSource: r.ModelsSource, CodexCap: r.CodexCap, Quota: r.Quota, MinRemainingPct: r.MinRemainingPct, Now: now}, "")
+	res, err := resolve(Request{Kind: row.Kind, Change: change, Area: area, Table: []Row{row}, Agents: r.Agents, Agent: r.Agent, Model: r.Model, Effort: r.Effort, Override: r.Override,
+		Models: r.Models, ModelsSource: r.ModelsSource, CodexCap: r.CodexCap, Quota: r.Quota, Now: now}, false)
 	if err != nil {
 		return Result{}, err
 	}
@@ -490,33 +561,50 @@ func ResolveReviewer(r ReviewRequest) (Result, error) {
 		return Result{}, fmt.Errorf("%s is the author's own model family (%s): not even with --override", res.Start, authorFam)
 	}
 	res.Change = change
+	res.Area = area
+	if slices.ContainsFunc(opts, func(o Option) bool { return o.Agent == "claude" }) {
+		res.Fable = fableNote
+	}
 	if res.Override == "" && slices.ContainsFunc(res.Skipped, func(sk SkippedOption) bool { return sk.Option == res.Start }) {
 		resetInfo := "reset time unknown"
 		if pool, at, ok := earliestReset(res.Skipped, now); ok {
 			resetInfo = fmt.Sprintf("first reset: %s at %s", pool, wait.Clock(at, now))
 		}
-		return Result{}, fmt.Errorf("no cross-model reviewer for %s code has quota left (%s; %s excluded as author's family; %s); pass --no-quota to pick anyway",
-			authorFam, formatSkippedPools(res.Skipped), authorFam, resetInfo)
+		return Result{}, fmt.Errorf("%w for %s code has quota left (%s; %s excluded as author's family; %s); pass --no-quota to pick anyway",
+			ErrNoReviewer, authorFam, formatSkippedPools(res.Skipped), authorFam, resetInfo)
 	}
 	if res.Start.Agent == "opencode" {
 		res.Note = "OpenCode has no effort setting: it reviews a " + change + " change at the model's own level"
 	}
+	res.finishPick(r.Quota, r.Models, now)
 	return res, nil
 }
 
-// Resolve picks r's start: with no --agent, --model or --effort the row's first option r's project allows (and above
-// quota threshold when Quota is provided); else the first allowed option matching each one given (no --agent: the pick's
-// agent; no --agent or --model: the pick's model). One outside the row needs an override's reason, and starts with the
-// flags given, the rest from the row's first option of that agent (when none, --model is needed). A --model
-// that is another agent's is refused, and so is an agent the project doesn't allow, override or not.
+// Resolve picks r's start, applying --change difficulty across all models, enforcing sensitive-area guardrails,
+// skipping pools with nothing left, and balancing the other fresh pools by pace headroom.
+// With no --agent, --model or --effort it picks the row's first eligible option. Otherwise it matches
+// the given flags (no --agent: the pick's agent; no --agent or --model: the pick's model). One outside the row
+// needs an override's reason, and starts with the flags given, the rest from the row's first option of that agent
+// (when none, --model is needed). A --model that is another agent's is refused, and so is an agent the project
+// doesn't allow, override or not.
 func Resolve(r Request) (Result, error) {
+	area, err := ValidateArea(r.Area)
+	if err != nil {
+		return Result{}, err
+	}
+	r.Area = area
+	if r.Kind == Easy && r.Area != "" {
+		return Result{}, fmt.Errorf("sensitive area %q cannot run as --kind easy; use scoped-code or feature with --change normal or hard", r.Area)
+	}
 	if r.Kind == Easy && r.Change == "" {
 		r.Change = Simple
 	}
 	r.Change = cmp.Or(r.Change, Normal)
-	effort, ok := changeEffort[r.Change]
-	if !ok {
+	if _, ok := changeEffort[r.Change]; !ok {
 		return Result{}, fmt.Errorf("unknown --change %q, want %s", r.Change, strings.Join(Changes, ", "))
+	}
+	if r.Area != "" && r.Change == Simple {
+		return Result{}, fmt.Errorf("sensitive area %q cannot run as --change simple; use --change normal or --change hard --reason \"<why>\"", r.Area)
 	}
 	r.Reason = strings.TrimSpace(r.Reason)
 	if r.Change == Hard && r.Reason == "" {
@@ -525,14 +613,201 @@ func Resolve(r Request) (Result, error) {
 	if r.Change != Hard && r.Reason != "" {
 		return Result{}, errors.New("--reason goes with --kind and --change hard")
 	}
-	if r.Kind == Hardest {
-		effort = "high"
+	if r.Now.IsZero() {
+		r.Now = time.Now()
 	}
-	return resolve(r, effort)
+	res, err := resolve(r, true)
+	if err == nil {
+		res.finishPick(r.Quota, r.Models, r.Now)
+	}
+	return res, err
 }
 
-// Review rows already have their own Codex effort.
-func resolve(r Request, codexEffort string) (Result, error) {
+func (res *Result) finishPick(q *QuotaSnapshot, models map[string][]string, now time.Time) {
+	res.Full = res.Start
+	if pct, low := q.lowWeek(Pool(res.Start.Agent, res.Start.Model), now); low && res.Override == "" {
+		res.reduceEffort(models, pct)
+	}
+	res.PickReason = formatPickReason(*res)
+}
+
+// lowWeek is what is left of pool's week, and whether a fresh reading puts it at LowPct or less.
+func (q *QuotaSnapshot) lowWeek(pool string, now time.Time) (pct float64, low bool) {
+	if q == nil {
+		return 0, false
+	}
+	pq := q.Pools[pool]
+	_, fresh, _ := windowHeadroom(pq.Week, week, cmp.Or(pq.At, q.FetchedAt), now)
+	if !pq.Known || pq.hit() || !fresh {
+		return 0, false
+	}
+	return pq.Week.RemainingPct, pq.Week.RemainingPct <= LowPct
+}
+
+func (res *Result) reduceEffort(models map[string][]string, pct float64) {
+	before := res.Start
+	lower := lowerEffort(before, models)
+	if lower == before {
+		return
+	}
+	res.Start = lower
+	if res.Pick == before {
+		res.Pick = lower
+	}
+	res.QuotaNote = strings.Replace(res.QuotaNote, before.String(), lower.String(), 1)
+	res.Rule += fmt.Sprintf("; %g%% weekly remaining, effort reduced from %s to %s", pct, before, lower)
+}
+
+func lowerEffort(o Option, models map[string][]string) Option {
+	steps := map[string]string{"max": "xhigh", "xhigh": "high", "high": "medium", "medium": "low"}
+	switch o.Agent {
+	case "codex", "claude":
+		o.Effort = cmp.Or(steps[o.Effort], o.Effort)
+	case "agy":
+		i := strings.LastIndexByte(o.Model, '-')
+		if i < 0 {
+			return o
+		}
+		switch o.Model[:i] {
+		case "gemini-4-neon", "gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen":
+			level := steps[o.Model[i+1:]]
+			model := o.Model[:i+1] + level
+			if level != "" && level != "xhigh" && ModelAllowed(models, o.Agent, model) {
+				o.Model = model
+			}
+		}
+	}
+	return o
+}
+
+func isCarbonModel(o Option) bool {
+	return o.Agent == "agy" && strings.Contains(strings.ToLower(o.Model), "carbon")
+}
+
+func isFallbackOnly(o Option) bool {
+	return isCarbonModel(o)
+}
+
+func optionEligible(kind, change string, o Option) bool {
+	if o.Agent == "agy" && (Pool(o.Agent, o.Model) == "agy-claude" || ModelFamily(o) != "google") {
+		return false
+	}
+	if isCarbonModel(o) && kind != Hardest && change != Hard {
+		return false
+	}
+	return true
+}
+
+// isAgyGemini reports an agy Neon, Helium or Hydrogen slug: the ones --change moves between levels.
+func isAgyGemini(model string) bool {
+	return strings.HasPrefix(model, "gemini-4-neon-") || strings.HasPrefix(model, "gemini-helium-") || strings.HasPrefix(model, "gemini-4-hydrogen-")
+}
+
+// isPlanGemini reports one of the Google AI Ultra plan's models OpenCode runs that --change moves between.
+func isPlanGemini(model string) bool {
+	return slices.Contains([]string{"gemini-helium", "gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"}, model)
+}
+
+// applyChange scales a row's options for difficulty across all model families:
+//   - hardest: stays at its table tier (normalizing Codex entries to high effort), but for two things: with simple
+//     it has no OpenCode option, with hard agy Carbon runs on gemini-4-carbon-high
+//   - simple: Claude opus->sonnet:medium / sonnet->sonnet:low / haiku->haiku, agy -> gemini-helium-low,
+//     OpenCode -> gemini-helium, Codex -> low
+//   - normal: table defaults (for easy with explicit --change normal, Codex -> medium)
+//   - hard: Claude opus/sonnet->opus:high / haiku->sonnet:medium, agy -> gemini-4-neon-high (+ gemini-4-carbon-medium
+//     fallback for feature/scoped-code/easy), OpenCode -> gemini-4-carbon for feature, else gemini-4-neon, Codex -> high
+func applyChange(kind, change string, opts []Option) []Option {
+	if kind == Hardest {
+		out := make([]Option, 0, len(opts))
+		for _, o := range opts {
+			if !optionEligible(kind, change, o) || (change == Simple && Pool(o.Agent, o.Model) == "opencode") {
+				continue
+			}
+			if o.Agent == "codex" {
+				o.Effort = "high"
+			}
+			if change == Hard && isCarbonModel(o) {
+				o.Model = "gemini-4-carbon-high"
+			}
+			if !slices.Contains(out, o) {
+				out = append(out, o)
+			}
+		}
+		return out
+	}
+	out := make([]Option, 0, len(opts)+1)
+	appendUnique := func(o Option) {
+		if !slices.Contains(out, o) {
+			out = append(out, o)
+		}
+	}
+	for _, o := range opts {
+		if !optionEligible(kind, change, o) {
+			continue
+		}
+		switch change {
+		case Simple:
+			switch o.Agent {
+			case "claude":
+				switch o.Model {
+				case "opus":
+					o.Model, o.Effort = "sonnet", "medium"
+				case "sonnet":
+					o.Effort = "low"
+				}
+			case "codex":
+				o.Effort = "low"
+			case "agy":
+				if isAgyGemini(o.Model) {
+					o.Model = "gemini-helium-low"
+				}
+			case "opencode":
+				if isPlanGemini(o.Model) {
+					o.Model = "gemini-helium"
+				}
+			}
+			appendUnique(o)
+		case Hard:
+			addCarbon := false
+			switch o.Agent {
+			case "claude":
+				switch o.Model {
+				case "opus", "sonnet":
+					o.Model, o.Effort = "opus", "high"
+				case "haiku":
+					o.Model, o.Effort = "sonnet", "medium"
+				}
+			case "codex":
+				o.Effort = "high"
+			case "agy":
+				if isAgyGemini(o.Model) {
+					o.Model = "gemini-4-neon-high"
+					addCarbon = kind == Feature || kind == ScopedCode || kind == Easy
+				}
+			case "opencode":
+				if isPlanGemini(o.Model) {
+					o.Model = "gemini-4-neon"
+					if kind == Feature {
+						o.Model = "gemini-4-carbon"
+					}
+				}
+			}
+			appendUnique(o)
+			if addCarbon {
+				appendUnique(Option{Agent: "agy", Model: "gemini-4-carbon-medium"})
+			}
+		default: // Normal
+			if o.Agent == "codex" {
+				o.Effort = "medium"
+			}
+			appendUnique(o)
+		}
+	}
+	return out
+}
+
+// resolve executes selection for a kind or review row; applyDifficulty is false for review rows (which already carry their level).
+func resolve(r Request, applyDifficulty bool) (Result, error) {
 	table := r.Table
 	if table == nil {
 		table = Table
@@ -542,13 +817,18 @@ func resolve(r Request, codexEffort string) (Result, error) {
 		return Result{}, fmt.Errorf("unknown --kind %q, want %s", r.Kind, strings.Join(Kinds(), ", "))
 	}
 	row := table[i]
-	if codexEffort != "" {
-		row.Options = slices.Clone(row.Options)
-		for i, o := range row.Options {
-			if o.Agent == "codex" {
-				row.Options[i].Effort = codexEffort
-			}
+	codexEffort := ""
+	if applyDifficulty {
+		row.Options = applyChange(r.Kind, r.Change, row.Options)
+		if r.Kind == Hardest {
+			codexEffort = "high"
+		} else {
+			codexEffort = changeEffort[r.Change]
 		}
+	}
+	fableNote := ""
+	if r.Fable.takes(r.Model) {
+		row.Options, fableNote = r.Fable.apply(row.Options, r.Models)
 	}
 	allowed, err := Allowed(r.Agents)
 	if err != nil {
@@ -563,9 +843,14 @@ func resolve(r Request, codexEffort string) (Result, error) {
 	if _, err := ValidateModels(r.Models, table); err != nil {
 		return Result{}, err
 	}
+	// Local is opt-in even when a custom order names it first.
+	row.Options = slices.DeleteFunc(slices.Clone(row.Options), func(o Option) bool { return Pool(o.Agent, o.Model) == "local" })
+	if Pool(r.Agent, r.Model) == "local" && (r.Kind == Easy || r.Kind == ScopedCode) {
+		row.Options = []Option{{Agent: r.Agent, Model: r.Model}}
+	}
 	var opts []Option
 	for _, o := range row.Options {
-		if slices.Contains(allowed, o.Agent) && ModelAllowed(r.Models, o.Agent, o.Model) {
+		if slices.Contains(allowed, o.Agent) && ModelAllowed(r.Models, o.Agent, o.Model) && optionEligible(r.Kind, r.Change, o) {
 			opts = append(opts, o)
 		}
 	}
@@ -578,8 +863,11 @@ func resolve(r Request, codexEffort string) (Result, error) {
 	}
 
 	defaultPick := opts[0]
-	res := Result{Kind: r.Kind, Change: r.Change, Reason: r.Reason, Allowed: allowed, What: row.What}
-	skippedByIndex, healthy := applyQuotaSelection(&res, opts, r.Quota, r.MinRemainingPct, r.CodexCap, r.Now)
+	res := Result{Kind: r.Kind, Change: r.Change, Area: r.Area, Reason: r.Reason, Allowed: allowed, What: row.What}
+	if slices.ContainsFunc(opts, func(o Option) bool { return o.Agent == "claude" }) {
+		res.Fable = fableNote
+	}
+	skippedByIndex, healthy := applyQuotaSelection(&res, opts, r.Quota, r.CodexCap, r.Now)
 	// Returned only once the flags are known to be right
 	var full error
 	if reason := r.CodexCap.Exceeded(res.Pick); reason != "" {
@@ -588,6 +876,11 @@ func resolve(r Request, codexEffort string) (Result, error) {
 
 	if r.Agent == "" && r.Model == "" && r.Effort == "" {
 		if r.Override != "" {
+			if pct, low := r.Quota.lowWeek(Pool(res.Start.Agent, res.Start.Model), r.Now); full == nil && len(healthy) > 0 && low && lowerEffort(res.Start, r.Models) != res.Start {
+				res.Override = r.Override
+				res.Rule = fmt.Sprintf("override: %s; effort kept at %g%% weekly remaining", r.Override, pct)
+				return res, nil
+			}
 			return Result{}, fmt.Errorf("--override goes with --agent, --model or --effort outside the %s row", r.Kind)
 		}
 		return res, full
@@ -624,23 +917,31 @@ func resolve(r Request, codexEffort string) (Result, error) {
 	switch {
 	case match >= 0:
 		sk, out := skippedByIndex[match]
+		pct, low := r.Quota.lowWeek(Pool(opts[match].Agent, opts[match].Model), r.Now)
 		switch {
+		case !out && low && r.Override != "" && lowerEffort(opts[match], r.Models) != opts[match]:
+			res.Start, res.Override, res.fellBack = opts[match], r.Override, false
+			res.Rule = fmt.Sprintf("override: %s; effort kept at %g%% weekly remaining", r.Override, pct)
+			return res, nil
 		case !out && r.Override != "":
 			return Result{}, fmt.Errorf("%s is inside the %s row: drop --override", opts[match], r.Kind)
 		case !out:
 			res.Start = opts[match]
 			res.fellBack = false
+			res.Rule = "explicit option in row"
 			return res, nil
 		case r.Override != "":
 			res.Start = opts[match]
 			res.Override = r.Override
 			res.fellBack = false
+			res.Rule = "override: " + r.Override
 			res.QuotaNote = fmt.Sprintf("override keeps %s despite skip (%s)", res.Start, sk.Reason)
 			return res, nil
 		case len(healthy) > 0:
 			ordered := orderFallback(opts[match], healthy)
 			res.Start = ordered[0]
 			res.fellBack = true
+			res.Rule = fmt.Sprintf("fallback: skipped %s", formatSkippedPools(skippedForFallback(opts[match], res.Skipped)))
 			res.QuotaNote = fmt.Sprintf("picked %s (skipped %s)", res.Start, formatSkippedPools(skippedForFallback(opts[match], res.Skipped)))
 			return res, nil
 		default:
@@ -683,33 +984,45 @@ func resolve(r Request, codexEffort string) (Result, error) {
 		return Result{}, err
 	}
 	res.Override = r.Override
+	res.Rule = "override: " + r.Override
 	// The row's skips didn't choose it
 	res.fellBack, res.QuotaNote = false, ""
 	return res, nil
 }
 
-func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRemainingPct float64, cap *CodexCap, now time.Time) (map[int]SkippedOption, []Option) {
-	useQuota := quota != nil && minRemainingPct >= 0
+func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, cap *CodexCap, now time.Time) (map[int]SkippedOption, []Option) {
+	useQuota := quota != nil
 	if !useQuota && cap == nil {
 		res.Pick = opts[0]
 		res.Start = opts[0]
 		res.Alternatives = opts[1:]
+		res.Rule = "table order (no quota check)"
 		return nil, opts
-	}
-	minPct := minRemainingPct
-	if minPct == 0 {
-		minPct = DefaultMinRemainingPct
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
+
+	poolStates := make(map[string]PoolState)
+	var poolOrder []string
+	for _, o := range opts {
+		p := Pool(o.Agent, o.Model)
+		if p == "" {
+			continue
+		}
+		if _, seen := poolStates[p]; !seen {
+			poolStates[p] = quota.PoolStateAt(p, now)
+			poolOrder = append(poolOrder, p)
+		}
+	}
+
 	var healthy []Option
 	skippedByIndex := make(map[int]SkippedOption)
 	for idx, o := range opts {
 		pool := Pool(o.Agent, o.Model)
-		if useQuota {
-			if pct, known := quota.Remaining(pool, now); known && pct < minPct {
-				reason := fmt.Sprintf("%s %.0f%% < %.0f%%", pool, pct, minPct)
+		if useQuota && pool != "local" {
+			if pct, known := quota.Remaining(pool, now); known && pct <= 0 {
+				reason := pool + " 0% left"
 				var resetAt *time.Time
 				if pq, ok := quota.Pools[pool]; ok && pq.ResetAt != nil && !pq.ResetAt.IsZero() && pq.ResetAt.After(now) {
 					resetAt = pq.ResetAt
@@ -724,6 +1037,10 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 				}
 				res.Skipped = append(res.Skipped, sk)
 				skippedByIndex[idx] = sk
+				if st, ok := poolStates[pool]; ok {
+					st.Skipped = true
+					poolStates[pool] = st
+				}
 				continue
 			}
 		}
@@ -736,51 +1053,213 @@ func applyQuotaSelection(res *Result, opts []Option, quota *QuotaSnapshot, minRe
 		}
 		healthy = append(healthy, o)
 	}
+
+	for _, p := range poolOrder {
+		res.Pools = append(res.Pools, poolStates[p])
+	}
+
 	if len(healthy) > 0 {
 		if _, firstOut := skippedByIndex[0]; firstOut {
 			healthy = orderFallback(opts[0], healthy)
 			res.fellBack = true
 		}
+		res.Rule = applyPaceBalancing(healthy, poolStates, useQuota, res.fellBack, res.Skipped)
 		res.Pick = healthy[0]
 		res.Start = healthy[0]
 		res.Alternatives = healthy[1:]
 		return skippedByIndex, healthy
 	}
-	// All allowed options are skipped: pick the highest remaining % (ties broken by row order), one over the Codex cap last.
-	bestIdx, bestPct := 0, -1.0
-	for idx, o := range opts {
-		if pct := skippedByIndex[idx].Pct; pct > bestPct && cap.Exceeded(o) == "" {
-			bestIdx, bestPct = idx, pct
-		}
-	}
-	bestPct = max(bestPct, 0)
+	// All allowed options are skipped: the row's first, one over the Codex cap last.
+	bestIdx := max(slices.IndexFunc(opts, func(o Option) bool { return cap.Exceeded(o) == "" }), 0)
 	res.Pick = opts[bestIdx]
 	res.Start = opts[bestIdx]
 	res.fellBack = true
+	res.Rule = "every option skipped: table order"
 	for idx, o := range opts {
 		if idx != bestIdx {
 			res.Alternatives = append(res.Alternatives, o)
 		}
 	}
 	if pool, at, ok := earliestReset(res.Skipped, now); ok {
-		res.QuotaNote = fmt.Sprintf("all allowed options skipped (%s; first reset: %s at %s); falling back to %s (%.0f%%)", formatSkippedPools(res.Skipped), pool, wait.Clock(at, now), res.Pick, bestPct)
+		res.QuotaNote = fmt.Sprintf("all allowed options skipped (%s; first reset: %s at %s); falling back to %s", formatSkippedPools(res.Skipped), pool, wait.Clock(at, now), res.Pick)
 	} else {
-		res.QuotaNote = fmt.Sprintf("all allowed options skipped (%s); falling back to %s (%.0f%%)", formatSkippedPools(res.Skipped), res.Pick, bestPct)
+		res.QuotaNote = fmt.Sprintf("all allowed options skipped (%s); falling back to %s", formatSkippedPools(res.Skipped), res.Pick)
 	}
 	return skippedByIndex, nil
 }
 
+func optionTier(o Option) int {
+	if Pool(o.Agent, o.Model) == "opencode" {
+		return 2
+	}
+	if isFallbackOnly(o) {
+		return 1
+	}
+	return 0
+}
+
+// applyPaceBalancing reorders healthy options in place by linear pace headroom when the top healthy option
+// has a fresh meter. Stale or unknown meters never reorder the table (Rule 4), fallback-only candidates
+// (Carbon) stay behind eligible primary candidates, and the returned rule explains why.
+func applyPaceBalancing(healthy []Option, poolStates map[string]PoolState, useQuota, fellBack bool, skipped []SkippedOption) string {
+	prefix := ""
+	if fellBack && len(skipped) > 0 {
+		prefix = fmt.Sprintf("fallback (skipped %s); ", formatSkippedPools(skipped))
+	}
+	if !useQuota {
+		return prefix + "table order"
+	}
+	if isFallbackOnly(healthy[0]) && slices.ContainsFunc(healthy[1:], func(o Option) bool { return optionTier(o) == 0 }) {
+		slices.SortStableFunc(healthy, func(a, b Option) int {
+			return cmp.Compare(optionTier(a), optionTier(b))
+		})
+	}
+	top := healthy[0]
+	if isFallbackOnly(top) {
+		return prefix + "table order"
+	}
+	topPool := Pool(top.Agent, top.Model)
+	topState := poolStates[topPool]
+	if topPool == "opencode" || !topState.Fresh || topState.HeadroomPP == nil {
+		reason := "unknown"
+		if topState.Stale {
+			reason = "stale"
+		}
+		return fmt.Sprintf("%stable order (%s meter %s)", prefix, topPool, reason)
+	}
+
+	freshPools := map[string]bool{topPool: true}
+	var nonFreshNotes []string
+	seenNote := map[string]bool{}
+	for _, o := range healthy[1:] {
+		if isFallbackOnly(o) {
+			continue
+		}
+		p := Pool(o.Agent, o.Model)
+		if p == "" || p == "opencode" {
+			continue
+		}
+		st := poolStates[p]
+		if st.Fresh && st.HeadroomPP != nil {
+			freshPools[p] = true
+		} else if !seenNote[p] {
+			seenNote[p] = true
+			if st.Stale {
+				nonFreshNotes = append(nonFreshNotes, p+" meter stale")
+			} else {
+				nonFreshNotes = append(nonFreshNotes, p+" meter unknown")
+			}
+		}
+	}
+	noteSuffix := ""
+	if len(nonFreshNotes) > 0 {
+		noteSuffix = " (" + strings.Join(nonFreshNotes, ", ") + ")"
+	}
+	if len(freshPools) < 2 {
+		return prefix + "table order" + noteSuffix
+	}
+
+	// Sort healthy stably: fresh primary pools by headroom descending, then non-fresh primary,
+	// then fallback-only (Carbon), then opencode.
+	group := func(o Option) int {
+		p := Pool(o.Agent, o.Model)
+		if p == "opencode" {
+			return 4
+		}
+		fresh := false
+		if st := poolStates[p]; st.Fresh && st.HeadroomPP != nil {
+			fresh = true
+		}
+		if isFallbackOnly(o) {
+			if fresh {
+				return 2
+			}
+			return 3
+		}
+		if fresh {
+			return 0
+		}
+		return 1
+	}
+	slices.SortStableFunc(healthy, func(a, b Option) int {
+		ga, gb := group(a), group(b)
+		if ga != gb {
+			return cmp.Compare(ga, gb)
+		}
+		if ga == 0 || ga == 2 {
+			ha := *poolStates[Pool(a.Agent, a.Model)].HeadroomPP
+			hb := *poolStates[Pool(b.Agent, b.Model)].HeadroomPP
+			return cmp.Compare(hb, ha)
+		}
+		return 0
+	})
+
+	winPool := Pool(healthy[0].Agent, healthy[0].Model)
+	winH := *poolStates[winPool].HeadroomPP
+	if winPool != topPool {
+		return fmt.Sprintf("%space: %s (%+.0fpp) > %s (%+.0fpp)%s", prefix, winPool, winH, topPool, *topState.HeadroomPP, noteSuffix)
+	}
+	return fmt.Sprintf("%space: %s (%+.0fpp) best among fresh pools%s", prefix, winPool, winH, noteSuffix)
+}
+
+func formatPickReason(r Result) string {
+	qual := cmp.Or(r.Change, Normal)
+	if r.Area != "" {
+		qual += ", area=" + r.Area
+	}
+	rule := cmp.Or(r.Rule, "table order")
+	s := fmt.Sprintf("%s (%s): picked %s — %s", r.Kind, qual, r.Start, rule)
+	if r.Fable != "" {
+		s += "; " + r.Fable
+	}
+	if len(r.Pools) > 0 {
+		s += " [pools: " + FormatPoolStates(r.Pools) + "]"
+	}
+	return s
+}
+
+// FormatPoolStates renders pool states as a compact comma-separated summary.
+func FormatPoolStates(pools []PoolState) string {
+	parts := make([]string, 0, len(pools))
+	for _, p := range pools {
+		switch {
+		case p.Skipped && p.RemainingPct != nil:
+			parts = append(parts, fmt.Sprintf("%s %.0f%% (skipped)", p.Pool, *p.RemainingPct))
+		case p.Skipped:
+			parts = append(parts, fmt.Sprintf("%s (skipped)", p.Pool))
+		case p.Fresh && p.RemainingPct != nil && p.HeadroomPP != nil:
+			parts = append(parts, fmt.Sprintf("%s %.0f%% (%+.0fpp)", p.Pool, *p.RemainingPct, *p.HeadroomPP))
+		case p.Stale && p.RemainingPct != nil:
+			parts = append(parts, fmt.Sprintf("%s %.0f%% (stale)", p.Pool, *p.RemainingPct))
+		case p.Stale:
+			parts = append(parts, fmt.Sprintf("%s (stale)", p.Pool))
+		case p.RemainingPct != nil:
+			parts = append(parts, fmt.Sprintf("%s %.0f%% (unknown pace)", p.Pool, *p.RemainingPct))
+		default:
+			parts = append(parts, fmt.Sprintf("%s (unknown)", p.Pool))
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
 // orderFallback orders healthy alternatives when from is out of quota: falling back from Codex prefers Google
-// (agy-gemini) before Claude (claude, then agy-claude), OpenCode last, preserving row order within each pool.
+// (agy-gemini) before Claude, fallback-only options (Carbon) after primary options, OpenCode last, preserving row order within each pool.
 func orderFallback(from Option, healthy []Option) []Option {
 	if Pool(from.Agent, from.Model) != "codex" {
 		return healthy
 	}
 	out := slices.Clone(healthy)
 	slices.SortStableFunc(out, func(a, b Option) int {
-		return cmp.Compare(codexFallbackRank(Pool(a.Agent, a.Model)), codexFallbackRank(Pool(b.Agent, b.Model)))
+		return cmp.Compare(codexFallbackOptionRank(a), codexFallbackOptionRank(b))
 	})
 	return out
+}
+
+func codexFallbackOptionRank(o Option) int {
+	if isFallbackOnly(o) {
+		return 2
+	}
+	return codexFallbackRank(Pool(o.Agent, o.Model))
 }
 
 func codexFallbackRank(pool string) int {
@@ -789,13 +1268,11 @@ func codexFallbackRank(pool string) int {
 		return 0
 	case "claude":
 		return 1
-	case "agy-claude":
-		return 2
 	case "opencode":
 		// Blind: a used-up month shows only as a fresh limit hit each hour
-		return 4
-	default:
 		return 3
+	default:
+		return 2
 	}
 }
 
@@ -843,33 +1320,27 @@ func earliestReset(skipped []SkippedOption, now time.Time) (pool string, at time
 }
 
 // NextFallback names the next allowed agent with quota left once exhaustedPool hits its limit.
-func NextFallback(exhaustedPool string, allowed []string, models map[string][]string, quota *QuotaSnapshot, minRemainingPct float64, now time.Time) string {
-	minPct := minRemainingPct
-	if minPct == 0 {
-		minPct = DefaultMinRemainingPct
-	}
+func NextFallback(exhaustedPool string, allowed []string, models map[string][]string, quota *QuotaSnapshot, now time.Time) string {
 	if now.IsZero() {
 		now = time.Now()
 	}
 	var order []string
 	switch exhaustedPool {
 	case "codex":
-		order = []string{"agy-gemini", "claude", "agy-claude", "opencode"}
+		order = []string{"agy-gemini", "claude", "opencode"}
 	case "agy-gemini":
-		order = []string{"codex", "claude", "agy-claude", "opencode"}
-	case "agy-claude":
-		order = []string{"claude", "codex", "agy-gemini", "opencode"}
+		order = []string{"codex", "claude", "opencode"}
 	case "opencode":
-		order = []string{"codex", "agy-gemini", "claude", "agy-claude"}
+		order = []string{"codex", "agy-gemini", "claude"}
 	default:
-		order = []string{"agy-claude", "codex", "agy-gemini", "opencode"}
+		order = []string{"codex", "agy-gemini", "opencode"}
 	}
 	for _, pool := range order {
 		agentName, family, shared := strings.Cut(pool, "-")
 		if !slices.Contains(allowed, agentName) || !poolAllowedByModels(models, agentName, pool) {
 			continue
 		}
-		if pct, known := quota.Remaining(pool, now); known && minPct > 0 && pct < minPct {
+		if pct, known := quota.Remaining(pool, now); known && pct <= 0 {
 			continue
 		}
 		if shared {
@@ -877,7 +1348,7 @@ func NextFallback(exhaustedPool string, allowed []string, models map[string][]st
 		}
 		return agentName
 	}
-	return "none (all allowed pools low)"
+	return "none (all allowed pools are out)"
 }
 
 func poolAllowedByModels(models map[string][]string, agentName, pool string) bool {
@@ -890,9 +1361,6 @@ func poolAllowedByModels(models map[string][]string, agentName, pool string) boo
 	}
 	if len(list) == 0 {
 		return false
-	}
-	if agentName != "agy" {
-		return true
 	}
 	return slices.ContainsFunc(list, func(entry string) bool {
 		return Pool(agentName, entry) == pool

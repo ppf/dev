@@ -396,9 +396,11 @@ async function send(list, it) {
 // itemCall posts path for item it of list with extra in its body, under k; when the Mac took it, leaves with note and
 // returns it ('' when not taken).
 async function itemCall(path, list, it, extra, note, k = key(list.boss, it.id)) {
-  if (!await post(path, { boss: list.boss, id: it.id, text: it.text, ...extra }, k)) return '';
-  leave(k, note + it.text);
-  return note + it.text;
+  const res = await post(path, { boss: list.boss, id: it.id, text: it.text, ...extra }, k);
+  if (!res) return '';
+  const msg = note + it.text + (res.data?.note ? ' (' + res.data.note + ')' : '');
+  leave(k, msg);
+  return msg;
 }
 
 const tick = (list, it) => itemCall('/v1/done', list, it, {}, 'Ticked: ');
@@ -707,7 +709,7 @@ function body(l) {
   const active = l.key === 'todo' ? l.xs.filter(x => !isFutureStart(x.it)) : l.xs;
   const future = l.key === 'todo' ? l.xs.filter(x => isFutureStart(x.it)) : [];
   // To do shows its first active cards, and every one that needs the user, until opened whole
-  const n = Math.max(TODO_SHOWN, active.filter(needsYou).length), capped = l.key === 'todo' && active.length > n;
+  const n = Math.max(TODO_SHOWN, active.filter(waitsOnYou).length), capped = l.key === 'todo' && active.length > n;
   // and a card just dropped there wherever it sorts
   const xs = capped && !state.more ? [...active.slice(0, n), ...active.slice(n).filter(x => x.moving)] : active;
   // Opened, focus goes to the first card it showed: the toggle moves past them
@@ -874,7 +876,7 @@ function whoRows(x) {
 }
 
 // linkRow is a facts row for an item's link: a web one opens in a new tab
-const linkRow = link => ['Link', /^https?:/i.test(link) ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, link) : link];
+const linkRow = link => ['Link', /^https?:\/\//i.test(link) ? el('a', { href: link, target: '_blank', rel: 'noopener noreferrer' }, link) : link];
 
 // itemRef links to the resolved open or finished batch item on list, else plain "#id".
 function itemRef(list, id, refKey = '', child = null, childDone = false, isUpdate = false) {
@@ -1141,12 +1143,14 @@ function doneSheet(boss, id, at, batchKey = '') {
   if (state.errors[k]) out.push(el('p', { class: 'err' }, state.errors[k]));
   const v = verdict(x, 'done', 'todo', managerRuns());
   if (v?.act === 'reopen' && overrulable(x)) {
-    const busy = !state.reachable || state.pending[k];
-    out.push(el('p', { class: 'own' }, 'Overrule with'), el('div', { class: 'opts' }, d.over.map(o => {
-      const c = option(o);
-      return el('button', { class: 'opt', type: 'button', disabled: busy, onclick: e => { e.currentTarget.disabled = true; overrule(list, it, o); } },
-        el('span', { class: 'body' }, c.label, c.detail && el('span', { class: 'det' }, c.detail)));
-    })), el('p', { class: 'hint' }, 'One tap: reopens #' + it.id + ' with this pick and tells ' + list.boss + '.'));
+    if (state.board?.may_rate) {
+      const busy = !state.reachable || state.pending[k];
+      out.push(el('p', { class: 'own' }, 'Overrule with'), el('div', { class: 'opts' }, d.over.map(o => {
+        const c = option(o);
+        return el('button', { class: 'opt', type: 'button', disabled: busy, onclick: e => { e.currentTarget.disabled = true; overrule(list, it, o); } },
+          el('span', { class: 'body' }, c.label, c.detail && el('span', { class: 'det' }, c.detail)));
+      })), el('p', { class: 'hint' }, 'One tap: reopens #' + it.id + ' with this pick and tells ' + list.boss + '.'));
+    }
   } else if (v?.act === 'reopen') {
     out.push(el('div', { class: 'acts' }, el('button', { class: 'btn', type: 'button', disabled: !state.reachable || state.pending[k],
       onclick: e => { e.currentTarget.disabled = true; reopen(list, it); } }, 'Reopen')), el('p', { class: 'hint' }, closedByOf(it) ? 'Reopen undoes ' + closedByOf(it) + "'s close: back in To do." : 'Reopen puts it back in To do, without its answer.'));

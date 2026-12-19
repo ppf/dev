@@ -309,7 +309,7 @@ func TestHandleCodexRateLimit(t *testing.T) {
 			name:      "with dialog and gemini out falls back to claude",
 			screen:    withDialog,
 			projects:  "[[project]]\nname = \"dev\"\npath = \"/dev\"\nagents = [\"codex\", \"agy\"]\n",
-			agyCache:  `{"fetched_at":"2026-12-06T20:49:00Z","pools":{"agy-gemini":{"remaining_pct":3,"known":true},"agy-claude":{"remaining_pct":90,"known":true}}}`,
+			agyCache:  `{"fetched_at":"2026-12-06T20:49:00Z","pools":{"agy-gemini":{"remaining_pct":0,"known":true},"agy-claude":{"remaining_pct":90,"known":true}}}`,
 			wantNext:  "next: claude",
 			wantReset: true,
 		},
@@ -409,6 +409,29 @@ func TestIsRateLimitError(t *testing.T) {
 		if got := isRateLimitError(json.RawMessage(raw)); got != want {
 			t.Errorf("isRateLimitError(%s) = %v, want %v", raw, got, want)
 		}
+	}
+}
+
+// A Claude session's limit hit names its model, by which claude_on_fable knows a Fable one, and its account: another
+// account's Fable stays on.
+func TestLogRateLimitClaudeModel(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	now := time.Now()
+	if f := selector.ReadFable(t.Context(), filepath.Join(dir, "dev"), now, false); f.Out {
+		t.Fatalf("before a hit: %+v", f)
+	}
+	r := paneRow{Session: "dev-w", Command: "claude", Model: "fable"}
+	if limited, err := logRateLimit(r.Session, r, json.RawMessage(`"rate_limit"`)); !limited || err != nil {
+		t.Fatalf("logRateLimit = %v, %v", limited, err)
+	}
+	if f := selector.ReadFable(t.Context(), filepath.Join(dir, "dev"), now.Add(time.Minute), false); !f.Out || f.Note != "Fable limit hit: normal table" {
+		t.Errorf("after a Fable session's hit: %+v; want out", f)
+	}
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
+	if f := selector.ReadFable(t.Context(), filepath.Join(dir, "dev"), now.Add(time.Minute), false); f.Out {
+		t.Errorf("another account after that hit: %+v; want Fable on", f)
 	}
 }
 

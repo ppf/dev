@@ -6,12 +6,14 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -183,9 +185,14 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 	}
 
 	var bt Batch
-	if sb, okSelf, serr := Self(c, pane); serr != nil {
+	var sb Boss
+	var okSelf bool
+	var list string
+	var listReady bool
+	if got, ok, serr := Self(c, pane); serr != nil {
 		errs = append(errs, serr)
-	} else if okSelf {
+	} else if ok {
+		sb, okSelf = got, true
 		werr := sb.backAndCheck(c, time.Now())
 		if werr != nil {
 			errs = append(errs, werr)
@@ -200,41 +207,100 @@ func agyBossPreInvocation(c *tmux.Client, pane string, b Boss, e agyBossEvent, h
 			}
 		}
 		if len(bt.Notes) > 0 {
-			parts = append(parts, bt.String())
+			var droppedIDs []string
+			var droppedAny bool
+			var ferr error
+			bt, droppedIDs, droppedAny, ferr = sb.filterStoppedBatch(bt)
+			if ferr != nil {
+				errs = append(errs, ferr, sb.Box.Restore(bt))
+				bt.Notes = nil
+			} else if droppedAny {
+				confirmStoppedHandoffs(sb.socket, droppedIDs)
+				if len(bt.Notes) == 0 && bt.id != "" {
+					if gerr := sb.Box.got(bt.id); gerr != nil {
+						errs = append(errs, gerr)
+					}
+				}
+			}
 		}
 		if len(bt.Notes) > 0 || (firstInv && strings.Contains(e.Prompt, Header)) {
-			list, lerr := openList(c, pane, e.Conversation)
+			var lerr error
+			list, lerr = openList(c, pane, e.Conversation)
 			if lerr != nil {
 				errs = append(errs, lerr)
 			}
-			if list != "" {
-				parts = append(parts, list)
-			}
+			listReady = true
 		}
 	}
 
-	text := strings.Join(parts, "\n\n")
-	if text == "" {
-		return "", false, errors.Join(errs...)
+	buildPreText := func() string {
+		all := slices.Clone(parts)
+		if len(bt.Notes) > 0 {
+			all = append(all, bt.String())
+		}
+		if listReady && list != "" && (len(bt.Notes) > 0 || (firstInv && strings.Contains(e.Prompt, Header))) {
+			all = append(all, list)
+		}
+		return strings.Join(all, "\n\n")
 	}
-	payload := map[string]any{
-		"injectSteps": []any{
-			map[string]any{
-				"systemMessage": map[string]string{
-					"systemMessage": text,
+
+	for range len(bt.Notes) + 1 {
+		text := buildPreText()
+		if text == "" {
+			return "", false, errors.Join(errs...)
+		}
+		payload := map[string]any{
+			"injectSteps": []any{
+				map[string]any{
+					"systemMessage": map[string]string{
+						"systemMessage": text,
+					},
 				},
 			},
-		},
-	}
-	data, merr := json.Marshal(payload)
-	if merr != nil {
-		if len(bt.Notes) > 0 {
-			errs = append(errs, b.Box.Restore(bt))
 		}
-		errs = append(errs, merr)
-		return "", false, errors.Join(errs...)
+		var data []byte
+		var blocked map[string]ApprovalBlockReason
+		var merr error
+		if okSelf && len(bt.Notes) > 0 {
+			blocked, merr = sb.withBatchApprovals(bt, time.Now, func() (bool, error) {
+				var jerr error
+				data, jerr = json.Marshal(payload)
+				return jerr == nil, jerr
+			})
+		} else {
+			data, merr = json.Marshal(payload)
+		}
+		if len(blocked) > 0 {
+			var unconfirmed []Note
+			var derr error
+			bt, unconfirmed, derr = sb.dropBlockedApprovals(bt, blocked)
+			if rerr := sb.reportUnconfirmedApprovals(c, control.RealClock, unconfirmed); rerr != nil {
+				errs = append(errs, rerr)
+			}
+			if derr != nil {
+				errs = append(errs, derr, sb.Box.Restore(bt))
+				return "", false, errors.Join(errs...)
+			}
+			if len(bt.Notes) == 0 && bt.id != "" {
+				if gerr := sb.Box.got(bt.id); gerr != nil {
+					errs = append(errs, gerr)
+				}
+			}
+			continue
+		}
+		if merr != nil {
+			if len(bt.Notes) > 0 {
+				errs = append(errs, sb.Box.Restore(bt))
+			}
+			errs = append(errs, merr)
+			return "", false, errors.Join(errs...)
+		}
+		return string(data), false, errors.Join(errs...)
 	}
-	return string(data), false, errors.Join(errs...)
+	if okSelf && len(bt.Notes) > 0 {
+		errs = append(errs, errors.New("inbox: approval filter loop exhausted"), sb.Box.Restore(bt))
+	}
+	return "", false, errors.Join(errs...)
 }
 
 func agyBossStop(c *tmux.Client, pane string, e agyBossEvent) (string, bool, error) {
@@ -253,25 +319,62 @@ func agyBossStop(c *tmux.Client, pane string, e agyBossEvent) (string, bool, err
 	if err != nil {
 		return "", false, errors.Join(werr, err)
 	}
+	if len(bt.Notes) > 0 {
+		var droppedIDs []string
+		var droppedAny bool
+		var ferr error
+		bt, droppedIDs, droppedAny, ferr = b.filterStoppedBatch(bt)
+		if ferr != nil {
+			return "", false, errors.Join(werr, ferr, b.Box.Restore(bt))
+		}
+		if droppedAny {
+			confirmStoppedHandoffs(b.socket, droppedIDs)
+			if empty, eerr := b.finishEmptyOrQuiet(bt, true); empty {
+				return "", false, errors.Join(werr, eerr)
+			}
+		}
+	}
 	if len(bt.Notes) == 0 {
 		return "", false, werr
 	}
-	text := bt.String()
 	list, listErr := openList(c, pane, e.Conversation)
-	if list != "" {
-		text += "\n\n" + list
-	}
-	data, merr := json.Marshal(map[string]any{
-		"decision": "continue",
-		"reason":   text,
-	})
-	if merr != nil {
-		if rerr := b.Box.Restore(bt); rerr != nil {
-			return "", false, errors.Join(werr, listErr, merr, rerr)
+	for range len(bt.Notes) + 1 {
+		text := bt.String()
+		if list != "" {
+			text += "\n\n" + list
 		}
-		return "", false, errors.Join(werr, listErr, merr)
+		var data []byte
+		blocked, merr := b.withBatchApprovals(bt, time.Now, func() (bool, error) {
+			var jerr error
+			data, jerr = json.Marshal(map[string]any{
+				"decision": "continue",
+				"reason":   text,
+			})
+			return jerr == nil, jerr
+		})
+		if len(blocked) > 0 {
+			var unconfirmed []Note
+			var derr error
+			bt, unconfirmed, derr = b.dropBlockedApprovals(bt, blocked)
+			rerr := b.reportUnconfirmedApprovals(c, control.RealClock, unconfirmed)
+			if derr != nil {
+				return "", false, errors.Join(werr, listErr, derr, rerr, b.Box.Restore(bt))
+			}
+			listErr = errors.Join(listErr, rerr)
+			if empty, eerr := b.finishEmptyOrQuiet(bt, true); empty {
+				return "", false, errors.Join(werr, listErr, eerr)
+			}
+			continue
+		}
+		if merr != nil {
+			if rerr := b.Box.Restore(bt); rerr != nil {
+				return "", false, errors.Join(werr, listErr, merr, rerr)
+			}
+			return "", false, errors.Join(werr, listErr, merr)
+		}
+		return string(data), true, errors.Join(werr, listErr)
 	}
-	return string(data), true, errors.Join(werr, listErr)
+	return "", false, errors.Join(werr, listErr, errors.New("inbox: approval filter loop exhausted"), b.Box.Restore(bt))
 }
 
 func extractStartContext(raw string) string {

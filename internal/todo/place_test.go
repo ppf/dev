@@ -149,3 +149,28 @@ func TestPlaceWorkerNamedBoss(t *testing.T) {
 		t.Errorf("on boss beside a worker named boss: %s %+v %s now %q; want todo, the boss's, parked, no now", got.Column, got.Assignee, got.Status, got.Now)
 	}
 }
+
+// The user's own item, an ask too, waits from its start date on; a start nobody took up and a blocked worker wait
+// whatever the date.
+func TestWaitsOnUser(t *testing.T) {
+	day := time.Date(2026, 12, 19, 0, 0, 0, 0, time.Local)
+	you, worker, boss := Assignee{Kind: sidebar.AssigneeYou}, Assignee{Kind: sidebar.AssigneeWorker}, Assignee{Kind: sidebar.AssigneeBoss}
+	for _, tc := range []struct {
+		name          string
+		it            Shown
+		before, onDay bool
+	}{
+		{"own", Shown{Placement: Placement{Assignee: you}}, true, true},
+		{"own, put off", Shown{StartAt: day.Unix(), Placement: Placement{Assignee: you}}, false, true},
+		{"an ask, put off", Shown{StartAt: day.Unix(), Options: []string{"a", "b"}, Placement: Placement{Assignee: you, NeedsYou: true}}, false, true},
+		{"a late start", Shown{StartAt: day.Unix(), Placement: Placement{Assignee: boss, NeedsYou: true}}, true, true},
+		{"a blocked worker", Shown{StartAt: day.Unix(), Placement: Placement{Assignee: worker, NeedsYou: true}}, true, true},
+		{"the boss's", Shown{Placement: Placement{Assignee: boss}}, false, false},
+		{"done", Shown{Done: true, Placement: Placement{Assignee: you}}, false, false},
+		{"quiet", Shown{Quiet: true, Placement: Placement{Assignee: you}}, false, false},
+	} {
+		if before, onDay := tc.it.WaitsOnUser(day.Add(-time.Second)), tc.it.WaitsOnUser(day); before != tc.before || onDay != tc.onDay {
+			t.Errorf("%s: waits %v before its day, %v on it, want %v, %v", tc.name, before, onDay, tc.before, tc.onDay)
+		}
+	}
+}

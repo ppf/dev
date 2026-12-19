@@ -26,7 +26,7 @@ import (
 
 const kindHelp = "the manager's label of what it sends, needed in its pane: work (new work, only with --approval (the user's \"Hand it on\" on a hand-on card), --go, --command or --screenshot), question (state or a fact), pick (a follow-up to the user's answer on that boss's item, no new work) or own (its easy decision)"
 
-const goHelp = "with --kind work: the user's words, quoted, from their latest message here (terminal typed/queued, authenticated /manager page, or an accepted suggestion right after your text reply — never peer/plugin/hook/dev/pasted/image-only content) and not used for a send before; dev checks provenance and auto-fallback while you judge semantic exclusions (cost, secrets, people, irreversible, large scope)"
+const goHelp = "with --kind work: the user's words, quoted, from their latest message here (terminal typed/queued, authenticated /manager page, or an accepted suggestion right after your text reply — never peer/plugin/hook/dev/pasted/image-only content) and not used for a send before; brief carries the words; dev checks provenance and auto-fallback while you judge semantic exclusions (cost, secrets, people, irreversible, large scope)"
 
 const commandHelp = "with --kind work: the user's explicit order, quoted, from their latest message here (terminal typed/queued, authenticated /manager page, or an accepted suggestion right after your text reply), once per boss for batch orders; brief carries the words; dev checks provenance and auto-fallback while you judge semantic exclusions"
 
@@ -47,6 +47,7 @@ type handOn struct {
 	durableBox      *inbox.Box    // cross-session durable message claim store (OpenMessageClaims)
 	durableTyped    *inbox.Go     // durable claim entry matching typed (for rollback on failed delivery)
 	approvalID      string        // or non-blocking HandOn approval id claimed for it
+	approvalBrief   string        // exact brief bytes approved for approvalID (before list state is appended)
 	reserved        bool          // h is recorded already, by reserve
 	screenshotBrief string
 	pageSocket      string // socket for rolling back page reservation on failed delivery
@@ -82,22 +83,36 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 		return nil, errors.New("--command goes with --kind work")
 	case command != "" && !inbox.Quotes(text, command):
 		return nil, errors.New("--command: the brief doesn't carry the user's words word for word: " + inbox.PutUpCard)
+	case words != "" && !inbox.Quotes(text, words):
+		return nil, errors.New("--go: the brief doesn't carry the user's words word for word: " + inbox.PutUpCard)
 	case why != "" && words == "" && command == "":
 		return nil, errors.New("--why goes with --go or --command")
 	}
 	var self inbox.Boss
 	manager := false
+	verifiedNonManagerBoss := false
 	pane := os.Getenv("TMUX_PANE")
 	if pane != "" {
 		b, ok, err := inbox.Coordinator(c, pane)
 		switch {
 		case err == nil:
 			self, manager = b, ok && b.Name == inbox.Manager
+			verifiedNonManagerBoss = ok && b.Name != inbox.Manager
 		// A pane this tmux server can't find (TMUX_PANE from another server) is no manager's
 		case strings.Contains(err.Error(), "can't find pane"):
 		// Only the manager's pane is gated: a lookup failing elsewhere doesn't stop a boss's own sends
 		case kind != "" || inManager(c, pane):
 			return nil, fmt.Errorf("checking for the manager's pane: %w", err)
+		}
+	}
+	if !manager {
+		if os.Getenv(agent.CodexManagerEnv) != "" {
+			return nil, errors.New("refused in the Codex manager: cannot verify manager coordinator pane")
+		}
+		if !verifiedNonManagerBoss {
+			if isMgr, cerr := callerIsCodexManager(c, "hand-on gate"); cerr != nil || isMgr {
+				return nil, errors.New("refused in the Codex manager: cannot verify manager coordinator pane")
+			}
 		}
 	}
 	switch {
@@ -128,6 +143,27 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 	}
 	g := &handOn{store: store, messages: messages, box: self.Box, h: inbox.Handoff{Kind: kind, Boss: boss, Line: inbox.FirstLine(text),
 		Brief: strings.TrimSpace(text), Sum: inbox.TextSum(text), Session: strings.TrimSpace(session)}}
+	codexManager, cerr := isCodexManagerHandoffPane(c, pane)
+	if cerr != nil {
+		return nil, cerr
+	}
+	if codexManager {
+		if kind != inbox.KindWork {
+			return nil, fmt.Errorf("--kind %s: refused in the Codex manager (free-form handoffs require a verified hand-on card): %s and use --kind work --approval <id>", kind, inbox.PutUpCard)
+		}
+		if approvalID == "" {
+			switch {
+			case command != "":
+				return nil, fmt.Errorf("--command: unavailable on %s (Claude transcript provenance doesn't apply): %s and use --approval <id>", agent.Codex, inbox.PutUpCard)
+			case words != "":
+				return nil, fmt.Errorf("--go: unavailable on %s (Claude transcript provenance doesn't apply): %s and use --approval <id>", agent.Codex, inbox.PutUpCard)
+			case screenshot:
+				return nil, fmt.Errorf("--screenshot: unavailable on %s (Claude transcript provenance doesn't apply): %s and use --approval <id>", agent.Codex, inbox.PutUpCard)
+			default:
+				return nil, fmt.Errorf("--kind work: refused in the Codex manager without a verified hand-on card: %s and use --approval <id>", inbox.PutUpCard)
+			}
+		}
+	}
 	if kind != inbox.KindWork {
 		return g, nil
 	}
@@ -137,6 +173,7 @@ func gateHandOnFull(c *tmux.Client, kind, words, command, approvalID, why, boss,
 			return nil, err
 		}
 		g.approvalID = appr.ID
+		g.approvalBrief = text
 		g.h.Go = "approval:" + appr.ID
 		return g, nil
 	}
@@ -476,6 +513,59 @@ func handOnTo(line, boss string) bool {
 	return regexp.MustCompile(`^hand on to ` + regexp.QuoteMeta(boss) + `([^a-z0-9_-]|$)`).MatchString(line)
 }
 
+// stoppedBeforeDelivery checks whether a reserved no-card handoff was already stopped via /stop before pasting.
+// When stopped, it confirms the false-start record without releasing the spent user message claim.
+func (g *handOn) stoppedBeforeDelivery() (bool, error) {
+	if g == nil || !g.h.IsNoCardWork() || g.h.ID == "" {
+		return false, nil
+	}
+	stopped, err := g.store.IsStopped(g.h.ID)
+	if err != nil || !stopped {
+		return false, err
+	}
+	if cerr := g.store.ConfirmStoppedBeforeDelivery(g.h.ID); cerr != nil {
+		return true, cerr
+	}
+	g.h.Pending = false
+	return true, nil
+}
+
+// reconcileStoppedAfterSend re-checks IsStopped after a no-card send completes so a /stop that raced after the
+// delivery filter or paste (while Pending) immediately cancels/interrupts or queues a stop note.
+func (g *handOn) reconcileStoppedAfterSend(c *tmux.Client, errOut io.Writer, now time.Time) {
+	if g == nil || !g.h.IsNoCardWork() || g.h.ID == "" {
+		return
+	}
+	stopped, err := g.store.IsStopped(g.h.ID)
+	if err != nil {
+		if errOut != nil {
+			fmt.Fprintf(errOut, "⚠ dev: checking stop state for #%s after send failed: %v\n", g.h.ID, err)
+		}
+		return
+	}
+	if !stopped {
+		return
+	}
+	sock, serr := inbox.Socket(c)
+	if serr != nil || sock == "" {
+		if errOut != nil {
+			fmt.Fprintf(errOut, "⚠ dev: #%s was stopped during send, but resolving tmux socket for stop reconciliation failed: %v\n", g.h.ID, serr)
+		}
+		return
+	}
+	if _, rerr := inbox.StopHandoff(c, sock, g.h.ID, "/stop", now); rerr != nil && errOut != nil {
+		fmt.Fprintf(errOut, "⚠ dev: #%s was stopped during send, but stop reconciliation failed: %v\n", g.h.ID, rerr)
+	}
+}
+
+// directSendError wraps err with g.reached only when sent is true; a blocked send that never pasted returns err as-is.
+func (g *handOn) directSendError(err error, sent bool) error {
+	if err == nil || !sent {
+		return err
+	}
+	return g.reached(err)
+}
+
 // done records the send, or gives back its claimed pick/go/page reservation when nothing reached the boss.
 func (g *handOn) done(sent bool, now time.Time) error {
 	if g == nil {
@@ -498,6 +588,12 @@ func (g *handOn) done(sent bool, now time.Time) error {
 		return nil
 	}
 	var errs []error
+	stoppedBeforeSend := false
+	if g.h.IsNoCardWork() && g.h.ID != "" {
+		if stopped, serr := g.store.IsStopped(g.h.ID); serr == nil && stopped {
+			stoppedBeforeSend = true
+		}
+	}
 	if g.reserved {
 		if err := g.store.Drop(g.h); err != nil {
 			errs = append(errs, fmt.Errorf("not sent (nothing reached %s), and its record in dev agent handoffs couldn't be dropped: a resend within %s is refused: %w", g.h.Boss, inbox.Span(inbox.ResendWindow), err))
@@ -513,7 +609,7 @@ func (g *handOn) done(sent bool, now time.Time) error {
 			errs = append(errs, fmt.Errorf("not sent, and the user's pick couldn't be given back: %s: %w", inbox.PutUpCard, err))
 		}
 	}
-	if g.typed != nil {
+	if g.typed != nil && !stoppedBeforeSend {
 		if err := g.box.UnclaimGo(*g.typed); err != nil {
 			errs = append(errs, fmt.Errorf("not sent, and the user's message couldn't be given back: %s: %w", inbox.PutUpCard, err))
 		}
@@ -729,7 +825,12 @@ selective skipping and resets the auto-fallback window. --json prints [{id?, kin
 page_msg_id?, why?, sum?, session?, pending?, false_start?, stopped_at?, stopped_by?}].`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			socket, err := inbox.Socket(tmux.New())
+			if requireCards || allowNoCards {
+				if err := refuseCodexManager(agentTmux(), "dev agent handoffs"); err != nil {
+					return err
+				}
+			}
+			socket, err := inbox.Socket(agentTmux())
 			if err != nil {
 				return err
 			}
@@ -783,6 +884,9 @@ Without an id, stops the most recent active (unstopped) no-card handoff.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := tmux.New()
+			if err := refuseCodexManager(c, "dev agent stop"); err != nil {
+				return err
+			}
 			socket, err := inbox.Socket(c)
 			if err != nil {
 				return err

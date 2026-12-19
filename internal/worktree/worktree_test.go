@@ -681,3 +681,126 @@ func TestGitDirsOutsideRepository(t *testing.T) {
 		t.Errorf("a worktree whose git directory is gone: GitDirs = %q, want an error", dirs)
 	}
 }
+
+// A close nobody asked for removes a worktree only by git's own word: whatever it holds that isn't committed stays.
+func TestRemoveClean(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, root, wt string)
+		want   string
+	}{
+		{"clean", func(*testing.T, string, string) {}, ""},
+		{"tracked change", func(t *testing.T, _, wt string) { writeFile(t, filepath.Join(wt, "f"), "edited") }, "modified or untracked"},
+		{"untracked file", func(t *testing.T, _, wt string) { writeFile(t, filepath.Join(wt, "late"), "late") }, "modified or untracked"},
+		{"untracked file the user's git doesn't show", func(t *testing.T, root, wt string) {
+			git(t, root, "config", "status.showUntrackedFiles", "no")
+			writeFile(t, filepath.Join(wt, "late"), "late")
+		}, "modified or untracked"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			sandbox(t)
+			root := newRepo(t, "", "")
+			commit(t, root, "f")
+			wt := filepath.Join(root, ".claude", "worktrees", "w")
+			git(t, root, "worktree", "add", "-q", "-b", "w", wt)
+			tt.change(t, root, wt)
+			err := RemoveClean(noServer(), root, wt)
+			if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("RemoveClean = %v, want %q", err, tt.want)
+			}
+			if exists(wt) != (tt.want != "") {
+				t.Errorf("worktree there: %v", exists(wt))
+			}
+		})
+	}
+}
+
+// A worktree git won't remove without force is known before its session is killed.
+func TestHasSubmodules(t *testing.T) {
+	sandbox(t)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	root, sub := newRepo(t, "", ""), newRepo(t, "", "")
+	commit(t, sub, "f")
+	git(t, root, "submodule", "--quiet", "add", sub, "sub")
+	git(t, root, "commit", "-qm", "sub")
+	wt := filepath.Join(root, ".claude", "worktrees", "w")
+	git(t, root, "worktree", "add", "-q", "-b", "w", wt)
+	for _, want := range []bool{false, true} {
+		if got, err := HasSubmodules(wt); err != nil || got != want {
+			t.Errorf("HasSubmodules = %v, %v; want %v", got, err, want)
+		}
+		git(t, wt, "submodule", "--quiet", "update", "--init")
+	}
+	if err := RemoveClean(noServer(), root, wt); err == nil || !strings.Contains(err.Error(), "submodules") {
+		t.Errorf("RemoveClean = %v", err)
+	}
+}
+
+// The branch goes only at the commit that was checked, and never while a worktree has it checked out.
+func TestDeleteBranchAt(t *testing.T) {
+	sandbox(t)
+	root := newRepo(t, "", "")
+	commit(t, root, "f")
+	head := git(t, root, "rev-parse", "HEAD")
+	git(t, root, "branch", "done")
+	git(t, root, "branch", "moved")
+	git(t, root, "update-ref", "refs/heads/moved", git(t, root, "commit-tree", "-m", "late", "HEAD^{tree}", "-p", "HEAD"))
+	wt := filepath.Join(root, ".claude", "worktrees", "w")
+	git(t, root, "worktree", "add", "-q", "-b", "used", wt)
+	for _, tt := range []struct {
+		branch string
+		gone   bool
+	}{{"done", true}, {"moved", false}, {"used", false}} {
+		err := DeleteBranchAt(root, tt.branch, head)
+		left := git(t, root, "branch", "--list", tt.branch)
+		if (err == nil) != tt.gone || (left == "") != tt.gone {
+			t.Errorf("%s: %v, left %q", tt.branch, err, left)
+		}
+	}
+}
+
+// An archived file leaves the worktree only with the text its copy has.
+func TestMoveArchived(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		change func(t *testing.T, wt string)
+		ok     bool
+	}{
+		{"same", func(*testing.T, string) {}, true},
+		{"new text", func(t *testing.T, wt string) { writeFile(t, filepath.Join(wt, "RESULT.md"), "newer") }, false},
+		{"another link", func(t *testing.T, wt string) {
+			if err := errors.Join(os.Remove(filepath.Join(wt, "link")), os.Symlink("elsewhere", filepath.Join(wt, "link"))); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"a file for the link", func(t *testing.T, wt string) {
+			if err := os.Remove(filepath.Join(wt, "link")); err != nil {
+				t.Fatal(err)
+			}
+			writeFile(t, filepath.Join(wt, "link"), "RESULT.md")
+		}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			wt, dir := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(wt, "RESULT.md"), "result")
+			if err := os.Symlink("RESULT.md", filepath.Join(wt, "link")); err != nil {
+				t.Fatal(err)
+			}
+			files := []string{"RESULT.md", "link"}
+			if err := Archive(wt, dir, files); err != nil {
+				t.Fatal(err)
+			}
+			tt.change(t, wt)
+			if err := MoveArchived(wt, dir, files); (err == nil) != tt.ok {
+				t.Errorf("MoveArchived = %v", err)
+			}
+			left, err := os.ReadDir(wt)
+			if err != nil || (len(left) == 0) != tt.ok {
+				t.Errorf("left in the worktree: %v, %v", left, err)
+			}
+			if text, err := os.ReadFile(filepath.Join(dir, "RESULT.md")); err != nil || string(text) != "result" {
+				t.Errorf("archived %q, %v", text, err)
+			}
+		})
+	}
+}

@@ -83,6 +83,8 @@ func newAgyManagerFakeTmux(sock, transcript, convID, agentCmd, bossAgent string)
 		case "display-message":
 			fmtStr := args[len(args)-1]
 			switch {
+			case fmtStr == tmux.Format[managerAgentRow]():
+				return tmux.FormatRow("manager", bossAgent, agentCmd), nil
 			case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
 				return "manager\t" + bossAgent + "\t" + agentCmd + "\n", nil
 			case strings.Contains(fmtStr, "@agent_transcript"):
@@ -170,7 +172,7 @@ func TestAgyManagerPageProvenanceGoCommandAndPriorHumans(t *testing.T) {
 	c := newAgyManagerFakeTmux(sock, transcript, convID, "agy", "agy")
 
 	// --go succeeds with SourcePage, deterministic <conv>:step:<n> UUID, PageMsgID, and #H<n> + /stop notice.
-	g, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "explicit /manager continuation", "boss-dev", "Dokończ pracę nad PR 1.", false)
+	g, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "explicit /manager continuation", "boss-dev", "Dokończ to: pracę nad PR 1.", false)
 	if err != nil {
 		t.Fatalf("agy --go from /manager = %v, want nil", err)
 	}
@@ -196,8 +198,8 @@ func TestAgyManagerPageProvenanceGoCommandAndPriorHumans(t *testing.T) {
 	}
 
 	// Replay of the same message is strictly refused.
-	if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "", "boss-dev", "Ponów pracę.", false); err == nil {
-		t.Fatal("replay of spent agy /manager --go succeeded, want refusal")
+	if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "", "boss-dev", "Dokończ to: ponów pracę.", false); err == nil || !strings.Contains(err.Error(), "used for a send already") {
+		t.Fatalf("replay of spent agy /manager --go = %v, want refused as used", err)
 	}
 
 	// 3. Batch --command from /manager: allowed once per boss, refused on second send to same boss.
@@ -402,6 +404,8 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			case "display-message":
 				fmtStr := args[len(args)-1]
 				switch {
+				case fmtStr == tmux.Format[managerAgentRow]():
+					return tmux.FormatRow("manager", "codex", "codex"), nil
 				case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
 					return "manager\tcodex\tcodex\n", nil
 				case strings.Contains(fmtStr, "@agent_transcript"):
@@ -450,7 +454,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		}
 		c := newAgyManagerFakeTmux(sock, transcript, convID, "agy", "agy")
 
-		g1, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ pracę.", false)
+		g1, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ to.", false)
 		if err != nil {
 			t.Fatalf("first agy --go = %v", err)
 		}
@@ -459,7 +463,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			t.Fatalf("g1.done(false) = %v", err)
 		}
 		// Clean retry succeeds and commits.
-		g2, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ pracę.", false)
+		g2, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ to.", false)
 		if err != nil {
 			t.Fatalf("retry after rollback = %v", err)
 		}
@@ -470,7 +474,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			t.Fatalf("g2.done(true) = %v", err)
 		}
 		// After committed send, another attempt is refused and does not reopen the spent claim.
-		if _, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ pracę.", false); err == nil {
+		if _, err := gateHandOnWithApproval(c, inbox.KindWork, "dokończ to", "", "", "boss-dev", "Dokończ to.", false); err == nil {
 			t.Fatal("third attempt after committed send succeeded, want replay refusal")
 		}
 	})
@@ -523,11 +527,14 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			t.Fatal(err)
 		}
 
+		var working bool
 		c := tmux.NewFake(func(args []string) (string, error) {
 			switch args[0] {
 			case "display-message":
 				fmtStr := args[len(args)-1]
 				switch {
+				case fmtStr == tmux.Format[managerAgentRow]():
+					return tmux.FormatRow("manager", "agy", "agy"), nil
 				case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
 					return convID + "\x1f" + transcript + "\n", nil
 				case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
@@ -542,6 +549,9 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 					return sock + "\n", nil
 				}
 			case "capture-pane":
+				if working {
+					return "────────────────────────────────────────\n>\n────────────────────────────────────────\nesc to cancel\n", nil
+				}
 				return "────────────────────────────────────────\n>\n────────────────────────────────────────\n? for shortcuts\n", nil
 			case "list-panes":
 				set := map[string]string{
@@ -568,6 +578,15 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		var delivered []string
 		prompt := func(_ *tmux.Client, _ control.Clock, _, text string) (bool, error) {
 			delivered = append(delivered, text)
+			if !strings.HasPrefix(strings.TrimSpace(text), "/") {
+				working = true
+				f, ferr := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+				if ferr != nil {
+					return false, ferr
+				}
+				_, _ = f.WriteString(agyTestUserRow(t, len(delivered)-1, time.Now(), text, nil))
+				_ = f.Close()
+			}
 			return false, nil
 		}
 		dev := &openbot.Device{ID: "dev-phone-1", Label: "iPhone"}
@@ -576,6 +595,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-e2e-1", "Dokończ to proszę", nil, dev); err != nil {
 			t.Fatalf("pageManagerSendWith: %v", err)
 		}
+		working = false
 		if len(delivered) != 1 {
 			t.Fatalf("delivered = %v", delivered)
 		}
@@ -587,7 +607,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		if err := os.WriteFile(transcript, []byte(agyTestUserRow(t, 0, time.Now(), delivered[0], nil)), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		g, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "e2e", "boss-dev", "Dokończ pracę.", false)
+		g, err := gateHandOnFull(c, inbox.KindWork, "Dokończ to", "", "", "e2e", "boss-dev", "Dokończ to.", false)
 		if err != nil {
 			t.Fatalf("e2e gateHandOnFull = %v, want nil", err)
 		}
@@ -625,7 +645,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			gGo, errGo = gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "go", "boss-a", "brief a", false)
+			gGo, errGo = gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "go", "boss-a", "Dokończ pracę: brief a", false)
 		}()
 		go func() {
 			defer wg.Done()
@@ -652,7 +672,7 @@ func TestAgyManagerPageProvenanceFailClosedMatrix(t *testing.T) {
 			t.Fatalf("concurrent --go and --command wins = %d (errGo=%v, errCmd=%v), want strictly 1", wins, errGo, errCmd)
 		}
 		// Winner's handoff is persisted; another attempt on the same turn is refused.
-		if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "", "boss-c", "brief c", false); err == nil {
+		if _, err := gateHandOnFull(c, inbox.KindWork, "Dokończ pracę", "", "", "", "boss-c", "Dokończ pracę: brief c", false); err == nil {
 			t.Fatal("subsequent --go after concurrent race succeeded, want replay refusal")
 		}
 	})
@@ -675,11 +695,14 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				if err := os.WriteFile(transcript, nil, 0o600); err != nil {
 					t.Fatal(err)
 				}
+				var working bool
 				c := tmux.NewFake(func(args []string) (string, error) {
 					switch args[0] {
 					case "display-message":
 						fmtStr := args[len(args)-1]
 						switch {
+						case fmtStr == tmux.Format[managerAgentRow]():
+							return tmux.FormatRow("manager", "agy", "agy"), nil
 						case fmtStr == "#{@agent_session}\x1f#{@agent_transcript}":
 							return convID + "\x1f" + transcript + "\n", nil
 						case fmtStr == "#{session_name}\t#{@dev_boss_agent}\t#{pane_current_command}":
@@ -694,6 +717,9 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 							return sock + "\n", nil
 						}
 					case "capture-pane":
+						if working {
+							return "────────────────────────────────────────\n>\n────────────────────────────────────────\nesc to cancel\n", nil
+						}
 						return "────────────────────────────────────────\n>\n────────────────────────────────────────\n? for shortcuts\n", nil
 					case "list-panes":
 						set := map[string]string{
@@ -722,6 +748,13 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				var delivered []string
 				prompt := func(_ *tmux.Client, _ control.Clock, _ string, text string) (bool, error) {
 					delivered = append(delivered, text)
+					working = true
+					f, ferr := os.OpenFile(transcript, os.O_APPEND|os.O_WRONLY, 0o600)
+					if ferr != nil {
+						return false, ferr
+					}
+					_, _ = f.WriteString(agyTestUserRow(t, 100+len(delivered), time.Now(), text, nil))
+					_ = f.Close()
 					return false, nil
 				}
 				dev := &openbot.Device{ID: "dev-phone-1", Label: "iPhone"}
@@ -731,6 +764,7 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-img-go", userText, []serve.ManagerImage{img}, dev); err != nil {
 					t.Fatalf("pageManagerSendWith(text+image): %v", err)
 				}
+				working = false
 				if len(delivered) != 1 {
 					t.Fatalf("delivered = %v", delivered)
 				}
@@ -772,7 +806,7 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				if err := os.WriteFile(transcript, []byte(row+rowReplay), 0o600); err != nil {
 					t.Fatal(err)
 				}
-				if _, err := gateHandOnFull(c, inbox.KindWork, "Napraw ten przycisk", "", "", "", "boss-other", "brief", false); err == nil || !strings.Contains(err.Error(), "replay refused") {
+				if _, err := gateHandOnFull(c, inbox.KindWork, "Napraw ten przycisk", "", "", "", "boss-other", "Napraw ten przycisk: brief", false); err == nil || !strings.Contains(err.Error(), "replay refused") {
 					t.Fatalf("replay err = %v, want replay refused", err)
 				}
 
@@ -781,6 +815,7 @@ func TestAgyManagerPageTextWithImageE2E(t *testing.T) {
 				if _, err := pageManagerSendWith(c, control.RealClock, resolve, prompt, "web-img-cmd", batchText, []serve.ManagerImage{img}, dev); err != nil {
 					t.Fatalf("pageManagerSendWith(batch text+image): %v", err)
 				}
+				working = false
 				rowCmd := agyTestUserRow(t, 4, time.Now().Add(2*time.Second), delivered[1], nil)
 				if err := os.WriteFile(transcript, []byte(row+rowReplay+rowCmd), 0o600); err != nil {
 					t.Fatal(err)

@@ -16,16 +16,16 @@ const (
 	threadShown = 2
 	// textRows is how many rows a message's text wraps to.
 	textRows = 2
-	// threadIdle is how long an open thread goes quiet before the block drops it.
-	threadIdle = 24 * time.Hour
-	msgIndent  = "       "
+	// threadQuiet is how long an open thread goes quiet before the block drops it, unless its last message asks.
+	threadQuiet = 24 * time.Hour
+	msgIndent   = "       "
 )
 
-// openThreads are the threads of ts the block shows at now: open and active within threadIdle.
+// openThreads are the threads of ts the block shows at now: open, and active within threadQuiet or asking.
 func openThreads(ts []inbox.Thread, now time.Time) []inbox.Thread {
 	var open []inbox.Thread
 	for _, t := range ts {
-		if t.State == inbox.ThreadOpen && now.Sub(time.Unix(t.Last().At, 0)) < threadIdle {
+		if t.State == inbox.ThreadOpen && (now.Sub(time.Unix(t.Last().At, 0)) < threadQuiet || t.Last().Asks()) {
 			open = append(open, t)
 		}
 	}

@@ -312,6 +312,11 @@ func inManagerPane(c *tmux.Client) error {
 // agents) and returns its transcript path, conversation ID, and whether it runs on agy (which permits --chat ONLY
 // for authenticated /manager page messages with per-delivery correlation).
 func readChatManagerPane(c *tmux.Client, pane, flag string) (transcript, convID string, isAgy bool, err error) {
+	if codexMgr, cerr := isCodexManagerHandoffPane(c, pane); cerr != nil {
+		return "", "", false, cerr
+	} else if codexMgr {
+		return "", "", false, fmt.Errorf("%s: unavailable on %s (Claude transcript provenance doesn't apply): the card stays open", flag, agent.Codex)
+	}
 	isAgyPane := inbox.IsAgyManagerPane(c, pane)
 	rawPane, err := c.Run("display-message", "-p", "-t", pane, "#{@agent_transcript}\x1f#{@agent_session}\x1f#{@agent_cmd}\x1f#{pane_current_command}\x1f#{"+inbox.OptAgyPrompt+"}\x1f#{"+inbox.OptAgyInit+"}")
 	if err != nil {
@@ -401,6 +406,12 @@ func answerFromChat(c *tmux.Client, out, stderr io.Writer, name string, id int, 
 			wantAns, pickErr := todo.Pick(was.Options, answerArg)
 			expectedLine := fmt.Sprintf("#%d %s: %s", was.ID, inbox.FirstLine(was.Text), was.Answer)
 			if pickErr == nil && wantAns == was.Answer {
+				// The same message again after its answer was handed on (a retry that lost the race, or a repeat): nothing
+				// is left to send, and "the card stays open" would be false. Delivered says queued, not read by the boss.
+				if was.ChatDelivery != nil && was.ChatDelivery.Delivered && was.ChatDelivery.MsgUUID == msg.UUID {
+					fmt.Fprintf(out, "#%d was answered (via %s) by this message already: not sent to %s again\n", id, was.ChatDelivery.Channel, name)
+					return nil
+				}
 				var retryQuote, retrySource, retryPageID string
 				recoverable := false
 				if was.ChatDelivery != nil && !was.ChatDelivery.Delivered && was.ChatDelivery.MsgUUID == msg.UUID {

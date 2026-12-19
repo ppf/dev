@@ -109,8 +109,8 @@ func TestAgentSkill(t *testing.T) {
 	if err != nil || !strings.HasPrefix(manager, "## Manager\n") || !strings.Contains(manager, "**You manage, the bosses work.**") || strings.Contains(manager, "## Messages between bosses") {
 		t.Errorf("agent skill dev-agents-manager = %.60q, %v, want the manager section alone", manager, err)
 	}
-	for name, claude := range map[string]bool{"worker-rules": false, "worker-rules-claude": true} {
-		if out, _, err := execute(t, "", "agent", "skill", name); err != nil || out != skill.WorkerRules(claude)+"\n" {
+	for name, kind := range map[string]string{"worker-rules": "", "worker-rules-claude": "claude", "worker-rules-agy": "agy", "worker-rules-codex": "codex"} {
+		if out, _, err := execute(t, "", "agent", "skill", name); err != nil || out != skill.WorkerRules(kind)+"\n" {
 			t.Errorf("agent skill %s = %q, %v", name, out, err)
 		}
 	}
@@ -120,8 +120,26 @@ func TestAgentSkill(t *testing.T) {
 	if out, _, err := execute(t, "", "agent", "skill", "draft-reply"); err != nil || !strings.Contains(out, "dev todo ask --type draft") {
 		t.Errorf("agent skill draft-reply = %.40q, %v", out, err)
 	}
-	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, desktop-boss, second-reader, draft-reply, worker-rules or worker-rules-claude` {
+	if out, _, err := execute(t, "", "agent", "skill", "panes-and-memory"); err != nil || !strings.Contains(out, "## Codex panes") || !strings.Contains(out, "## agy panes") || !strings.Contains(out, "## Shared memory and rules") {
+		t.Errorf("agent skill panes-and-memory = %.60q, %v", out, err)
+	}
+	if _, _, err := execute(t, "", "agent", "skill", "boss"); err == nil || err.Error() != `unknown skill "boss", want dev-agents, dev-agents-manager, panes-and-memory, desktop-boss, second-reader, draft-reply, list-cleaner, worker-rules, worker-rules-claude, worker-rules-agy or worker-rules-codex` {
 		t.Errorf("agent skill boss = %v, want an unknown-skill error", err)
+	}
+}
+
+// "-" with nothing on stdin is refused before any target is looked up; other text goes on to the lookup.
+func TestAgentPromptDash(t *testing.T) {
+	const empty = `empty prompt: "-" reads it from stdin, which had no text`
+	for _, stdin := range []string{"", " \n\n"} {
+		for _, args := range [][]string{{"agent", "prompt", "app", "-"}, {"agent", "prompt", "app", "-", "--kind", "work", "--command", "Go"}} {
+			if _, _, err := execute(t, stdin, args...); err == nil || err.Error() != empty {
+				t.Errorf("%q with stdin %q = %v, want %q", args, stdin, err, empty)
+			}
+		}
+	}
+	if _, _, err := execute(t, "Fix it", "agent", "prompt", "no-such-agent", "-"); err == nil || err.Error() == empty {
+		t.Errorf("- with text = %v, want the missing agent's error", err)
 	}
 }
 
@@ -182,7 +200,7 @@ func TestRemovedAgentConfig(t *testing.T) {
 			if _, _, err := execute(t, "", "agent", "pick", "app", "--kind", "feature", "--no-quota"); err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("pick app = %v, want %q", err, tt.want)
 			}
-			if out, _, err := execute(t, "", "agent", "pick", "other", "--kind", "feature", "--no-quota"); err != nil || !strings.HasPrefix(out, "feature: claude ") {
+			if out, _, err := execute(t, "", "agent", "pick", "other", "--kind", "feature", "--no-quota"); err != nil || !strings.HasPrefix(out, "feature (normal): claude ") {
 				t.Errorf("pick other = %q, %v, want a Claude pick", out, err)
 			}
 		})
@@ -452,13 +470,51 @@ func TestCodexUnhookedHomeAndProject(t *testing.T) {
 	}
 }
 
-// A Codex worker's rules follow the developer_instructions its -c would replace: the nearest trusted config.toml's.
+func TestPlainCodexRules(t *testing.T) {
+	cfg, home, dir := t.TempDir(), t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	if file, err := codexSessionRules(nil, io.Discard, dir, ""); err != nil || file != "" {
+		t.Fatalf("without global rules: %q, %v", file, err)
+	}
+	path := filepath.Join(cfg, "dev/memory/_global/AGENTS.md")
+	start := func(project string) (string, error) {
+		return codexSessionRules(shellFake("/bin/sh", home), io.Discard, dir, project)
+	}
+	writeTestFile(t, filepath.Join(home, "config.toml"), "broken")
+	writeTestFile(t, path, "global marker")
+	if _, err := start(""); err == nil || !strings.Contains(err.Error(), "config.toml") {
+		t.Fatalf("broken config: %v", err)
+	}
+	writeTestFile(t, filepath.Join(home, "config.toml"), "developer_instructions = 'own'")
+	native := filepath.Join(home, "AGENTS.md")
+	writeTestFile(t, native, "global marker")
+	if file, err := start(""); err != nil || file != "" {
+		t.Fatalf("native copy: %q, %v", file, err)
+	}
+	file, err := start("app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(file); err != nil || strings.Contains(string(data), "global marker") || !strings.Contains(string(data), "own") {
+		t.Fatalf("worker with native copy: %v", err)
+	}
+	writeTestFile(t, path, strings.Repeat("x", 32769))
+	if _, err := start(""); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("oversize rules: %v", err)
+	}
+}
+
+// Both plain sessions and workers preserve the nearest trusted config.toml's developer instructions.
 func TestCodexWorkerRules(t *testing.T) {
 	tmp, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("XDG_STATE_HOME", filepath.Join(tmp, "state"))
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+	const global = "The violet heron counts 734 lanterns.\n"
+	writeTestFile(t, filepath.Join(tmp, "config/dev/memory/_global/AGENTS.md"), global)
 	home, repo, wt := filepath.Join(tmp, "home"), filepath.Join(tmp, "repo"), filepath.Join(tmp, "wt")
 	for _, args := range [][]string{{"init", "-q", repo}, {"-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "i"}, {"-C", repo, "worktree", "add", "-q", wt}} {
 		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
@@ -478,7 +534,7 @@ func TestCodexWorkerRules(t *testing.T) {
 		writeTestFile(t, filepath.Join(home, "config.toml"), tt.home)
 		writeTestFile(t, filepath.Join(repo, ".codex", "config.toml"), tt.repo)
 		writeTestFile(t, filepath.Join(wt, ".codex", "config.toml"), tt.wt)
-		file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt, "app")
+		file, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, wt, "app")
 		if err != nil {
 			t.Fatalf("%s: %v", tt.name, err)
 		}
@@ -487,37 +543,55 @@ func TestCodexWorkerRules(t *testing.T) {
 			t.Fatal(err)
 		}
 		var got struct{ V string }
-		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+skill.WorkerRules(false)+"\n\n"+inbox.CodexMemoryRule("app") {
+		if _, err := toml.Decode("v = "+string(raw), &got); err != nil || got.V != tt.want+global+"\n\n"+skill.WorkerRules(agent.Codex)+"\n\n"+inbox.CodexWorkerMemoryRule("app") {
 			t.Errorf("%s: %q, %v; want %q before the rules", tt.name, got.V, err, tt.want)
+		}
+		if !strings.Contains(got.V, `fork_turns: "none"`) || !strings.Contains(got.V, "spawn_agent") {
+			t.Errorf("%s: codex worker rules missing spawn_agent fork_turns rule: %q", tt.name, got.V)
 		}
 	}
 	writeTestFile(t, filepath.Join(home, "config.toml"), trust)
 	writeTestFile(t, filepath.Join(wt, ".codex", "config.toml"), set("theirs"))
 	sub := filepath.Join(wt, "sub")
 	writeTestFile(t, filepath.Join(sub, ".codex", "config.toml"), set("nearest"))
-	if file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, sub, "app"); err != nil {
+	plain, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, sub, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := os.ReadFile(plain)
+	var session struct{ V string }
+	if _, decodeErr := toml.Decode("v = "+string(cfg), &session); err != nil || decodeErr != nil || session.V != "nearest\n\n"+global {
+		t.Fatalf("plain session: got %.80q, %v, %v", session.V, err, decodeErr)
+	}
+	if file, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, sub, "app"); err != nil {
 		t.Error(err)
 	} else if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "nearest") || strings.Contains(string(raw), "theirs") {
 		t.Errorf("two project configs: %s, %v; want the nearest one's", raw, err)
 	}
 	t.Chdir(tmp)
-	file, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, "wt", "app")
+	file, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, "wt", "app")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "theirs") {
 		t.Errorf("a relative project path: %s, %v; want the project's own instructions", raw, err)
 	}
-	file, err = codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt, "vitay")
+	file, err = codexSessionRules(shellFake("/bin/sh", home), io.Discard, wt, "vitay")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if raw, err := os.ReadFile(file); err != nil || !strings.Contains(string(raw), "theirs") ||
-		strings.Contains(string(raw), "dev_memory") || !strings.Contains(string(raw), "Do not save to any shared memory") {
-		t.Errorf("vitay worker: want project instructions and no saves, got %q, %v", raw, err)
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restricted struct{ V string }
+	want := "theirs\n\n" + global + "\n\n" + skill.WorkerRules(agent.Codex) + "\n\n" + inbox.CodexWorkerMemoryRule("vitay")
+	if _, err := toml.Decode("v = "+string(raw), &restricted); err != nil || restricted.V != want ||
+		strings.Contains(restricted.V, "dev_memory") || !strings.Contains(restricted.V, "Do not save to any shared memory") {
+		t.Errorf("restricted worker: want global rules followed by worker rules and no saves, %v", err)
 	}
 	writeTestFile(t, filepath.Join(home, "config.toml"), "broken")
-	if _, err := codexWorkerRules(shellFake("/bin/sh", home), io.Discard, wt, "app"); err == nil {
+	if _, err := codexSessionRules(shellFake("/bin/sh", home), io.Discard, wt, "app"); err == nil {
 		t.Error("an unreadable config.toml: no error")
 	}
 }
@@ -608,7 +682,7 @@ agents = ["agy"]
 			t.Fatal(err)
 		}
 		out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-		if err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-neon-medium ") ||
+		if err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-neon-medium ") ||
 			!strings.Contains(stderr, "agy quota not fully read") || !strings.Contains(stderr, tt.why) {
 			t.Errorf("pick with %q = %q, stderr %q, err %v", tt.script, out, stderr, err)
 		}
@@ -639,7 +713,7 @@ agents = ["agy"]
 		return out, stderr
 	}
 	const disabled = "Gemini Models\tFive Hour Limit Remaining\tdisabled\t\n"
-	for week, skipped := range map[string]bool{"0%": true, "9%": true, "50%": false, "100%": false} {
+	for week, skipped := range map[string]bool{"0%": true, "9%": false, "50%": false, "100%": false} {
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
 		want, warned := pick(t, week, "")
 		t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -662,7 +736,7 @@ agents = ["agy"]
 			{"0%", "claude sonnet medium"},
 		} {
 			got, stderr := pick(t, tc.week, disabled)
-			if !strings.HasPrefix(got, "scoped-code: "+tc.model+" (") || stderr != "" {
+			if !strings.HasPrefix(got, "scoped-code (normal): "+tc.model+" (") || stderr != "" {
 				t.Errorf("week %s: pick %q, stderr %q; want %s without a warning", tc.week, got, stderr, tc.model)
 			}
 		}
@@ -695,28 +769,33 @@ func TestAgentKind(t *testing.T) {
 	)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	withConfig(t, `[[project]]
+	withConfig(t, fmt.Sprintf(`[[project]]
 name = "app"
-path = "/app"
+path = %q
 [[project]]
 name = "pilot"
-path = "/pilot"
+path = %q
 agents = ["codex", "agy"]
 [[project]]
 name = "vendor"
-path = "/vendor"
+path = %q
 agents = ["codex:drafts"]
 [[project]]
 name = "plan"
-path = "/plan"
+path = %q
 agents = ["opencode"]
-`)
+`, t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()))
 	for _, tt := range []struct {
 		project, want string
 	}{
-		{"app", "scoped-code: claude sonnet medium (a fix or tests against a clear spec, docs for existing code, release chores)\n  app allows claude\n"},
-		{"pilot", "scoped-code: agy gemini-4-neon-medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
-			"  alternative: codex gpt-6.3-astra medium\n  alternative: claude sonnet medium\n  alternative: agy gemini-4-hydrogen-medium\n  alternative: agy claude-opus-5-5-medium\n  pilot allows claude, codex, agy\n"},
+		{"app", "scoped-code (normal): claude sonnet medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+			"  rule: table order (claude meter unknown)\n" +
+			"  pools: claude (unknown)\n" +
+			"  app allows claude\n"},
+		{"pilot", "scoped-code (normal): agy gemini-4-neon-medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+			"  rule: table order (agy-gemini meter unknown)\n" +
+			"  pools: agy-gemini 90% (unknown pace), codex (unknown), claude (unknown)\n" +
+			"  alternative: codex gpt-6.3-astra medium\n  alternative: claude sonnet medium\n  alternative: agy gemini-helium-medium\n  pilot allows claude, codex, agy\n"},
 	} {
 		if out, _, err := execute(t, "", "agent", "pick", tt.project, "--kind", "scoped-code"); err != nil || out != tt.want {
 			t.Errorf("pick %s = %q, %v; want %q", tt.project, out, err, tt.want)
@@ -724,33 +803,35 @@ agents = ["opencode"]
 	}
 
 	outHard, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "feature", "--change", "hard", "--reason", "race", "--no-quota")
-	if err != nil || !strings.Contains(outHard, "alternative: codex gpt-6.3-astra high\n") {
+	if err != nil || !strings.Contains(outHard, "alternative: codex gpt-6.3-astra high\n") || !strings.Contains(outHard, "alternative: agy gemini-4-carbon-medium\n") {
 		t.Errorf("hard feature pick = %q, %v", outHard, err)
 	}
 
-	// Low agy-gemini quota falls back to codex unless --no-quota is passed.
+	// Used-up agy-gemini quota falls back to codex unless --no-quota is passed.
 	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
-		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":3,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
+		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":0,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
 		time.Now().UTC().Format(time.RFC3339),
 	)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	outLow, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-	wantLow := "scoped-code: codex gpt-6.3-astra medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
-		"  alternative: claude sonnet medium\n  alternative: agy claude-opus-5-5-medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 3% < 10%)\n  skipped: agy gemini-4-hydrogen-medium (agy-gemini 3% < 10%)\n  pilot allows claude, codex, agy\n"
+	wantLow := "scoped-code (normal): codex gpt-6.3-astra medium (a fix or tests against a clear spec, docs for existing code, release chores)\n" +
+		"  rule: fallback (skipped agy-gemini 0% left); table order (codex meter unknown)\n" +
+		"  pools: agy-gemini 0% (skipped), codex (unknown), claude (unknown)\n" +
+		"  alternative: claude sonnet medium\n  skipped: agy gemini-4-neon-medium (agy-gemini 0% left)\n  skipped: agy gemini-helium-medium (agy-gemini 0% left)\n  pilot allows claude, codex, agy\n"
 	if err != nil || outLow != wantLow {
-		t.Errorf("pick low quota = %q, %v; want %q", outLow, err, wantLow)
+		t.Errorf("pick with no quota = %q, %v; want %q", outLow, err, wantLow)
 	}
 	outNoQ, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code", "--no-quota")
-	if err != nil || !strings.HasPrefix(outNoQ, "scoped-code: agy gemini-4-neon-medium ") {
+	if err != nil || !strings.HasPrefix(outNoQ, "scoped-code (normal): agy gemini-4-neon-medium ") {
 		t.Errorf("pick --no-quota = %q, %v", outNoQ, err)
 	}
 	revOut, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--no-quota")
-	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic: codex gpt-6.3-astra medium (cross-model review for anthropic code, normal change)") {
+	if err != nil || !strings.HasPrefix(revOut, "review-of:anthropic (normal): codex gpt-6.3-astra medium (cross-model review for anthropic code, normal change)") {
 		t.Errorf("pick --review-of claude = %q, %v", revOut, err)
 	}
 	revLow, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--change", "simple", "--no-quota")
-	if err != nil || !strings.HasPrefix(revLow, "review-of:anthropic: codex gpt-6.3-astra low ") || !strings.Contains(revLow, "alternative: agy gemini-4-neon-low\n") {
+	if err != nil || !strings.HasPrefix(revLow, "review-of:anthropic (simple): codex gpt-6.3-astra low ") || !strings.Contains(revLow, "alternative: agy gemini-4-neon-low\n") {
 		t.Errorf("pick --review-of claude --change simple = %q, %v", revLow, err)
 	}
 	revOpen, _, err := execute(t, "", "agent", "pick", "plan", "--review-of", "claude", "--change", "hard", "--no-quota")
@@ -766,7 +847,7 @@ agents = ["opencode"]
 	codexReset := time.Now().Add(2 * time.Hour).UTC().Truncate(time.Minute)
 	gemReset := time.Now().Add(5 * time.Hour).UTC().Truncate(time.Minute)
 	if err := os.WriteFile(filepath.Join(cacheDir, "quota-cache.json"), []byte(fmt.Sprintf(
-		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":3,"reset_at":%q,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
+		`{"fetched_at":%q,"pools":{"agy-gemini":{"remaining_pct":0,"reset_at":%q,"known":true},"agy-claude":{"remaining_pct":95,"known":true}}}`,
 		time.Now().UTC().Format(time.RFC3339), gemReset.Format(time.RFC3339),
 	)), 0o600); err != nil {
 		t.Fatal(err)
@@ -782,7 +863,7 @@ agents = ["opencode"]
 		t.Fatal(err)
 	}
 	outBothOut, _, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-	if err != nil || !strings.HasPrefix(outBothOut, "scoped-code: claude sonnet medium ") ||
+	if err != nil || !strings.HasPrefix(outBothOut, "scoped-code (normal): claude sonnet medium ") ||
 		!strings.Contains(outBothOut, "skipped: codex gpt-6.3-astra medium") || !strings.Contains(outBothOut, "skipped: agy gemini-4-neon-medium") {
 		t.Errorf("pick scoped-code both out = %q, %v; want claude sonnet medium with skipped codex and agy-gemini", outBothOut, err)
 	}
@@ -806,12 +887,16 @@ agents = ["opencode"]
 		t.Fatal(err)
 	}
 	revGem, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude")
-	if err != nil || !strings.HasPrefix(revGem, "review-of:anthropic: agy gemini-4-neon-medium ") ||
+	if err != nil || !strings.HasPrefix(revGem, "review-of:anthropic (normal): agy gemini-4-neon-medium ") ||
 		!strings.Contains(revGem, "skipped: codex gpt-6.3-astra medium") {
 		t.Errorf("pick --review-of claude codex out = %q, %v; want agy gemini-4-neon-medium skipping codex", revGem, err)
 	}
 
 	// The fallback from codex to agy (no effort) must not fail the validation of --effort.
+	agyStubs := t.TempDir()
+	writeFakeAgyModels(t, agyStubs, "gemini-4-neon-medium\tGemini 4 Neon (Medium)")
+	writeFakeNoGit(t, agyStubs)
+	t.Setenv("PATH", agyStubs+string(os.PathListSeparator)+os.Getenv("PATH"))
 	_, stderrFB, errFB := execute(t, "", "agent", "start", "pilot", "w1", "--kind", "scoped-code", "--agent", "codex", "--effort", "medium")
 	if errFB != nil && strings.Contains(errFB.Error(), "unknown --effort") {
 		t.Errorf("start fallback tripped effort check: %v", errFB)
@@ -824,8 +909,12 @@ agents = ["opencode"]
 		args []string
 		err  string
 	}{
-		{[]string{"agent", "start", "pilot", "--change", "simple"}, "--change needs --kind"},
-		{[]string{"agent", "start", "pilot", "--reason", "race"}, "--change needs --kind"},
+		{[]string{"agent", "start", "pilot", "--change", "simple"}, "--change and --area need --kind"},
+		{[]string{"agent", "start", "pilot", "--reason", "race"}, "--change and --area need --kind"},
+		{[]string{"agent", "start", "pilot", "--area", "secrets"}, "--change and --area need --kind"},
+		{[]string{"agent", "pick", "pilot", "--kind", "scoped-code", "--change", "simple", "--area", "hooks"}, `pilot: sensitive area "hooks" cannot run as --change simple`},
+		{[]string{"agent", "pick", "pilot", "--kind", "easy", "--area", "secrets"}, `pilot: sensitive area "secrets" cannot run as --kind easy`},
+		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--change", "simple", "--area", "approvals"}, `pilot: sensitive area "approvals" cannot be reviewed as --change simple`},
 		{[]string{"agent", "pick", "pilot", "--review-of", "claude", "--reason", "race"}, "if any flags in the group [reason review-of]"},
 		{[]string{"agent", "pick", "app"}, `required flag(s) "kind" or "review-of" not set`},
 		{[]string{"agent", "pick", "pilot", "--kind", "feature", "--review-of", "claude"}, `if any flags in the group [kind review-of] are set none of the others can be`},
@@ -902,36 +991,36 @@ func TestAgentAllowedModelsAndCap(t *testing.T) {
 	)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	withConfig(t, `[selector]
+	withConfig(t, fmt.Sprintf(`[selector]
 max_codex_workers = 3
 max_codex_high = 1
 
 [selector.models]
 codex = ["gpt-6.3-astra", "gpt-99-experimental"]
-agy = ["gemini-4-neon", "gemini-4-hydrogen"]
+agy = ["gemini-4-neon", "gemini-helium"]
 
 [[project]]
 name = "pilot"
-path = "/pilot"
+path = %q
 agents = ["codex", "agy"]
 
 [[project]]
-name = "hydrogen"
-path = "/hydrogen"
+name = "helium"
+path = %q
 agents = ["codex", "agy"]
 [project.models]
-agy = ["gemini-4-hydrogen"]
-`)
+agy = ["gemini-helium"]
+`, t.TempDir(), t.TempDir()))
 
 	// Unknown model in [selector.models] warns on stderr without stopping.
 	out, stderr, err := execute(t, "", "agent", "pick", "pilot", "--kind", "scoped-code")
-	if err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-neon-medium ") || !strings.Contains(stderr, "gpt-99-experimental") {
+	if err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-4-neon-medium ") || !strings.Contains(stderr, "gpt-99-experimental") {
 		t.Fatalf("pick with unknown model = %q, stderr=%q, err=%v", out, stderr, err)
 	}
-	// Per-project [project.models] overrides global agy list: neon filtered out, picks codex sol.
-	outH, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code")
-	if err != nil || !strings.HasPrefix(outH, "scoped-code: codex gpt-6.3-astra medium ") || strings.Contains(outH, "gemini-4-neon") {
-		t.Fatalf("pick hydrogen = %q, %v; want codex gpt-6.3-astra medium without neon", outH, err)
+	// Per-project [project.models] overrides global agy list: neon filtered out, picks codex astra.
+	outH, _, err := execute(t, "", "agent", "pick", "helium", "--kind", "scoped-code")
+	if err != nil || !strings.HasPrefix(outH, "scoped-code (normal): codex gpt-6.3-astra medium ") || strings.Contains(outH, "gemini-4-neon") {
+		t.Fatalf("pick helium = %q, %v; want codex gpt-6.3-astra medium without neon", outH, err)
 	}
 	// Start without --kind refuses off-list model and omitted model for restricted codex.
 	if _, _, err := execute(t, "", "agent", "start", "pilot", "w1", "--agent", "codex", "--model", "gpt-6.2-astra"); err == nil ||
@@ -957,6 +1046,13 @@ agy = ["gemini-4-hydrogen"]
 			{Session: "pilot-c", Label: "Codex", Model: "gpt-6.3-astra", Effort: "low"},
 		}, nil
 	}
+	stubs := t.TempDir()
+	writeFakeAgyModels(t, stubs, "gemini-4-neon-medium\tGemini 4 Neon (Medium)", "gemini-4-neon-high\tGemini 4 Neon (High)")
+	writeFakeNoGit(t, stubs)
+	if err := os.WriteFile(filepath.Join(stubs, "codex"), []byte("#!/bin/sh\necho '"+`{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"medium"}]}]}`+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", stubs+string(os.PathListSeparator)+os.Getenv("PATH"))
 	// Start --kind --agent codex over 3/3 cap falls back to Gemini and names running workers on stderr.
 	_, stderrCap, _ := execute(t, "", "agent", "start", "pilot", "w4", "--kind", "scoped-code", "--agent", "codex")
 	if !strings.Contains(stderrCap, "picked agy gemini-4-neon-medium") || !strings.Contains(stderrCap, "pilot-a, pilot-b, pilot-c") {
@@ -966,16 +1062,15 @@ agy = ["gemini-4-hydrogen"]
 	if !strings.Contains(stderrRev, "picked agy gemini-4-neon-high") || !strings.Contains(stderrRev, "pilot-a, pilot-b, pilot-c") {
 		t.Errorf("review over 3/3 cap stderr = %q; want fallback naming pilot-a, pilot-b, pilot-c", stderrRev)
 	}
-	if out, _, err := execute(t, "", "agent", "pick", "hydrogen", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code: agy gemini-4-hydrogen-medium ") ||
+	if out, _, err := execute(t, "", "agent", "pick", "helium", "--kind", "scoped-code"); err != nil || !strings.HasPrefix(out, "scoped-code (normal): agy gemini-helium-medium ") ||
 		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
 		t.Errorf("pick over 3/3 cap = %q, %v; want what start would take", out, err)
 	}
-	// Start without --kind over 3/3 cap refuses and names running workers.
-	stubs := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stubs, "codex"), []byte("#!/bin/sh\necho '"+`{"models":[{"slug":"gpt-6.3-astra","supported_reasoning_levels":[{"effort":"medium"}]}]}`+"'\n"), 0o755); err != nil {
-		t.Fatal(err)
+	if out, _, err := execute(t, "", "agent", "pick", "pilot", "--review-of", "claude", "--change", "hard"); err != nil || !strings.HasPrefix(out, "review-of:anthropic (hard): agy gemini-4-neon-high ") ||
+		!strings.Contains(out, "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
+		t.Errorf("pick --review-of over 3/3 cap = %q, %v; want agy gemini-4-neon-high with codex cap note", out, err)
 	}
-	t.Setenv("PATH", stubs+":"+os.Getenv("PATH"))
+	// Start without --kind over 3/3 cap refuses and names running workers.
 	if _, _, err := execute(t, "", "agent", "start", "pilot", "w4", "--agent", "codex", "--model", "gpt-6.3-astra", "--effort", "medium"); err == nil ||
 		!strings.Contains(err.Error(), "codex cap 3/3 reached (pilot-a, pilot-b, pilot-c)") {
 		t.Errorf("start without --kind over 3/3 cap err = %v", err)
@@ -996,6 +1091,34 @@ agy = ["gemini-4-hydrogen"]
 	capExcl, err := readCodexCap(tmux.New(), config.SelectorConfig{}, "pilot-hi")
 	if err != nil || len(capExcl.Workers) != 0 || len(capExcl.HighWorkers) != 0 {
 		t.Errorf("readCodexCap excluding pilot-hi and boss = %+v; want 0 workers", capExcl)
+	}
+}
+
+func writeFakeAgyModels(t *testing.T, dir string, lines ...string) {
+	t.Helper()
+	var b strings.Builder
+	b.WriteString("#!/bin/sh\nif [ \"$1\" = \"models\" ]; then\n")
+	for _, l := range lines {
+		b.WriteString("  printf '%s\\n' ")
+		b.WriteString(shSingleQuote(l))
+		b.WriteByte('\n')
+	}
+	b.WriteString("  exit 0\nfi\nexec ")
+	b.WriteString(shSingleQuote(filepath.Join(cmdTestTrapBin, "agy")))
+	b.WriteString(" \"$@\"\n")
+	if err := os.WriteFile(filepath.Join(dir, "agy"), []byte(b.String()), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFakeNoGit(t *testing.T, dir string) {
+	t.Helper()
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"} {
+		t.Setenv(k, "")
+	}
+	script := "#!/bin/sh\necho 'fatal: not a git repository (or any of the parent directories): .git' >&2\nexit 128\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -1027,7 +1150,7 @@ func TestPrintLeft(t *testing.T) {
 	stale, fresh := thread("m1", 25*time.Hour), thread("m2", time.Hour)
 	const (
 		listed  = "Open threads it left (in its last-session file; a reply to it is refused until it starts again):\n- m2 with manager, waits on manager: Which?\n"
-		counted = "Open threads it left: 1 idle over 24 h left out: dev agent messages lists them.\n"
+		counted = "Open threads it left: 1 open thread(s) quiet over 24 h left out: dev agent messages lists them.\n"
 	)
 	for _, tt := range []struct {
 		name string
@@ -1043,5 +1166,141 @@ func TestPrintLeft(t *testing.T) {
 		if printLeft(&out, tt.open, "boss-a", now); out.String() != tt.want {
 			t.Errorf("%s: %q, want %q", tt.name, out.String(), tt.want)
 		}
+	}
+}
+
+func TestLocalSlotAcrossProjects(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	old := listRunningAgents
+	t.Cleanup(func() { listRunningAgents = old })
+	listRunningAgents = func(*tmux.Client) ([]control.Agent, error) {
+		return []control.Agent{{Session: "plan", Label: "OpenCode", Model: "gemini"}, {Session: "other-worker", Label: "OpenCode", Model: "local/other"}}, nil
+	}
+	cmd := &cobra.Command{}
+	cmd.SetContext(t.Context())
+	if _, err := reserveLocal(cmd, nil, "", "local/test"); err == nil || !strings.Contains(err.Error(), "other-worker") {
+		t.Fatal(err)
+	}
+}
+
+// A worker's review line comes from its own pane alone: no boss is looked up, so a held inbox lock or another worker's
+// note file can't reach a close. One whose pane shows no finished note gets none.
+func TestFinalNoteOwnPane(t *testing.T) {
+	for _, note := range []string{"", "asks: Rebase or merge?", "waits: until 14:00"} {
+		// A nil client: tmux must not be reached
+		if got, err := finalNote(nil, control.Agent{Session: "w", Pane: "%1", Note: note}); got != "" || err != nil {
+			t.Errorf("finalNote with pane note %q = %q, %v; want none", note, got, err)
+		}
+	}
+	var calls []string
+	own := tmux.NewFake(func(args []string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return selector.ReviewLine + "\n", nil
+	})
+	got, err := finalNote(own, control.Agent{Session: "w", Pane: "%1", Note: inbox.Finished + ": PR 7 open."})
+	if rounds, notFixed, ok := selector.ReviewFields(got); err != nil || !ok || rounds != 2 || notFixed != 1 {
+		t.Errorf("finalNote of a finished worker = %q, %v; want %q", got, err, selector.ReviewLine)
+	}
+	if want := []string{"show-options -pqv -t %1 " + inbox.OptReview}; !slices.Equal(calls, want) {
+		t.Errorf("tmux calls = %q, want only %q", calls, want)
+	}
+	// An exited agent's note is read from its pane
+	var asked []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		asked = append(asked, strings.Join(args, " "))
+		return "asks: Rebase or merge?\n", nil
+	})
+	if got, err := finalNote(c, control.Agent{Session: "w", Pane: "%1", Exited: true}); got != "" || err != nil {
+		t.Errorf("finalNote of an exited agent that asked = %q, %v; want none", got, err)
+	}
+	if want := []string{"show-options -pqv -t %1 " + inbox.OptNote}; !slices.Equal(asked, want) {
+		t.Errorf("tmux calls = %q, want %q", asked, want)
+	}
+}
+
+// A projects.toml that still has min_remaining_pct starts as before, with a line that it does nothing.
+func TestPickOldFloorSetting(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	withConfig(t, fmt.Sprintf("[selector]\nmin_remaining_pct = 90\n[[project]]\nname = \"app\"\npath = %q\n", t.TempDir()))
+	out, errOut, err := execute(t, "", "agent", "pick", "app", "--kind", "feature")
+	if err != nil || !strings.HasPrefix(out, "feature (normal): claude opus medium ") || strings.Count(errOut, "min_remaining_pct no longer does anything") != 1 {
+		t.Errorf("pick = %q, %q, %v; want the pick and one warning", out, errOut, err)
+	}
+}
+
+func TestAgentFromLowWeekRetryFullEffort(t *testing.T) {
+	for _, k := range []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR"} {
+		t.Setenv(k, "")
+		_ = os.Unsetenv(k)
+	}
+	repo := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(repo); err == nil {
+		repo = resolved
+	}
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit(repo, "init", "-b", "main")
+	runGit(repo, "config", "user.email", "test@example.com")
+	runGit(repo, "config", "user.name", "Test")
+	runGit(repo, "commit", "--allow-empty", "-m", "init")
+	wt := filepath.Join(repo, ".claude", "worktrees", "w1")
+	runGit(repo, "worktree", "add", "-b", "w1", wt)
+
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	now := time.Now()
+	if err := selector.RecordClaudeLimits(filepath.Join(stateDir, "dev"), agent.Status{
+		FiveHour: agent.RateLimit{UsedPct: 10, ResetsAt: now.Add(2 * time.Hour).Unix()},
+		SevenDay: agent.RateLimit{UsedPct: 91, ResetsAt: now.Add(48 * time.Hour).Unix()},
+	}, now); err != nil {
+		t.Fatal(err)
+	}
+
+	origTmux := startFromTmux
+	t.Cleanup(func() { startFromTmux = origTmux })
+	t.Setenv("TMUX_PANE", "%1")
+	bossRow := tmux.FormatRow(
+		"boss-app", "1", "%1", repo, "claude", "claude", "idle", "claude", "", "app", "", "$1", "",
+		"1", "", "", "opus", "medium", "", "", "", "", "/tmp/tmux-test", "1700000000", "", "", "", "",
+	)
+	row := tmux.FormatRow(
+		"app-w1", "1", "%2", wt, "claude", "claude", "idle", "claude", "", "app", "", "$2", "boss-app",
+		"", "", "", "opus", "medium", "", "", "", "", "/tmp/tmux-test", "1700000000", "", "", "", "",
+	)
+	startFromTmux = func() *tmux.Client {
+		return tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "list-panes":
+				if strings.Contains(strings.Join(args, " "), "@agent_state") {
+					return bossRow + row, nil
+				}
+				return tmux.FormatRow("", ""), nil
+			case "display-message":
+				if slices.Contains(args, "#{session_name}") {
+					return "boss-app\n", nil
+				}
+				if slices.Contains(args, "#{@agent_transcript}") {
+					return "", nil
+				}
+				return tmux.FormatRow("claude", "idle", "claude", "", "", "1700000000", "", "", "", ""), nil
+			case "kill-session", "has-session":
+				return "", errors.New("gone")
+			default:
+				return "", nil
+			}
+		})
+	}
+
+	withConfig(t, fmt.Sprintf("[[project]]\nname = \"app\"\npath = %q\nagents = [\"claude\"]\n", repo))
+	_, _, err := execute(t, "", "agent", "start", "--from", "app-w1", "--kind", "feature")
+	if err == nil || !strings.Contains(err.Error(), "retry with") ||
+		!strings.Contains(err.Error(), "--model opus --effort medium") ||
+		strings.Contains(err.Error(), "--effort low") {
+		t.Fatalf("start --from retry err = %v; want retry with pre-reduction --model opus --effort medium", err)
 	}
 }

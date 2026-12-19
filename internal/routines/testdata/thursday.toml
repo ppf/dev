@@ -1,0 +1,10 @@
+# Example only. Thursday 09:00 local and USD 5 per run are illustrative, not defaults.
+[[routine]]
+id = "thursday"
+schedule = "Thu 09:00"
+target = "manager"
+agent = "claude"
+model = "opus"
+cost_cap_usd_cents = 500
+task = """Ask boss-dev for the Thursday session analysis and reviews 1–5 using docs/reviews.md and the local annex. Follow the weekly list check rule for each project with open items. Check your own list using the last part of the list-cleaner skill."""
+done = "Report the review results, list checks, deferred projects and any blockers."

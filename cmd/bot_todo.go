@@ -8,30 +8,28 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
 
-const maxBotByRunes = 40
-
 func newBotTodoCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "todo",
-		Short: "Add, track, list or close To Do items as a bot",
-		Long:  "Add a parked To Do item, track your cards by uid, or list and close unneeded items. " + botCallerHelp,
+		Short: "Add, track, list, read, start or close To Do items as a bot",
+		Long:  "Add a parked To Do item, track your cards by uid, read or start a To Do card, or list and close unneeded items. " + botCallerHelp,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return botFailure(cmd, 2, errors.New("use dev bot todo add, cards, done or lists"))
+			return botFailure(cmd, 2, errors.New("use dev bot todo add, cards, done, lists, show or start"))
 		},
 	}
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.AddCommand(newBotTodoAddCmd(), newBotTodoCardsCmd(), newBotTodoDoneCmd(), newBotTodoListsCmd())
+	cmd.AddCommand(newBotTodoAddCmd(), newBotTodoCardsCmd(), newBotTodoDoneCmd(), newBotTodoListsCmd(), newBotTodoShowCmd(), newBotTodoStartCmd())
 	return cmd
 }
 
@@ -56,7 +54,7 @@ func newBotTodoAddCmd() *cobra.Command {
 			if title == "" {
 				return botFailure(cmd, 2, errors.New("empty title"))
 			}
-			by, err := validateBotBy(rawBy)
+			by, err := todo.CheckBotBy(rawBy)
 			if err != nil {
 				return botFailure(cmd, 2, err)
 			}
@@ -89,7 +87,7 @@ func newBotTodoAddCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error {
 		return botFailure(cmd, 2, err)
 	})
-	cmd.Flags().StringVar(&rawBy, "by", "", "bot agent name (required, max 40 characters)")
+	cmd.Flags().StringVar(&rawBy, "by", "", "the bot's name, its signature on the item (required, max 40 characters)")
 	cmd.Flags().StringVar(&rawDetails, "details", "", "markdown details for the item (required; - reads stdin)")
 	cmd.Flags().StringVar(&rawLink, "link", "", "optional URL link for the item")
 	cmd.Flags().StringArrayVar(&rawContext, "context", nil, "optional line of context under the item, in order")
@@ -97,21 +95,6 @@ func newBotTodoAddCmd() *cobra.Command {
 	cmd.Flags().StringVar(&rawStart, "start", "", `optional start date/time to defer until: 2026-11-16, "2026-11-16 09:00" or 15:30`)
 	cmd.Flags().StringVar(&rawDue, "due", "", `optional true deadline (never auto-ticks): 15:30, 2026-11-16 or "2026-11-16 10:00"`)
 	return cmd
-}
-
-func validateBotBy(raw string) (string, error) {
-	if strings.ContainsFunc(raw, unicode.IsControl) {
-		return "", errors.New("--by cannot contain control characters")
-	}
-	by := todo.Clean(raw)
-	n := utf8.RuneCountInString(by)
-	if n == 0 {
-		return "", errors.New("--by is required")
-	}
-	if n > maxBotByRunes {
-		return "", fmt.Errorf("--by is %d characters, at most %d", n, maxBotByRunes)
-	}
-	return by, nil
 }
 
 func runBotTodoAdd(cmd *cobra.Command, c *tmux.Client, project, title, by, details, link string, ctxLines []string) error {
@@ -126,11 +109,8 @@ func runBotTodoAddScheduled(cmd *cobra.Command, c *tmux.Client, project, title, 
 	if err != nil {
 		return botReadFailure(cmd, err)
 	}
-	if !p.BotTodo {
-		return botFailure(cmd, 3, fmt.Errorf("bot_todo is off for project %q", p.Name))
-	}
-	if !p.BotTodoAllowed(by) {
-		return botFailure(cmd, 3, fmt.Errorf("agent %q is not allowed to add todos to project %q", by, p.Name))
+	if err := p.BotSwitchErr(config.BotTodo); err != nil {
+		return botFailure(cmd, 3, err)
 	}
 	socket, err := tmuxEnvSocket()
 	if err != nil {

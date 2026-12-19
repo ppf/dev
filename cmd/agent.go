@@ -29,6 +29,7 @@ import (
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/open"
+	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/skill"
@@ -66,6 +67,8 @@ func exitCode(err error) int {
 	return 1
 }
 
+var agentTmux = tmux.New
+
 func newAgentCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "agent",
@@ -92,7 +95,7 @@ func newAgentListCmd() *cobra.Command {
 			if boss != "" && !mine {
 				return errors.New("--boss needs --mine")
 			}
-			c := tmux.New()
+			c := agentTmux()
 			agents, err := listRunningAgents(c)
 			if !mine && tmux.IsNoServer(err) {
 				fmt.Fprintln(cmd.ErrOrStderr(), "dev agent list: no tmux server running: no agents")
@@ -129,7 +132,7 @@ func newAgentGetCmd() *cobra.Command {
 		Short: "Show one agent",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c := tmux.New()
+			c := agentTmux()
 			a, err := control.Resolve(c, args[0])
 			if err != nil {
 				return err
@@ -188,7 +191,7 @@ func newAgentReadCmd() *cobra.Command {
 		Short: "Print the last lines of the agent's pane (its screen, plus scrollback when it has any)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			c := tmux.New()
+			c := agentTmux()
 			a, err := control.Resolve(c, args[0])
 			if err != nil {
 				return err
@@ -261,9 +264,10 @@ func newAgentPromptCmd() *cobra.Command {
 	var stall, timeout time.Duration
 	cmd := &cobra.Command{
 		Use:   "prompt <target> [text...]",
-		Short: "Paste a prompt into the agent and submit it (text from the arguments, else stdin)",
+		Short: "Paste a prompt into the agent and submit it (text from the arguments, else or with - stdin)",
 		Long: `Paste a prompt into the agent as one bracketed paste and press Enter, so multi-line text submits
-as a single prompt. Without text arguments the prompt is read from stdin. An agent showing a permission
+as a single prompt. Without text arguments, or with a single "-", the prompt is read from stdin;
+with "-" an empty one is an error. An agent showing a permission
 prompt or question, or a Codex or agy without its input box (a menu), is refused: the text would answer
 it (use send-keys). To a working agent it is queued (printed): Claude reads it at its turn's next step.
 A one-line slash command to an idle Claude is watched up to 3s: the dialog /effort and /model open
@@ -281,7 +285,7 @@ From the manager's coordinator pane --kind is needed (see dev agent handoffs): w
 --approval <id>, from the note of the user's "Hand it on" on a hand-on card (dev todo ask --hand-on), once, within 24 h and
 only with that card's brief unchanged (give its file on stdin); in a manager started before its questions were cards, also on
 their latest "Hand it on" pick in its dialog. Or, with --go '<the user's words>' (once per message) or --command '<the user's words>'
-(once per message and boss, for batch orders; brief carries the words, and without one they are the brief), selective card-skipping
+(once per message and boss, for batch orders; either way the brief carries the words, and without one they are the brief), selective card-skipping
 passes through dev's provenance gate: terminal typed/queued messages (including mid-turn or an earlier message of that turn when
 newer ones only lack the words and take nothing back), authenticated /manager web page messages (paired device with manager scope,
 exact text, non-picture, non-uncertain, bound to one transcript UUID), or an accepted suggestion (suggestion_accepted) immediately
@@ -304,18 +308,22 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 		RunE: func(cmd *cobra.Command, args []string) error {
 			text := strings.Join(args[1:], " ")
 			noBrief := false
-			if len(args) == 1 && (!screenshot || cmd.InOrStdin() != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd()))) {
+			dash := len(args) == 2 && args[1] == "-"
+			if dash || (len(args) == 1 && (!screenshot || cmd.InOrStdin() != os.Stdin || !term.IsTerminal(int(os.Stdin.Fd())))) {
 				in, err := io.ReadAll(cmd.InOrStdin())
 				if err != nil {
 					return err
 				}
 				text = strings.TrimRight(string(in), "\n")
-				// The user's plain command is its own brief
-				if noBrief = command != "" && strings.TrimSpace(text) == ""; noBrief {
-					text = command
+				if dash && strings.TrimSpace(text) == "" {
+					return errors.New(`empty prompt: "-" reads it from stdin, which had no text`)
+				}
+				// The user's plain command or typed go is its own brief
+				if noBrief = command+words != "" && strings.TrimSpace(text) == ""; noBrief {
+					text = command + words
 				}
 			}
-			c := tmux.New()
+			c := agentTmux()
 			a, err := typeInto(c, args[0])
 			if err != nil {
 				return err
@@ -328,7 +336,7 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 				g.h.Delivery = "prompt"
 			}
 			if noBrief {
-				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the --command words are the brief")
+				fmt.Fprintln(cmd.ErrOrStderr(), "no brief given: the quoted words are the brief")
 			}
 			if err := g.reserve(text, time.Now()); err != nil {
 				return err
@@ -362,7 +370,9 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 						}
 						g.h.Delivery = "message"
 						g.h.MessageID = noteKey
-						derr := g.done(true, time.Now())
+						now := time.Now()
+						derr := g.done(true, now)
+						g.reconcileStoppedAfterSend(c, cmd.ErrOrStderr(), now)
 						fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; handoff #%s waits in its inbox (cancellable with /stop %s)\n", a.Session, g.h.ID, g.h.ID)
 						printBlock(cmd.OutOrStdout(), block)
 						if perr == nil {
@@ -370,6 +380,11 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 							g.printNotice(cmd.OutOrStdout())
 						}
 						return errors.Join(perr, derr)
+					}
+					if stopped, serr := g.stoppedBeforeDelivery(); serr != nil {
+						return errors.Join(serr, g.done(false, time.Now()))
+					} else if stopped {
+						return fmt.Errorf("handoff #%s was stopped before delivery: %w", g.h.ID, inbox.ErrHandoffStopped)
 					}
 					if serr == nil {
 						curP := 0
@@ -383,15 +398,41 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 						inbox.MarkBossActiveHandoff(c, a.Pane, g.h.ID, curP+1)
 					}
 				}
-				queued, err := control.Prompt(c, control.RealClock, a.Pane, text)
-				sent := !control.NotSent(err)
+				var queued, sent bool
+				switch {
+				case g != nil && g.approvalID != "":
+					err = g.store.WithApprovalLock(g.approvalID, a.Session, g.approvalBrief, time.Now(), func() (bool, error) {
+						cLock := c.WithTimeout(5 * time.Second)
+						if verr := verifyApprovalTarget(cLock, a.Pane, a.Session); verr != nil {
+							return false, verr
+						}
+						var perr error
+						queued, perr = control.Prompt(cLock, control.RealClock, a.Pane, text)
+						sent = !control.NotSent(perr)
+						return sent, perr
+					})
+				case g != nil && g.h.IsNoCardWork() && g.h.ID != "":
+					err = g.store.WithNoCardLock(g.h.ID, func() (bool, error) {
+						var perr error
+						queued, perr = control.Prompt(c, control.RealClock, a.Pane, text)
+						sent = !control.NotSent(perr)
+						return sent, perr
+					})
+				default:
+					queued, err = control.Prompt(c, control.RealClock, a.Pane, text)
+					sent = !control.NotSent(err)
+				}
 				if g != nil && g.h.IsNoCardWork() && (!sent || queued) {
 					inbox.ClearBossActiveHandoff(c, a.Pane)
 					if queued {
 						g.h.Delivery = "prompt_queued"
 					}
 				}
-				derr := g.done(sent, time.Now())
+				now := time.Now()
+				derr := g.done(sent, now)
+				if sent {
+					g.reconcileStoppedAfterSend(c, cmd.ErrOrStderr(), now)
+				}
 				if queued {
 					fmt.Fprintf(cmd.OutOrStdout(), "queued: %s is working; it reads the prompt at its turn's next step\n", a.Session)
 				}
@@ -402,9 +443,14 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 					fmt.Fprintln(cmd.OutOrStdout(), g.receipt(a.Session)+typedOnly)
 					g.printNotice(cmd.OutOrStdout())
 				}
-				return errors.Join(g.reached(err), derr)
+				return errors.Join(g.directSendError(err, sent), derr)
 			}
 			if g != nil && g.h.IsNoCardWork() && g.h.ID != "" {
+				if stopped, serr := g.stoppedBeforeDelivery(); serr != nil {
+					return errors.Join(serr, g.done(false, time.Now()))
+				} else if stopped {
+					return fmt.Errorf("handoff #%s was stopped before delivery: %w", g.h.ID, inbox.ErrHandoffStopped)
+				}
 				if st, serr := control.ReadChecked(c, a.Pane); serr == nil {
 					curP := 0
 					if pStr := strings.TrimSpace(st.Prompts); pStr != "" {
@@ -419,11 +465,40 @@ went to the same boss within 10 minutes (by any recorded send) is refused as a d
 			}
 			// Recorded once typed: the wait may run long or be cut off
 			var gerr error
-			st, err := control.PromptWaitSent(c, control.RealClock, a.Pane, text, stall, timeout, func() {
+			var waitAttempted bool
+			var wrapSend func(func() error) error
+			switch {
+			case g != nil && g.approvalID != "":
+				wrapSend = func(doSend func() error) error {
+					return g.store.WithApprovalLock(g.approvalID, a.Session, g.approvalBrief, time.Now(), func() (bool, error) {
+						cLock := c.WithTimeout(5 * time.Second)
+						if verr := verifyApprovalTarget(cLock, a.Pane, a.Session); verr != nil {
+							return false, verr
+						}
+						if rerr := control.CheckPromptWaitReady(cLock, a.Pane); rerr != nil {
+							return false, rerr
+						}
+						perr := doSend()
+						waitAttempted = !control.NotSent(perr)
+						return waitAttempted, perr
+					})
+				}
+			case g != nil && g.h.IsNoCardWork() && g.h.ID != "":
+				wrapSend = func(doSend func() error) error {
+					return g.store.WithNoCardLock(g.h.ID, func() (bool, error) {
+						perr := doSend()
+						waitAttempted = !control.NotSent(perr)
+						return waitAttempted, perr
+					})
+				}
+			}
+			st, err := control.PromptWaitWithLock(c, control.RealClock, a.Pane, text, stall, timeout, wrapSend, func() {
 				printBlock(cmd.OutOrStdout(), block)
-				gerr = g.done(true, time.Now())
+				now := time.Now()
+				gerr = g.done(true, now)
+				g.reconcileStoppedAfterSend(c, cmd.ErrOrStderr(), now)
 			})
-			if control.NotSent(err) {
+			if control.NotSent(err) || (err != nil && wrapSend != nil && !waitAttempted) {
 				if g != nil && g.h.IsNoCardWork() {
 					inbox.ClearBossActiveHandoff(c, a.Pane)
 				}
@@ -511,6 +586,9 @@ allow once, 2 to reject, answered through its server (no "always": OpenCode woul
 		Args: cobra.MinimumNArgs(2),
 		RunE: func(_ *cobra.Command, args []string) error {
 			c := tmux.New()
+			if err := refuseCodexManager(c, "dev agent send-keys"); err != nil {
+				return err
+			}
 			a, err := typeInto(c, args[0])
 			if err != nil {
 				return err
@@ -573,7 +651,7 @@ func checkModelName(m string) error {
 
 func newAgentStartCmd() *cobra.Command {
 	var asJSON, noQuota bool
-	var agentCmd, boss, from, kind, reviewOf, change, reason, override string
+	var agentCmd, boss, from, kind, reviewOf, change, reason, area, override, why string
 	var item int
 	var start agent.Start
 	var timeout time.Duration
@@ -605,7 +683,7 @@ and --effort; its to do items stay linked to it. It takes no <project> or [workt
 
 --kind <kind> picks agent, model and effort from dev's one table (dev agent pick shows it): the first option of the
 kind's row the project allows (projects.toml's agents entry; none, Claude only) and its allowed models ([selector.models]
-and optional per-project [project.models]) whose quota pool meets the threshold (unless --no-quota) and is within the
+and optional per-project [project.models]) with quota left (10% or less of a week lowers the effort one step; --no-quota skips both) and within the
 Codex worker cap (default max_codex_workers = 3, max_codex_high = 1). When Codex is out or over cap, dev falls back
 automatically to Google (Antigravity's Gemini) and then Claude, printing one line on stderr naming what it skipped (or
 which running Codex workers fill the cap) and why; this also applies when --agent names an option in the row whose pool
@@ -619,13 +697,15 @@ Codex worker cap).
 ` + kindEffortHelp + `
 
 --review-of <author> [--change simple|normal|hard] starts a cross-model reviewer in place of --kind, the one dev agent pick
-shows for them unless the Codex worker cap, which only the start counts, is reached; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
+shows for them; --agent, --model, --effort and --override work as with --kind. A Codex review runs on medium at most:
 --effort high needs --override "<why>" (access, secrets, data loss).
 
 Each start and takeover writes a line to the selector log
 ($XDG_STATE_HOME/dev/selector.jsonl: kind, review-of:<author's family> or none, the agent, model and effort it starts with (reused: true when the
-session ran already, which keeps its own: no pick, reason or override then), the table's pick, the reason, the override, --item <n>, the to do item it works on); so
-does each dev agent close of a worker that killed its session, a --from takeover's close of the worker (delivered:
+session ran already, which keeps its own: no pick, reason or override then), the table's pick, the reason, the override, --item <n>, the to do item it works on,
+and a takeover's --why limit|stuck|wrong|other, which a takeover without it reminds of); so
+does each dev agent close of a worker that killed its session (pr: the PR/MR its commits were found in; rounds and
+not_fixed: from the line "review: rounds=<n> not_fixed=<n>" its final note ends with, left out without that line), a --from takeover's close of the worker (delivered:
 false), and, of a worker a coordinator started, a close by the sidebar, the boss previews or its agent's exit (no
 delivered) and a rate limit.
 
@@ -633,6 +713,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 		Args:              cobra.RangeArgs(0, 2),
 		ValidArgsFunction: completeArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev agent start"); err != nil {
+				return err
+			}
 			if from != "" && len(args) > 0 {
 				return fmt.Errorf("--from takes no <project> or [worktree]: the new session takes %s's", from)
 			}
@@ -651,10 +734,10 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			if cmd.Flags().Changed("review-of") && reviewOf == "" {
 				return errors.New("--review-of needs the code's author: claude, codex, gemini or agent:model")
 			}
-			if kind == "" && reviewOf == "" && (cmd.Flags().Changed("change") || cmd.Flags().Changed("reason")) {
-				return errors.New("--change needs --kind or --review-of, --reason needs --kind")
+			if kind == "" && reviewOf == "" && (cmd.Flags().Changed("change") || cmd.Flags().Changed("reason") || cmd.Flags().Changed("area")) {
+				return errors.New("--change and --area need --kind or --review-of, --reason needs --kind")
 			}
-			pick := startPick{kind: kind, reviewOf: reviewOf, change: change, reason: reason, override: override, noQuota: noQuota}
+			pick := startPick{kind: kind, reviewOf: reviewOf, change: change, reason: reason, area: area, override: override, noQuota: noQuota}
 			if cmd.Flags().Changed("agent") {
 				pick.agent = agentCmd
 			}
@@ -663,6 +746,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 			}
 			if item < 0 {
 				return fmt.Errorf("--item %d: want a to do item's number", item)
+			}
+			if cmd.Flags().Changed("why") && (from == "" || !slices.Contains(selector.Whys, why)) {
+				return fmt.Errorf("--why goes with --from, and is one of %s", strings.Join(selector.Whys, ", "))
 			}
 			efforts := effortsOf(agentCmd)
 			if pick.given() && pick.agent == "" {
@@ -674,7 +760,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				return err
 			}
 			if from != "" {
-				return startFrom(cmd, from, boss, agentCmd, pick, item, start, timeout, asJSON)
+				return startFrom(cmd, from, why, boss, agentCmd, pick, item, start, timeout, asJSON)
 			}
 			wt, err := worktreeArg(args)
 			if err != nil {
@@ -695,7 +781,7 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					// A start run again uses no new limit: it finds the agent named, or (limits on) the one it fell back to
 					if a, err := control.Resolve(c, session); err == nil && strings.EqualFold(a.Label, pick.agent) {
 						useQuota, capped = false, nil
-						if reviewOf != "" && start.Model == "" {
+						if reviewOf != "" && start.Model == "" && !openCodeStandIn(a) {
 							// The fallback's, which must still be one of the reviewers
 							start.Model = a.Model
 						}
@@ -705,6 +791,15 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return err
 				}
 				agentCmd, start = sel.Start.Agent, agent.Start{Model: sel.Start.Model, Effort: sel.Start.Effort}
+				if missing == nil && reviewOf != "" && agentCmd == agent.OpenCode && start.Model == opencode.WorkerModel.ID {
+					// A reviewer checkOpenCodeModel started on the stand-in is still the row's, while the project allows it
+					if a, err := control.Resolve(c, session); err == nil && openCodeStandIn(a) {
+						if err := planModelAllowed(cmd, args[0])(opencode.FallbackModel); err != nil {
+							return err
+						}
+						start.Model = opencode.FallbackModel
+					}
+				}
 			} else if plainCfg, err = checkProjectAllowed(cmd, args[0], agentCmd, &start, missing == nil); err != nil {
 				return err
 			}
@@ -740,6 +835,12 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 						return err
 					}
 				}
+			} else if selector.Pool(agentCmd, start.Model) == "local" {
+				unlock, err := reserveLocal(cmd, c, "", start.Model)
+				if err != nil {
+					return err
+				}
+				defer unlock()
 			} else if agentCmd == agent.Codex {
 				if err := checkCodexFlags(start, timeout); err != nil {
 					return err
@@ -748,6 +849,10 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					if err := checkCodexCap(c, plainCfg, args[0], session, start); err != nil {
 						return err
 					}
+				}
+			} else if agentCmd == agent.OpenCode {
+				if err := checkOpenCodeModel(cmd, &start, timeout, planModelAllowed(cmd, args[0])); err != nil {
+					return err
 				}
 			}
 			// A new agy session: its --model checked, and whether this start makes its worktree, where alone dev
@@ -781,9 +886,9 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 					return nil
 				}
 			}
-			openErr := openProject(cmd, args[0], wt, true, mark, agentCmd, boss, start)
+			created, openErr := openProject(cmd, args[0], wt, true, missing != nil, mark, agentCmd, boss, start)
 			entry := selector.Entry{Event: "start", Session: session, Project: args[0], Item: item, Reused: missing == nil}
-			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil {
+			if _, gone := c.Run("has-session", "-t", tmux.SessionTarget(session)); gone == nil && (created || openErr == nil) {
 				// Before the wait and any later failure: the session runs from here
 				if missing != nil {
 					logStart(cmd, entry, sel, agentCmd, start)
@@ -820,8 +925,13 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 				}
 				if pane != "" && strings.TrimSpace(by) == "" {
 					rules := "worker-rules"
-					if a.Label == "Claude" {
+					switch a.Label {
+					case "Claude":
 						rules = "worker-rules-claude"
+					case "Agy":
+						rules = "worker-rules-agy"
+					case "Codex":
+						rules = "worker-rules-codex"
 					}
 					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %s has no mark of a coordinator that started it, so dev gives it no standing rules: its brief carries what dev agent skill %s prints\n", a.Session, rules)
 				}
@@ -835,11 +945,12 @@ Prints the agent like get (with --from, --json adds took_over: session, worktree
 	cmd.Flags().StringVar(&from, "from", "", "worker whose worktree and branch a fresh session takes over (closes the worker, keeps its work)")
 	addKindFlag(cmd, &kind)
 	cmd.Flags().StringVar(&reviewOf, "review-of", "", "start a cross-model reviewer, in place of --kind, for code by <claude|codex|gemini|agent:model>")
-	addChangeFlags(cmd, &change, &reason)
+	addChangeFlags(cmd, &change, &reason, &area)
 	cmd.MarkFlagsMutuallyExclusive("kind", "review-of")
 	cmd.Flags().BoolVar(&noQuota, "no-quota", false, "ignore remaining quota pools when --kind or --review-of picks an agent")
-	cmd.Flags().StringVar(&override, "override", "", "with --kind or --review-of, why the start leaves the row (logged)")
+	cmd.Flags().StringVar(&override, "override", "", "with --kind or --review-of, why the start leaves the row, or keeps its effort on a low pool (logged)")
 	cmd.Flags().IntVar(&item, "item", 0, "number of the to do item the worker works on, for the selector log and dev bot todo done")
+	cmd.Flags().StringVar(&why, "why", "", "with --from, why the worker is taken over, for the selector log: "+strings.Join(selector.Whys, ", "))
 	addBossFlag(cmd, &boss)
 	addStartFlags(cmd, &start, "session's Claude")
 	return cmd
@@ -1068,11 +1179,31 @@ func checkCodexStart(start agent.Start, timeout time.Duration) error {
 	return nil
 }
 
+// finalNote is the review line worker a's last finished turn ended with, for the selector log: its own pane's
+// (inbox.OptReview), so no inbox lock or file is waited for; "" when its pane shows no finished note or holds no line.
+func finalNote(c *tmux.Client, a control.Agent) (string, error) {
+	own := a.Note
+	if a.Exited {
+		// An exited agent's Agent carries no note
+		out, err := c.Run("show-options", "-pqv", "-t", a.Pane, inbox.OptNote)
+		if err != nil {
+			return "", err
+		}
+		own = strings.TrimSpace(out)
+	}
+	if !strings.HasPrefix(own, inbox.Finished) {
+		return "", nil
+	}
+	return c.Run("show-options", "-pqv", "-t", a.Pane, inbox.OptReview)
+}
+
+var startFromTmux = tmux.New
+
 // startFrom is dev agent start --from: worker from's session closed by the coordinator in this (or boss's) pane,
 // keeping its worktree, and a fresh agent (Claude, Codex or agy) started in it under the same name, with the
 // worker's to do items.
-func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
-	c := tmux.New()
+func startFrom(cmd *cobra.Command, from, why, boss, agentCmd string, pick startPick, item int, start agent.Start, timeout time.Duration, asJSON bool) error {
+	c := startFromTmux()
 	pane, err := callerPane(c, boss)
 	if err != nil {
 		return err
@@ -1097,7 +1228,16 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	} else if plainCfg, err = checkProjectAllowed(cmd, a.Project, agentCmd, &start, false); err != nil {
 		return err
 	}
+	// The retry asks for this, not for a stand-in checkOpenCodeModel moves the start to: its row may not hold that
+	asked := start.Model
 	// Validate target agent flags before TakeOver kills the worker session.
+	if selector.Pool(agentCmd, start.Model) == "local" {
+		unlock, err := reserveLocal(cmd, c, a.Session, start.Model)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+	}
 	switch agentCmd {
 	case agent.Codex:
 		if err := checkCodexFlags(start, timeout); err != nil {
@@ -1110,13 +1250,19 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 		}
 		// A config.toml dev can't read fails the start; its warnings come then. No worktree: TakeOver refuses
 		if _, wt, ok := worktree.SessionWorktree(a.Path); ok {
-			if _, err := codexWorkerRules(c, io.Discard, wt, a.Project); err != nil {
-				return fmt.Errorf("codex worker rules: %w", err)
+			if _, err := codexSessionRules(c, io.Discard, wt, a.Project); err != nil {
+				return fmt.Errorf("codex rules: %w", err)
 			}
 		}
 	case agent.Agy:
 		if start.Model != "" {
 			if err := checkAgyModel(start.Model, timeout); err != nil {
+				return err
+			}
+		}
+	case agent.OpenCode:
+		if selector.Pool(agentCmd, start.Model) != "local" {
+			if err := checkOpenCodeModel(cmd, &start, timeout, planModelAllowed(cmd, a.Project)); err != nil {
 				return err
 			}
 		}
@@ -1143,7 +1289,11 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	// failed is err after the worker's session closed, naming the plain start that brings it back
 	failed := func(err error) error {
 		retry := []string{"dev", "agent", "start", a.Project, took.Name}
-		flags := [][2]string{{"--model", start.Model}, {"--effort", start.Effort}, {"--boss", boss}, {"--kind", pick.kind}, {"--review-of", pick.reviewOf}, {"--override", pick.override}}
+		model, effort := asked, start.Effort
+		if sel != nil {
+			model, effort = sel.Full.Model, sel.Full.Effort
+		}
+		flags := [][2]string{{"--model", model}, {"--effort", effort}, {"--boss", boss}, {"--kind", pick.kind}, {"--review-of", pick.reviewOf}, {"--override", pick.override}}
 		if pick.given() {
 			flags = append(flags, [2]string{"--change", pick.change}, [2]string{"--reason", pick.reason})
 		}
@@ -1185,8 +1335,11 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 	if took.Transcript != "" {
 		fmt.Fprintf(stderr, "Handover: its transcript %s\n", took.Transcript)
 	}
+	if why == "" {
+		fmt.Fprintf(stderr, "ℹ  Next time add --why %s: the selector log then says why the worker was taken over\n", strings.Join(selector.Whys, "|"))
+	}
 	opened := func() {
-		logStart(cmd, selector.Entry{Event: "takeover", Session: took.Session, Project: a.Project, Item: item}, sel, agentCmd, start)
+		logStart(cmd, selector.Entry{Event: "takeover", Session: took.Session, Project: a.Project, Item: item, Why: why}, sel, agentCmd, start)
 		markItem(cmd, c, took.Session, pane, boss, item)
 	}
 	b, err := startTaken(cmd, c, pane, a.Project, took, boss, agentCmd, start, timeout, opened)
@@ -1205,14 +1358,14 @@ func startFrom(cmd *cobra.Command, from, boss, agentCmd string, pick startPick, 
 }
 
 // startTaken starts the session took closed again in its worktree, as the worker of the coordinator in pane, calling
-// opened once the session exists, also when a later step fails. Its to do items stay linked: a tmux worker's link is its session name.
+// opened once it made the session, also when a later step fails. Its to do items stay linked: a tmux worker's link is its session name.
 func startTaken(cmd *cobra.Command, c *tmux.Client, pane, project string, took control.TookOver, boss, agentCmd string, start agent.Start, timeout time.Duration, opened func()) (control.Agent, error) {
 	target := tmux.SessionTarget(took.Session)
 	if _, err := c.Run("has-session", "-t", target); err == nil {
 		return control.Agent{}, fmt.Errorf("a session %s was opened again meanwhile, not by this takeover", took.Session)
 	}
-	openErr := openProject(cmd, project, took.Name, true, marker(c, pane, boss), agentCmd, boss, start)
-	if _, gone := c.Run("has-session", "-t", target); gone == nil {
+	created, openErr := openProject(cmd, project, took.Name, true, true, marker(c, pane, boss), agentCmd, boss, start)
+	if _, gone := c.Run("has-session", "-t", target); gone == nil && created {
 		opened()
 	}
 	if openErr != nil {
@@ -1369,7 +1522,7 @@ manager a boss of its that rested long enough with no workers and no open asks (
 boss still rests in that idle stretch (no prompt since), with no workers, no inbox note waiting, no open ask on its list, no question of
 its last turn unanswered, no open message thread it started that was active in the last 24 h, and no planned wait or
 rate-limit resume ahead. It prints the
-open message threads it leaves, those idle over 24 h only counted (--json: open_threads, all of them).`,
+open message threads it leaves, those quiet over 24 h (open questions) only counted (--json: open_threads, all of them).`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if force && !local {
@@ -1378,7 +1531,12 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 			if ifFree != "" && local {
 				return errors.New("--if-free is for a boss, --local for a worker")
 			}
-			c := tmux.New()
+			c := agentTmux()
+			if boss != "" {
+				if err := refuseCodexManager(c, "dev agent close --boss"); err != nil {
+					return err
+				}
+			}
 			pane, err := callerPane(c, boss)
 			if err != nil {
 				return err
@@ -1405,9 +1563,20 @@ open message threads it leaves, those idle over 24 h only counted (--json: open_
 			if ifFree != "" {
 				return fmt.Errorf("--if-free is for a boss's close offer: %s is a worker", a.Session)
 			}
+			if err := refuseCodexManager(c, "dev agent close "+a.Session); err != nil {
+				return err
+			}
+			// Before the close kills the pane that names its boss
+			note, noteErr := finalNote(c, a)
 			done, closeErr := control.Close(c, pane, a, local, force, func() error { return inbox.CheckFinished(c, a, stopped, time.Now()) })
 			if done.Killed {
-				logEntry(cmd, selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Cost: a.CostUSD, Lost: done.Unpushed})
+				e := selector.Entry{Event: "close", Session: a.Session, Project: a.Project, Delivered: new(!local), Cost: a.CostUSD, Lost: done.Unpushed, PR: done.PR}
+				if noteErr != nil {
+					fmt.Fprintf(cmd.ErrOrStderr(), "⚠ selector log: no rounds or not_fixed, %s's final note can't be read: %v\n", a.Session, noteErr)
+				} else if rounds, notFixed, ok := selector.ReviewFields(note); ok {
+					e.Rounds, e.NotFixed = &rounds, &notFixed
+				}
+				logEntry(cmd, e)
 			}
 			// Once files are archived, print where even if a later step failed
 			if closeErr != nil && done.Results == "" {
@@ -1492,8 +1661,8 @@ func printLeft(out io.Writer, open []inbox.Thread, session string, now time.Time
 
 func newAgentSkillCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "skill [dev-agents|dev-agents-manager|desktop-boss|second-reader|draft-reply|worker-rules|worker-rules-claude]",
-		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, desktop-boss with the desktop app's tools, second-reader for important texts to people, draft-reply for preparing replies to them; or the standing rules (worker-rules, a Claude's worker-rules-claude) for the brief of a worker dev gives none",
+		Use:   "skill [dev-agents|dev-agents-manager|panes-and-memory|desktop-boss|second-reader|draft-reply|list-cleaner|worker-rules|worker-rules-claude|worker-rules-agy|worker-rules-codex]",
+		Short: "Print a coordinator skill (SKILL.md): dev-agents (default) drives others with dev agent, dev-agents-manager is its manager section, panes-and-memory covers Codex/agy panes and shared memory, desktop-boss uses the desktop app's tools, second-reader for important texts to people, draft-reply for preparing replies to them, list-cleaner for the weekly check of a project's list; or the standing rules (worker-rules, Claude's worker-rules-claude, agy's worker-rules-agy, Codex's worker-rules-codex) for the brief of a worker dev gives none",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			name := skill.Default

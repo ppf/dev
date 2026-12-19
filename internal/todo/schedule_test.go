@@ -409,3 +409,48 @@ func TestScheduleLifecycleAndBackwardCompat(t *testing.T) {
 		t.Errorf("Shown JSON should omit empty schedule fields: %s", b)
 	}
 }
+
+func TestStartAfterUntilAndDualOverdueLine(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	s := newScheduleStore(t, "boss-dev")
+	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.Local)
+	until := now.Add(24 * time.Hour).Unix()
+	laterStart := now.Add(48 * time.Hour).Unix()
+
+	if _, err := s.Add(Item{Text: "Bad order", StartAt: laterStart, Until: until}, now); err == nil {
+		t.Error("Add with StartAt > Until: want error, got nil")
+	}
+	id, err := s.Add(Item{Text: "Has until", Until: until}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Replace(id, Item{StartAt: laterStart}, now.Add(time.Minute)); err == nil {
+		t.Error("Replace with StartAt > existing Until: want error, got nil")
+	}
+	if err := s.SetSchedule(id, "Has until", "", laterStart, 0, now.Add(time.Minute)); err == nil {
+		t.Error("SetSchedule with StartAt > existing Until: want error, got nil")
+	}
+
+	from := now.Unix()
+	if err := s.SetScheduleFrom(id, "Has until", PriorityHigh, 0, 0, &from, now); err == nil {
+		t.Error("a priority alone, set from a start date gone since: want error, got nil")
+	}
+	if err := s.SetScheduleFrom(id, "Has until", "", ClearDate, 0, &from, now); err != nil {
+		t.Errorf("clearing a start date gone already: %v", err)
+	}
+
+	// Shown.line: past Due + past Until renders both overdue; past Due + future Until keeps future "(until ...)"
+	pastDue := now.Add(-3 * time.Hour).Unix()
+	pastUntil := now.Add(-time.Hour).Unix()
+	futureUntil := now.Add(2 * time.Hour).Unix()
+	bothPast := Shown{ID: 1, Text: "Both past", Due: pastDue, Until: pastUntil, Overdue: true}
+	lineBoth := bothPast.line(now)
+	if !strings.Contains(lineBoth, "⚠ overdue (due ") || !strings.Contains(lineBoth, "⚠ overdue (until ") {
+		t.Errorf("both past line = %q, want both due and until overdue", lineBoth)
+	}
+	duePastOnly := Shown{ID: 2, Text: "Due past", Due: pastDue, Until: futureUntil, Overdue: true}
+	lineDueOnly := duePastOnly.line(now)
+	if !strings.Contains(lineDueOnly, "⚠ overdue (due ") || !strings.Contains(lineDueOnly, " (until ") {
+		t.Errorf("due past + future until line = %q, want overdue due and future until", lineDueOnly)
+	}
+}

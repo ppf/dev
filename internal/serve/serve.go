@@ -40,17 +40,24 @@ type Config struct {
 	// the page why not. An answer's or overrule's reason is why the user picked it, "" for none given.
 	Answer func(boss string, id int, question, answer, reason string, device *openbot.Device) error
 	Done   func(boss string, id int, text string) error
-	Start  func(boss string, id int, text string) error
+	// Start hands item id over to be started: at is when, for Unstart
+	Start func(boss string, id int, text string) (at int64, err error)
+	// Unstart takes the start made at at back, unless it was taken up; untold is who couldn't be told of it, if anyone
+	Unstart func(boss string, id int, text string, at int64) (untold string, err error)
 	// Doing marks the user's own item id in progress with doing, or ends it (stop), while it still reads text and its
 	// doing and start are as seen, and tells its boss (the manager for a closed one).
 	Doing func(boss string, id int, text string, seen todo.Seen, doing string, stop bool) error
 	// Reopen puts the user's item id, ticked in the last day, back on boss's list while it still reads text.
 	Reopen func(boss string, id int, text string, device *openbot.Device) error
+	// ReopenNote is Reopen returning an optional user-facing notice (e.g. "already sent to boss-x; stop note queued").
+	// When set, /v1/reopen calls ReopenNote instead of Reopen and includes non-empty notes in the JSON response.
+	ReopenNote func(boss string, id int, text string, device *openbot.Device) (string, error)
 	// Overrule answers the user's ask id, decided for them in the last day, with option, one of those it was picked
 	// over, while it still reads text, and tells its boss.
 	Overrule func(boss string, id int, text, option, reason string, device *openbot.Device) error
 	// Schedule updates priority, start_at and due on open item id while it still reads text.
-	Schedule func(boss string, id int, text, priority string, startAt, due int64) error
+	// With from set, only while its start date is still that (todo.Store.SetScheduleFrom).
+	Schedule func(boss string, id int, text, priority string, startAt, due int64, from *int64) error
 	// Manager endpoints exposed exclusively for the focused Manager UI (never sub-sessions or workers).
 	HasManagerScope       func(*http.Request) bool
 	ManagerAnswer         func(boss string, id int, question, answer string, handOnRev int, handOnSHA, reason string, device *openbot.Device) error
@@ -60,6 +67,8 @@ type Config struct {
 	ManagerDialogs        func() ([]LiveDialog, error)
 	// MayAnswerDialogs is whether the request's device may answer permission prompts; nil: none may.
 	MayAnswerDialogs func(*http.Request) bool
+	// MayRate is whether the request's device may rate decisions/handoffs and overrule decisions; nil: none may.
+	MayRate func(*http.Request) bool
 	// ManagerDialogReply answers a prompt; the func says whether the device still may, as the reply may have to wait.
 	ManagerDialogReply func(DialogReply, *openbot.Device, func() bool) (DialogReplyResult, error)
 	// ScrubHome shortens home in what a device that can't answer a prompt sees of it; nil: nothing does.
@@ -74,6 +83,12 @@ type Config struct {
 	ManagerDecisions    func(ManagerDecisionsQuery) (ManagerDecisionsResponse, error)
 	ManagerRateDecision func(project string, seq uint64, verdict, whyNot, pick string, device *openbot.Device) (ManagerDecisionRateResult, error)
 	ManagerSetPolicy    func(requireCards bool, device *openbot.Device) (ManagerHandOnPolicy, error)
+	// ManagerRules is the decision rules as dev rules lists and dev rules show prints them, of project and of all
+	// projects, or every rule when project is empty.
+	ManagerRules func(project string) (ManagerRulesResponse, error)
+	// ManagerWithdrawRule withdraws the approval of scope's rule number, in digits, as dev rules withdraw does, if it is still the
+	// active rule with the digest the page showed, and returns the record's time; nothing else of a rule is written from the page.
+	ManagerWithdrawRule func(scope, number, approvedSHA256 string, device *openbot.Device) (time.Time, error)
 	// ManagerLimits is the usage limits as dev limits --json prints them. It answers at once, from the last figures.
 	ManagerLimits func() ([]selector.PoolLimits, error)
 	// ManagerClear starts the manager's clear and returns at once; ClearCheck reads what is in its way.
@@ -87,13 +102,32 @@ type Config struct {
 	Guard func(http.Handler) http.Handler
 	// ManagerGuard wraps read-only /v1/manager/* routes; defaults to Guard when nil.
 	ManagerGuard func(http.Handler) http.Handler
+	// QuestionsGuard wraps POST /v1/manager/questions/…; nil refuses them all.
+	QuestionsGuard func(http.Handler) http.Handler
+	// MayAnswerQuestions is whether the request's device may answer Claude's own questions; nil: none may.
+	MayAnswerQuestions func(*http.Request) bool
+	// QuestionReply answers the questions held on the page, as ManagerDialogReply does a prompt.
+	QuestionReply func(QuestionReply, *openbot.Device, func() bool) (DialogReplyResult, error)
+	// QuestionsOff is whether the user turned the questions on the page off; QuestionsSwitch does it, with approvals for
+	// the Codex approvals held there too.
+	QuestionsOff    func() (bool, error)
+	ApprovalsOff    func() (bool, error) // QuestionsOff for those approvals
+	QuestionsSwitch func(on, approvals bool) error
+	// QuestionsRun holds the questions until ctx ends.
+	QuestionsRun func(ctx context.Context)
+	// PushGuard wraps /v1/manager/push and the routes below it; nil refuses them all.
+	PushGuard func(http.Handler) http.Handler
+	// PushDir keeps the notifications' switch, key and subscriptions; without it the routes refuse too.
+	PushDir string
 	// DialogsGuard wraps GET /v1/manager/dialogs; defaults to ManagerGuard when nil.
 	DialogsGuard func(http.Handler) http.Handler
 	// AnswersGuard wraps POST /v1/manager/dialogs/reply; nil refuses every reply.
 	AnswersGuard func(http.Handler) http.Handler
 	// ManagerSendGuard wraps POST /v1/manager/send and /v1/manager/clear, and says who may ClearPick; defaults to ManagerGuard (or Guard) when nil.
 	ManagerSendGuard func(http.Handler) http.Handler
-	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate (paired browser cookie session only); defaults to ManagerSendGuard when nil.
+	// ManagerRateGuard wraps POST /v1/manager/handoffs/rate, POST /v1/manager/decisions/rate, POST /v1/overrule and
+	// POST /v1/manager/rules/withdraw
+	// (paired browser cookie session with ScopeRates); defaults to ManagerSendGuard when nil.
 	ManagerRateGuard func(http.Handler) http.Handler
 	// Pair answers POST /v1/pair, which needs no X-Dev-Page (the code guards it): Auth.Pair. Required.
 	Pair http.Handler
@@ -129,11 +163,27 @@ func Handler(cfg Config) http.Handler {
 		rateGuard = sendGuard
 	}
 	cfg.ManagerSendGuard = sendGuard // before a route below copies cfg
+	questionsGuard := cfg.QuestionsGuard
+	if questionsGuard == nil { // no other guard stands in for it
+		questionsGuard = func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeError(w, http.StatusForbidden, "this server takes no answers to questions")
+			})
+		}
+	}
 	answersGuard := cfg.AnswersGuard
 	if answersGuard == nil { // no other guard stands in for it
 		answersGuard = func(http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				writeError(w, http.StatusForbidden, "this server takes no answers to permission prompts")
+			})
+		}
+	}
+	pushGuard := cfg.PushGuard
+	if pushGuard == nil || cfg.PushDir == "" { // no other guard stands in for it, and no folder means the working directory
+		pushGuard = func(http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				writeError(w, http.StatusForbidden, "this server sends no notifications")
 			})
 		}
 	}
@@ -148,8 +198,15 @@ func Handler(cfg Config) http.Handler {
 		writeError(w, http.StatusBadRequest, "invalid image id")
 	})))
 	mux.Handle("GET /v1/manager/limits", mgrGuard(http.HandlerFunc(cfg.managerLimits)))
+	mux.Handle("GET /v1/manager/rules", mgrGuard(http.HandlerFunc(cfg.managerRules)))
+	mux.Handle("POST /v1/manager/rules/withdraw", rateGuard(fromPage(http.HandlerFunc(cfg.managerWithdrawRule))))
 	mux.Handle("GET /v1/manager/dialogs", dialogsGuard(http.HandlerFunc(cfg.managerDialogs)))
 	mux.Handle("POST /v1/manager/dialogs/reply", answersGuard(fromPage(http.HandlerFunc(cfg.managerDialogReply))))
+	mux.Handle("POST /v1/manager/questions/reply", questionsGuard(fromPage(http.HandlerFunc(cfg.questionReply))))
+	mux.Handle("POST /v1/manager/questions/switch", questionsGuard(fromPage(http.HandlerFunc(cfg.questionsSwitch))))
+	mux.Handle("GET /v1/manager/push", pushGuard(http.HandlerFunc(cfg.pushState)))
+	mux.Handle("POST /v1/manager/push/subscribe", pushGuard(fromPage(http.HandlerFunc(cfg.pushSubscribe))))
+	mux.Handle("POST /v1/manager/push/unsubscribe", pushGuard(fromPage(http.HandlerFunc(cfg.pushUnsubscribe))))
 	mux.Handle("POST /v1/manager/answer", mgrGuard(fromPage(http.HandlerFunc(cfg.managerAnswer))))
 	mux.Handle("POST /v1/manager/send", sendGuard(fromPage(http.HandlerFunc(cfg.managerSend))))
 	mux.Handle("DELETE /v1/manager/queue/{id}", sendGuard(fromPage(http.HandlerFunc(cfg.managerQueueRemove))))
@@ -165,12 +222,13 @@ func Handler(cfg Config) http.Handler {
 	mux.Handle("POST /v1/answer", cfg.Guard(fromPage(http.HandlerFunc(cfg.answer))))
 	mux.Handle("POST /v1/done", cfg.Guard(fromPage(http.HandlerFunc(cfg.done))))
 	mux.Handle("POST /v1/start", cfg.Guard(fromPage(http.HandlerFunc(cfg.start))))
+	mux.Handle("POST /v1/unstart", cfg.Guard(fromPage(http.HandlerFunc(cfg.unstart))))
 	mux.Handle("POST /v1/doing", cfg.Guard(fromPage(http.HandlerFunc(cfg.doing))))
 	mux.Handle("POST /v1/reopen", cfg.Guard(fromPage(http.HandlerFunc(cfg.reopen))))
-	mux.Handle("POST /v1/overrule", cfg.Guard(fromPage(http.HandlerFunc(cfg.overrule))))
+	mux.Handle("POST /v1/overrule", rateGuard(fromPage(http.HandlerFunc(cfg.overrule))))
 	mux.Handle("POST /v1/schedule", cfg.Guard(fromPage(http.HandlerFunc(cfg.schedule))))
 	mux.Handle("POST /v1/pair", cfg.Pair)
-	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/done", "/v1/start", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
+	for _, route := range []string{"/v1/answer", "/v1/manager/answer", "/v1/manager/dialogs/reply", "/v1/manager/questions/reply", "/v1/manager/questions/switch", "/v1/manager/push/subscribe", "/v1/manager/push/unsubscribe", "/v1/done", "/v1/start", "/v1/unstart", "/v1/doing", "/v1/reopen", "/v1/overrule", "/v1/schedule", "/v1/pair", "/v1/manager/send", "/v1/manager/transcribe", "/v1/manager/handoffs/stop", "/v1/manager/handoffs/rate", "/v1/manager/decisions/rate", "/v1/manager/handoffs/policy"} { // else "GET /" answers the page's 404
 		mux.HandleFunc("GET "+route, func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Allow", http.MethodPost)
 			writeError(w, http.StatusMethodNotAllowed, "POST only")
@@ -190,7 +248,7 @@ func Handler(cfg Config) http.Handler {
 			_, _ = w.Write([]byte("dev serve: the page isn't built yet; the board is at /v1/board\n"))
 		})
 	}
-	return ipHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return withGzip(ipHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Reject dot-segment traversal attempts under /v1/manager/images/ directly under mgrGuard with 400 (avoiding ServeMux 307 redirects).
 		if strings.HasPrefix(r.URL.Path, "/v1/manager/images/") && strings.Contains(r.URL.Path, "..") {
 			mgrGuard(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -200,7 +258,7 @@ func Handler(cfg Config) http.Handler {
 			return
 		}
 		mux.ServeHTTP(w, r)
-	}))
+	})))
 }
 
 // isLoopbackRemote reports whether the connection arrived from a loopback address (127.0.0.1 / ::1).
@@ -312,6 +370,7 @@ type counts struct {
 type board struct {
 	Version  string   `json:"version"`
 	TestMode bool     `json:"test_mode,omitempty"`
+	MayRate  bool     `json:"may_rate,omitempty"`
 	Statuses []string `json:"statuses"`
 	Counts   counts   `json:"counts"`
 	// ManagerRuns: Start on a closed boss's item needs it
@@ -332,14 +391,11 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	allowHandOn := cfg.HasManagerScope != nil && cfg.HasManagerScope(r)
-	if !allowHandOn && bytes.Contains(b.Lists, []byte(`"hand_on"`)) {
-		if stripped, ok := stripHandOnFromLists(b.Lists); ok {
-			b.Lists = stripped
-			if body, merr := json.Marshal(b); merr == nil {
-				sum := sha256.Sum256(body)
-				etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
-			}
-		}
+	if !allowHandOn {
+		b, etag = stripBoard(b, etag)
+	}
+	if cfg.mayRate(r) {
+		b, etag = withMayRate(b, etag)
 	}
 	w.Header().Set("ETag", etag)
 	w.Header().Set("Cache-Control", "no-cache")
@@ -351,6 +407,31 @@ func (cfg Config) board(w http.ResponseWriter, r *http.Request) {
 		Generated int64 `json:"generated"`
 		board
 	}{cfg.Now().Unix(), b})
+}
+
+func withMayRate(b board, etag string) (board, string) {
+	b.MayRate = true
+	if body, err := json.Marshal(b); err == nil {
+		sum := sha256.Sum256(body)
+		etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	}
+	return b, etag
+}
+
+func stripBoard(b board, etag string) (board, string) {
+	if !bytes.Contains(b.Lists, []byte(`"hand_on"`)) {
+		return b, etag
+	}
+	stripped, ok := stripHandOnFromLists(b.Lists)
+	if !ok {
+		return b, etag
+	}
+	b.Lists = stripped
+	if body, err := json.Marshal(b); err == nil {
+		sum := sha256.Sum256(body)
+		etag = `W/"` + hex.EncodeToString(sum[:16]) + `"`
+	}
+	return b, etag
 }
 
 func stripHandOnFromLists(raw json.RawMessage) (json.RawMessage, bool) {
@@ -508,6 +589,20 @@ func (cfg Config) managerState(w http.ResponseWriter, r *http.Request) {
 	}
 	st.TestMode = cfg.TestMode
 	st.AnswersPrompts = cfg.mayAnswer(r)
+	st.MayRate = cfg.mayRate(r)
+	st.AnswersQuestions = cfg.mayAnswerQuestions(r)
+	if cfg.QuestionsOff != nil {
+		if st.QuestionsOff, err = cfg.QuestionsOff(); err != nil {
+			log.Printf("dev serve: the questions' switch: %v", err)
+			st.QuestionsOff = true // as the broker takes it
+		}
+	}
+	if cfg.ApprovalsOff != nil && st.AnswersPrompts {
+		if st.ApprovalsOff, err = cfg.ApprovalsOff(); err != nil {
+			log.Printf("dev serve: the approvals' switch: %v", err)
+			st.ApprovalsOff = true
+		}
+	}
 	w.Header().Set("Cache-Control", "no-cache")
 	writeJSON(w, http.StatusOK, st)
 }
@@ -549,6 +644,9 @@ func (cfg Config) managerMessages(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, feed)
 }
 
+// unreadHeader marks an answer that lacks something the Mac couldn't read.
+const unreadHeader = "X-Dev-Unread"
+
 func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	if cfg.ManagerDialogs == nil {
 		writeJSON(w, http.StatusOK, []LiveDialog{})
@@ -557,26 +655,88 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 	dialogs, err := cfg.ManagerDialogs()
 	if err != nil {
 		log.Printf("dev serve: manager dialogs: %v", err)
+	}
+	if err != nil && len(dialogs) > 0 {
+		w.Header().Set(unreadHeader, "1")
+	} else if err != nil {
 		writeError(w, http.StatusInternalServerError, "could not read live dialogs")
 		return
 	}
-	if dialogs == nil {
-		dialogs = []LiveDialog{}
-	}
-	if !cfg.mayAnswer(r) {
-		for i := range dialogs {
-			dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true
+	prompts, questions := cfg.mayAnswer(r), cfg.mayAnswerQuestions(r)
+	shown, told := []LiveDialog{}, map[string]bool{}
+	for _, d := range dialogs {
+		may := prompts
+		if len(d.Questions) > 0 {
+			may = questions
+		}
+		switch {
+		case may:
+		case d.Held || d.Agent == "Codex": // once a session: two of them look the same
+			if told[d.Session] {
+				continue
+			}
+			told[d.Session] = true
+			d = d.waits()
+		default:
+			d.NoRight, d.ReadOnly = !d.ReadOnly, true
 			if cfg.ScrubHome != nil {
-				dialogs[i].scrub(cfg.ScrubHome)
+				d.scrub(cfg.ScrubHome)
 			}
 		}
+		shown = append(shown, d)
 	}
 	w.Header().Set("Cache-Control", "no-cache")
-	writeJSON(w, http.StatusOK, dialogs)
+	writeJSON(w, http.StatusOK, shown)
 }
 
 func (cfg Config) mayAnswer(r *http.Request) bool {
 	return cfg.MayAnswerDialogs != nil && cfg.MayAnswerDialogs(r)
+}
+
+func (cfg Config) mayAnswerQuestions(r *http.Request) bool {
+	return cfg.MayAnswerQuestions != nil && cfg.MayAnswerQuestions(r)
+}
+
+func (cfg Config) questionReply(w http.ResponseWriter, r *http.Request) {
+	device := pairedDevice(r)
+	if device == nil || device.Test || cfg.QuestionReply == nil {
+		writeError(w, http.StatusForbidden, "only a paired device given the right answers questions")
+		return
+	}
+	var req QuestionReply
+	if !decode(w, r, &req, req.check) {
+		return
+	}
+	res, err := cfg.QuestionReply(req, device, func() bool { return cfg.mayAnswerQuestions(r) })
+	if err != nil {
+		act(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (cfg Config) questionsSwitch(w http.ResponseWriter, r *http.Request) {
+	device := pairedDevice(r)
+	if device == nil || device.Test || cfg.QuestionsSwitch == nil {
+		writeError(w, http.StatusForbidden, "only a paired device given the right turns the questions on or off")
+		return
+	}
+	var req struct {
+		On *bool `json:"on"`
+	}
+	if !decode(w, r, &req, func() string {
+		if req.On == nil {
+			return "send on: true or false"
+		}
+		return ""
+	}) {
+		return
+	}
+	act(w, cfg.QuestionsSwitch(*req.On, cfg.mayAnswer(r))) // without that right a switch lets no approval go
+}
+
+func (cfg Config) mayRate(r *http.Request) bool {
+	return cfg.MayRate != nil && cfg.MayRate(r)
 }
 
 func (cfg Config) managerDialogReply(w http.ResponseWriter, r *http.Request) {

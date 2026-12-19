@@ -8,6 +8,7 @@ const SEND_IMAGES_TIMEOUT_MS = 60000;
 const LIMITS_MS = 60000;
 const LIMITS_SOON_MS = 8000; // the Mac has asked Codex and agy by then
 const LIMITS_OLD_MS = 15 * 60000; // a figure older than this says so
+const UNDO_MS = 5 * 60000; // how long a task's card offers to take its button back
 const MAX_IMAGES = 4;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGE_LONG_SIDE = 2576;
@@ -30,35 +31,45 @@ const QUEUE_REASON_LABELS = {
 const ui = {
   paired: true,
   reachable: true,
-  view: 'chat', // 'chat' | 'board'
+  view: 'chat', // 'chat' | 'board' | 'rules'
   boardLoaded: false,
   managerState: null,
   board: null,
+  boardDenied: false,
+  boardFailed: false, // the Mac's last answer was an error
   dialogs: null, // null: not read yet
   dialogsDenied: false,
+  dialogsFailed: false,
   dialogsSeq: 0, // the last list of prompts asked for
+  boardSeq: 0,
+  boardEtag: '', // ui.board's
+  dialogsKey: null, // the state's prompts and decisions versions the lists shown were read at
+  decisionsKey: null,
+  refreshing: null, // the refresh running, and the one queued after it: one at a time
+  refreshNext: null,
+  boardRead: 0, // board snapshots up to this one are out of date
   dialogsRead: 0, // lists up to this one are out of date
   confirming: null, // { id, num }: the option asked about once more
   pendingReply: new Set(),
   dialogResults: [],
-  dialogsLaid: '', // what lies where in the dialogs' list, and since when
-  dialogsLaidAt: 0,
+  askDrafts: new Map(), // by dialogID: the answers picked and typed, not sent yet; kept off the list too: a reload of dev serve brings a question back
+  askSwitching: false,
+  dialogsLaid: '', // what the dialogs' list shows
+  cardsLaidAt: 0, // since when the inbox's cards lie where they do
   pairOpen: false, // the pair card, opened on a paired device to pair it again
   messages: [],
   drawn: 0, // how many of messages the feed already shows
   unreadBelow: false,
-  followBottom: true, // new messages are followed: the page holds a place, or the reader has the messages' end in view above cards
-  hold: 'end', // the place scrollLane put the reader at, kept until they scroll away from the end: 'end', 'news', 'card' or ''
-  heldCard: '', // the card of hold 'card'
-  newID: '', // first message the reader hasn't been taken to
-  newsCame: false, // messages were followed since the cards were last drawn
-  newCards: [], // cards the reader hasn't seen
-  cardKeys: null, // cards already shown; null: none read yet
-  place: [], // messages and cards in view and where they were, to put them back when something above them changes
+  followBottom: true, // the reader is at the lane's end: new messages are followed
+  place: [], // messages in view and where they were, to put them back when something above them changes
   laneTop: 0, // where the page itself last scrolled to
   laneHeight: 0, // the lane's scrollHeight then
   savedScrollTop: null,
-  pendingScrollBottom: '', // '' | 'news' | 'card': came while the board covered the lane
+  drawerSavedScrollTop: null,
+  drawerTriggerEl: null,
+  pendingScrollBottom: false, // a message came while the board covered the lane
+  inboxOpener: null, // what opened the inbox drawer
+  receipt: '', // the last answer sent from the inbox
   seenIDs: new Set(),
   cursor: '',
   hasMore: false,
@@ -66,6 +77,11 @@ const ui = {
   sentDraft: '', // the draft being sent, or the last one sent
   draftReplaced: false,
   pendingAnswer: new Set(),
+  taskBusy: new Map(), // a task's key → the button being sent
+  taskErrors: new Map(), // a task's key → why its button wasn't taken
+  acted: new Map(), // a task's key → the last board read that may not know of its button yet
+  undos: [], // the strips left by tasks' buttons, see taskAct
+  undoTimer: 0,
   pendingStop: new Set(),
   pendingRate: new Set(),
   pendingQueueCancel: new Set(),
@@ -79,6 +95,9 @@ const ui = {
   nowrapCmds: new Set(),
   bossesDrawn: '',
   bossesOpen: new Set(),
+  workerOpen: '', // the workerKey of the worker whose details show
+  addressee: '', // the last one referTo put in the draft
+  putDraft: '', // the draft when all of it was put there by a worker's button
   disagreeOpen: new Set(),
   disagreeDrafts: {},
   disagreePickDrafts: {},
@@ -92,6 +111,7 @@ const ui = {
   hiddenJournals: [], // projects whose decision journal the server couldn't offer: [{ project, why }]
   decisionsLimit: 100,
   decisionsSeq: 0,
+  decisionsAt: 0, // when they were read, seconds
   handoffsLimit: 100,
   loadingMoreHandoffs: false,
   stateSeq: 0,
@@ -148,11 +168,11 @@ function makeMsgId() {
   return 'm-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
 }
 
-async function api(method, path, body, timeoutMs = TIMEOUT_MS) {
+async function api(method, path, body, timeoutMs = TIMEOUT_MS, extraHeaders = null) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
-    const headers = { 'X-Dev-Page': '1' };
+    const headers = { 'X-Dev-Page': '1', ...extraHeaders };
     if (body) headers['Content-Type'] = 'application/json';
     const res = await fetch(path, {
       method,
@@ -165,7 +185,7 @@ async function api(method, path, body, timeoutMs = TIMEOUT_MS) {
     const txt = await res.text();
     let data = null;
     try { data = JSON.parse(txt); } catch {}
-    return { status: res.status, ok: res.ok, data };
+    return { status: res.status, ok: res.ok, data, unread: res.headers?.get('X-Dev-Unread') === '1', etag: res.headers?.get('ETag') || '' };
   } finally {
     clearTimeout(timer);
   }
@@ -216,78 +236,118 @@ function setLine(text, down = false) {
   line.classList.toggle('down', down);
 }
 
-function collectQuestions() {
+const isDecision = item => !!item.options?.length;
+
+// waitingItems are the open items that wait on the user, by the mark the server set (todo.Shown.WaitsOnUser).
+function waitingItems() {
   const out = [];
   for (const list of (ui.board?.lists || [])) {
     for (const it of (list.items || [])) {
-      if (it.done || !it.options?.length) continue;
-      out.push({ boss: list.boss, item: it });
+      const k = `${list.boss}/${it.id}`;
+      if (it.waiting && !(ui.acted.get(k) >= ui.boardRead)) out.push({ boss: list.boss, closed: !!list.closed, item: it });
     }
   }
-  out.sort((a, b) => {
-    const score = x => (x.item.hand_on ? 0 : x.boss === 'manager' ? 1 : 2);
-    return score(a) - score(b);
-  });
-  return out;
+  const now = Date.now();
+  return out.sort((a, b) => waitOrder(a.item, b.item, now));
+}
+
+function plural(n, one, few, many) {
+  return `${n} ${n === 1 ? one : n % 10 > 1 && n % 10 < 5 && !(n % 100 > 11 && n % 100 < 15) ? few : many}`;
+}
+
+// promptHolds: item waits on the user by prompt d, so the two are one matter, as in dev todo --all --waiting (itemHolds).
+function promptHolds(d, item) {
+  return item.status === 'blocked' && item.status_on === d.session
+    || !!item.asking && d.session === 'manager' && d.tool === 'AskUserQuestion';
+}
+
+function waitingCount() {
+  const items = waitingItems();
+  return items.length + (ui.dialogs || []).filter(d => !items.some(x => promptHolds(d, x.item))).length;
+}
+
+// collectQuestions are the waiting items with a card of their own: a worker's prompt shows its item itself.
+function collectQuestions() {
+  return waitingItems().filter(({ item }) => item.status !== 'blocked' || !(ui.dialogs || []).some(d => promptHolds(d, item)));
+}
+
+// unreadLists names the bosses whose list or workers the Mac couldn't read: something there may wait too.
+function unreadLists() {
+  return (ui.board?.lists || []).filter(l => l.error || (l.items || []).some(it => !it.done && !it.quiet && !it.status)).map(l => l.boss);
+}
+
+// unreadNote says what of the inbox couldn't be read, so that a missing card isn't taken for nothing waiting; '' for none.
+function unreadNote() {
+  if (!ui.paired) return '';
+  const lists = unreadLists();
+  return [
+    lists.length && `Nie odczytano wszystkiego z: ${lists.join(', ')}. Coś jeszcze może tam czekać.`,
+    ui.boardDenied && 'To urządzenie nie ma dostępu do list bossów.',
+    ui.boardFailed && 'Mac nie odczytał list bossów. Widać ostatnie znane.',
+    ui.dialogsFailed && 'Mac nie odczytał wszystkich pytań z terminala. Coś jeszcze może tam czekać.',
+  ].filter(Boolean).join(' ');
 }
 
 function renderSidebarNav(qs) {
   const nav = byId('nav-decisions');
   nav.replaceChildren();
   const dialogs = ui.dialogs || [];
-  // "Nothing open" is said only of a board and dialogs this pairing has read
-  const none = ui.paired && !!ui.board && !!ui.dialogs && !ui.dialogsDenied && !dialogs.length && !qs.length;
+  const unread = unreadNote();
+  // "Nothing waits" is said only of a board and dialogs this pairing has read
+  const none = ui.paired && !!ui.board && !!ui.dialogs && !ui.dialogsDenied && !unread && !dialogs.length && !qs.length;
   byId('nav-empty').hidden = !none;
-  byId('decisions-pill').hidden = !none && !dialogs.length && !qs.length;
-  byId('inbox-empty').hidden = !none || ui.messages.length > 0;
+  byId('inbox-empty').hidden = !none || ui.undos.length > 0;
 
-  dialogs.forEach((d, idx) => {
-    const label = `${d.session}: ${d.title || d.tool || 'Terminal dialog'}`;
-    nav.append(el('button', {
-      type: 'button',
-      class: 'nav-dec-item',
-      onclick: () => jumpToCard(`card-dialog-${idx}`),
-    }, el('span', { class: 'nav-dot urgent' }), el('span', null, label)));
-  });
-
-  qs.forEach(({ boss, item }) => {
-    const prefix = item.hand_on ? `Hand-on → ${item.hand_on.target_boss}` : `#${item.id}`;
-    nav.append(el('button', {
-      type: 'button',
-      class: 'nav-dec-item',
-      onclick: () => jumpToCard(`card-ask-${boss}-${item.id}`),
-    }, el('span', { class: 'nav-dot' }), el('span', null, `${prefix}: ${item.text}`)));
-  });
+  const entry = (dot, label, key) => nav.append(el('button', {
+    type: 'button',
+    class: 'nav-dec-item',
+    onclick: () => openInbox(byId('sidebar-open'), key),
+  }, el('span', { class: 'nav-dot' + dot, 'aria-hidden': 'true' }), el('span', null, label)));
+  if (unread) entry(' urgent', 'Nie odczytano wszystkiego', '');
+  if (ui.paired && ui.dialogsDenied) entry(' urgent', 'Pytania z terminala: brak dostępu', '');
+  for (const d of dialogs) entry(' urgent', `${d.session}: ${d.title || d.tool || 'pytanie z terminala'}`, 'dialog:' + dialogKey(d));
+  for (const { boss, item } of qs) {
+    entry('', `${item.hand_on ? `Przekazanie → ${item.hand_on.target_boss}` : `${boss} #${item.id}`}: ${item.text}`, `ask:${boss}/${item.id}`);
+  }
 }
 
 function setView(nextView) {
-  const wasBoard = ui.view === 'board';
-  ui.view = nextView === 'board' ? 'board' : 'chat';
-  const showBoard = ui.view === 'board';
+  closeInbox(false);
+  const wasAway = ui.view !== 'chat'; // the board or the rules took the chat's place
+  ui.view = ['board', 'rules'].includes(nextView) ? nextView : 'chat';
+  const away = ui.view !== 'chat', showBoard = ui.view === 'board', showRulesPane = ui.view === 'rules';
   const lane = byId('scroll-lane');
-  if (!wasBoard && showBoard) {
-    onLaneScroll();
+  if (!wasAway && away) {
+    if (isMobileDrawerOpen() && ui.drawerSavedScrollTop != null) {
+      lane.scrollTop = ui.drawerSavedScrollTop;
+      ui.laneTop = lane.scrollTop;
+      notePlace();
+    } else {
+      onLaneScroll();
+    }
     ui.savedScrollTop = lane.scrollTop;
   }
   byId('board-pane').hidden = !showBoard;
-  lane.hidden = showBoard;
-  byId('composer-dock').hidden = showBoard;
+  byId('rules-pane').hidden = !showRulesPane;
+  byId('crumb-rules').hidden = !showRulesPane;
+  lane.hidden = away;
+  byId('composer-dock').hidden = away;
 
   const toggle = byId('board-toggle');
   toggle.setAttribute('aria-pressed', String(showBoard));
-  toggle.textContent = showBoard ? 'Chat' : 'Board';
-  byId('nav-view-chat').classList.toggle('is-active', !showBoard);
+  toggle.textContent = showBoard ? 'Czat' : 'Tablica';
+  byId('nav-view-chat').classList.toggle('is-active', !away);
   byId('nav-view-board').classList.toggle('is-active', showBoard);
-  byId('shell').classList.remove('mobile-open');
-  byId('scrim').hidden = true;
+  byId('nav-view-rules').classList.toggle('is-active', showRulesPane);
+  closeMobileDrawer({ restoreScroll: !away && !wasAway });
 
   if (showBoard && !ui.boardLoaded) {
     byId('board-frame').src = '/?embed=1';
     ui.boardLoaded = true;
   }
-  if (wasBoard && !showBoard) {
+  if (showRulesPane) showRules(); // rules.js
+  if (wasAway && !away) {
     markCutCommands();
-    if (ui.pendingScrollBottom === 'card' && !ui.newCards.some(rowOf)) ui.pendingScrollBottom = ''; // it went again
     if (ui.pendingScrollBottom) {
       scrollToBottomNow();
     } else {
@@ -298,13 +358,6 @@ function setView(nextView) {
   }
 }
 
-function jumpToCard(id) {
-  if (ui.view !== 'chat') setView('chat');
-  byId('shell').classList.remove('mobile-open');
-  byId('scrim').hidden = true;
-  document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-}
-
 function renderHeader() {
   const st = ui.managerState;
   const isTest = !!(st?.test_mode || ui.board?.test_mode);
@@ -312,7 +365,8 @@ function renderHeader() {
   if (tb) tb.hidden = !isTest;
   const badge = byId('test-badge');
   if (badge) badge.hidden = !isTest;
-  document.title = isTest ? '[TEST] Manager — dev' : 'Manager — dev';
+  const waits = ui.paired ? waitingCount() : 0;
+  document.title = (isTest ? '[TEST] ' : '') + (waits ? `(${waits}) ` : '') + 'Manager — dev';
   const pill = byId('state-pill');
   const mode = st?.running ? (st.state || 'idle') : 'offline';
   pill.textContent = mode.replace(/_/g, ' ');
@@ -329,16 +383,27 @@ function renderHeader() {
   byId('composer-meta').textContent = agentLabel ? `${agentLabel} · ${mode.replace(/_/g, ' ')}` : mode.replace(/_/g, ' ');
 
   const qs = collectQuestions();
-  const openDecisions = qs.length + (ui.dialogs?.length || 0);
   renderBosses();
-
-  const dec = byId('decisions-pill');
-  dec.textContent = `${openDecisions} decisions`;
-  dec.classList.toggle('hot', openDecisions > 0);
-
-  const chip = byId('inbox-count-chip');
-  chip.hidden = openDecisions === 0;
-  chip.textContent = `${openDecisions} open`;
+  byId('waiting-count').textContent = waits || '';
+  const text = waits ? 'Czeka na Ciebie: ' + waits : 'Czeka na Ciebie';
+  byId('inbox-title').textContent = text;
+  const tasks = qs.filter(({ item }) => !isDecision(item)).length, decisions = waits - tasks;
+  const split = byId('inbox-split');
+  split.hidden = !waits;
+  split.textContent = !waits ? '' : [
+    decisions && plural(decisions, 'decyzja', 'decyzje', 'decyzji'),
+    tasks && plural(tasks, 'zadanie', 'zadania', 'zadań'),
+  ].filter(Boolean).join(' · ');
+  const later = ui.paired ? putOff() : 0;
+  byId('inbox-foot').hidden = !later;
+  byId('inbox-foot').textContent = later ? `Odłożone: ${later}. ${later === 1 ? 'Wróci' : 'Wrócą'} tu w swoim dniu.` : '';
+  const unread = !!unreadNote();
+  // The panel must be in reach to turn notifications on or off, with nothing waiting too
+  const quiet = !waits && !unread && !ui.undos.length;
+  const pushText = pushBar();
+  byId('inbox-bar').hidden = quiet && !pushText;
+  byId('inbox-bar').classList.toggle('calm', quiet); // nothing waits: no alarm colour
+  byId('inbox-bar-text').textContent = quiet ? pushText : waits || !unread ? text : 'Nie odczytano wszystkiego';
 
   if (!ui.paired) byId('limits').hidden = true;
   renderClear();
@@ -381,7 +446,8 @@ const limitHas = l => l.remaining_pct != null;
 const limitSays = l => l.state === 'out' || limitHas(l);
 const limitPool = p => p.out || p.error || limitSays(p.five_hour) || limitSays(p.week);
 // Rounded down: neither 0% with some left nor the threshold itself on a low one
-const limitPct = l => (l.remaining_pct > 0 && l.remaining_pct < 1 ? '<1%' : Math.floor(l.remaining_pct) + '%') + (l.state === 'low' ? ' low' : '');
+const limitNumber = l => l.remaining_pct > 0 && l.remaining_pct < 1 ? '<1%' : Math.floor(l.remaining_pct) + '%';
+const limitPct = l => limitNumber(l) + (l.state === 'low' ? ' low' : '');
 const limitTone = l => ({ out: 'hot', low: 'wait' })[l.state] || '';
 const limitOut = until => 'out' + (until ? ' until ' + limitClock(until) : ', reset unknown');
 
@@ -466,8 +532,22 @@ function limitRow(name) {
 
 const limitWarn = p => p.error && el('span', { class: 'wait' }, ' ⚠', el('span', { class: 'sr-only' }, p.error));
 
+function compactLimits(pools) {
+  return [['claude', 'Claude'], ['codex', 'Codex'], ['agy-gemini', 'Gemini']].map(([pool, name], i) => {
+    const p = pools.find(p => p.pool === pool);
+    const [, tone, figure] = p ? limitShort(p) : [];
+    const read = limitRead(figure);
+    const value = p?.out ? 'out' : figure ? limitNumber(figure) : '—';
+    const status = !figure ? ' unknown' : tone === 'wait' ? ' low' : '';
+    return el('span', null, (i ? ' · ' : '') + name + ' ',
+      el('b', { class: tone, title: read || null }, value),
+      el('span', { class: 'sr-only' }, status, read && ', ' + read),
+      p && limitWarn(p));
+  });
+}
+
 function renderLimits() {
-  const pools = (ui.limits || []).filter(limitPool);
+  const pools = (ui.limits || []).filter(p => p.pool !== 'opencode' && p.pool !== 'agy-claude' && limitPool(p));
   byId('limits').hidden = !ui.paired || (!pools.length && !ui.limitsFailed);
   byId('limits-table').hidden = ui.limitsFailed;
   byId('limits-read').className = ui.limitsFailed ? 'wait' : '';
@@ -478,10 +558,11 @@ function renderLimits() {
     ui.limitRows = [];
     return;
   }
-  byId('limits-line').replaceChildren(...pools.map(p => {
+  const line = narrow.matches ? compactLimits(pools) : pools.map(p => {
     const [text, tone, figure] = limitShort(p), read = limitRead(figure);
     return el('span', null, p.name + ' ', el('b', { class: tone }, text), read && ', ' + read, limitWarn(p));
-  }));
+  });
+  byId('limits-line').replaceChildren(...line);
   if (ui.limitRows.map(r => r.name).join('\n') !== pools.map(p => p.name).join('\n')) {
     ui.limitRows = pools.map(p => limitRow(p.name));
     byId('limits-rows').replaceChildren(...ui.limitRows.map(r => r.tr));
@@ -524,6 +605,7 @@ async function fetchLimits(next = LIMITS_MS) {
 
 function setInboxBanner(msg, tone = '') {
   const b = byId('inbox-banner');
+  if (b.textContent !== msg) ui.cardsLaidAt = Date.now(); // it moves the cards
   if (!msg) {
     b.hidden = true;
     b.textContent = '';
@@ -539,6 +621,7 @@ async function submitAnswer(boss, item, option, text) {
   if (ui.pendingAnswer.has(k)) return;
   ui.pendingAnswer.add(k);
   setInboxBanner('');
+  ui.receipt = '';
   renderInbox();
   try {
     const payload = {
@@ -556,20 +639,184 @@ async function submitAnswer(boss, item, option, text) {
     if (res.status === 401 || res.status === 403) {
       ui.paired = false;
       renderHeader();
-      setInboxBanner(res.data?.error || 'Session not authorized for Manager decisions.', 'err');
+      setInboxBanner(res.data?.error || 'To urządzenie nie ma prawa odpowiadać.', 'err');
       return;
     }
     if (!res.ok) {
-      setInboxBanner(res.data?.error || `Could not submit answer (${res.status}).`, 'err');
+      setInboxBanner(res.data?.error || `Nie wysłano odpowiedzi (${res.status}).`, 'err');
       return;
     }
     delete ui.customDrafts[k];
+    ui.receipt = `Wysłano do ${boss}: „${option || text}”`;
     await refreshAll();
+    if (inboxShown() && (!document.activeElement || document.activeElement === document.body)) byId('inbox-title').focus({ preventScroll: true }); // its card is gone
   } catch {
-    setInboxBanner('Mac did not respond in time. Refresh before retrying.', 'warn');
+    setInboxBanner('Mac nie odpowiedział na czas. Odśwież, zanim spróbujesz ponownie.', 'warn');
   } finally {
     ui.pendingAnswer.delete(k);
     renderInbox();
+  }
+}
+
+// putOff counts the user's own items whose start date is still to come.
+function putOff() {
+  const now = Date.now() / 1000;
+  return (ui.board?.lists || []).flatMap(l => l.items || []).filter(it => !it.done && !it.quiet && !it.waiting && it.assignee?.kind === 'you' && it.start_at > now).length;
+}
+
+function tomorrow() {
+  const d = new Date();
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+}
+
+// taskButtons are the buttons of the user's own task: the Mac refuses a start date past its deadline, and starts only a
+// To do card. None for an item that only waits on the user, or of a desktop app boss.
+function taskButtons(boss, item) {
+  if (isDecision(item) || item.assignee?.kind !== 'you' || boss.startsWith('local_')) return [];
+  const ends = Math.min(item.due || Infinity, item.until || Infinity);
+  return ['done', ends > tomorrow() / 1000 && 'later', item.column === 'todo' && 'back'].filter(Boolean);
+}
+
+const toManager = t => t.boss === 'manager' || t.closed;
+const taskLabel = (act, t) => ({ done: 'Zrobione', later: 'Odłóż', back: toManager(t) ? 'Oddaj managerowi' : 'Oddaj bossowi' })[act];
+
+// refusal is why the Mac didn't take a task's button, in Polish where its words are known.
+function refusal(res, boss) {
+  const why = res.data?.error || '';
+  if (/already taken up/.test(why)) return `${boss} już to wziął.`;
+  if (/ now, not "|changed while it was read|again since|changed since|^no (open|ticked) item/.test(why)) return 'pozycja zmieniła się na Macu.';
+  if (/being cleared/.test(why)) return 'manager jest właśnie czyszczony. Spróbuj za chwilę.';
+  if (/no manager takes it|manager is closed/.test(why)) return 'manager jest zamknięty, nie ma kto tego wziąć.';
+  if (/^no list for /.test(why)) return `lista ${boss} jest niedostępna na Macu.`;
+  if (/^not done: see dev serve/.test(why)) return 'błąd na Macu, szczegóły są w logu dev serve.';
+  return why || `błąd ${res.status}.`;
+}
+
+const NO_REPLY = 'Mac nie odpowiedział na czas. Sprawdź, czy zapisał, zanim spróbujesz ponownie.';
+
+// postTask posts a task's button or its undo; '' when the Mac took it, else why not. final: trying again won't help.
+async function postTask(path, { boss, item }, extra, failed) {
+  let res;
+  try {
+    res = await api('POST', path, { boss, id: item.id, text: item.text, ...extra }, REPLY_TIMEOUT_MS);
+  } catch {
+    return { error: NO_REPLY };
+  }
+  if (res.ok) return { error: '', data: res.data };
+  if (res.status === 401 || res.status === 403) {
+    ui.paired = false;
+    setInboxBanner(res.data?.error || 'To urządzenie nie ma prawa zmieniać zadań.', 'err');
+  }
+  return { error: `${failed}: ${refusal(res, boss)}`, final: res.status === 404 || res.status === 409 };
+}
+
+function focusTask(k) {
+  if (!inboxShown() || document.activeElement && document.activeElement !== document.body) return;
+  const btn = [...byId('tasks-list').querySelectorAll('[data-task-btn]')].find(b => b.dataset.taskBtn === k && !b.disabled);
+  (btn || byId('inbox-title')).focus({ preventScroll: true });
+}
+
+// clearInboxNotes ends what the inbox said of the last button.
+function clearInboxNotes() {
+  ui.receipt = '';
+  setInboxBanner('');
+}
+
+// taskAct sends button act of task t. Taken, the card becomes a strip that offers to undo it: t, the act, when the strip
+// ends, the start it made, and the cards that lay before it, the nearest first.
+async function taskAct(t, act) {
+  const k = `${t.boss}/${t.item.id}`;
+  if (ui.taskBusy.has(k)) return;
+  ui.taskBusy.set(k, act);
+  ui.taskErrors.delete(k);
+  clearInboxNotes();
+  renderInbox();
+  const startAt = tomorrow() / 1000;
+  const [path, extra] = {
+    done: ['/v1/done'],
+    later: ['/v1/schedule', { start_at: startAt }],
+    back: ['/v1/start'],
+  }[act];
+  const { error, data } = await postTask(path, t, extra, 'Nie zapisano');
+  ui.taskBusy.delete(k);
+  if (error) ui.taskErrors.set(k, error);
+  else {
+    const keys = [...byId('tasks-list').children].map(c => c.dataset.key);
+    ui.acted.set(k, ui.boardSeq);
+    ui.undos = ui.undos.filter(u => u.k !== k);
+    ui.undos.push({ ...t, k, act, startedAt: data?.started_at, startAt, until: Date.now() + UNDO_MS, before: keys.slice(0, Math.max(0, keys.indexOf('ask:' + k))).reverse(), busy: false, error: '', final: false });
+  }
+  renderInbox();
+  focusTask(k);
+  if (ui.paired) await boardOnTick();
+}
+
+async function undoTask(u) {
+  if (u.busy) return;
+  u.busy = true;
+  u.error = '';
+  clearInboxNotes();
+  renderInbox();
+  const [path, extra] = {
+    done: ['/v1/reopen'],
+    later: ['/v1/schedule', { start_at: u.item.start_at || 0, start_from: u.startAt }],
+    back: ['/v1/unstart', { started_at: u.startedAt }],
+  }[u.act];
+  const { error, final, data } = await postTask(path, u, extra, 'Nie cofnięto');
+  if (data?.untold) ui.receipt = `Cofnięto #${u.item.id}, ale ${data.untold} nie dostał o tym notatki. Daj mu znać.`;
+  if (ui.paired) await boardOnTick(); // the strip stays until its card is back
+  u.busy = false;
+  if (error) [u.error, u.final] = [error, !!final];
+  else ui.undos = ui.undos.filter(x => x !== u);
+  renderInbox();
+  focusTask(u.k);
+}
+
+// dropUndos ends the strips whose time is up, and those whose task waits again, and the errors of tasks gone since.
+function dropUndos() {
+  for (const [k, seq] of ui.acted) if (ui.boardRead > seq) ui.acted.delete(k);
+  const waits = new Set(waitingItems().map(x => `${x.boss}/${x.item.id}`));
+  ui.undos = ui.undos.filter(u => u.busy || u.until > Date.now() && !waits.has(u.k));
+  const unread = unreadLists();
+  for (const [k, error] of ui.taskErrors) {
+    if (!ui.board || waits.has(k) || unread.some(boss => k.startsWith(boss + '/'))) continue;
+    ui.taskErrors.delete(k);
+    if (error === NO_REPLY) ui.receipt = `${k.replace('/', ' #')} już na Ciebie nie czeka, choć Mac nie odpowiedział na czas. Sprawdź na tablicy.`;
+  }
+  clearTimeout(ui.undoTimer);
+  if (ui.undos.length) ui.undoTimer = setTimeout(renderInbox, Math.max(1000, Math.min(...ui.undos.map(u => u.until)) - Date.now()));
+}
+
+function undoStrip(u) {
+  const [title, hint] = {
+    done: ['Zrobione', `${toManager(u) ? 'Manager' : u.boss} dostanie notatkę.`],
+    later: ['Odłożone do jutra', 'Jutro wróci tutaj. Nikt nie dostał notatki.'],
+    back: [toManager(u) ? 'Oddane managerowi' : 'Oddane bossowi', 'Jeśli nikt nie weźmie tego w 10 minut, wróci tutaj.'],
+  }[u.act];
+  return el('article', { class: 'qcard undo', role: 'status', 'data-key': 'ask:' + u.k },
+    el('div', { class: 'undo-text' },
+      el('p', { class: 'qtitle' }, title),
+      el('p', { class: 'qctx' }, `#${u.item.id} ${u.item.text}`),
+      el('p', { class: 'hint' }, u.error || hint)),
+    !u.final && el('button', {
+      type: 'button', class: 'btn', disabled: u.busy, 'data-task-btn': u.k, 'aria-label': 'Cofnij: ' + u.item.text, onclick: settled(() => undoTask(u)),
+    }, u.busy ? 'Cofam…' : 'Cofnij'));
+}
+
+// placeStrips puts the strips among the tasks' cards, each where its card was.
+function placeStrips(rows, previous) {
+  for (const u of ui.undos) {
+    const state = JSON.stringify([u.act, u.until, u.busy, u.error]);
+    let strip = previous.get('ask:' + u.k);
+    if (cardState.get(strip) !== state) {
+      strip = undoStrip(u);
+      cardState.set(strip, state);
+      ui.cardsLaidAt = Date.now();
+    }
+    const at = u.before.map(key => rows.findIndex(r => r.dataset.key === key)).find(i => i >= 0) ?? -1;
+    const same = rows.findIndex(r => r.dataset.key === 'ask:' + u.k); // only while its undo is on its way
+    if (same >= 0) rows.splice(same, 1, strip);
+    else rows.splice(at + 1, 0, strip);
   }
 }
 
@@ -723,7 +970,8 @@ function clearView() {
       actions: [seen],
     };
   }
-  const reason = el('p', { class: 'err' }, s.reason.charAt(0).toUpperCase() + s.reason.slice(1));
+  const reasonText = String(s.reason || '');
+  const reason = reasonText && el('p', { class: 'err' }, reasonText.charAt(0).toUpperCase() + reasonText.slice(1));
   const gone = !ui.managerState.running;
   const left = text => p(gone ? 'The manager isn’t running any more. These files stay on your Mac.' : 'Left to do: ' + text);
   const again = button('Try again', openClear, false, gone);
@@ -785,6 +1033,8 @@ function togglePairCard() {
   byId('pair-err').hidden = true;
   renderInbox();
   if (!ui.pairOpen) return;
+  if (ui.view !== 'chat') setView('chat');
+  closeInbox(false);
   byId('pair-card').scrollIntoView({ block: 'center' });
   byId('pair-code').focus();
 }
@@ -817,39 +1067,130 @@ function renderBosses() {
   box.hidden = false;
   if (countEl) countEl.textContent = String(bosses.length);
 
-  const sig = JSON.stringify(bosses);
+  const all = bosses.flatMap(b => (b?.workers || []).map(w => [workerKey(b.name, w), w]));
+  if (!all.some(([key]) => key === ui.workerOpen)) ui.workerOpen = '';
+  const sig = JSON.stringify([bosses, ui.workerOpen, all.map(([key, w]) => workerTimes(w, key === ui.workerOpen))], (k, v) => k === 'active_at' ? undefined : v);
   if (sig === ui.bossesDrawn) return;
   ui.bossesDrawn = sig;
 
   for (const name of ui.bossesOpen) if (!bosses.some(b => b?.name === name)) ui.bossesOpen.delete(name);
   const focused = document.activeElement?.getAttribute?.('data-boss');
-  const scrolled = listEl.scrollTop;
+  const scrollEl = narrow.matches ? (byId('sidebar-scroll') || listEl) : listEl;
+  const scrolled = scrollEl && typeof scrollEl.scrollTop === 'number' ? scrollEl.scrollTop : null;
   listEl.replaceChildren();
   if (bosses.length === 0) {
     listEl.hidden = true;
     emptyEl.hidden = false;
+    if (scrolled !== null && scrollEl) scrollEl.scrollTop = scrolled;
     return;
   }
 
   listEl.hidden = false;
   emptyEl.hidden = true;
-  let refocus = null;
-  for (const b of bosses) {
-    const { row, button } = bossRow(b);
-    listEl.append(row);
-    if (button && focused === b.name) refocus = button;
+  listEl.append(...bosses.map(bossRow));
+  if (focused) {
+    const buttons = [...listEl.querySelectorAll('[data-boss]')];
+    const at = k => buttons.find(n => n.getAttribute('data-boss') === k);
+    // A worker's button that went leaves the focus on the worker
+    (at(focused) || at(focused.split('\n', 2).join('\n')))?.focus({ preventScroll: true });
   }
-  refocus?.focus({ preventScroll: true });
-  listEl.scrollTop = scrolled;
+  if (scrolled !== null && scrollEl) scrollEl.scrollTop = scrolled;
 }
 
-function workerRow(w) {
-  const states = { working: 'Pracuje', idle: 'Bezczynny', waiting: 'Czeka', limit: 'Limit', error: 'Błąd' };
-  return el('li', { class: 'sb-worker', 'data-state': w.state },
-    el('span', { class: 'sb-worker-state' }, states[w.state] || 'Nieznany'),
-    el('span', { class: 'sb-worker-name' }, w.name),
-    el('span', null, w.agent === 'Agy' ? 'Antigravity' : w.agent),
-    w.task && el('span', { class: 'sb-worker-task' }, w.task));
+const WORKER_STATES = { working: 'Pracuje', idle: 'Bezczynny', waiting: 'Czeka', limit: 'Limit', error: 'Błąd', stuck: 'Utknął' };
+const workerShown = w => w.stuck_since ? 'stuck' : w.state;
+const workerKey = (boss, w) => boss + '\n' + w.name;
+const minutesSince = at => Math.max(0, Math.floor(Date.now() / 60000 - at / 60));
+
+function timeSpan(min) {
+  if (min < 60) return `${min} min`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `${h} godz. ${min % 60} min` : `${Math.floor(h / 24)} d. ${h % 24} godz.`;
+}
+
+// workerTimes is what a worker's row says by the clock: how long it is stuck, and in its details its last activity
+function workerTimes(w, open) {
+  const stuck = w.stuck_since ? timeSpan(minutesSince(w.stuck_since)) : '';
+  const at = w.stuck_since || w.active_at;
+  if (!open) return { stuck, active: '' };
+  if (!at) return { stuck, active: 'nieznana' };
+  const min = minutesSince(at);
+  return { stuck, active: min < 1 ? 'przed chwilą' : timeSpan(min) + ' temu' };
+}
+
+function workerRow(boss, w) {
+  const key = workerKey(boss, w), open = ui.workerOpen === key, state = workerShown(w), times = workerTimes(w, open);
+  const more = [times.stuck && times.stuck + ' bez aktywności', w.steps && `${w.steps_done || 0} z ${w.steps}`].filter(Boolean).join(' · ');
+  return el('li', { class: 'sb-worker', 'data-state': state },
+    bossButton(key, { class: 'worker-btn', 'aria-expanded': String(open), 'aria-controls': open && 'worker-details', onclick: () => openWorker(open ? '' : key) },
+      el('span', { class: 'sb-worker-state' }, WORKER_STATES[state] || 'Nieznany'),
+      el('span', { class: 'sb-worker-name' }, w.name),
+      el('span', null, agentName(w)),
+      w.task && el('span', { class: 'sb-worker-task' }, w.task),
+      more && el('span', { class: 'sb-worker-more' }, more)),
+    open && workerDetails(boss, key, w, state, times));
+}
+
+const agentName = w => w.agent === 'Agy' ? 'Antigravity' : w.agent;
+
+function workerDetails(boss, key, w, state, times) {
+  const fact = (name, value) => [el('dt', null, name), el('dd', null, value)];
+  return el('div', { id: 'worker-details', class: 'worker-details' },
+    el('dl', null,
+      fact('Zadanie', w.task || 'brak na liście bossa'),
+      fact('Stan', el('span', { class: state === 'stuck' ? 'is-stuck' : '' }, WORKER_STATES[state] || 'Nieznany')),
+      fact('Ostatnia aktywność', times.active),
+      fact('Model przy starcie', w.model || 'nie podano'),
+      fact('Effort przy starcie', w.effort || 'nie podano')),
+    state === 'stuck' && bossButton(key + '\nask', { class: 'btn primary', onclick: () => askAbout(boss, w) }, 'Wstaw prośbę o sprawdzenie'),
+    bossButton(key + '\nrefer', { class: 'btn', onclick: () => referTo(boss, w) }, 'Odnieś się w czacie'),
+    el('p', { class: 'hint' }, 'Tekst trafi do pola czatu. Wysyłasz Ty.'));
+}
+
+// bossButton is a button of the bosses' list, whose focus renderBosses keeps by its key
+function bossButton(key, attrs, ...children) {
+  return el('button', { type: 'button', 'data-boss': key, ...attrs }, ...children);
+}
+
+function openWorker(key) {
+  ui.workerOpen = key;
+  renderBosses();
+  if (!key) return;
+  byId('worker-details')?.scrollIntoView({ block: 'nearest' });
+  refreshAll(false); // its last activity comes with no tick of its own
+}
+
+// referTo puts the worker's address before the draft, in place of the one put there before
+function referTo(boss, w) {
+  const to = `Do ${w.name} (${boss}): `, draft = ownDraft();
+  const rest = ui.addressee && draft.startsWith(ui.addressee) ? draft.slice(ui.addressee.length) : draft;
+  ui.addressee = to;
+  putDraft(to + rest, 'Adresat jest w polu, nic nie wysłano');
+  byId('msg-input').scrollTop = 0; // the address shows above a long draft
+}
+
+function askAbout(boss, w) {
+  const text = `Sprawdź workera ${w.name} (${boss}): od ${timeSpan(minutesSince(w.stuck_since))} nie ma aktywności. Napisz, co go blokuje i co radzisz.`;
+  const draft = ownDraft().trimEnd();
+  putDraft(draft.includes(text) ? draft : draft ? draft + '\n' + text : text, 'Tekst jest w polu, nic nie wysłano');
+}
+
+// ownDraft is the draft without a text only putDraft wrote
+function ownDraft() {
+  const draft = byId('msg-input').value;
+  return draft === ui.putDraft ? '' : draft;
+}
+
+function putDraft(text, note) {
+  const input = byId('msg-input');
+  ui.putDraft = ownDraft().trim() ? '' : text;
+  ui.draftReplaced = true;
+  input.value = text;
+  renderComposerState();
+  setView('chat'); // closes the menu's drawer too
+  input.focus();
+  input.setSelectionRange(text.length, text.length);
+  flashSendStatus(note, 6000);
 }
 
 // Keep workers visible. A tap reveals full titles, including the boss's own work.
@@ -857,7 +1198,7 @@ function bossRow(b) {
   const name = String(b?.name || '');
   const state = normalizeBossState(b?.state);
   const workers = [...(b?.workers || [])].sort((a, b) => Number(b.state === 'working') - Number(a.state === 'working'));
-  const workerList = workers.length > 0 && el('ul', { class: 'sb-workers' }, workers.map(workerRow));
+  const workerList = workers.length > 0 && el('ul', { class: 'sb-workers' }, workers.map(w => workerRow(name, w)));
   const covered = b?.line?.kind === 'working' && b.line.titles?.every(t => workers.some(w => w.state === 'working' && w.task === t));
   const line = covered ? null : b?.line || (state === 'idle' ? null : { kind: 'state', text: String(b?.label || state) });
   const titles = line?.titles || [];
@@ -867,11 +1208,11 @@ function bossRow(b) {
     line && bossLine(line, state),
   ];
   if (!titles.length && !workers.some(w => w.task)) {
-    return { row: el('li', { class: 'sb-boss-item' }, el('div', { class: 'sb-boss-head' }, head), workerList) };
+    return el('li', { class: 'sb-boss-item' }, el('div', { class: 'sb-boss-head' }, head), workerList);
   }
 
   const full = titles.length > 0 && el('ul', { class: 'sb-boss-full' }, titles.map(t => el('li', null, t)));
-  const button = el('button', { class: 'sb-boss-head', type: 'button', 'data-boss': name }, head);
+  const button = bossButton(name, { class: 'sb-boss-head' }, head);
   const show = () => {
     const open = ui.bossesOpen.has(name);
     if (full) full.hidden = !open;
@@ -882,7 +1223,7 @@ function bossRow(b) {
     show();
   });
   show();
-  return { row: el('li', { class: 'sb-boss-item' }, button, full, workerList), button };
+  return el('li', { class: 'sb-boss-item' }, button, full, workerList);
 }
 
 function bossLine(line, state) {
@@ -969,7 +1310,7 @@ function dialogText(d, key) {
     if (!set.delete(key)) set.add(key);
     renderDialogs();
   };
-  const name = d.command ? (d.truncated ? 'Podgląd (obcięto)' : 'Pełna treść') : whole || d.no_right || d.answered ? 'Pełna treść' : 'Z ekranu';
+  const name = d.command ? (d.truncated ? 'Podgląd (obcięto)' : 'Pełna treść') : whole || d.no_right || d.answered || d.held ? 'Pełna treść' : 'Z ekranu';
   const pre = el('pre', { class: 'cmd-pre' + (whole || ui.expandedCmds.has(key) ? ' is-expanded' : '') + (nowrap ? ' is-nowrap' : '') }, text);
   const more = el('button', { type: 'button', class: 'cmd-more', hidden: true, onclick: toggle(ui.expandedCmds) }, 'Widać tylko początek. Pokaż całość');
   cmdBoxes.push({ pre, more });
@@ -1003,7 +1344,7 @@ function dialogTerminal(d) {
     : d.no_right ? 'Stąd nie odpowiesz. Zrób to na urządzeniu, które ma to prawo, albo w terminalu:'
     : 'Na to odpowiesz tylko w terminalu:';
   return [
-    d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', null, o.label + (o.desc ? ' · ' + o.desc : '')))),
+    d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', o.num > 0 ? { value: String(o.num) } : null, o.label + (o.desc ? ' · ' + o.desc : '')))),
     el('p', { class: 'ro-line' }, why),
     el('div', { class: 'ro-cmd' },
       el('code', { class: 'goto-code' }, d.goto_cmd),
@@ -1012,7 +1353,23 @@ function dialogTerminal(d) {
   ];
 }
 
-// dialogButton acts once its place on the page is old enough to have been read
+function heldTerminal(d) {
+  return el('div', { class: 'card-acts' }, dialogButton(d, 'terminal', { class: 'btn subtle' }, () => replyDialog(d, null), 'Odpowiem w terminalu'));
+}
+
+// heldReadOnly is the end of a card that waits on the page and has no buttons here: the terminal shows no prompt yet.
+function heldReadOnly(d) {
+  const opts = d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', o.num > 0 ? { value: String(o.num) } : null, o.label)));
+  if (d.answered) return [opts, el('p', { class: 'ro-line' }, `Wysłane, ale ${d.agent} jeszcze nie potwierdził. Sprawdź w terminalu.`)];
+  if (!d.no_right) return [opts, el('p', { class: 'ro-line' }, 'Na to nie odpowiesz ze strony. Oddaj to do terminala i odpowiedz tam.'), heldTerminal(d)];
+  return [opts,
+    el('p', { class: 'ro-line' }, 'Czeka na stronie, ale to urządzenie nie może na to odpowiedzieć. Odpowiedz na tym, które ma to prawo, albo nadaj je w zwykłym terminalu:'),
+    el('div', { class: 'ro-cmd' }, el('code', { class: 'goto-code' }, 'dev serve answers'), copyButton('dev serve answers', 'Kopiuj komendę', 'btn small subtle'))];
+}
+
+// settled runs act once the cards have lain where they do long enough to have been read
+const settled = act => () => { if (Date.now() - ui.cardsLaidAt >= REDRAWN_MS) act(); };
+
 function dialogButton(d, name, attrs, act, ...kids) {
   const id = dialogID(d);
   return el('button', {
@@ -1020,7 +1377,7 @@ function dialogButton(d, name, attrs, act, ...kids) {
     'data-dialog-btn': id + '\n' + name,
     disabled: ui.pendingReply.has(id),
     ...attrs,
-    onclick: () => { if (Date.now() - ui.dialogsLaidAt >= REDRAWN_MS) act(); },
+    onclick: settled(act),
   }, ...kids);
 }
 
@@ -1069,12 +1426,13 @@ const REPLY_RESULTS = {
   sent: { tag: 'Wysłane', tone: ' ok' },
   changed: { tag: 'Nie wysłane', tone: ' wait', text: 'Worker pyta już o coś innego niż to, na co odpowiadasz. Nowe pytanie jest niżej.' },
   gone: { tag: 'Nie wysłane', tone: '', text: 'Tego pytania już nie ma: ktoś odpowiedział w terminalu albo worker je zamknął.' },
+  denied: { tag: 'Nie wysłane', tone: '', text: 'Tego pytania już nie ma: minął czas, po którym Claude sam odmawia. Jeśli nikt nie odpowiedział w terminalu, Claude odmówił.' },
   refused: { tag: 'Nie wysłane', tone: ' wait' },
   unknown: { tag: 'Nie wiadomo, czy wysłane', tone: ' wait', text: 'Mac nie potwierdził. Sprawdź w terminalu, zanim odpowiesz jeszcze raz.' },
 };
 
 function dialogResult(r) {
-  const { tag, tone, text } = REPLY_RESULTS[r.result];
+  const { tag, tone, text } = (r.dialog.questions || r.dialog.held ? ASK_RESULTS : REPLY_RESULTS)[r.result];
   return el('article', { class: 'qcard', 'data-key': 'reply:' + r.id, role: 'status' },
     el('div', { class: 'qhead' },
       el('span', { class: 'tag' + tone }, tag),
@@ -1090,6 +1448,7 @@ function dialogResult(r) {
 }
 
 // replyDialog sends option o for the prompt d as it was shown: the Mac sends nothing when the prompt is another by now.
+// Without o it hands d, which waits on the page, to the terminal.
 async function replyDialog(d, o) {
   const id = dialogID(d);
   if (ui.pendingReply.has(id)) return;
@@ -1099,11 +1458,12 @@ async function replyDialog(d, o) {
   let result = 'unknown', text = '';
   try {
     const res = await api('POST', '/v1/manager/dialogs/reply', {
-      session: d.session, nonce: d.nonce, key: d.key, command_sha256: d.command_sha256 || '', option: o.num, confirmed: !!o.permanent,
+      session: d.session, nonce: d.nonce, key: d.key, command_sha256: d.command_sha256 || '', ...(o ? { option: o.num, confirmed: !!o.permanent } : { terminal: true }),
     }, REPLY_TIMEOUT_MS);
-    if (res.data?.result) [result, text] = [res.data.result, optionText(o)];
+    if (res.data?.result) [result, text] = [res.data.counted_out ? 'denied' : res.data.result, o ? optionText(o) : ''];
     else if (res.status >= 400 && res.status < 500) [result, text] = ['refused', res.data?.error || `Mac odmówił (${res.status}).`];
   } catch {} // no answer: unknown
+  if (result === 'terminal' && o) result = 'late';
   ui.pendingReply.delete(id);
   ui.dialogsRead = ui.dialogsSeq; // a list asked for before this has the prompt still open
   if (ui.confirming?.id === id) ui.confirming = null;
@@ -1111,13 +1471,191 @@ async function replyDialog(d, o) {
   if (result === 'open') {
     if (shown()) shown().answered = shown().read_only = true; // the card itself says it
   } else ui.dialogResults.push({ id, dialog: d, result, text });
-  if (result === 'sent' || result === 'gone' || result === 'changed') ui.dialogs = (ui.dialogs || []).filter(x => dialogID(x) !== id);
+  if (['sent', 'gone', 'denied', 'changed', 'terminal', 'late', 'taken'].includes(result)) ui.dialogs = (ui.dialogs || []).filter(x => dialogID(x) !== id);
   renderInbox();
   await refreshAll(false);
   if (result === 'open' && !shown()) {
     ui.dialogResults.push({ id, dialog: d, result: 'sent', text });
     renderInbox();
   }
+}
+
+const ASK_RESULTS = {
+  sent: REPLY_RESULTS.sent,
+  terminal: { tag: 'Oddane do terminala', tone: '', text: 'Pytanie otworzyło się w terminalu na Macu. Tu już na nie nie odpowiesz.' },
+  late: { tag: 'Nie wysłane', tone: ' wait', text: 'Pytanie otworzyło się wcześniej w terminalu na Macu. Odpowiedz tam.' },
+  taken: { tag: 'Nie wysłane', tone: ' wait', text: 'Na to pytanie poszła już wcześniejsza odpowiedź. Liczy się tamta.' },
+  changed: { tag: 'Nie wysłane', tone: ' wait', text: 'Pytanie jest już inne niż to, na które odpowiadasz. Przeczytaj je jeszcze raz.' },
+  gone: { tag: 'Nie wysłane', tone: '', text: 'Tego pytania już nie ma: zamknięto je w terminalu albo tam się otworzyło.' },
+  refused: REPLY_RESULTS.refused,
+  unknown: REPLY_RESULTS.unknown,
+};
+
+// askDraft is what the user has picked and typed so far for d's questions, kept over redraws.
+function askDraft(d) {
+  const id = dialogID(d);
+  if (!ui.askDrafts.has(id)) ui.askDrafts.set(id, d.questions.map(() => ({ options: [], text: '' })));
+  return ui.askDrafts.get(id);
+}
+
+function askLeft(draft) {
+  return draft.filter(a => !a.options.length && !a.text.trim()).length;
+}
+
+function askHint(left, n) {
+  if (!left) return '';
+  return n > 1 ? `Bez odpowiedzi: ${left} z ${n}` : 'Wybierz odpowiedź albo wpisz własną.';
+}
+
+function askOptionText(o) {
+  return [
+    el('span', { class: 'opt-top' }, el('span', { class: 'ask-text' }, o.label), o.recommended && el('span', { class: 'tag ok' }, 'Polecane')),
+    o.desc && el('span', { class: 'opt-desc ask-text' }, o.desc),
+    o.preview && el('pre', { class: 'ask-preview' }, o.preview),
+  ];
+}
+
+// askTitle is question q with its header: two questions may differ by that alone.
+function askTitle(q) {
+  return [q.header && el('span', { class: 'ask-head' }, q.header + ': '), q.question];
+}
+
+// askSet is question i of d with its options and a field for the user's own answer; changed runs after each change.
+function askSet(d, i, pending, changed) {
+  const q = d.questions[i], a = askDraft(d)[i], id = dialogID(d);
+  const field = name => ({ 'data-dialog-btn': `${id}\n${i}.${name}`, 'data-dialog-answer': '', disabled: pending });
+  const own = el('input', { type: 'text', placeholder: 'Własna odpowiedź…', 'aria-label': 'Własna odpowiedź: ' + [q.header, q.question].filter(Boolean).join(': '), maxlength: 4000, ...field('own'),
+    oninput: () => {
+      a.text = own.value;
+      if (!q.multi && a.text.trim()) {
+        a.options = [];
+        for (const b of boxes) b.checked = false;
+      }
+      changed();
+    } });
+  own.value = a.text;
+  const boxes = (q.options || []).map((o, n) => {
+    const box = el('input', { type: q.multi ? 'checkbox' : 'radio', name: `${id}\n${i}`, ...field(n), onchange: () => {
+      a.options = boxes.flatMap((b, k) => b.checked ? [k] : []);
+      if (!q.multi) own.value = a.text = '';
+      changed();
+    } });
+    box.checked = a.options.includes(n);
+    return box;
+  });
+  return el('fieldset', { class: 'qset' },
+    el('legend', { class: 'qtitle ask-text' }, askTitle(q)),
+    q.multi && el('p', { class: 'opt-desc' }, 'Możesz wybrać kilka'),
+    boxes.map((box, n) => el('label', { class: 'pick' }, box, el('span', null, askOptionText(q.options[n])))),
+    !q.no_text && el('div', { class: 'custom-reply' }, own));
+}
+
+function askForm(d, pending) {
+  const n = d.questions.length;
+  const hint = el('p', { class: 'opt-desc ask-hint', role: 'status' });
+  const send = dialogButton(d, 'send', { class: 'btn primary' }, () => { if (!askLeft(askDraft(d))) replyQuestions(d, false); }, n > 1 ? `Wyślij ${plural(n, 'odpowiedź', 'odpowiedzi', 'odpowiedzi')}` : 'Wyślij');
+  const check = () => {
+    const left = askLeft(askDraft(d));
+    send.disabled = pending || left > 0;
+    hint.hidden = !left;
+    hint.textContent = askHint(left, n);
+  };
+  const sets = d.questions.map((_, i) => askSet(d, i, pending, check));
+  check();
+  // An OpenCode worker's question is open in its terminal all along: nothing to hand over
+  return [sets, hint, el('div', { class: 'card-acts' }, send,
+    d.agent !== 'OpenCode' && dialogButton(d, 'terminal', { class: 'btn subtle' }, () => replyQuestions(d, true), 'Odpowiem w terminalu'))];
+}
+
+function askReadOnly(d) {
+  return [
+    d.questions.map(q => el('div', { class: 'qset' },
+      el('p', { class: 'qtitle ask-text' }, askTitle(q)),
+      q.options?.length && el('ul', { class: 'ask-ro' }, q.options.map(o => el('li', null, askOptionText(o)))))),
+    askReadOnlyNote(d),
+  ];
+}
+
+function askReadOnlyNote(d) {
+  if (d.no_right) {
+    return [el('p', { class: 'ro-line' }, 'Pytanie czeka na stronie, ale to urządzenie nie może na nie odpowiedzieć. Odpowiedz na tym, które ma to prawo, albo nadaj je w zwykłym terminalu:'),
+      el('div', { class: 'ro-cmd' }, el('code', { class: 'goto-code' }, 'dev serve questions'), copyButton('dev serve questions', 'Kopiuj komendę', 'btn small subtle'))];
+  }
+  if (d.answered && d.agent !== 'OpenCode') return el('p', { class: 'ro-line' }, 'Wysłane, ale Claude jeszcze nie potwierdził. Sprawdź w terminalu.');
+  return dialogTerminal(d);
+}
+
+function askCard(d, pending) {
+  return [
+    d.unseen && el('p', { class: 'banner warn' }, 'W pytaniu są niewidoczne znaki. Pokazuję je jako kody, na przykład [U+202E].'),
+    d.head && el('p', { class: 'qctx' }, 'Formularz: ', d.head),
+    d.read_only !== false ? askReadOnly(d) : askForm(d, pending),
+  ];
+}
+
+function askPicked(d, draft) {
+  return 'Wybrane: ' + draft.map((a, i) => [...a.options.map(n => d.questions[i].options[n].label), a.text.trim()].filter(Boolean).join(', ')).join(' · ');
+}
+
+// replyQuestions sends the answers to d as it was shown, or hands it to the terminal: the Mac sends nothing when the
+// question is another by now.
+async function replyQuestions(d, terminal) {
+  const id = dialogID(d), draft = askDraft(d);
+  if (ui.pendingReply.has(id)) return;
+  ui.pendingReply.add(id);
+  ui.dialogResults = [];
+  renderInbox();
+  let result = 'unknown', text = '';
+  try {
+    const res = await api('POST', '/v1/manager/questions/reply', {
+      session: d.session, nonce: d.nonce, key: d.key, ...(terminal ? { terminal } : { picks: draft.map(a => ({ options: a.options, text: a.text.trim() })) }),
+    }, REPLY_TIMEOUT_MS);
+    if (res.data?.result) [result, text] = [res.data.result, askPicked(d, draft)];
+    else if (res.status >= 400 && res.status < 500) [result, text] = ['refused', res.data?.error || `Mac odmówił (${res.status}).`];
+  } catch {} // no answer: unknown
+  if (result === 'terminal' && !terminal) result = 'late';
+  ui.pendingReply.delete(id);
+  ui.dialogsRead = ui.dialogsSeq; // a list asked for before this has the question still open
+  ui.dialogResults.push({ id, dialog: d, result, text });
+  if (result !== 'refused' && result !== 'unknown') {
+    ui.dialogs = (ui.dialogs || []).filter(x => dialogID(x) !== id);
+    ui.askDrafts.delete(id);
+  }
+  renderInbox();
+  await refreshAll(false);
+}
+
+// asksOff is whether all this device's switch turns is off already: one that answers Codex approvals too turns both.
+const asksOff = st => !!st.questions_off && (!st.answers_prompts || !!st.approvals_off);
+
+function askSwitchText(st) {
+  const asks = st.questions_off ? 'Pytania Claude otwierają się w terminalu' : 'Na pytania Claude odpowiadasz na tej stronie';
+  if (!st.answers_prompts || !st.approvals_off === !st.questions_off) return asks + '.';
+  return asks + (st.approvals_off ? ', zgody Codeksa otwierają się w terminalu.' : ', na zgody Codeksa odpowiadasz na tej stronie.');
+}
+
+function renderAskSwitch() {
+  const row = byId('ask-switch'), st = ui.managerState;
+  row.hidden = !ui.paired || !st?.answers_questions;
+  if (row.hidden) return;
+  byId('ask-switch-text').textContent = askSwitchText(st);
+  const btn = byId('ask-switch-btn');
+  btn.textContent = asksOff(st) ? 'Włącz na stronie' : 'Wyłącz';
+  btn.disabled = ui.askSwitching;
+}
+
+async function switchAsks() {
+  if (ui.askSwitching) return;
+  ui.askSwitching = true;
+  renderAskSwitch();
+  let error = 'Mac nie potwierdził zmiany. Sprawdź, czy działa.';
+  try {
+    const res = await api('POST', '/v1/manager/questions/switch', { on: asksOff(ui.managerState) }, REPLY_TIMEOUT_MS);
+    error = res.ok ? '' : res.data?.error || error;
+  } catch {}
+  ui.askSwitching = false;
+  if (error) setInboxBanner(error, 'warn');
+  await refreshAll(false);
 }
 
 // Compare the data that built a card, not the live controls the reader is editing.
@@ -1141,16 +1679,16 @@ function renderDialogs() {
   const focused = document.activeElement?.dataset?.dialogBtn || '';
   const onConfirm = document.activeElement?.id === 'dialog-confirm';
   const asked = ui.confirming && (ui.dialogs || []).find(d => dialogID(d) === ui.confirming.id);
-  if (!asked || asked.read_only || !asked.options.some(o => o.num === ui.confirming.num)) ui.confirming = null;
+  if (!asked || asked.read_only || !asked.options?.some(o => o.num === ui.confirming.num)) ui.confirming = null;
   // A tap may be meant for what was there before a card came, went or changed above
   const laid = JSON.stringify([ui.dialogResults.map(r => [r.id, r.result]), (ui.dialogs || []).map(d => [dialogID(d), d.read_only]), ui.confirming, [...ui.pendingReply]]);
-  if (laid !== ui.dialogsLaid) [ui.dialogsLaid, ui.dialogsLaidAt] = [laid, Date.now()];
+  if (laid !== ui.dialogsLaid) [ui.dialogsLaid, ui.cardsLaidAt] = [laid, Date.now()];
   if (ui.dialogsDenied && ui.paired) {
     box.replaceChildren(el('p', { class: 'hint' },
-      'This device can’t show permission prompts. Pair it again with ',
+      'To urządzenie nie może pokazać pytań o zgodę z terminala. Sparuj je ponownie przez ',
       el('code', null, pairCommand),
       ' ',
-      el('button', { type: 'button', class: 'btn small subtle', onclick: togglePairCard }, ui.pairOpen ? 'Close' : 'Enter code')));
+      el('button', { type: 'button', class: 'btn small subtle', onclick: togglePairCard }, ui.pairOpen ? 'Zamknij' : 'Wpisz kod')));
     return;
   }
   const activeKeys = new Set();
@@ -1166,10 +1704,11 @@ function renderDialogs() {
     const key = dialogKey(d);
     const id = dialogID(d);
     activeKeys.add(key);
-    const picked = ui.confirming?.id === id && d.options.find(o => o.num === ui.confirming.num);
+    const picked = ui.confirming?.id === id && d.options?.find(o => o.num === ui.confirming.num);
     const pending = ui.pendingReply.has(id);
     // All of d: a kept card's buttons answer the d it was built from
-    const state = JSON.stringify([d, ui.expandedCmds.has(key), ui.nowrapCmds.has(key), picked?.num, pending]);
+    const held = waitingItems().filter(x => x.item.status === 'blocked' && promptHolds(d, x.item)).map(x => `${x.boss} #${x.item.id}: ${x.item.text}`);
+    const state = JSON.stringify([d, ui.expandedCmds.has(key), ui.nowrapCmds.has(key), picked?.num, pending, held]);
     const old = previous.get('dialog:' + key);
     if (cardState.get(old) === state) {
       const cardID = 'card-dialog-' + idx;
@@ -1178,22 +1717,28 @@ function renderDialogs() {
       return;
     }
     const card = el('article', { id: `card-dialog-${idx}`, class: 'qcard urgent', 'data-key': 'dialog:' + key },
-      el('div', { class: 'qhead' },
-        el('span', { class: 'tag hot' }, d.tool || 'Terminal dialog'),
+      !d.questions && el('div', { class: 'qhead' },
+        el('span', { class: 'tag hot' }, d.tool || 'Pytanie z terminala'),
         d.agent && el('span', { class: 'tag' }, d.agent),
         d.project && el('span', { class: 'tag' }, d.project)
       ),
       dialogWho(d, true),
-      !picked && d.title && el('p', { class: 'qtitle' }, d.title),
-      d.head && el('p', { class: 'qctx' }, d.head),
+      held.map(t => el('p', { class: 'qctx' }, 'Zadanie: ', t)),
+      d.questions && askCard(d, pending),
+      !d.questions && !picked && d.title && el('p', { class: 'qtitle' }, d.title),
+      !d.questions && d.unseen && el('p', { class: 'banner warn' }, 'W poleceniu są niewidoczne znaki. Pokazuję je jako kody, na przykład [U+202E].'),
+      !d.questions && d.head && el('p', { class: 'qctx' }, d.head),
+      d.cwd && el('p', { class: 'qctx' }, 'Folder: ', el('code', null, d.cwd)),
       d.file && el('p', { class: 'qctx' }, 'Plik: ', el('code', null, d.file)),
       d.url && el('p', { class: 'qctx' }, 'URL: ', el('code', null, d.url)),
       dialogText(d, key),
       d.note && el('p', { class: 'qctx' }, d.note),
-      picked ? dialogConfirm(d, picked) : d.read_only !== false ? dialogTerminal(d) : dialogOptions(d),
+      d.denies_at && el('p', { class: 'qctx' }, `Claude sam odmówi około ${new Date(d.denies_at * 1000).toLocaleTimeString('pl-PL')}, jeśli nikt nie odpowie.`),
+      d.questions ? null : picked ? dialogConfirm(d, picked) : d.read_only !== false ? (d.held ? heldReadOnly(d) : dialogTerminal(d)) : [dialogOptions(d), d.held && heldTerminal(d)],
       pending && el('p', { class: 'ro-line', role: 'status' }, 'Wysyłam…')
     );
     cardState.set(card, state);
+    if (old) ui.cardsLaidAt = Date.now(); // its options may have moved within it
     rows.push(card);
   });
   placeCards(box, rows);
@@ -1204,24 +1749,96 @@ function renderDialogs() {
   else if (onConfirm && ui.confirming) byId('dialog-confirm')?.focus({ preventScroll: true });
 }
 
+const EFFECT = 'Co się stanie, gdy zatwierdzisz';
+
+// draftText is a draft card's context and details, with the line its boss wrote about what approving does apart; none is
+// made up. The draft itself is often only a file on the Mac, which the context names.
+function draftText(item) {
+  let effect = '';
+  const rest = text => [text || []].flat().join('\n').split('\n').filter(l => {
+    if (!l.startsWith(EFFECT + ':')) return true;
+    effect = l.slice(EFFECT.length + 1).trim();
+    return false;
+  }).join('\n').trim();
+  return { context: rest(item.context), details: rest(item.details), effect };
+}
+
+function whyWaits(item) {
+  if (item.status === 'blocked') return `Worker ${item.status_on} czeka na Ciebie.`;
+  if (item.start_late) return 'Start nieodebrany: boss jeszcze się tym nie zajął.';
+  return item.doing ? 'To robisz Ty.' : 'To Twoje zadanie.';
+}
+
+// answeringCard is the key of the card the user is answering, '' for none.
+function answeringCard() {
+  const on = document.activeElement?.dataset, key = on?.askKey || on?.taskBtn;
+  if (key) return 'ask:' + key;
+  if (on?.dialogAnswer !== undefined) {
+    const open = (ui.dialogs || []).find(x => on.dialogBtn.startsWith(dialogID(x) + '\n'));
+    if (open) return 'dialog:' + dialogKey(open);
+  }
+  const d = ui.confirming && (ui.dialogs || []).find(x => dialogID(x) === ui.confirming.id);
+  return d ? 'dialog:' + dialogKey(d) : '';
+}
+
+function inboxCards() {
+  return ['dialogs-list', 'questions-list', 'tasks-list'].flatMap(id => [...byId(id).children]).filter(c => c.dataset.key);
+}
+
+// renderCards redraws the inbox with the card being read or answered left in place: browsers differ in scroll anchoring.
+function renderCards() {
+  const body = byId('inbox-body');
+  const tops = () => {
+    const { top, bottom } = body.getBoundingClientRect();
+    return new Map(inboxCards().map(c => [c.dataset.key, c.getBoundingClientRect()]).filter(([, r]) => r.bottom > top && r.top < bottom).map(([k, r]) => [k, r.top]));
+  };
+  const before = tops();
+  const answering = answeringCard();
+  const hold = before.has(answering) ? answering : body.scrollTop > 0 ? [...before.keys()] : [];
+  dropUndos();
+  renderDialogs();
+  renderQuestions();
+  byId('inbox-decisions').hidden = !byId('dialogs-list').children.length && !byId('questions-list').children.length;
+  byId('inbox-tasks').hidden = !byId('tasks-list').children.length;
+  renderAskSwitch();
+  renderPushRow();
+  const receipt = byId('inbox-receipt');
+  receipt.hidden = !ui.receipt;
+  if (receipt.textContent !== ui.receipt) receipt.textContent = ui.receipt;
+  const warn = byId('inbox-unread'), unread = unreadNote();
+  warn.hidden = !unread;
+  if (warn.textContent !== unread) warn.textContent = unread;
+  const key = [hold].flat().find(k => inboxCards().some(c => c.dataset.key === k));
+  if (key) {
+    const moved = inboxCards().find(c => c.dataset.key === key).getBoundingClientRect().top - before.get(key);
+    if (Math.abs(moved) >= 1) body.scrollTop += moved;
+  }
+  // A tap may be meant for what was there before
+  if ([...tops()].some(([k, top]) => !(Math.abs(before.get(k) - top) < 1))) ui.cardsLaidAt = Date.now();
+}
+
 function renderQuestions() {
-  const box = byId('questions-list');
+  const box = byId('questions-list'), taskBox = byId('tasks-list');
   const activeEl = document.activeElement;
   const activeKey = activeEl?.dataset?.askKey || '';
   const selStart = typeof activeEl?.selectionStart === 'number' ? activeEl.selectionStart : null;
   const selEnd = typeof activeEl?.selectionEnd === 'number' ? activeEl.selectionEnd : null;
 
-  const previous = previousCards(box);
-  const rows = [];
+  const previous = new Map([...previousCards(box), ...previousCards(taskBox)]);
+  const decisionRows = [], taskRows = [];
   const qs = collectQuestions();
   const run = clearing();
   let refocusInput = activeKey ? activeEl : null; // a kept card that moves loses the focus
-  for (const { boss, item } of qs) {
+  for (const t of qs) {
+    const { boss, closed, item } = t;
     const k = `${boss}/${item.id}`;
+    const rows = isDecision(item) ? decisionRows : taskRows;
+    const acts = taskButtons(boss, item), sending = ui.taskBusy.get(k), error = ui.taskErrors.get(k);
+    const held = !!run && (boss === 'manager' || closed && run.step !== 'proof'); // the Mac refuses a change of these lists
     const picked = run && item.clear_offer && run.offer === item.id;
     // Until the /clear the handoff would miss an answer, and the clear's end settles dev's offer: the Mac refuses both
     const busy = ui.pendingAnswer.has(k) || !!run && (item.clear_offer || run.step !== 'proof');
-    const state = JSON.stringify([item, busy, picked && run.started]);
+    const state = JSON.stringify([item, closed, busy, picked && run.started, acts, sending, error, held]);
     const old = previous.get('ask:' + k);
     if (cardState.get(old) === state) {
       rows.push(old);
@@ -1229,9 +1846,12 @@ function renderQuestions() {
     }
     const ho = item.hand_on;
     const opts = parseChoices(item.options);
+    const draft = item.type === 'draft';
+    const { context, details, effect } = draft ? draftText(item) : { context: [item.context || []].flat().join('\n') };
     const input = el('input', {
       type: 'text',
-      placeholder: 'Custom answer…',
+      placeholder: draft ? 'Co zmienić?' : 'Własna odpowiedź…',
+      'aria-label': 'Własna odpowiedź: ' + item.text,
       disabled: busy,
       'data-ask-key': k,
       oninput: ev => { ui.customDrafts[k] = ev.currentTarget.value; },
@@ -1244,38 +1864,60 @@ function renderQuestions() {
         ev.preventDefault();
         const v = input.value.trim();
         if (v) submitAnswer(boss, item, '', v);
-      }
-    }, input, el('button', { type: 'submit', class: 'btn small', disabled: busy }, 'Reply'));
+      },
+    }, input, el('button', { type: 'submit', class: 'btn', disabled: busy }, 'Wyślij'));
 
     const card = el('article', { id: `card-ask-${boss}-${item.id}`, class: 'qcard' + (ho ? ' handon' : ''), 'data-key': 'ask:' + k },
       el('div', { class: 'qhead' },
-        el('span', { class: 'tag ' + (ho ? 'act' : boss === 'manager' ? 'ok' : '') },
-          ho ? `Hand-on → ${ho.target_boss}` : boss === 'manager' ? 'Manager ask' : boss),
+        el('span', { class: 'tag ' + (ho ? 'act' : '') }, ho ? `Przekazanie → ${ho.target_boss}` : boss),
         el('span', { class: 'tag' }, `#${item.id}`),
-        ho && el('span', { class: 'tag' }, `rev ${ho.revision || 1}`),
-        ho?.approval_id && el('span', { class: 'tag ok' }, 'Approved'),
-        picked && el('span', { class: 'tag wait' }, 'Clearing')
+        item.overdue && el('span', { class: 'tag wait' }, 'Po terminie'),
+        closed && el('span', { class: 'tag' }, boss === 'manager' ? 'Manager zamknięty' : 'Boss zamknięty'),
+        ho && el('span', { class: 'tag' }, `wersja ${ho.revision || 1}`),
+        ho?.approval_id && el('span', { class: 'tag ok' }, 'Zatwierdzone'),
+        draft && el('span', { class: 'tag wait' }, 'Szkic, nie wysłano'),
+        picked && el('span', { class: 'tag wait' }, 'Czyszczenie')
       ),
       el('p', { class: 'qtitle' }, item.text),
-      item.context?.length && el('p', { class: 'qctx' }, Array.isArray(item.context) ? item.context.join('\n') : item.context),
+      context && el('p', { class: 'qctx' }, context),
+      details && el('pre', { class: 'brief-box' }, details),
+      effect && el('p', { class: 'effect' }, el('b', null, EFFECT), effect),
       ho?.brief && el('pre', { class: 'brief-box' }, ho.brief),
-      el('div', { class: 'opt-list' },
+      opts.length > 0 && el('div', { class: 'opt-list' },
         opts.map(o => el('button', {
           type: 'button',
           class: 'opt-btn',
           disabled: busy,
-          onclick: () => submitAnswer(boss, item, o.value, ''),
+          onclick: settled(() => submitAnswer(boss, item, o.value, '')),
         },
-        el('span', { class: 'opt-top' }, o.label, o.rec && el('span', { class: 'tag ok' }, 'Recommended')),
+        el('span', { class: 'opt-top' }, o.label, o.rec && el('span', { class: 'tag ok' }, 'Polecane')),
         o.detail && el('span', { class: 'opt-desc' }, o.detail)))
       ),
-      picked && el('p', { class: 'hint' }, `You picked “Clear it” at ${formatTime(run.started)}. This card goes away once the manager is cleared. If it isn’t, the card stays with the reason.`),
-      customForm
+      picked && el('p', { class: 'hint' }, `Wybrano czyszczenie o ${formatTime(run.started)}. Karta zniknie, gdy manager będzie wyczyszczony. Jeśli się nie uda, zostanie z powodem.`),
+      opts.length > 0 ? customForm : acts.length > 0 ? [
+        item.doing && el('p', { class: 'qctx' }, whyWaits(item)),
+        closed && boss !== 'manager' && acts.includes('back') && el('p', { class: 'qctx' }, 'Po oddaniu manager otworzy tego bossa na nowo.'),
+        error && el('p', { class: 'banner err', role: 'alert' }, error),
+        el('div', { class: 'task-acts' }, acts.map(act => el('button', {
+          type: 'button',
+          class: 'btn',
+          disabled: !!sending || held,
+          'data-task-btn': k,
+          'aria-label': `${taskLabel(act, t)}: ${item.text}`,
+          onclick: settled(() => taskAct(t, act)),
+        }, sending === act ? 'Zapisuję…' : taskLabel(act, t)))),
+      ] : [
+        el('p', { class: 'qctx' }, whyWaits(item)),
+        el('button', { type: 'button', class: 'btn', onclick: () => setView('board') }, 'Otwórz tablicę'),
+      ]
     );
     cardState.set(card, state);
+    if (old) ui.cardsLaidAt = Date.now(); // its options may have moved within it
     rows.push(card);
   }
-  placeCards(box, rows);
+  placeStrips(taskRows, previous);
+  placeCards(box, decisionRows);
+  placeCards(taskBox, taskRows);
   if (refocusInput?.isConnected && refocusInput !== document.activeElement) {
     refocusInput.focus({ preventScroll: true });
     if (selStart !== null && selEnd !== null) {
@@ -1440,6 +2082,10 @@ function toggleOverruleForm(key) {
   renderDecisionsInbox();
 }
 
+function mayRate() {
+  return !!ui.managerState?.may_rate;
+}
+
 function isRateable(item) {
   return item.recordKind !== 'answer' || item.relayed;
 }
@@ -1463,8 +2109,27 @@ function isDefaultDecisionItem(item) {
   return !!item.id && !item.rating;
 }
 
+function isChatUnverifiedRating(r) {
+  return !!(r && (r.unverified || r.via === 'openbot_chat' || r.batch_id));
+}
+
+function renderChatRatingProvenanceBlock(rating) {
+  if (!isChatUnverifiedRating(rating)) return null;
+  const parts = [rating.source_label || 'z czatu, niepotwierdzone przez dev'];
+  if (rating.batch_id) parts.push(`paczka ${rating.batch_id}`);
+  if (rating.bot) parts.push(rating.bot);
+  const lines = [parts.join(' · ')];
+  if (rating.user_quote) lines.push(`Cytat z czatu: „${rating.user_quote}”`);
+  return el('div', { class: 'decision-detail-block', 'data-rating-provenance': 'chat' },
+    el('div', { class: 'decision-detail-label' }, 'Źródło oceny'),
+    el('div', { class: 'decision-detail-val' }, lines.join(' — '))
+  );
+}
+
 function renderDecisionDetails(item) {
   const fields = [];
+  const chatProv = renderChatRatingProvenanceBlock(item.rating);
+  if (chatProv) fields.push(chatProv);
   if (item.brief) {
     fields.push(el('div', { class: 'decision-detail-block' },
       el('div', { class: 'decision-detail-label' }, 'Pełny brief'),
@@ -1511,8 +2176,10 @@ function renderDecisionHandoffRow(item) {
   const busy = stopBusy || rateBusy;
   const cs = item.cancelState;
   const verdict = item.rating?.verdict || '';
+  const unverified = isChatUnverifiedRating(item.rating);
   const expanded = ui.expandedDecisions.has(item.key);
-  const showDisagreeForm = !!item.id && !item.falseStart && verdict !== 'disagree' && ui.disagreeOpen.has(item.id);
+  const canRate = mayRate();
+  const showDisagreeForm = canRate && !!item.id && !item.falseStart && (verdict !== 'disagree' || unverified) && ui.disagreeOpen.has(item.id);
 
   let statusTag = null;
   if (item.falseStart) {
@@ -1535,6 +2202,7 @@ function renderDecisionHandoffRow(item) {
 
   const metaParts = [item.handoffKind || '', item.source ? `via ${item.source}` : '', formatTime(item.at)];
   if (item.rating?.at) metaParts.push(`oceniono ${formatTime(item.rating.at)}`);
+  if (unverified && item.rating?.batch_id) metaParts.push(`paczka ${item.rating.batch_id}`);
   const meta = metaParts.filter(Boolean).join(' · ');
 
   const actions = [];
@@ -1545,7 +2213,7 @@ function renderDecisionHandoffRow(item) {
     'aria-expanded': String(expanded),
     onclick: () => toggleDecisionDetails(item.key),
   }, expanded ? 'Ukryj szczegóły' : 'Szczegóły'));
-  if (item.id && !item.falseStart && verdict !== 'agree') {
+  if (canRate && item.id && !item.falseStart && (verdict !== 'agree' || unverified)) {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small good',
@@ -1554,7 +2222,7 @@ function renderDecisionHandoffRow(item) {
       onclick: () => rateHandoff(item.id, 'agree'),
     }, rateBusy && ui.pendingRateVerdict[item.id] === 'agree' ? 'Zapisywanie…' : 'Zgadzam się'));
   }
-  if (item.id && !item.falseStart && verdict !== 'disagree') {
+  if (canRate && item.id && !item.falseStart && (verdict !== 'disagree' || unverified)) {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small warn',
@@ -1594,7 +2262,7 @@ function renderDecisionHandoffRow(item) {
         }
       },
     });
-    if (ui.disagreeDrafts[item.id]) input.value = ui.disagreeDrafts[item.id];
+    input.value = ui.disagreeDrafts[item.id] ?? item.rating?.why_not ?? '';
     disagreeForm = el('form', {
       class: 'decision-disagree-form',
       onsubmit: ev => {
@@ -1645,12 +2313,13 @@ function renderDecisionHandoffRow(item) {
         item.rating.why_not)
     : null;
 
-  const muted = (item.falseStart && !item.stoppable) || (!item.id && !item.stoppable) || ((verdict === 'agree' || verdict === 'disagree') && !item.stoppable);
+  const muted = (item.falseStart && !item.stoppable) || (!item.id && !item.stoppable) || (!unverified && (verdict === 'agree' || verdict === 'disagree') && !item.stoppable);
   return el('article', { class: 'decision-row' + (muted ? ' is-muted' : '') + (expanded ? ' is-expanded' : ''), 'data-decision-key': item.key },
     el('div', { class: 'decision-head' },
       item.id && el('span', { class: 'tag' }, `#${item.id}`),
       item.target && el('strong', { class: 'decision-target' }, `→ ${item.target}`),
-      statusTag
+      statusTag,
+      unverified && el('span', { class: 'tag wait', 'data-rating-unverified': '1', title: item.rating?.source_label || 'z czatu, niepotwierdzone przez dev' }, 'Z czatu · niepotwierdzone')
     ),
     item.title && el('div', { class: 'decision-line' }, item.title),
     collapsedContext,
@@ -1664,6 +2333,8 @@ function renderDecisionHandoffRow(item) {
 
 function renderDecisionRecordDetails(item) {
   const fields = [];
+  const chatProv = renderChatRatingProvenanceBlock(item.rating);
+  if (chatProv) fields.push(chatProv);
   const hasAnyReason = !!(item.knew || item.why || item.basis || item.unless || item.basisRef);
   const missing = missingReasonFields(item);
   if (item.quote) {
@@ -1772,9 +2443,11 @@ function renderDecisionRecordRow(item) {
   const overruleBusy = ui.pendingOverrule.has(item.key);
   const busy = rateBusy || overruleBusy;
   const verdict = item.rating?.verdict || '';
+  const unverified = isChatUnverifiedRating(item.rating);
   const expanded = ui.expandedDecisions.has(item.key);
   const altOptions = item.options.filter(o => o?.label && o.label !== item.pick);
-  const canRate = isRateable(item);
+  const rateable = isRateable(item);
+  const canRate = rateable && mayRate();
   const missing = missingReasonFields(item);
   const canOverrule = canRate && item.overrulable && item.item > 0 && altOptions.length > 0;
   const showDisagreeForm = canRate && !item.overrule && ui.disagreeOpen.has(item.key);
@@ -1787,7 +2460,7 @@ function renderDecisionRecordRow(item) {
     statusTag = el('span', { class: 'tag ok' }, 'Zgadzam się');
   } else if (verdict === 'disagree') {
     statusTag = el('span', { class: 'tag hot' }, 'Nie zgadzam się');
-  } else if (!canRate) {
+  } else if (!rateable) {
     statusTag = el('span', { class: 'tag' }, 'Twoja odpowiedź');
   } else {
     statusTag = el('span', { class: 'tag act' }, 'Do oceny');
@@ -1795,6 +2468,7 @@ function renderDecisionRecordRow(item) {
 
   const metaParts = [item.who || '', formatTime(item.at)];
   if (item.rating?.at) metaParts.push(`oceniono ${formatTime(item.rating.at)}`);
+  if (unverified && item.rating?.batch_id) metaParts.push(`paczka ${item.rating.batch_id}`);
   const meta = metaParts.filter(Boolean).join(' · ');
 
   const actions = [];
@@ -1806,7 +2480,7 @@ function renderDecisionRecordRow(item) {
     onclick: () => toggleDecisionDetails(item.key),
   }, expanded ? 'Ukryj szczegóły' : 'Szczegóły'));
 
-  if (canRate && !item.overrule && verdict !== 'agree') {
+  if (canRate && !item.overrule && (verdict !== 'agree' || unverified)) {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small good',
@@ -1815,7 +2489,7 @@ function renderDecisionRecordRow(item) {
       onclick: () => rateDecision(item.project, item.seq, 'agree'),
     }, rateBusy && ui.pendingRateVerdict[item.key] === 'agree' ? 'Zapisywanie…' : 'Zgadzam się'));
   }
-  if (canRate && !item.overrule && (verdict !== 'disagree' || !item.rating?.why_not)) {
+  if (canRate && !item.overrule && (verdict !== 'disagree' || unverified || !item.rating?.why_not)) {
     actions.push(el('button', {
       type: 'button',
       class: 'btn small warn',
@@ -1823,7 +2497,7 @@ function renderDecisionRecordRow(item) {
       'aria-expanded': String(showDisagreeForm),
       disabled: busy,
       onclick: () => toggleDisagreeForm(item.key),
-    }, verdict === 'disagree' ? 'Dodaj „Dlaczego nie”' : 'Nie zgadzam się'));
+    }, !unverified && verdict === 'disagree' ? 'Dodaj „Dlaczego nie”' : 'Nie zgadzam się'));
   }
   if (canOverrule) {
     actions.push(el('button', {
@@ -1981,7 +2655,7 @@ function renderDecisionRecordRow(item) {
     ? el('div', { class: 'decision-rating-note' }, savedWhyNotParts.join(' · '))
     : null;
 
-  const muted = !!item.overrule || verdict === 'agree' || verdict === 'disagree' || !canRate;
+  const muted = !!item.overrule || (!unverified && (verdict === 'agree' || verdict === 'disagree')) || !rateable;
   return el('article', {
     class: 'decision-row decision-row-r2' + (muted ? ' is-muted' : '') + (expanded ? ' is-expanded' : ''),
     'data-decision-key': item.key,
@@ -1991,7 +2665,8 @@ function renderDecisionRecordRow(item) {
       item.decisionType && el('span', { class: 'tag' }, item.decisionType),
       item.relayed && el('span', { class: 'tag' }, 'Przekazana przez managera'),
       missing.length > 0 && el('span', { class: 'tag wait' }, 'Niepełny powód'),
-      statusTag
+      statusTag,
+      unverified && el('span', { class: 'tag wait', 'data-rating-unverified': '1', title: item.rating?.source_label || 'z czatu, niepotwierdzone przez dev' }, 'Z czatu · niepotwierdzone')
     ),
     item.question && el('div', { class: 'decision-line' }, item.question),
     pickLine,
@@ -2038,7 +2713,7 @@ function renderDecisionsInbox() {
   if (chip) {
     chip.hidden = !show;
     if (show) {
-      chip.textContent = defaultItems.length > 0 ? `${defaultItems.length} do oceny` : 'Skrzynka';
+      chip.textContent = defaultItems.length > 0 ? `${defaultItems.length} do oceny` : 'Do oceny';
       chip.className = 'crumb-chip decisions-chip' + (defaultItems.length > 0 ? ' has-pending' : '');
     }
   }
@@ -2134,7 +2809,7 @@ function renderDecisionsInbox() {
 
   setDecisionsBanner(ui.decisionsError);
 
-  const sbScrollEl = panel.parentNode;
+  const sbScrollEl = narrow.matches ? (byId('sidebar-scroll') || panel.parentNode) : panel.parentNode;
   const savedSidebarScroll = sbScrollEl && typeof sbScrollEl.scrollTop === 'number' ? sbScrollEl.scrollTop : null;
 
   const findDecisionScrollEl = node => {
@@ -2160,7 +2835,7 @@ function renderDecisionsInbox() {
   const previous = previousCards(list);
   const rows = visible.map(item => {
     const id = item.kind === 'handoff' ? item.id : item.key;
-    const state = JSON.stringify([item.raw, ui.expandedDecisions.has(item.key), ui.disagreeOpen.has(id),
+    const state = JSON.stringify([item.raw, mayRate(), ui.expandedDecisions.has(item.key), ui.disagreeOpen.has(id),
       ui.overruleOpen.has(item.key), ui.pendingStop.has(id), ui.pendingRate.has(id),
       ui.pendingRateVerdict[id], ui.pendingOverrule.has(item.key)]);
     const old = previous.get(item.key);
@@ -2270,10 +2945,14 @@ async function rateDecision(project, seq, verdict = 'agree', whyNot = '', pick =
     if (cleanWhyNot) payload.why_not = cleanWhyNot;
     if (cleanPick) payload.pick = cleanPick;
     const res = await api('POST', '/v1/manager/decisions/rate', payload);
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       ui.paired = false;
       renderHeader();
       setSendBanner(res.data?.error || 'Session not authorized to rate decisions.');
+      return;
+    }
+    if (res.status === 403) {
+      setDecisionsBanner(res.data?.error || 'Session not authorized to rate decisions.');
       return;
     }
     if (!res.ok) {
@@ -2322,10 +3001,14 @@ async function overruleDecision(item, option, reason = '') {
       ...(cleanReason ? { reason: cleanReason } : {}),
     };
     const res = await api('POST', '/v1/overrule', payload);
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       ui.paired = false;
       renderHeader();
       setSendBanner(res.data?.error || 'Session not authorized to overrule decisions.');
+      return;
+    }
+    if (res.status === 403) {
+      setDecisionsBanner(res.data?.error || 'Session not authorized to overrule decisions.');
       return;
     }
     if (!res.ok) {
@@ -2372,10 +3055,14 @@ async function rateHandoff(id, verdict = 'agree', whyNot = '') {
     const payload = { id, verdict };
     if (cleanWhyNot) payload.why_not = cleanWhyNot;
     const res = await api('POST', '/v1/manager/handoffs/rate', payload);
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       ui.paired = false;
       renderHeader();
       setSendBanner(res.data?.error || 'Session not authorized to rate decisions.');
+      return;
+    }
+    if (res.status === 403) {
+      setDecisionsBanner(res.data?.error || 'Session not authorized to rate decisions.');
       return;
     }
     if (!res.ok) {
@@ -2463,30 +3150,13 @@ async function setHandOnPolicy(requireCards) {
 function renderInbox() {
   const lane = byId('scroll-lane');
   onLaneScroll(); // a scroll whose event is still to come
-  const busy = readerBusy();
-  const follow = !busy && (ui.hold || (!lane.hidden && isNearBottom(lane)));
-  renderDialogs();
-  renderQuestions();
+  const follow = ui.followBottom || (!lane.hidden && isNearBottom(lane));
+  renderCards();
   renderHeader();
-  const cards = takeNewCards();
-  ui.newCards.push(...cards);
-  if (ui.hold === 'card' && !rowOf(ui.heldCard)) { // on to the next one, also if it was partly in view
-    const inView = lane.hidden ? [] : ui.place.filter(p => p.top >= 0 && ui.cardKeys?.has(p.key)).map(p => p.key);
-    cards.unshift(...inView, ...ui.newCards.filter(rowOf));
+  if (!lane.hidden) {
+    if (follow && !readerBusy()) scrollToEnd();
+    else keepPlace();
   }
-  if (lane.hidden) {
-    if (cards.length && follow) ui.pendingScrollBottom ||= 'card';
-  } else if (cards.length && follow) {
-    scrollLane('card', cards[0]);
-    if (ui.newsCame && !newsInView()) ui.unreadBelow = true;
-  } else if (!busy && ui.hold) {
-    scrollLane(ui.hold);
-  } else if (!busy && ui.followBottom && !cardsOpen()) {
-    scrollLane('end');
-  } else {
-    keepPlace(busy); // the redraw may have taken the selection
-  }
-  ui.newsCame = false;
   updateScrollBottomBtn();
 }
 
@@ -2504,127 +3174,70 @@ function mergeFeedMessages(msgs, replace = false) {
 }
 
 const SCROLL_BOTTOM_TOLERANCE = 4;
-const ROW_GAP = 16; // kept free above a row or card the lane stops at
 
 function isNearBottom(lane = byId('scroll-lane')) {
   return lane.scrollHeight - lane.scrollTop - lane.clientHeight <= SCROLL_BOTTOM_TOLERANCE;
 }
 
-// The cards sit under the feed in the same lane
-function cardsOpen() {
-  return byId('dialogs-list').children.length + byId('questions-list').children.length > 0;
-}
-
-function cardNodes() {
-  return [...byId('dialogs-list').children, ...byId('questions-list').children].filter(c => c.dataset.key);
-}
-
-function laneRows() {
-  return [...byId('feed').children, ...cardNodes()];
-}
-
-// rowOf finds a message or card by its key: a redraw makes new nodes
+// rowOf finds a message by its key: a redraw makes new nodes
 function rowOf(key) {
-  return laneRows().find(n => n.dataset.key === key);
+  return [...byId('feed').children].find(n => n.dataset.key === key);
 }
 
-// takeNewCards returns the cards not shown before. Those a page opens with aren't news.
-function takeNewCards() {
-  if (!ui.board || !ui.dialogs) return [];
-  const known = ui.cardKeys;
-  ui.cardKeys = new Set(cardNodes().map(c => c.dataset.key));
-  if (known) return [...ui.cardKeys].filter(k => !known.has(k));
-  if (ui.hold && cardsOpen()) ui.hold = 'news';
-  return [];
-}
-
-function feedEndAboveCards() {
-  const { top, bottom } = byId('scroll-lane').getBoundingClientRect();
-  const feedEnd = byId('feed').getBoundingClientRect().bottom;
-  return cardsOpen() && feedEnd > top && feedEnd <= bottom + SCROLL_BOTTOM_TOLERANCE;
-}
-
-// newsInView: the messages from ui.newID on show in full
-function newsInView() {
-  const { top } = byId('scroll-lane').getBoundingClientRect();
-  return (cardsOpen() ? feedEndAboveCards() : isNearBottom()) && !(rowOf(ui.newID)?.getBoundingClientRect().top < top);
-}
-
-function answeringCard() {
-  const key = document.activeElement?.dataset?.askKey;
-  if (key) return 'ask:' + key;
-  const d = ui.confirming && (ui.dialogs || []).find(x => dialogID(x) === ui.confirming.id);
-  const card = d ? 'dialog:' + dialogKey(d) : '';
-  return ui.place.some(p => p.key === card) ? card : ''; // one scrolled away holds nobody
-}
-
-// Typing an answer in a card or selecting text, the reader is taken nowhere
+// Selecting text, the reader is taken nowhere
 function readerBusy() {
   const lane = byId('scroll-lane');
   if (lane.hidden) return false;
   const sel = getSelection();
-  return !!answeringCard() || (!sel.isCollapsed && lane.contains(sel.anchorNode));
+  return !sel.isCollapsed && lane.contains(sel.anchorNode);
 }
 
-function notePlace(byReader = false) {
+function notePlace() {
   const lane = byId('scroll-lane');
-  const was = new Map(ui.place.map(p => [p.key, p.top]));
   const { top, bottom } = lane.getBoundingClientRect();
   ui.laneHeight = lane.scrollHeight;
   ui.place = [];
-  for (const node of laneRows()) {
+  for (const node of byId('feed').children) {
     const r = node.getBoundingClientRect();
     if (r.bottom <= top) continue;
     if (r.top >= bottom) break;
-    ui.place.push({ key: node.dataset.key, inFeed: node.parentNode === byId('feed'), top: r.top - top });
+    ui.place.push({ key: node.dataset.key, top: r.top - top });
   }
-  // The page moved a prompt, not the reader: a tap may be meant for what was there
-  if (!byReader && ui.place.some(p => p.key?.startsWith('dialog:') && !(Math.abs(was.get(p.key) - p.top) < 1))) ui.dialogsLaidAt = Date.now();
   // A picture in a message cut off at the top pushes the next ones down
-  const [cut, next] = ui.place;
-  if (cut?.top < 0 && cut.inFeed && next?.inFeed) ui.place.shift();
+  if (ui.place[0]?.top < 0 && ui.place[1]) ui.place.shift();
 }
 
-// keepPlace undoes what a change above the rows in view did to them. The lane has overflow-anchor: none, as
-// browsers differ in it and none follows a redrawn card.
-function keepPlace(busy = readerBusy()) {
+// keepPlace undoes what a change above the messages in view did to them. The lane has overflow-anchor: none, as
+// browsers differ in it.
+function keepPlace() {
   const lane = byId('scroll-lane');
-  const before = ui.laneTop;
-  const answering = ui.place.filter(p => p.key === answeringCard());
-  const p = [...answering, ...ui.place].find(p => p.key && rowOf(p.key));
+  const p = ui.place.find(p => p.key && rowOf(p.key));
   if (p) moveLane(lane.scrollTop + rowOf(p.key).getBoundingClientRect().top - lane.getBoundingClientRect().top - p.top);
   else notePlace();
-  if (isNearBottom(lane)) {
-    ui.hold = 'end';
-    ui.followBottom = true;
-  } else if (busy) { // the end moved away from them
-    if (ui.hold === 'end' || Math.abs(ui.laneTop - before) >= 1) ui.hold = '';
-    ui.followBottom &&= cardsOpen();
-  }
+  if (isNearBottom(lane)) ui.followBottom = true;
+  else if (readerBusy()) ui.followBottom = false; // the end moved away from them
 }
 
 function moveLane(top) {
   const lane = byId('scroll-lane');
   if (Math.abs(lane.scrollTop - top) >= 1) lane.scrollTop = top; // setting it stops a touch scroll under way
   ui.laneTop = lane.scrollTop;
+  if (ui.drawerSavedScrollTop != null) ui.drawerSavedScrollTop = lane.scrollTop;
   notePlace();
 }
 
 // noteReader reads from the lane's position whether the reader is at its end.
 function noteReader() {
-  const near = isNearBottom();
-  ui.hold = near ? 'end' : '';
-  ui.followBottom = near || feedEndAboveCards();
-  notePlace(true);
+  ui.followBottom = isNearBottom();
+  notePlace();
 }
 
 function onLaneScroll() {
   const lane = byId('scroll-lane');
-  if (lane.hidden) return;
+  if (lane.hidden || (narrow.matches && isMobileDrawerOpen())) return;
   if (lane.scrollTop !== ui.laneTop) {
     ui.laneTop = lane.scrollTop;
     noteReader();
-    if (feedEndAboveCards()) ui.unreadBelow = false;
   }
   updateScrollBottomBtn();
 }
@@ -2641,69 +3254,36 @@ function onLaneToggle() {
 function onLaneSizes() {
   const lane = byId('scroll-lane');
   if (lane.hidden) return;
-  markCutCommands();
   if (!isNearBottom(lane)) onLaneScroll(); // at the end it may be the browser's clamping
-  if (ui.hold && !readerBusy()) {
-    scrollLane(ui.hold);
-  } else {
-    keepPlace();
-    if (ui.hold === 'news' && !isNearBottom(lane)) ui.hold = '';
-  }
+  if (ui.followBottom && !readerBusy()) scrollToEnd();
+  else keepPlace();
   updateScrollBottomBtn();
 }
 
-// scrollLane goes to the lane's 'end', to the 'news' above open cards, or to a 'card': its start, if it is taller than the lane.
-function scrollLane(to, card = ui.heldCard) {
+function scrollToEnd() {
   const lane = byId('scroll-lane');
-  const above = lane.getBoundingClientRect().top - lane.scrollTop;
-  const start = row => row.getBoundingClientRect().top - above - ROW_GAP;
-  let top = lane.scrollHeight - lane.clientHeight;
-  if (to === 'news' && cardsOpen()) {
-    const feedEnd = byId('feed').getBoundingClientRect().bottom - above;
-    const row = rowOf(ui.newID);
-    top = Math.min(top, Math.max(row ? start(row) : 0, feedEnd - lane.clientHeight));
-  } else if (to === 'card') {
-    const row = rowOf(card);
-    if (row) top = Math.min(top, start(row));
-  }
-  moveLane(top);
-  ui.hold = to === 'news' && cardsOpen() ? 'news' : isNearBottom(lane) ? 'end' : to;
-  ui.heldCard = card;
+  moveLane(lane.scrollHeight - lane.clientHeight);
   ui.followBottom = true;
 }
 
+const cardSizes = new ResizeObserver(markCutCommands);
 const laneSizes = new ResizeObserver(onLaneSizes);
-
-function outOfView(card) {
-  const lane = byId('scroll-lane').getBoundingClientRect();
-  const { top, bottom } = card.getBoundingClientRect();
-  return top >= lane.bottom || bottom <= lane.top;
-}
 
 function updateScrollBottomBtn() {
   const lane = byId('scroll-lane');
   const btn = byId('scroll-bottom-btn');
   if (!btn || lane.hidden) return;
   const near = isNearBottom(lane);
-  if (near && !cardsOpen()) ui.unreadBelow = false;
-  ui.newCards = ui.newCards.filter(k => rowOf(k) && outOfView(rowOf(k)));
-  const news = ui.unreadBelow || ui.newCards.length > 0;
-  btn.hidden = near && !news;
+  if (near) ui.unreadBelow = false;
+  btn.hidden = near;
   const dot = byId('scroll-bottom-dot');
-  if (dot) dot.hidden = !news;
-  btn.setAttribute('aria-label', ui.unreadBelow ? 'Jump to new messages' : news ? 'Jump to new question' : 'Scroll to bottom');
+  if (dot) dot.hidden = !ui.unreadBelow;
+  btn.setAttribute('aria-label', ui.unreadBelow ? 'Przejdź do nowych wiadomości' : 'Przewiń na dół');
 }
 
 function scrollToBottomNow() {
-  if (ui.unreadBelow || ui.pendingScrollBottom === 'news') {
-    scrollLane('news');
-    ui.unreadBelow = false;
-  } else if (ui.newCards.some(rowOf)) {
-    scrollLane('card', ui.newCards.find(rowOf));
-  } else {
-    scrollLane('end');
-  }
-  ui.pendingScrollBottom = '';
+  scrollToEnd();
+  ui.pendingScrollBottom = false;
   updateScrollBottomBtn();
 }
 
@@ -2740,7 +3320,7 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
       continue;
     }
     if (m.role === 'user') {
-      const meta = [formatTime(m.timestamp), m.via ? `via ${m.via}` : ''].filter(Boolean).join(' · ');
+      const meta = [formatTime(m.timestamp), m.via ? `via ${m.via}` : '', m.note || ''].filter(Boolean).join(' · ');
       const imgGrid = renderChatImageGrid(m.images, m.text);
       const pill = imgGrid
         ? el('div', { class: 'msg-user-pill has-images' },
@@ -2778,19 +3358,17 @@ function renderFeed(scrollToBottom = false, markUnread = true) {
   ui.messages.slice(prevDrawn).forEach((m, i) => { feed.children[prevDrawn + i].dataset.key = m.id; });
   ui.drawn = ui.messages.length;
   const added = ui.drawn > prevDrawn;
-  if (prevDrawn && added && !ui.unreadBelow && ui.pendingScrollBottom !== 'news') ui.newID = ui.messages[prevDrawn].id;
   if (added && lane.hidden) {
-    if (follow && markUnread) ui.pendingScrollBottom = 'news';
+    if (follow && markUnread) ui.pendingScrollBottom = true;
     else ui.unreadBelow ||= markUnread;
   } else if (added && follow && markUnread) {
-    scrollLane('news');
+    scrollToEnd();
     ui.unreadBelow = false;
-    ui.newsCame = true;
   } else if (added) {
     keepPlace();
     if (markUnread) {
       noteReader();
-      ui.unreadBelow = !newsInView();
+      ui.unreadBelow = !isNearBottom(lane);
     }
   }
   updateScrollBottomBtn();
@@ -2824,38 +3402,91 @@ async function fetchState() {
     if (ui.managerState && !could !== !can) {
       setInboxBanner(can ? 'Z tego urządzenia możesz teraz odpowiadać na prompty o uprawnienia.' : 'To urządzenie nie może już odpowiadać na prompty o uprawnienia.', can ? '' : 'warn');
     }
+    if (!res.data.may_rate) {
+      ui.disagreeOpen.clear();
+      ui.overruleOpen.clear();
+    }
     ui.managerState = res.data;
   }
   return res.ok;
 }
 
-async function fetchBoardAndDialogs() {
-  const seq = ++ui.dialogsSeq;
-  const [bRes, dRes] = await Promise.all([
-    api('GET', '/v1/board'),
-    api('GET', '/v1/manager/dialogs'),
-  ]);
-  if (bRes.status === 401 || dRes.status === 401 || bRes.status === 403) {
-    ui.paired = false;
-    ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
-    if (bRes.status === 403 && bRes.data?.error) {
-      byId('pair-err').textContent = bRes.data.error;
-      byId('pair-err').hidden = false;
-    }
+// fetchBoard asks with the ETag of the board shown: an unchanged one answers 304, with no body.
+async function fetchBoard() {
+  const seq = ++ui.boardSeq, dialogsAsked = ui.dialogsSeq, asked = ui.board ? ui.boardEtag : '';
+  const res = await api('GET', '/v1/board', null, TIMEOUT_MS, asked ? { 'If-None-Match': asked } : null);
+  if (res.status === 401) {
+    ui.paired = ui.boardFailed = false;
+    ui.boardRead = Math.max(ui.boardRead, seq);
+    ui.dialogsRead = Math.max(ui.dialogsRead, dialogsAsked); // asked for before it: the same session's
     return;
   }
-  if (bRes.ok && bRes.data) ui.board = bRes.data;
-  if (seq <= ui.dialogsRead) return;
-  if (dRes.ok || dRes.status === 403) ui.dialogsRead = seq;
-  if (dRes.status === 403) {
+  if (seq <= ui.boardRead) return;
+  if (res.status === 403) {
+    ui.boardRead = seq;
+    ui.board = null;
+    ui.boardEtag = '';
+    ui.boardDenied = true;
+    ui.boardFailed = false;
+  } else if (res.status === 304 && asked && asked === ui.boardEtag) {
+    ui.boardRead = seq;
+    ui.boardFailed = false;
+  } else if (res.status === 304 && asked) {
+    boardOnTick(); // another board came meanwhile, and the one this 304 confirms isn't shown
+  } else if (res.ok && res.data) {
+    ui.boardRead = seq;
+    ui.board = res.data;
+    ui.boardEtag = res.etag;
+    ui.boardDenied = ui.boardFailed = false;
+  } else ui.boardFailed = true;
+}
+
+// boardOnTick reads the board one read at a time: a tick during one gets a single read after it.
+let boardReading = null, boardReadNext = null;
+
+function readBoard() {
+  const read = fetchBoard(), seq = ui.boardSeq;
+  boardReading = read.catch(() => { if (ui.boardRead < seq) ui.boardFailed = true; }).then(renderInbox).catch(() => {}).finally(() => { boardReading = null; });
+  return boardReading;
+}
+
+function boardOnTick() {
+  if (boardReadNext) return boardReadNext;
+  if (!boardReading) return readBoard();
+  boardReadNext = boardReading.then(() => {
+    boardReadNext = null;
+    return readBoard();
+  });
+  return boardReadNext;
+}
+
+// fetchDialogs is whether it read the whole list.
+async function fetchDialogs() {
+  const seq = ++ui.dialogsSeq, boardAsked = ui.boardSeq;
+  const res = await api('GET', '/v1/manager/dialogs');
+  if (res.status === 401) {
+    ui.paired = ui.dialogsFailed = false;
+    ui.dialogsRead = Math.max(ui.dialogsRead, seq); // not a later one: it may be a new pairing's
+    ui.boardRead = Math.max(ui.boardRead, boardAsked);
+    return false;
+  }
+  if (seq <= ui.dialogsRead) return false;
+  if (res.status === 403) {
+    ui.dialogsRead = seq;
     ui.dialogs = [];
     ui.dialogsDenied = true;
-    return;
+    ui.dialogsFailed = false;
+    return true;
   }
-  if (dRes.ok && Array.isArray(dRes.data)) {
-    ui.dialogs = dRes.data;
+  if (res.ok && Array.isArray(res.data)) {
+    ui.dialogsRead = seq;
+    ui.dialogs = res.data;
     ui.dialogsDenied = ui.pairOpen = false;
+    ui.dialogsFailed = !!res.unread;
+    return !res.unread;
   }
+  ui.dialogsFailed = true;
+  return false;
 }
 
 async function fetchMessages(reset = false) {
@@ -2880,6 +3511,13 @@ async function fetchMessages(reset = false) {
   }
 }
 
+// overruleEnded: a decision shown as overrulable has passed its 24 hours, which changes no journal.
+function overruleEnded() {
+  const now = Date.now() / 1000, ends = d => parseDecisionUnix(d.at) + 24 * 3600;
+  return ui.decisions.some(d => d.overrulable && ends(d) > ui.decisionsAt && ends(d) <= now); // once: a skewed clock would ask every tick
+}
+
+// fetchDecisions is whether it read them.
 async function fetchDecisions() {
   const seq = ++ui.decisionsSeq;
   const path = ui.decisionsLimit === 0
@@ -2899,17 +3537,62 @@ async function fetchDecisions() {
       ui.decisionsTotal = Number(res.data.total) || res.data.decisions.length;
       ui.decisionsHasMore = !!res.data.has_more;
       ui.hiddenJournals = Array.isArray(res.data.hidden_journals) ? res.data.hidden_journals : [];
+      ui.decisionsAt = Date.now() / 1000;
+      return true;
     }
   } catch {
     // Keep last loaded R2 decisions on transient error.
   }
+  return false;
 }
 
-async function refreshAll(resetFeed = false) {
+function refreshAll(resetFeed = false) {
+  return queueRefresh(true, resetFeed);
+}
+
+// refreshManager is for a manager tick: the state and messages, the prompts and decisions only when the state says they changed.
+function refreshManager() {
+  return queueRefresh(false, false);
+}
+
+// queueRefresh runs one refresh at a time: asked for during one, a single one more runs after it, all it was asked for.
+function queueRefresh(full, resetFeed) {
+  const queued = ui.refreshNext;
+  if (queued) {
+    queued.full ||= full;
+    queued.resetFeed ||= resetFeed;
+    return queued.done;
+  }
+  if (!ui.refreshing) return startRefresh(full, resetFeed);
+  const next = ui.refreshNext = { full, resetFeed };
+  next.done = ui.refreshing.catch(() => {}).then(() => {
+    ui.refreshNext = null;
+    return startRefresh(next.full, next.resetFeed);
+  });
+  return next.done;
+}
+
+function startRefresh(full, resetFeed) {
+  const p = runRefresh(full, resetFeed).finally(() => {
+    if (ui.refreshing === p) ui.refreshing = null;
+  });
+  ui.refreshing = p;
+  return p;
+}
+
+async function runRefresh(full, resetFeed) {
   try {
     await fetchState();
     if (ui.paired) {
-      await Promise.all([fetchBoardAndDialogs(), fetchMessages(resetFeed), fetchDecisions()]);
+      const st = ui.managerState || {};
+      const dialogsKey = `${st.dialogs_version}${st.answers_prompts}${st.answers_questions}`;
+      const decisionsKey = `${st.decisions_version}${st.may_rate}`;
+      const reads = [fetchMessages(resetFeed)];
+      if (full || dialogsKey !== ui.dialogsKey) reads.push(fetchDialogs().then(ok => { ui.dialogsKey = ok ? dialogsKey : null; }));
+      if (full || decisionsKey !== ui.decisionsKey || overruleEnded()) reads.push(fetchDecisions().then(ok => { ui.decisionsKey = ok ? decisionsKey : null; }));
+      if (full) reads.push(fetchBoard()); // after the prompts: a 401 on it drops them too
+      else if (ui.boardFailed) reads.push(boardOnTick()); // a failed read has no tick of its own to retry it
+      await Promise.all(reads);
       ui.reachable = true;
     }
     if (ui.paired) setLine(ui.sseOpen ? 'Live' : 'Connected');
@@ -2964,15 +3647,16 @@ function connectSSE() {
     ui.sseOpen = true;
     resetQuiet();
   });
-  es.addEventListener('board', () => {
+  es.addEventListener('board', ev => {
     resetQuiet();
-    fetchBoardAndDialogs().then(renderInbox).catch(() => {});
+    if (ui.board && ev.data && ev.data === ui.boardEtag && ui.boardRead === ui.boardSeq) return; // none on the way to replace it
+    boardOnTick();
   });
   es.addEventListener('manager', ev => {
     resetQuiet();
     if (ev.data && ev.data === ui.lastManagerTick) return;
     ui.lastManagerTick = ev.data || '';
-    refreshAll(false);
+    refreshManager();
   });
   es.onerror = () => {
     disconnectSSE();
@@ -4061,7 +4745,7 @@ async function sendMessage(ev) {
       res = await api('POST', '/v1/manager/send', {
         client_msg_id: ui.pendingMsgID,
         text,
-      });
+      }, REPLY_TIMEOUT_MS);
     }
     if (res.status === 401 || res.status === 403) {
       ui.paired = false;
@@ -4137,8 +4821,7 @@ async function sendMessage(ev) {
     flashSendStatus(res.data?.message || (res.data?.state ? `Delivery: ${res.data.state}` : 'Sent'), 3500);
     await refreshAll(false);
     if (!ui.followBottom) {
-      scrollLane(ui.unreadBelow ? 'news' : 'end');
-      ui.unreadBelow = false;
+      scrollToEnd();
       updateScrollBottomBtn();
     }
   } catch {
@@ -4173,7 +4856,7 @@ async function submitPair(ev) {
   }
   byId('pair-code').value = '';
   ui.paired = true;
-  ui.dialogsDenied = ui.pairOpen = false; // a code without the scope brings the line back
+  ui.boardDenied = ui.dialogsDenied = ui.pairOpen = false; // a code without the scope brings the line back
   await refreshAll(true);
   fetchLimits(LIMITS_SOON_MS);
   connectSSE();
@@ -4185,21 +4868,153 @@ byId('limits').addEventListener('toggle', hideLimitTips);
 addEventListener('resize', hideLimitTips);
 
 const narrow = matchMedia('(max-width: 860px)');
+function isMobileDrawerOpen() { return byId('shell').classList.contains('mobile-open'); }
+function syncSidebarExpanded() {
+  const expanded = narrow.matches ? isMobileDrawerOpen() : !byId('shell').classList.contains('collapsed');
+  byId('sidebar-open')?.setAttribute?.('aria-expanded', String(expanded));
+}
+function openMobileDrawer(triggerEl) {
+  const shell = byId('shell');
+  if (!narrow.matches || shell.classList.contains('mobile-open')) return;
+  const lane = byId('scroll-lane');
+  if (lane && !lane.hidden) {
+    onLaneScroll();
+    ui.drawerSavedScrollTop = lane.scrollTop;
+  } else {
+    ui.drawerSavedScrollTop = null;
+  }
+  ui.drawerTriggerEl = triggerEl || document.activeElement || null;
+  shell.classList.add('mobile-open');
+  syncPanels();
+  syncSidebarExpanded();
+  byId('sidebar-close')?.focus?.({ preventScroll: true });
+}
+function closeMobileDrawer({ restoreScroll = true, restoreFocus = false } = {}) {
+  const shell = byId('shell');
+  const wasOpen = shell.classList.contains('mobile-open');
+  shell.classList.remove('mobile-open');
+  syncPanels();
+  syncSidebarExpanded();
+  const saved = ui.drawerSavedScrollTop;
+  ui.drawerSavedScrollTop = null;
+  const trigger = ui.drawerTriggerEl;
+  ui.drawerTriggerEl = null;
+  if (wasOpen && restoreScroll && saved != null) {
+    const lane = byId('scroll-lane');
+    if (lane && !lane.hidden) {
+      lane.scrollTop = saved;
+      ui.laneTop = lane.scrollTop;
+      notePlace();
+      updateScrollBottomBtn();
+    }
+  }
+  if (wasOpen && restoreFocus && trigger && typeof trigger.focus === 'function') {
+    trigger.focus();
+  }
+}
+
+// The inbox is a column from 1280 px, a drawer below it and while the board or the rules, which need the width, are shown
+const wide = matchMedia('(min-width: 1280px)');
+function isInboxColumn() { return wide.matches && ui.view === 'chat'; }
+function isInboxOpen() { return byId('shell').classList.contains('inbox-open'); }
+function inboxShown() { return isInboxColumn() || isInboxOpen(); }
+// syncPanels keeps the keyboard in the drawer that is open
+function syncPanels() {
+  const menu = narrow.matches && isMobileDrawerOpen(), inbox = isInboxOpen();
+  byId('main-col').inert = menu || inbox;
+  byId('sidebar').inert = inbox || (narrow.matches && !menu);
+  byId('shell').classList.toggle('inbox-drawer', !isInboxColumn());
+  const side = byId('inbox');
+  side.inert = !inboxShown();
+  if (isInboxColumn()) for (const k of ['role', 'aria-modal']) side.removeAttribute(k);
+  else {
+    side.setAttribute('role', 'dialog');
+    side.setAttribute('aria-modal', 'true');
+  }
+  byId('scrim').hidden = !menu && !inbox;
+  byId('inbox-bar').setAttribute('aria-expanded', String(inbox));
+  document.body?.classList?.toggle('drawer-open', menu || inbox);
+}
+function openInbox(opener, key = '') {
+  closeMobileDrawer();
+  if (!isInboxColumn()) {
+    ui.inboxOpener = opener;
+    ui.receipt = '';
+    byId('shell').classList.add('inbox-open');
+    syncPanels();
+    byId('inbox-body').scrollTop = 0;
+    renderCards();
+    markCutCommands();
+  }
+  ui.cardsLaidAt = Date.now();
+  const card = inboxCards().find(c => c.dataset.key === key);
+  card?.scrollIntoView({ block: 'start' });
+  byId('inbox-title').focus({ preventScroll: true });
+}
+function closeInbox(refocus = true) {
+  if (!isInboxOpen()) return;
+  byId('shell').classList.remove('inbox-open');
+  syncPanels();
+  const opener = ui.inboxOpener;
+  ui.inboxOpener = null;
+  // The bar goes with the last matter. Not the message box: it would bring up the phone's keyboard
+  if (refocus) (opener?.hidden ? byId('sidebar-open') : opener)?.focus();
+}
+wide.addEventListener('change', () => {
+  closeInbox(false);
+  syncPanels();
+});
+syncSidebarExpanded();
+syncPanels();
+narrow.addEventListener('change', () => {
+  renderLimits();
+  if (!narrow.matches && isMobileDrawerOpen()) closeMobileDrawer();
+  else syncSidebarExpanded();
+  syncPanels();
+});
 byId('sidebar-open').addEventListener('click', () => {
   const shell = byId('shell');
   if (narrow.matches) {
-    const open = shell.classList.toggle('mobile-open');
-    byId('scrim').hidden = !open;
+    if (isMobileDrawerOpen()) closeMobileDrawer({ restoreFocus: true });
+    else openMobileDrawer(byId('sidebar-open'));
   } else {
     shell.classList.toggle('collapsed');
+    syncSidebarExpanded();
   }
 });
-const closeMobileDrawer = () => {
-  byId('shell').classList.remove('mobile-open');
-  byId('scrim').hidden = true;
-};
-byId('sidebar-close').addEventListener('click', closeMobileDrawer);
-byId('scrim').addEventListener('click', closeMobileDrawer);
+byId('sidebar-close').addEventListener('click', () => closeMobileDrawer({ restoreFocus: true }));
+byId('scrim').addEventListener('click', () => {
+  closeInbox();
+  closeMobileDrawer();
+});
+
+let drawerTouchY = null;
+byId('sidebar')?.addEventListener('touchstart', ev => {
+  drawerTouchY = isMobileDrawerOpen() && ev.touches?.length === 1 ? ev.touches[0].clientY : null;
+}, { passive: true });
+byId('sidebar')?.addEventListener('touchmove', ev => {
+  if (!isMobileDrawerOpen() || ev.touches?.length !== 1) return;
+  const y = ev.touches[0].clientY;
+  const dy = drawerTouchY == null ? 0 : y - drawerTouchY;
+  drawerTouchY = y;
+  if (dy === 0) return;
+  const sidebar = byId('sidebar');
+  const sbScroll = byId('sidebar-scroll');
+  if (!sbScroll) return;
+  for (let node = ev.target; node && node !== sidebar; node = node.parentNode) {
+    if (node !== sbScroll && node.tagName !== 'TEXTAREA' && !node.getAttribute?.('data-decision-scroll')) continue;
+    const canScrollY = node.scrollHeight > node.clientHeight + 1;
+    if (!canScrollY) continue;
+    if (dy > 0 && node.scrollTop > 0) return;
+    if (dy < 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1) return;
+  }
+  if (ev.cancelable !== false) ev.preventDefault?.();
+}, { passive: false });
+byId('sidebar')?.addEventListener('touchend', () => { drawerTouchY = null; }, { passive: true });
+byId('sidebar')?.addEventListener('touchcancel', () => { drawerTouchY = null; }, { passive: true });
+byId('scrim')?.addEventListener('touchmove', ev => {
+  if ((isMobileDrawerOpen() || isInboxOpen()) && ev.cancelable !== false) ev.preventDefault?.();
+}, { passive: false });
 byId('decisions-filter-unrated').addEventListener('click', () => setDecisionsFilter('unrated'));
 byId('decisions-filter-all').addEventListener('click', () => setDecisionsFilter('all'));
 byId('decisions-show-all').addEventListener('click', () => {
@@ -4209,22 +5024,22 @@ byId('decisions-show-all').addEventListener('click', () => {
 byId('decisions-inbox-chip').addEventListener('click', () => {
   const shell = byId('shell');
   if (narrow.matches) {
-    shell.classList.add('mobile-open');
-    byId('scrim').hidden = false;
+    openMobileDrawer(byId('decisions-inbox-chip'));
   } else {
     shell.classList.remove('collapsed');
+    syncSidebarExpanded();
   }
   byId('decisions-inbox')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 });
-byId('inbox-count-chip').addEventListener('click', () => {
-  if (ui.view !== 'chat') setView('chat');
-  byId('inbox-pane')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-});
+byId('inbox-bar').addEventListener('click', () => openInbox(byId('inbox-bar')));
+byId('inbox-close').addEventListener('click', () => closeInbox());
+byId('ask-switch-btn').addEventListener('click', switchAsks);
 byId('board-toggle').addEventListener('click', () => {
   setView(ui.view === 'board' ? 'chat' : 'board');
 });
 byId('nav-view-chat').addEventListener('click', () => setView('chat'));
 byId('nav-view-board').addEventListener('click', () => setView('board'));
+byId('nav-view-rules').addEventListener('click', () => setView('rules'));
 
 byId('composer').addEventListener('submit', sendMessage);
 byId('queue-clear-all')?.addEventListener('click', cancelAllQueued);
@@ -4271,16 +5086,29 @@ byId('lightbox')?.addEventListener('click', ev => {
   }
 });
 document.addEventListener('keydown', ev => {
-  if (!ui.lightbox.open) return;
-  if (ev.key === 'Escape') {
+  if (ui.lightbox.open) {
+    if (ev.key === 'Escape') {
+      ev.preventDefault?.();
+      closeLightbox();
+    } else if (ev.key === 'ArrowLeft') {
+      ev.preventDefault?.();
+      stepLightbox(-1);
+    } else if (ev.key === 'ArrowRight') {
+      ev.preventDefault?.();
+      stepLightbox(1);
+    }
+    return;
+  }
+  if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+  if (isInboxOpen()) {
     ev.preventDefault?.();
-    closeLightbox();
-  } else if (ev.key === 'ArrowLeft') {
+    closeInbox();
+  } else if (ui.workerOpen && document.activeElement?.getAttribute?.('data-boss')?.startsWith(ui.workerOpen)) {
     ev.preventDefault?.();
-    stepLightbox(-1);
-  } else if (ev.key === 'ArrowRight') {
+    openWorker('');
+  } else if (isMobileDrawerOpen()) {
     ev.preventDefault?.();
-    stepLightbox(1);
+    closeMobileDrawer({ restoreFocus: true });
   }
 });
 
@@ -4316,12 +5144,19 @@ byId('scroll-lane').addEventListener('scroll', onLaneScroll);
 byId('scroll-lane').addEventListener('click', onLaneToggle);
 byId('scroll-lane').addEventListener('toggle', onLaneToggle, true);
 laneSizes.observe(byId('scroll-lane'));
+cardSizes.observe(byId('inbox-body'));
 document.fonts.addEventListener('loadingdone', onLaneSizes); // the text wraps anew
 byId('scroll-bottom-btn').addEventListener('click', scrollToBottomNow);
 byId('pair-form').addEventListener('submit', submitPair);
 byId('pair-toggle').addEventListener('click', () => {
-  byId('pair-card').hidden = !byId('pair-card').hidden;
+  const card = byId('pair-card'), away = ui.view !== 'chat';
+  // The card is in the chat's lane: from the board or the rules the click goes there and opens it
+  if (away) setView('chat');
+  card.hidden = !away && !card.hidden;
   onLaneToggle();
+  if (!away) return;
+  card.scrollIntoView({ block: 'center' });
+  byId('pair-code').focus();
 });
 byId('load-older').addEventListener('click', async () => {
   const res = await api('GET', '/v1/manager/messages?limit=200');
@@ -4333,7 +5168,6 @@ byId('load-older').addEventListener('click', async () => {
     mergeFeedMessages(res.data.messages, true);
     const tailIdx = prevTailID ? ui.messages.findIndex(m => m.id === prevTailID) : -1;
     const hasNewTail = ui.messages.length > 0 && (!prevTailID || tailIdx !== ui.messages.length - 1);
-    if (hasNewTail && !ui.unreadBelow && ui.pendingScrollBottom !== 'news') ui.newID = ui.messages[tailIdx + 1].id;
     renderFeed(false, hasNewTail);
   }
 });
@@ -4354,7 +5188,12 @@ setInterval(() => {
 setInterval(() => {
   if (clearing()) renderClear();
   if (ui.managerState?.queue?.length) renderQueue();
-}, 15000); // its minutes & queue ages
+  renderBosses();
+}, 15000); // its minutes & queue ages, the workers' too
+
+setInterval(() => {
+  if (ui.workerOpen && document.visibilityState === 'visible') refreshAll(false);
+}, 60000); // the open worker's last activity
 
 addEventListener('pagehide', () => {
   if (ui.voice.stream) {

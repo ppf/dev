@@ -4,14 +4,20 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode"
 	"unicode/utf8"
+
+	sysunix "golang.org/x/sys/unix"
 
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/sidebar"
@@ -38,6 +44,116 @@ func LastSessionDir() (string, error) {
 func LastSessionPath(socket, boss string) (string, error) {
 	dir, err := LastSessionDir()
 	return filepath.Join(dir, strings.NewReplacer("/", "_", "@", "_").Replace(boss)+serverSuffix(socket)+".md"), err
+}
+
+const maxLastSessionBytes = 256 << 10
+
+func validLastSessionBoss(boss string) error {
+	if !strings.HasPrefix(boss, "boss-") || len(boss) <= len("boss-") {
+		return fmt.Errorf("invalid boss name %q: expected boss-<project>", boss)
+	}
+	if strings.Contains(boss, "..") || strings.ContainsAny(boss, `/\@`) ||
+		strings.ContainsFunc(boss, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) {
+		return fmt.Errorf("invalid boss name %q", boss)
+	}
+	return nil
+}
+
+func openLastSessionDirFD() (int, error) {
+	dir, err := LastSessionDir()
+	if err != nil {
+		return -1, err
+	}
+	fd, err := sysunix.Open(dir, sysunix.O_RDONLY|sysunix.O_DIRECTORY|sysunix.O_NOFOLLOW|sysunix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, sysunix.ELOOP) || errors.Is(err, sysunix.ENOTDIR) {
+			return -1, fmt.Errorf("last-session directory must be a real directory, not a symlink: %w", err)
+		}
+		return -1, err
+	}
+	return fd, nil
+}
+
+// ListLastSessions returns sorted boss names that have a regular non-symlink last-session file for socket.
+func ListLastSessions(socket string) ([]string, error) {
+	dirfd, err := openLastSessionDirFD()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	df := os.NewFile(uintptr(dirfd), "last-session-dir")
+	defer func() { _ = df.Close() }()
+	entries, err := df.ReadDir(-1)
+	if err != nil {
+		return nil, err
+	}
+	suffix := serverSuffix(socket) + ".md"
+	var bosses []string
+	for _, e := range entries {
+		name := e.Name()
+		if !strings.HasSuffix(name, suffix) || e.Type()&os.ModeSymlink != 0 || !e.Type().IsRegular() {
+			continue
+		}
+		boss := strings.TrimSuffix(name, suffix)
+		if suffix == ".md" && strings.Contains(boss, "@") {
+			continue
+		}
+		if validLastSessionBoss(boss) != nil {
+			continue
+		}
+		var st sysunix.Stat_t
+		if err := sysunix.Fstatat(dirfd, name, &st, sysunix.AT_SYMLINK_NOFOLLOW); err != nil {
+			continue
+		}
+		if st.Mode&sysunix.S_IFMT != sysunix.S_IFREG || st.Nlink != 1 {
+			continue
+		}
+		bosses = append(bosses, boss)
+	}
+	slices.Sort(bosses)
+	return bosses, nil
+}
+
+// ReadLastSession safely reads boss's regular non-symlink last-session file for socket inside LastSessionDir.
+func ReadLastSession(socket, boss string) (string, error) {
+	if err := validLastSessionBoss(boss); err != nil {
+		return "", err
+	}
+	dirfd, err := openLastSessionDirFD()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = sysunix.Close(dirfd) }()
+	file := boss + serverSuffix(socket) + ".md"
+	fd, err := sysunix.Openat(dirfd, file, sysunix.O_RDONLY|sysunix.O_NOFOLLOW|sysunix.O_NONBLOCK|sysunix.O_CLOEXEC, 0)
+	if err != nil {
+		if errors.Is(err, sysunix.ELOOP) {
+			return "", fmt.Errorf("last-session file for %s must not be a symlink", boss)
+		}
+		return "", err
+	}
+	f := os.NewFile(uintptr(fd), file)
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("last-session file for %s is not a regular file", boss)
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink != 1 {
+		return "", fmt.Errorf("last-session file for %s must not be hard-linked", boss)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxLastSessionBytes+1))
+	if err != nil {
+		return "", err
+	}
+	if len(data) > maxLastSessionBytes {
+		return "", fmt.Errorf("last-session file for %s exceeds %d bytes", boss, maxLastSessionBytes)
+	}
+	return string(data), nil
 }
 
 // serverSuffix tells the files of the tmux server at socket apart: "" for the default server, and for no server.
@@ -251,7 +367,7 @@ func (m msgFile) openThreads(session string, now time.Time) []Thread {
 	m.Messages = slices.Clone(m.Messages)
 	m.prune(now)
 	var out []Thread
-	for _, t := range m.threads() {
+	for _, t := range m.threads(now) {
 		if first := t.Messages[0]; t.State == ThreadOpen && (first.From == session || first.To == session) {
 			out = append(out, t)
 		}
@@ -312,7 +428,7 @@ func Briefs(open []Thread, session string) []string {
 	return out
 }
 
-// FreshThreads are open's threads active within staleThread of now; left is a sentence counting the others, "" for none.
+// FreshThreads are open's threads active within idleThreads of now; left is a sentence counting the others, "" for none.
 func FreshThreads(open []Thread, now time.Time) (fresh []Thread, left string) {
 	for _, t := range open {
 		if !t.idle(now) {
@@ -325,13 +441,13 @@ func FreshThreads(open []Thread, now time.Time) (fresh []Thread, left string) {
 	return fresh, left
 }
 
-// idleLeft counts the open threads left out as idle.
-const idleLeft = "%d idle over 24 h left out: dev agent messages lists them."
+// idleLeft counts the open threads left out as quiet: questions and OpenBot requests, the others close by themselves (ThreadIdle).
+const idleLeft = "%d open thread(s) quiet over 24 h left out: dev agent messages lists them."
 
-// idle reports t without a message for staleThread at now.
+// idle reports t without a message for idleThreads at now.
 func (t Thread) idle(now time.Time) bool {
 	newest := slices.MaxFunc(t.Messages, func(a, b Msg) int { return cmp.Compare(a.At, b.At) })
-	return now.Sub(time.Unix(newest.At, 0)) > staleThread
+	return now.Sub(time.Unix(newest.At, 0)) > idleThreads
 }
 
 // answerOpenThreads heads a list of open threads.
@@ -492,8 +608,6 @@ func oneLine(s string) string {
 }
 
 const (
-	// staleThread is how long an open thread goes without a message before it counts as idle.
-	staleThread = 24 * time.Hour
 	// idleNamed is how many idle threads on the manager's turn its start still names.
 	idleNamed = 3
 	// recentClosed is how far back the manager's start names the bosses it closed.

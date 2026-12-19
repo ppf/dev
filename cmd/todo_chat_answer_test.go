@@ -198,6 +198,8 @@ func (env *chatTestEnv) clientWithBossDev(overrideID, overrideCreated string) *t
 				return env.sock + "\n", nil
 			case fmtStr == "#{pane_id}\t#{@dev_herd}":
 				return sel.pane + "\t1\n", nil
+			case fmtStr == tmux.Format[managerAgentRow]():
+				return tmux.FormatRow(sel.name, bossAg, cmdName), nil
 			case strings.Contains(fmtStr, "@dev_boss_agent") && strings.Contains(fmtStr, "@agent_transcript"):
 				return strings.Join([]string{bossAg, "", env.transcript, ""}, "\x1f") + "\n", nil
 			case strings.Contains(fmtStr, "@dev_boss_agent"):
@@ -1080,6 +1082,64 @@ func TestAnswerFromChatCrossSessionDeliveryAndHandoffRecovery(t *testing.T) {
 		}
 		if total := len(bt3.Notes) + len(bt4.Notes); total != 1 {
 			t.Fatalf("total notes across $3 (%d) and $4 (%d) = %d, want exactly 1", len(bt3.Notes), len(bt4.Notes), total)
+		}
+	})
+
+	// The same retry arriving after the first one finished: the card reads Delivered, and it must not be told "stays open".
+	t.Run("retry after a finished delivery succeeds and queues no second note", func(t *testing.T) {
+		env := newChatTestEnv(t)
+		c := env.client
+		devStore, err := todo.ForPane(c, "%3")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t0 := time.Now().Add(-2 * time.Minute)
+		q := "Merge PR #207?"
+		id, err := devStore.Add(todo.Item{Text: q, Options: []string{"Merge (Recommended)", "Wait"}, Type: "work_order"}, t0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		env.writeTranscript(chatAsstRow(t0.Add(10*time.Second), "Ready?"), chatUserRow("u-done-retry", t0.Add(30*time.Second), "typed", "#1 Merge"))
+		var out, errBuf bytes.Buffer
+		if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err != nil {
+			t.Fatalf("initial answerFromChat err = %v", err)
+		}
+		if was, ok, err := devStore.AnsweredItem(id, q, time.Now()); err != nil || !ok || was.ChatDelivery == nil || !was.ChatDelivery.Delivered {
+			t.Fatalf("ChatDelivery must be Delivered=true after a clean answer: was=%+v ok=%v err=%v", was, ok, err)
+		}
+		for _, retry := range []*tmux.Client{c, env.clientWithBossDev("$4", "1700000050")} {
+			out.Reset()
+			if err := answerFromChat(retry, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err != nil {
+				t.Fatalf("retry after a finished delivery err = %v", err)
+			}
+			if !strings.Contains(out.String(), "not sent to boss-dev again") {
+				t.Fatalf("retry receipt = %q, want not sent to boss-dev again", out.String())
+			}
+		}
+		if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Wait", "Merge"); err == nil || !strings.Contains(err.Error(), "no open item") {
+			t.Fatalf("retry with another answer err = %v, want no open item", err)
+		}
+		// Another message with the same answer is no retry of the first: only the message that closed the card repeats.
+		env.writeTranscript(chatAsstRow(t0.Add(10*time.Second), "Ready?"), chatUserRow("u-done-retry", t0.Add(30*time.Second), "typed", "#1 Merge"),
+			chatUserRow("u-other", t0.Add(40*time.Second), "typed", "#1 Merge"))
+		out.Reset()
+		if err := answerFromChat(c, &out, &errBuf, "boss-dev", id, q, "Merge", "Merge"); err == nil || !strings.Contains(err.Error(), "no open item") || out.Len() != 0 {
+			t.Fatalf("another message after a finished delivery: out = %q, err = %v, want no open item and no receipt", out.String(), err)
+		}
+		total := 0
+		for _, sess := range []string{"$3-1700000000", "$4-1700000050"} {
+			box, err := inbox.Open(env.sock, sess)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bt, err := box.Take()
+			if err != nil {
+				t.Fatal(err)
+			}
+			total += len(bt.Notes)
+		}
+		if total != 1 {
+			t.Fatalf("total notes across $3 and $4 = %d, want exactly 1", total)
 		}
 	})
 

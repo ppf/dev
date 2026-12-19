@@ -3,6 +3,7 @@ package todo
 import (
 	"cmp"
 	"slices"
+	"time"
 
 	"github.com/ppf/dev/internal/sidebar"
 )
@@ -149,4 +150,17 @@ func (p Placement) where() string {
 		return in + " (" + who + ")"
 	}
 	return in
+}
+
+// WaitsOnUser reports an open item that waits on the user at now: their own, unless its start date is still to come, one
+// they asked to start that nobody took up, and one on a worker that needs them. No test item (Quiet). SetStatus ran
+// before.
+func (it Shown) WaitsOnUser(now time.Time) bool {
+	if it.Done || it.Quiet {
+		return false
+	}
+	if it.Assignee.Kind == sidebar.AssigneeYou {
+		return !it.Scheduled(now)
+	}
+	return it.NeedsYou
 }

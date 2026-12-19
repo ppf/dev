@@ -29,7 +29,7 @@ import (
 )
 
 func newTodoCmd() *cobra.Command {
-	var asJSON, all, forceDisk bool
+	var asJSON, all, forceDisk, waiting bool
 	var boss string
 	cmd := &cobra.Command{
 		Use:   "todo",
@@ -45,9 +45,14 @@ A decision for the user goes on the list with dev todo ask and its options; the 
 which ticks it and tells the boss. dev todo note keeps the boss's decisions, what the user said and open risks beside the list.
 dev todo take-over takes over an earlier boss's list for this project, of any kind (tmux, desktop app).
 --all prints every dev boss's list on this tmux server. If the server isn't running, --all and --boss <boss-name>
-read saved lists and show bosses as closed. --disk skips tmux entirely. File reads report source "disk" in JSON.`,
+read saved lists and show bosses as closed. --disk skips tmux entirely. File reads report source "disk" in JSON.
+--all --waiting prints, in Polish, only the open items that wait on the user now (not one with a start date ahead), closed bosses' too, one line each, with
+each open terminal prompt that none of them stands for, or that nothing waits; desktop app lists are not in it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if waiting && (!all || asJSON || forceDisk) {
+				return errors.New("--waiting goes with --all, without --json or --disk (which reads no worker)")
+			}
 			if all {
 				if boss != "" {
 					return errors.New("--all lists every boss: leave out --boss")
@@ -55,6 +60,9 @@ read saved lists and show bosses as closed. --disk skips tmux entirely. File rea
 				var c *tmux.Client
 				if !forceDisk {
 					c = todoTmux()
+				}
+				if waiting {
+					return printWaiting(cmd.OutOrStdout(), cmd.ErrOrStderr(), c)
 				}
 				return printAll(cmd.OutOrStdout(), cmd.ErrOrStderr(), c, asJSON)
 			}
@@ -121,6 +129,7 @@ read saved lists and show bosses as closed. --disk skips tmux entirely. File rea
 	list.Flags().BoolVar(&asJSON, "json", false, "print the JSON dev todo --json describes")
 	list.Flags().BoolVar(&all, "all", false, "every dev boss's list on this tmux server, as dev todo --all")
 	for _, read := range []*cobra.Command{cmd, list} {
+		read.Flags().BoolVar(&waiting, "waiting", false, "with --all: only what waits on the user (open items, terminal prompts), in Polish, one line each")
 		read.Flags().BoolVar(&forceDisk, "disk", false, "read saved files without contacting tmux, showing bosses as closed (use --all or --boss boss-… or --boss manager)")
 	}
 	cmd.AddCommand(list, newTodoSetCmd(&boss), newTodoAddCmd(&boss), newTodoAskCmd(&boss), newTodoAnswerCmd(&boss), newTodoStartCmd(&boss), newTodoDoingCmd(&boss), newTodoReopenCmd(&boss), newTodoOverruleCmd(&boss), newTodoAskingCmd(&boss), newTodoShowCmd(&boss), newTodoBoardCmd(&boss), newTodoDoneCmd(&boss), newTodoClearCmd(&boss), newTodoCheckCmd(&boss), newTodoNoteCmd(&boss), newTodoTakeOverCmd(&boss), newTodoTallyCmd(&boss), newTodoDecisionsCmd(&boss), newTodoRateCmd(&boss))
@@ -132,8 +141,14 @@ func newTodoSetCmd(boss *string) *cobra.Command {
 		Use:   "set [item...]",
 		Short: "Replace the list (items from the arguments, else stdin, one per line), numbered from 1",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo set"); err != nil {
+				return err
+			}
 			s, err := todoStore(*boss, false, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo set"); err != nil {
 				return err
 			}
 			items := make([]string, len(args))
@@ -281,6 +296,9 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 		Short: "Add an item (or put it in place of an open one, --replaces, which may leave out its text); prints its number",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo add"); err != nil {
+				return err
+			}
 			it.On, person = todo.Clean(it.On), todo.Clean(person)
 			waiting := cmd.Flags().Changed("waiting-for")
 			switch {
@@ -291,6 +309,9 @@ func newTodoAddCmd(boss *string) *cobra.Command {
 			}
 			s, closed, err := listStoreOf(*boss, false, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo add"); err != nil {
 				return err
 			}
 			switch {
@@ -459,6 +480,9 @@ One ask per decision: a new ask sharing its topic words with an open ask of the 
 with a new question warn too.`,
 		Args: cobra.RangeArgs(0, 1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo ask"); err != nil {
+				return err
+			}
 			replace := cmd.Flags().Changed("replaces")
 			switch {
 			case len(args) == 1:
@@ -580,6 +604,9 @@ with a new question warn too.`,
 				if err != nil {
 					return err
 				}
+				if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo ask"); err != nil {
+					return err
+				}
 				if !it.Quiet && s.Boss() != todo.ViaManager {
 					if todo.IsBossRestrictedType(it.Type) {
 						return fmt.Errorf("--decided cannot be used for --type %s: communication, preference, and custom-kind decisions go to the manager as an open dev todo ask", it.Type)
@@ -609,6 +636,9 @@ with a new question warn too.`,
 			}
 			s, err := todoStore(*boss, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo ask"); err != nil {
 				return err
 			}
 			if replace {
@@ -862,7 +892,7 @@ mark's why, --why or rule name, and the boss's note says so: "you answered #<n> 
 			if err != nil {
 				return fmt.Errorf("item number %q: %w", args[1], err)
 			}
-			c := tmux.New()
+			c := todoTmux()
 			if recommended {
 				if _, err := strconv.Atoi(args[2]); err == nil {
 					return errors.New("--recommended: name the recommended option by its label, not its number (options may move)")
@@ -989,6 +1019,9 @@ mark's why, --why or rule name, and the boss's note says so: "you answered #<n> 
 // managerPrompt is the manager and the user's latest pick in it, typed messages since or not, else their latest
 // prompt to it (a typed message), for an answer relayed from its coordinator pane.
 func managerPrompt(c *tmux.Client) (inbox.Boss, *inbox.Prompt, error) {
+	if err := refuseCodexManager(c, "dev todo answer --via manager"); err != nil {
+		return inbox.Boss{}, nil, err
+	}
 	notHere := errors.New("--via manager runs only in the manager's coordinator pane")
 	pane := os.Getenv("TMUX_PANE")
 	if pane == "" {
@@ -1134,6 +1167,9 @@ says what was done; an ask needs it: the user's answer, or why it is moot); run 
 boss is told. --text, the user's tick from a board, is refused in an agent's session.`,
 		Args: cobra.MinimumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo done"); err != nil {
+				return err
+			}
 			ids := make([]int, len(args))
 			for i, a := range args {
 				n, err := strconv.Atoi(a)
@@ -1168,6 +1204,9 @@ boss is told. --text, the user's tick from a board, is refused in an agent's ses
 			}
 			s, closed, err := listStore(*boss, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo done"); err != nil {
 				return err
 			}
 			s = s.WithResult(result)
@@ -1231,8 +1270,14 @@ desktop app boss every tick, is in the boss's next reminder. A desktop app boss 
 on stderr; the list still prints.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo check"); err != nil {
+				return err
+			}
 			s, closed, err := listStore(*boss, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo check"); err != nil {
 				return err
 			}
 			// Its rules first; a failure, as a lookup's, still prints the list
@@ -1276,7 +1321,11 @@ var viewPR = sidebar.ViewPR
 
 // baseline looks up the PR of an item just added or replaced, so what its PR does from now on is what its check
 // compares; a failure is only reported, as the item is on the list and the previews look it up again.
+// Skipped in the Codex manager so adding a PR link never runs host gh with GitHub credentials.
 func baseline(s todo.Store, stderr io.Writer) {
+	if os.Getenv(agent.CodexManagerEnv) != "" {
+		return
+	}
 	if err := s.Lookup(time.Now(), todo.LookupTTL, 0, viewPR); err != nil {
 		fmt.Fprintln(stderr, "⚠ dev todo: its PR not looked up: "+err.Error())
 	}
@@ -1329,6 +1378,9 @@ func newTodoNoteAddCmd(boss *string, kind string) *cobra.Command {
 		Long:  fmt.Sprintf("Add a %s note; prints its number. The text and --why are at most %d characters each (counted before anything is written); a list keeps %d notes plus its state note, see dev todo note.", kind, todo.MaxNote, todo.MaxNotes),
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo note "+kind); err != nil {
+				return err
+			}
 			n.Kind, n.Text, n.Why = kind, todo.Clean(args[0]), todo.Clean(n.Why)
 			now := time.Now()
 			if until != "" {
@@ -1344,6 +1396,9 @@ func newTodoNoteAddCmd(boss *string, kind string) *cobra.Command {
 			}
 			s, err := todoStore(*boss, true, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo note "+kind); err != nil {
 				return err
 			}
 			id, dropped, err := s.AddNoteDropping(n, now)
@@ -1369,12 +1424,18 @@ func newTodoNoteDropCmd(boss *string) *cobra.Command {
 		Short: "Remove note n (n3 or 3)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo note drop"); err != nil {
+				return err
+			}
 			id, err := strconv.Atoi(strings.TrimPrefix(strings.ToLower(args[0]), "n"))
 			if err != nil {
 				return fmt.Errorf("note number %q: %w", args[0], err)
 			}
 			s, err := todoStore(*boss, false, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo note drop"); err != nil {
 				return err
 			}
 			if err := s.DropNote(id, time.Now()); err != nil {
@@ -1392,8 +1453,14 @@ func newTodoClearCmd(boss *string) *cobra.Command {
 		Short: "Empty the list: its items leave the board's TO DO",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManagerTodoWrite(todoTmux(), *boss, "dev todo clear"); err != nil {
+				return err
+			}
 			s, err := todoStore(*boss, false, cmd.ErrOrStderr())
 			if err != nil {
+				return err
+			}
+			if err := refuseCodexManagerTodoWrite(todoTmux(), s.Boss(), "dev todo clear"); err != nil {
 				return err
 			}
 			now := time.Now()
@@ -1924,10 +1991,12 @@ func todoLine(it todo.Shown, now time.Time) string {
 			parts = append(parts, "due "+todo.FormatDue(it.Due, now.Location()))
 		}
 	}
-	if it.Overdue && (it.Due == 0 || now.Unix() < it.Due) {
-		parts = append(parts, "⚠ overdue ("+time.Unix(it.Until, 0).Format(todo.UntilLayout)+")")
-	} else if it.Until != 0 {
-		parts = append(parts, "until "+time.Unix(it.Until, 0).Format(todo.UntilLayout))
+	if it.Until != 0 {
+		if it.Overdue && now.Unix() >= it.Until {
+			parts = append(parts, "⚠ overdue ("+time.Unix(it.Until, 0).Format(todo.UntilLayout)+")")
+		} else {
+			parts = append(parts, "until "+time.Unix(it.Until, 0).Format(todo.UntilLayout))
+		}
 	}
 	if it.Link != "" {
 		parts = append(parts, it.Link)
@@ -2017,6 +2086,9 @@ func parseScheduleFlags(cmd *cobra.Command, it *todo.Item, priority, start, due 
 	}
 	if it.StartAt > 0 && it.Due > 0 && it.StartAt > it.Due {
 		return fmt.Errorf("--start %s is after --due %s", todo.FormatStart(it.StartAt, now.Location()), todo.FormatDue(it.Due, now.Location()))
+	}
+	if it.StartAt > 0 && it.Until > 0 && it.StartAt > it.Until {
+		return fmt.Errorf("--start %s is after --until %s", todo.FormatStart(it.StartAt, now.Location()), time.Unix(it.Until, 0).In(now.Location()).Format(todo.UntilLayout))
 	}
 	return nil
 }

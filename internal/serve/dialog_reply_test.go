@@ -2,6 +2,7 @@ package serve
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -36,12 +37,15 @@ func TestDialogReplyRoute(t *testing.T) {
 		{"no nonce", paired, `{"session":"w","key":"k","option":1}`, ReplySent, http.StatusBadRequest, 0},
 		{"no key", paired, `{"session":"w","nonce":"n","option":1}`, ReplySent, http.StatusBadRequest, 0},
 		{"no option", paired, `{"session":"w","nonce":"n","key":"k"}`, ReplySent, http.StatusBadRequest, 0},
+		{"an option and the terminal", paired, `{"session":"w","nonce":"n","key":"k","option":1,"terminal":true}`, ReplySent, http.StatusBadRequest, 0},
+		{"an option below none", paired, `{"session":"w","nonce":"n","key":"k","option":-1,"terminal":true}`, ReplySent, http.StatusBadRequest, 0},
+		{"to the terminal", paired, `{"session":"w","nonce":"n","key":"k","terminal":true}`, "terminal", http.StatusOK, 1},
 	} {
 		calls := 0
 		h := Handler(Config{Guard: paired, Pair: http.NotFoundHandler(), AnswersGuard: tt.guard,
 			ManagerDialogReply: func(r DialogReply, d *openbot.Device, _ func() bool) (DialogReplyResult, error) {
 				calls++
-				if r.Option != 2 || !r.Confirmed || d.Label != "iPhone" {
+				if (r.Option != 2 || !r.Confirmed) && (r.Option != 0 || !r.Terminal) || d.Label != "iPhone" {
 					t.Errorf("%s: got %+v from %+v", tt.name, r, d)
 				}
 				return DialogReplyResult{Result: tt.result}, nil
@@ -62,5 +66,26 @@ func TestDialogOptionScrubbedWhole(t *testing.T) {
 	d.scrub(func(s string) string { return strings.ReplaceAll(s, "/Users/an\nna", "~\n") })
 	if y, n := d.Options[0], d.Options[1]; y.Label != "Yes, allow rm ~" || y.Desc != "/x\nfor good" || n.Label != "No" || n.Desc != "" {
 		t.Errorf("got %+v", d.Options)
+	}
+}
+
+// A list the Mac read only part of is given with a mark, one it couldn't read at all as an error.
+func TestManagerDialogsUnread(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		dialogs []LiveDialog
+		err     error
+		code    int
+		unread  string
+	}{
+		{"read", []LiveDialog{{Session: "w"}}, nil, http.StatusOK, ""},
+		{"in part", []LiveDialog{{Session: "w"}}, errors.New("boom"), http.StatusOK, "1"},
+		{"not at all", nil, errors.New("boom"), http.StatusInternalServerError, ""},
+	} {
+		w := httptest.NewRecorder()
+		Config{ManagerDialogs: func() ([]LiveDialog, error) { return tt.dialogs, tt.err }}.managerDialogs(w, httptest.NewRequest(http.MethodGet, "/v1/manager/dialogs", nil))
+		if w.Code != tt.code || w.Header().Get(unreadHeader) != tt.unread || strings.Contains(w.Body.String(), `"session": "w"`) != (len(tt.dialogs) > 0) {
+			t.Errorf("%s: %d, unread %q, %s", tt.name, w.Code, w.Header().Get(unreadHeader), w.Body)
+		}
 	}
 }

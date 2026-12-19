@@ -9,6 +9,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/todo"
@@ -63,7 +64,7 @@ func needItems(items []todo.Shown) []sidebar.NeedItem {
 	out := make([]sidebar.NeedItem, len(items))
 	for i, it := range items {
 		out[i] = sidebar.NeedItem{ID: it.ID, Text: it.Text, On: it.On, Done: it.Done, Options: it.Options, Context: it.Context, Added: it.Added,
-			Check: it.Check, Until: it.Until, Overdue: it.Overdue, Status: it.Status, StatusOn: it.StatusOn, WorkersWorking: it.WorkersWorking, StartLate: it.StartLate, Quiet: it.Quiet,
+			Check: it.Check, Until: it.Until, Due: it.Due, Overdue: it.Overdue, Status: it.Status, StatusOn: it.StatusOn, WorkersWorking: it.WorkersWorking, StartLate: it.StartLate, Quiet: it.Quiet,
 			Column: it.Column, Assignee: sidebar.NeedAssignee{Kind: it.Assignee.Kind, Name: it.Assignee.Name}, WaitingFor: it.WaitingFor,
 			NeedsYou: it.NeedsYou, PartOf: it.PartOf, Now: it.Now, Progress: it.Progress}
 		if it.Started != nil {
@@ -456,8 +457,11 @@ func (m Model) sendNeed(r needRow, n int, k tea.KeyMsg) (Model, tea.Cmd) {
 	return next.(Model), cmd
 }
 
-// openCodeAsks reports t an OpenCode worker on a permission prompt, which its board answers through its server.
-func openCodeAsks(t tile) bool { return t.sess.Agent == "OpenCode" && t.deciding }
+// openCodeAsks reports t an OpenCode worker on a permission prompt, which its board answers through its server: not on
+// its question tool's form, answered in its terminal.
+func openCodeAsks(t tile) bool {
+	return t.sess.Agent == "OpenCode" && t.deciding && (t.question.Tool != agent.OpenCodeAsk || len(t.question.Questions) == 0)
+}
 
 // boardBosses are the bosses the board shows: this one and those under it; none (every boss's) on the manager's.
 func (m Model) boardBosses() []string {

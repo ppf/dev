@@ -7,7 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -36,7 +36,7 @@ func cachedLimits(t *testing.T, dir string, now time.Time) map[string]PoolLimits
 		t.Fatal(err)
 	}
 	byPool := map[string]PoolLimits{}
-	for _, l := range snap.Limits(0, now) {
+	for _, l := range snap.Limits(now) {
 		byPool[l.Pool] = l
 	}
 	return byPool
@@ -154,38 +154,47 @@ func TestRecordClaudeLimitsBrokenFile(t *testing.T) {
 	}
 }
 
-// Picks go by a Claude limit hit, never by what its windows say.
-func TestClaudeWindowsLeavePicks(t *testing.T) {
+// Picks go by the active Claude windows from claude-limits.json, however old: a low one is used, an empty one is out.
+func TestClaudeWindowsInPicks(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
 	agents := []string{"codex", "agy"}
-	picks := func(dir string) []any {
+	read := func(dir string) *QuotaSnapshot {
 		snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Now: now,
 			RunAgy: func(context.Context) ([]byte, error) {
-				return []byte("Gemini Models\tWeekly Limit Remaining\t3%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t96%\t2026-12-07T13:05:55Z\n" +
+				return []byte("Gemini Models\tWeekly Limit Remaining\t50%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t96%\t2026-12-07T13:05:55Z\n" +
 					"Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-13T11:34:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t100%\t1970-01-01T00:00:00Z\n"), nil
 			},
 			RunCodex: func(context.Context, string) ([]byte, error) {
-				return []byte(`{"rateLimits":{"primary":{"usedPercent":100,"windowDurationMins":300,"resetsAt":` + itoa(now.Add(time.Hour).Unix()) + `}}}`), nil
+				return []byte(`{"rateLimits":{"primary":{"usedPercent":40,"windowDurationMins":10080,"resetsAt":` + itoa(now.Add(100*time.Hour).Unix()) + `}}}`), nil
 			}})
 		if err != nil {
 			t.Fatal(err)
 		}
-		var all []any
-		for _, kind := range Kinds() {
-			res, err := Resolve(Request{Kind: kind, Agents: agents, Quota: snap, Now: now})
-			all = append(all, res, err)
-		}
-		res, err := ResolveReviewer(ReviewRequest{Author: "codex", Agents: agents, Quota: snap, Now: now})
-		return append(all, res, err, NextFallback("codex", []string{"claude", "codex", "agy"}, nil, snap, 0, now))
+		return snap
 	}
 	dir := t.TempDir()
-	if err := RecordClaudeLimits(dir, claudeStatus(97, now.Add(time.Hour), 100, now.Add(50*time.Hour)), now); err != nil {
+	// Claude at 8% weekly remaining, 2 hours stale
+	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 92, now.Add(10*time.Hour)), now.Add(-2*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
-	wantLimit(t, "Claude's week", cachedLimits(t, dir, now)["claude"].Week, LimitOut, 0, now)
-	if with, without := picks(dir), picks(t.TempDir()); !reflect.DeepEqual(with, without) {
-		t.Errorf("with Claude's windows low:\n%+v\nwithout them:\n%+v", with, without)
+	wantLimit(t, "Claude's week", cachedLimits(t, dir, now)["claude"].Week, LimitLow, 8, now.Add(-2*time.Hour))
+	snap := read(dir)
+	res, err := Resolve(Request{Kind: Feature, Agents: agents, Quota: snap, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Pick != opusMedium || len(res.Skipped) != 0 {
+		t.Fatalf("feature at 8%% = %v, skipped %+v; want %v", res.Pick, res.Skipped, opusMedium)
+	}
+	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 100, now.Add(10*time.Hour)), now.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if res, err = Resolve(Request{Kind: Feature, Agents: agents, Quota: read(dir), Now: now}); err != nil || res.Pick.Agent == "claude" {
+		t.Fatalf("feature at 0%% = %v, %v; want fallback", res.Pick, err)
+	}
+	if !slices.ContainsFunc(res.Skipped, func(sk SkippedOption) bool { return sk.Pool == "claude" }) {
+		t.Fatalf("expected claude to be skipped, got skipped=%+v", res.Skipped)
 	}
 }
 
@@ -207,7 +216,7 @@ func TestCodexLimitsShown(t *testing.T) {
 				return []byte(`{"rateLimits":{"primary":{"usedPercent":46,"windowDurationMins":10080,"resetsAt":` + itoa(weekReset.Unix()) +
 					`},"secondary":{"usedPercent":` + used + `,"windowDurationMins":300,"resetsAt":` + itoa(fiveReset.Unix()) + `}}}`), nil
 			}})
-		return snap.Limits(0, at)[1]
+		return snap.Limits(at)[1]
 	}
 	l := read(now)
 	wantLimit(t, "5h", l.FiveHour, LimitOK, 24, now)
@@ -263,7 +272,7 @@ func TestCodexLimitsFromSessionFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		l := snap.Limits(0, now)[1]
+		l := snap.Limits(now)[1]
 		wantLimit(t, "5h past its reset", l.FiveHour, LimitReset, -1, wrote)
 		wantLimit(t, "week", l.Week, LimitOK, 63, wrote)
 		if l.Error != errCodexLogin.Error() {
@@ -306,10 +315,10 @@ func TestAgyLimitsShown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gemini := snap.Limits(0, now)[2]
+	gemini := snap.Limits(now)[2]
 	wantLimit(t, "Gemini 5h", gemini.FiveHour, LimitOK, 96, now)
 	wantLimit(t, "Gemini week", gemini.Week, LimitLow, 3, now)
-	if five := snap.Limits(0, now)[3].FiveHour; five.State != LimitOK || *five.RemainingPct != 100 || five.ResetAt != nil {
+	if five := snap.Limits(now)[3].FiveHour; five.State != LimitOK || *five.RemainingPct != 100 || five.ResetAt != nil {
 		t.Errorf("a window not running = %+v; want agy's own 100%% without a reset", five)
 	}
 
@@ -320,7 +329,7 @@ func TestAgyLimitsShown(t *testing.T) {
 	if !errors.Is(err, agyErr) {
 		t.Errorf("err = %v, want %v", err, agyErr)
 	}
-	gemini = snap.Limits(0, later)[2]
+	gemini = snap.Limits(later)[2]
 	wantLimit(t, "Gemini 5h, agy failing", gemini.FiveHour, LimitOK, 96, now)
 	if gemini.Error != agyFailed {
 		t.Errorf("Error = %q, want %q", gemini.Error, agyFailed)
@@ -380,8 +389,8 @@ func TestClaudeDefaultAccount(t *testing.T) {
 	t.Setenv("HOME", home)
 	for dir, want := range map[string]string{"": "", filepath.Join(home, ".claude") + "/": "", "/work/": "/work"} {
 		t.Setenv("CLAUDE_CONFIG_DIR", dir)
-		if got := claudeAccount(); got != want {
-			t.Errorf("claudeAccount with %q = %q, want %q", dir, got, want)
+		if got := ClaudeAccount(); got != want {
+			t.Errorf("ClaudeAccount with %q = %q, want %q", dir, got, want)
 		}
 	}
 }
@@ -427,7 +436,7 @@ func TestCodexShownFiguresLeavePicks(t *testing.T) {
 	if left, known := snap.Remaining("codex", now); known {
 		t.Errorf("a pick's figure = %v, want none", left)
 	}
-	wantLimit(t, "5h", snap.Limits(0, now)[1].FiveHour, LimitLow, 3, now)
+	wantLimit(t, "5h", snap.Limits(now)[1].FiveHour, LimitLow, 3, now)
 
 	if err := os.MkdirAll(filepath.Join(home, "sessions"), 0o755); err != nil {
 		t.Fatal(err)
@@ -444,10 +453,10 @@ func TestCodexShownFiguresLeavePicks(t *testing.T) {
 	if left, known := snap.Remaining("codex", now); !known || left != 60 {
 		t.Errorf("a pick's figure = %v, %v; want the session file's 60", left, known)
 	}
-	wantLimit(t, "5h beside an older session file", snap.Limits(0, now)[1].FiveHour, LimitLow, 3, now)
+	wantLimit(t, "5h beside an older session file", snap.Limits(now)[1].FiveHour, LimitLow, 3, now)
 	session(now.Add(2 * time.Minute))
 	// Its week missing, the last one stays
-	wantLimit(t, "week", read(now.Add(3*time.Minute), "").Limits(0, now)[1].Week, LimitOK, 80, now)
+	wantLimit(t, "week", read(now.Add(3*time.Minute), "").Limits(now)[1].Week, LimitOK, 80, now)
 	if q := readQuotaCache(filepath.Join(dir, codexQuotaCacheFile)).Pools["codex"]; q.Known || q.FiveHour == nil || q.FiveHour.RemainingPct != 60 {
 		t.Errorf("cached of the session file: %+v; want its window, not known", q)
 	}
@@ -456,7 +465,7 @@ func TestCodexShownFiguresLeavePicks(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, codexQuotaCacheFile), []byte(`{"fetched_at":"2026-12-07T12:04:00Z","pools":{"codex":{"remaining_pct":5,"source":"codex-live","known":true}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wantLimit(t, "5h beside a cache without windows", read(now.Add(5*time.Minute), "").Limits(0, now)[1].FiveHour, LimitOK, 60, now.Add(2*time.Minute))
+	wantLimit(t, "5h beside a cache without windows", read(now.Add(5*time.Minute), "").Limits(now)[1].FiveHour, LimitOK, 60, now.Add(2*time.Minute))
 }
 
 func TestAgyHitSinceCache(t *testing.T) {
@@ -509,7 +518,7 @@ func TestAgyPartlyRead(t *testing.T) {
 	if err == nil {
 		t.Error("no error")
 	}
-	limits := snap.Limits(0, later)
+	limits := snap.Limits(later)
 	wantLimit(t, "Gemini 5h", limits[2].FiveHour, LimitOK, 96, later)
 	wantLimit(t, "Gemini week, not read", limits[2].Week, LimitOK, 40, now)
 	if limits[2].Error != agyPartly || limits[3].Error != "" {
@@ -528,7 +537,7 @@ func TestAgyPartlyRead(t *testing.T) {
 	last := later.Add(time.Minute)
 	snap, _ = ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: last,
 		RunAgy: func(context.Context) ([]byte, error) { asked = true; return nil, errors.New("offline") }})
-	limits = snap.Limits(0, last)
+	limits = snap.Limits(last)
 	wantLimit(t, "Gemini 5h, agy then failing", limits[2].FiveHour, LimitOK, 96, later)
 	wantLimit(t, "Gemini week, agy then failing", limits[2].Week, LimitOK, 40, now)
 	wantLimit(t, "Claude/GPT week, agy then failing", limits[3].Week, LimitOK, 50, later)
@@ -567,6 +576,82 @@ func TestAgyDisabledWindow(t *testing.T) {
 			t.Errorf("week %v: %+v; want no error, out only by the week", week, l)
 		}
 		wantLimit(t, "5h, long ago", cachedLimits(t, dir, now.Add(6*time.Hour))["agy-claude"].FiveHour, LimitUnknown, -1, now)
+	}
+}
+
+// Both windows disabled on an agy pool is a valid read with Known=false, no error, and no stale percentages.
+func TestAgyBothWindowsDisabled(t *testing.T) {
+	now := time.Date(2026, 12, 8, 10, 13, 0, 0, time.UTC)
+	const gemini = "Gemini Models\tWeekly Limit Remaining\t80%\t2026-12-13T07:05:55Z\nGemini Models\tFive Hour Limit Remaining\t90%\t2026-12-08T15:13:06Z\n"
+	const claudeBothDisabled = "Claude and GPT models\tWeekly Limit Remaining\tdisabled\t\nClaude and GPT models\tFive Hour Limit Remaining\tdisabled\t\n"
+	const geminiBothDisabled = "Gemini Models\tWeekly Limit Remaining\tdisabled\t\nGemini Models\tFive Hour Limit Remaining\tdisabled\t\n"
+
+	dir, asked := t.TempDir(), 0
+	read := func(at time.Time, windows bool, out string) *QuotaSnapshot {
+		t.Helper()
+		snap, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: at, Windows: windows,
+			RunAgy: func(context.Context) ([]byte, error) {
+				asked++
+				return []byte(out), nil
+			}})
+		if err != nil {
+			t.Fatalf("ReadQuota: %v", err)
+		}
+		return snap
+	}
+
+	read(now.Add(-10*time.Minute), true, gemini+"Claude and GPT models\tWeekly Limit Remaining\t50%\t2026-12-13T11:34:00Z\nClaude and GPT models\tFive Hour Limit Remaining\t70%\t2026-12-08T12:00:00Z\n")
+	snap := read(now, true, gemini+claudeBothDisabled)
+	if _, known := snap.Remaining("agy-claude", now); known {
+		t.Fatal("both windows disabled should leave agy-claude Known=false")
+	}
+	l := snap.Limits(now)[3]
+	wantLimit(t, "5h", l.FiveHour, LimitDisabled, -1, now)
+	wantLimit(t, "week", l.Week, LimitDisabled, -1, now)
+	if l.Error != "" || l.Out {
+		t.Errorf("agy-claude limits = %+v; want no error and not out", l)
+	}
+
+	// Display read within TTL reuses cached disabled state without calling agy again.
+	later := now.Add(time.Minute)
+	read(later, true, "")
+	if asked != 2 {
+		t.Fatalf("display read asked %d times, want 2 (reused cache)", asked)
+	}
+	clCached := cachedLimits(t, dir, later)["agy-claude"]
+	wantLimit(t, "cached 5h", clCached.FiveHour, LimitDisabled, -1, now)
+	wantLimit(t, "cached week", clCached.Week, LimitDisabled, -1, now)
+	if clCached.Error != "" {
+		t.Errorf("cached error = %q, want empty", clCached.Error)
+	}
+
+	// Pick read (Windows=false) re-queries agy instead of reusing disabled windows.
+	read(later, false, gemini+claudeBothDisabled)
+	if asked != 3 {
+		t.Fatalf("pick read asked %d times, want 3", asked)
+	}
+
+	// Both pools completely disabled still updates display cache cleanly.
+	read(now.Add(10*time.Minute), true, geminiBothDisabled+claudeBothDisabled)
+	allCached := cachedLimits(t, dir, now.Add(11*time.Minute))
+	for _, pool := range []string{"agy-gemini", "agy-claude"} {
+		if allCached[pool].FiveHour.State != LimitDisabled || allCached[pool].Week.State != LimitDisabled || allCached[pool].Error != "" {
+			t.Errorf("%s = %+v; want both windows disabled without error", pool, allCached[pool])
+		}
+	}
+
+	// An unreadable pool after a both-disabled cache entry must not be treated as fresh on the next display read.
+	atErr := now.Add(20 * time.Minute)
+	if _, err := ReadQuota(context.Background(), QuotaReader{StateDir: dir, Allowed: []string{"agy"}, Now: atErr, Windows: true,
+		RunAgy: func(context.Context) ([]byte, error) {
+			asked++
+			return []byte(claudeBothDisabled), nil
+		}}); err == nil {
+		t.Fatal("missing agy-gemini should return an error")
+	}
+	read(atErr.Add(time.Minute), true, geminiBothDisabled+claudeBothDisabled)
+	if asked != 6 {
+		t.Fatalf("asked = %d, want 6 (error cache entry must not be reused as fresh)", asked)
 	}
 }
 
@@ -702,4 +787,192 @@ func TestFailedText(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestLimitLowBoundary(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	reset := now.Add(48 * time.Hour)
+
+	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 90, reset), now); err != nil {
+		t.Fatal(err)
+	}
+	wantLimit(t, "10% left", cachedLimits(t, dir, now)["claude"].Week, LimitLow, 10, now)
+
+	later := now.Add(time.Minute)
+	if err := RecordClaudeLimits(dir, claudeStatus(0, time.Time{}, 89, reset.Add(time.Hour)), later); err != nil {
+		t.Fatal(err)
+	}
+	wantLimit(t, "11% left", cachedLimits(t, dir, later)["claude"].Week, LimitOK, 11, later)
+}
+
+func TestRecordClaudeLimitsActiveSession(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	fiveReset, weekReset := now.Add(2*time.Hour), now.Add(80*time.Hour)
+	record := func(at time.Time, id string, cost, five, week float64) {
+		t.Helper()
+		st := claudeStatus(five, fiveReset, week, weekReset)
+		st.SessionID, st.Cost, st.CostOK = id, cost, true
+		if err := RecordClaudeLimits(dir, st, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	claude := func(at time.Time) PoolLimits { t.Helper(); return cachedLimits(t, dir, at)["claude"] }
+
+	// Active session s1 and idle session s2 both see initial 80% week use
+	record(now, "s1", 1.0, 40, 80)
+	record(now.Add(time.Minute), "s2", 0.5, 40, 80)
+	wantLimit(t, "initial week", claude(now).Week, LimitOK, 20, now)
+
+	// After a manual reset at the same ResetAt, an active turn (higher cost) lowers use
+	resetAt := now.Add(5 * time.Minute)
+	record(resetAt, "s1", 1.5, 5, 10)
+	wantLimit(t, "5h after manual reset", claude(resetAt).FiveHour, LimitOK, 95, resetAt)
+	wantLimit(t, "week after manual reset", claude(resetAt).Week, LimitOK, 90, resetAt)
+
+	// An idle session sending its frozen old figures does not overwrite the reset or refresh At
+	record(resetAt.Add(time.Minute), "s2", 0.5, 40, 80)
+	wantLimit(t, "5h after idle s2", claude(resetAt.Add(time.Minute)).FiveHour, LimitOK, 95, resetAt)
+	wantLimit(t, "week after idle s2", claude(resetAt.Add(time.Minute)).Week, LimitOK, 90, resetAt)
+
+	// Another active turn with unchanged UsedPct refreshes At so the window doesn't go stale after 30m
+	refreshed := resetAt.Add(35 * time.Minute)
+	record(refreshed, "s1", 2.0, 5, 10)
+	wantLimit(t, "week refreshed At", claude(refreshed).Week, LimitOK, 90, refreshed)
+	q := readClaudePool(dir, refreshed)
+	if !q.Known || !q.At.Equal(refreshed) {
+		t.Errorf("readClaudePool = %+v; want Known=true, At=%v", q, refreshed)
+	}
+
+	// Unseen session after manual reset does not revert it
+	record(refreshed.Add(time.Minute), "s3-unseen", 0.5, 40, 80)
+	wantLimit(t, "5h after unseen s3", claude(refreshed.Add(time.Minute)).FiveHour, LimitOK, 95, refreshed)
+	wantLimit(t, "week after unseen s3", claude(refreshed.Add(time.Minute)).Week, LimitOK, 90, refreshed)
+
+	// Stale reading from a second active session (costUp, lower UsedPct) does not overwrite higher usage
+	record(refreshed.Add(2*time.Minute), "s3-unseen", 0.8, 30, 30)
+	wantLimit(t, "week raised by s3", claude(refreshed.Add(2*time.Minute)).Week, LimitOK, 70, refreshed.Add(2*time.Minute))
+	record(refreshed.Add(3*time.Minute), "s1", 2.5, 5, 10)
+	wantLimit(t, "week not lowered by stale active s1", claude(refreshed.Add(3*time.Minute)).Week, LimitOK, 70, refreshed.Add(2*time.Minute))
+
+	// Activity solely from UsedPct change (without cost increase) updates and can drop on reset
+	record(refreshed.Add(4*time.Minute), "s1", 2.5, 35, 10)
+	wantLimit(t, "5h raised without cost increase", claude(refreshed.Add(4*time.Minute)).FiveHour, LimitOK, 65, refreshed.Add(4*time.Minute))
+	record(refreshed.Add(5*time.Minute), "s3-unseen", 0.8, 30, 5)
+	wantLimit(t, "week lowered on reset without cost increase", claude(refreshed.Add(5*time.Minute)).Week, LimitOK, 95, refreshed.Add(5*time.Minute))
+
+	// Cost restarting from a lower value records the new baseline and becomes active on the next increase
+	record(refreshed.Add(6*time.Minute), "s1", 0.1, 35, 5)
+	laterCost := refreshed.Add(40 * time.Minute)
+	record(laterCost, "s1", 0.3, 35, 5)
+	wantLimit(t, "5h refreshed after cost restart", claude(laterCost).FiveHour, LimitOK, 65, laterCost)
+}
+
+func TestRecordClaudeLimitsEdgeCases(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+
+	t.Run("nil to value at unchanged cost", func(t *testing.T) {
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		fiveReset, weekReset := now.Add(2*time.Hour), now.Add(80*time.Hour)
+
+		// First report has cost only, no rate limits
+		if err := RecordClaudeLimits(dir, agent.Status{SessionID: "s1", Cost: 0.5, CostOK: true}, now); err != nil {
+			t.Fatal(err)
+		}
+		// Second report at the exact same cost brings rate limits for the first time
+		st := claudeStatus(15, fiveReset, 20, weekReset)
+		st.SessionID, st.Cost, st.CostOK = "s1", 0.5, true
+		if err := RecordClaudeLimits(dir, st, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		l := cachedLimits(t, dir, now.Add(time.Minute))["claude"]
+		wantLimit(t, "5h nil->value", l.FiveHour, LimitOK, 85, now.Add(time.Minute))
+		wantLimit(t, "week nil->value", l.Week, LimitOK, 80, now.Add(time.Minute))
+	})
+
+	t.Run("new ResetsAt at unchanged cost and pct", func(t *testing.T) {
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		fiveReset1 := now.Add(2 * time.Hour)
+		st := claudeStatus(0, fiveReset1, 0, time.Time{})
+		st.SessionID, st.Cost, st.CostOK = "s1", 1.0, true
+		if err := RecordClaudeLimits(dir, st, now); err != nil {
+			t.Fatal(err)
+		}
+
+		later := now.Add(3 * time.Hour)
+		fiveReset2 := later.Add(5 * time.Hour)
+		st2 := claudeStatus(0, fiveReset2, 0, time.Time{})
+		st2.SessionID, st2.Cost, st2.CostOK = "s1", 1.0, true
+		if err := RecordClaudeLimits(dir, st2, later); err != nil {
+			t.Fatal(err)
+		}
+		l := cachedLimits(t, dir, later)["claude"].FiveHour
+		wantLimit(t, "5h new reset", l, LimitOK, 100, later)
+		if l.ResetAt == nil || !l.ResetAt.Equal(fiveReset2) {
+			t.Errorf("ResetAt = %v, want %v", l.ResetAt, fiveReset2)
+		}
+	})
+
+	t.Run("At refresh does not hide rate_limit hit", func(t *testing.T) {
+		state := t.TempDir()
+		t.Setenv("XDG_STATE_HOME", state)
+		dir := filepath.Join(state, "dev")
+		now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		fiveReset := now.Add(2 * time.Hour)
+
+		st := claudeStatus(95, fiveReset, 0, time.Time{})
+		st.SessionID, st.Cost, st.CostOK = "s1", 1.0, true
+		if err := RecordClaudeLimits(dir, st, now); err != nil {
+			t.Fatal(err)
+		}
+		hitAt := now.Add(time.Minute)
+		resetMin := fiveReset.Truncate(time.Minute)
+		if err := Log(Entry{Event: "rate_limit", Session: "w", Agent: "claude", Time: hitAt, ResetAt: &resetMin}); err != nil {
+			t.Fatal(err)
+		}
+
+		// Active turn with unchanged UsedPct refreshes At after the hit
+		st.Cost = 1.5
+		if err := RecordClaudeLimits(dir, st, now.Add(2*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		l := cachedLimits(t, dir, now.Add(2*time.Minute))["claude"]
+		wantLimit(t, "5h hit still shown", l.FiveHour, LimitOut, 0, hitAt)
+		if !l.Out {
+			t.Errorf("expected pool to remain out after unchanged UsedPct refresh, got %+v", l)
+		}
+	})
+
+	t.Run("one-week session pruning", func(t *testing.T) {
+		dir := t.TempDir()
+		now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+		st1 := claudeStatus(10, now.Add(2*time.Hour), 0, time.Time{})
+		st1.SessionID, st1.Cost, st1.CostOK = "old-session", 1.0, true
+		if err := RecordClaudeLimits(dir, st1, now); err != nil {
+			t.Fatal(err)
+		}
+
+		afterWeek := now.Add(8 * 24 * time.Hour)
+		st2 := claudeStatus(20, afterWeek.Add(2*time.Hour), 0, time.Time{})
+		st2.SessionID, st2.Cost, st2.CostOK = "new-session", 0.5, true
+		if err := RecordClaudeLimits(dir, st2, afterWeek); err != nil {
+			t.Fatal(err)
+		}
+
+		all, err := readClaudeLimits(filepath.Join(dir, claudeLimitsFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, exists := all[""].Sessions["old-session"]; exists {
+			t.Errorf("old-session should have been pruned after 1 week: %+v", all[""].Sessions)
+		}
+		if _, exists := all[""].Sessions["new-session"]; !exists {
+			t.Errorf("new-session should be present: %+v", all[""].Sessions)
+		}
+	})
 }

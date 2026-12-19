@@ -34,7 +34,11 @@ func newNewCmd() *cobra.Command {
 		Short: "Open the project picker in a popup: a project's boss, or with ctrl-o its plain session (prefix+0)",
 		Args:  cobra.NoArgs,
 		RunE: func(*cobra.Command, []string) error {
-			return sidebar.OpenPicker(tmux.New(), client)
+			c := tmux.New()
+			if err := refuseCodexManager(c, "dev new"); err != nil {
+				return err
+			}
+			return sidebar.OpenPicker(c, client)
 		},
 	}
 	cmd.Flags().StringVar(&client, "client", "", "client tty to show the popup on (default: tmux's current client)")

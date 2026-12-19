@@ -23,6 +23,10 @@ import (
 )
 
 func newRootCmd() *cobra.Command {
+	return newRootCmdWith(false)
+}
+
+func newRootCmdWith(skipManagerProfileCheck bool) *cobra.Command {
 	root := &cobra.Command{
 		Use:               "dev [project [worktree]]",
 		Short:             "tmux workspace launcher for Claude Code agents",
@@ -32,6 +36,22 @@ func newRootCmd() *cobra.Command {
 		ValidArgsFunction: completeArgs,
 		Version:           selfreload.Version(),
 		PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+			if mark := os.Getenv(agent.CodexManagerEnv); mark != "" && !managerStateHook(cmd, mark) && !managerMCPCmd(cmd) {
+				if os.Getenv(agent.MarkerEnv) != agent.Codex {
+					return errors.New("Codex manager requires DEV_AGENT=codex")
+				}
+				for _, key := range []string{"TMUX", "TMUX_PANE", "HOME", "CODEX_HOME", "PATH"} {
+					if os.Getenv(key) == "" {
+						return fmt.Errorf("Codex manager requires %s", key)
+					}
+				}
+				// A removed hook cannot report its own absence.
+				if !skipManagerProfileCheck {
+					if err := checkCurrentManagerProfile(false); err != nil {
+						return fmt.Errorf("Codex manager profile: %w", err)
+					}
+				}
+			}
 			if agent.InBot() && !inBotCommand(cmd) {
 				if openBotNoopHook(cmd) {
 					cmd.RunE = func(*cobra.Command, []string) error { return nil }
@@ -57,6 +77,9 @@ func newRootCmd() *cobra.Command {
 	})
 	root.SetVersionTemplate("{{.Version}}\n")
 	root.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := refuseCodexManager(tmux.New(), "dev"); err != nil {
+			return err
+		}
 		if len(args) == 0 {
 			return runPicker(cmd, agent.Start{})
 		}
@@ -64,12 +87,27 @@ func newRootCmd() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return openProject(cmd, args[0], wt, false, nil, "", "", agent.Start{})
+		_, err = openProject(cmd, args[0], wt, false, false, nil, "", "", agent.Start{})
+		return err
 	}
-	root.AddCommand(newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
+	root.AddCommand(newCallCmd(), newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
-		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newOpenCodeRunCmd(), newOpenCodeBridgeCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newRulesCmd(), newChannelsCmd(), newManagerCmd())
+		newDeliveredCmd(), newDesktopCmd(), newTodoCmd(), newServeCmd(), newAgyDialogCmd(), newOpenCodeRunCmd(), newOpenCodeBridgeCmd(), newNotifyUnansweredCmd(), newNotifyCardCmd(), newMemoryCmd(), newLimitsCmd(), newBotCmd(), newRulesCmd(), newChannelsCmd(), newRoutinesCmd(), newManagerCmd(), newOversightCmd(), newStatusCmd())
 	return root
+}
+
+// managerMCPCmd reports whether cmd is `dev manager mcp`, which runs its own stronger live verification.
+func managerMCPCmd(cmd *cobra.Command) bool {
+	return cmd.Name() == "mcp" && cmd.Parent() != nil && cmd.Parent().Name() == "manager" && cmd.Parent().Parent() == cmd.Root()
+}
+
+// Let state --codex verify the launch marker and return structured refusals.
+func managerStateHook(cmd *cobra.Command, mark string) bool {
+	if mark == herd.Manager || cmd.Parent() != cmd.Root() || cmd.Name() != "state" {
+		return false
+	}
+	codex, err := cmd.Flags().GetBool("codex")
+	return err == nil && codex
 }
 
 func openBotNoopHook(cmd *cobra.Command) bool {
@@ -102,6 +140,7 @@ func Execute() {
 	inbox.OnManagerPendingWake = func(socket string, n inbox.Note) {
 		triggerManagerWake(tmux.New(), socket, false, n.Kind)
 	}
+	inbox.AgyCardOnPage = cardOnPage
 	// A bad DEV_INBOX_COLLECT stops every command; its error is printed below, with the pause in a popup
 	err := parseCollect()
 	if err == nil {
@@ -132,7 +171,7 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 		}
 		return nil
 	}
-	projects, _, err := loadProjects(cmd)
+	projects, path, err := loadProjects(cmd)
 	if err != nil {
 		return err
 	}
@@ -151,31 +190,47 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 	if err := open.RestoreOnce(c, os.Getenv("HOME"), cmd.OutOrStdout()); err != nil {
 		return err
 	}
-	return herd.Open(c, res.Project.Name, dir, "", start, new(herd.BossStart("", res.Project.BossEffort, start)))
+	fresh := start
+	if _, missing := c.Run("has-session", "-t", tmux.SessionTarget(herd.SessionName(res.Project.Name))); missing != nil {
+		cfg, err := config.Selector(path)
+		if err != nil {
+			return err
+		}
+		if fresh, err = bossOnFable(cmd, cfg, config.MergeModels(cfg.Models, res.Project.Models), "", start); err != nil {
+			return err
+		}
+	}
+	return herd.Open(c, res.Project.Name, dir, "", start, new(herd.BossStart("", res.Project.BossEffort, fresh)))
 }
 
 // openProject opens project name, or its worktree wt (created when missing) when wt is set; detach
 // creates the session without attaching and sends messages to stderr, keeping stdout for results;
-// agentCmd starts in a new session's Agent pane ("" = claude), a claude with start's model and effort.
-func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(string) error, agentCmd, boss string, start agent.Start) error {
+// agentCmd starts in a new session's Agent pane ("" = claude), a claude with start's model and effort; with fresh
+// (the caller saw no session) one that exists by now is refused. created is whether this call made the session, also
+// with an error.
+func openProject(cmd *cobra.Command, name, wt string, detach, fresh bool, mark func(string) error, agentCmd, boss string, start agent.Start) (created bool, err error) {
+	return openProjectWith(tmux.New(), cmd, name, wt, detach, fresh, mark, agentCmd, boss, start)
+}
+
+func openProjectWith(c *tmux.Client, cmd *cobra.Command, name, wt string, detach, fresh bool, mark func(string) error, agentCmd, boss string, start agent.Start) (created bool, err error) {
 	// Rejected rather than sanitized: a typo must not become a different branch.
 	if wt != "" && worktree.Sanitize(wt) != wt {
-		return fmt.Errorf("invalid worktree name %q: only A-Za-z0-9._/- allowed", wt)
+		return false, fmt.Errorf("invalid worktree name %q: only A-Za-z0-9._/- allowed", wt)
 	}
 	projects, path, err := loadProjects(cmd)
 	if err != nil {
-		return err
+		return false, err
 	}
 	p, ok := config.Find(projects, name)
 	if !ok {
 		stderr := cmd.ErrOrStderr()
 		fmt.Fprintf(stderr, "❌ Project '%s' not found in %s\n", name, path)
 		printAvailable(stderr, projects)
-		return fmt.Errorf("%w: project %q not found", open.ErrShown, name)
+		return false, fmt.Errorf("%w: project %q not found", open.ErrShown, name)
 	}
 	dir, err := p.Dir()
 	if err != nil {
-		return err
+		return false, err
 	}
 	out := cmd.OutOrStdout()
 	if detach {
@@ -185,9 +240,26 @@ func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(str
 		os.Stdout = os.Stderr
 		defer func() { os.Stdout = stdout }()
 	}
-	c := tmux.New()
-	rules := func(dir string) (string, error) { return codexWorkerRules(c, cmd.ErrOrStderr(), dir, p.Name) }
-	return open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark, CodexRules: rules, Boss: boss, Start: start}, out)
+	rules := func(dir string) (string, error) {
+		var workerProject string
+		if mark != nil {
+			workerProject = p.Name
+		}
+		return codexSessionRules(c, cmd.ErrOrStderr(), dir, workerProject)
+	}
+	subagent := ""
+	codexApprovalHook := false
+	if mark != nil {
+		if subagent, err = workerSubagent(cmd, path, agentCmd, start); err != nil {
+			return false, err
+		}
+		if agentCmd == agent.Codex {
+			codexApprovalHook = useCodexApprovalHook(c, cmd.ErrOrStderr())
+		}
+	}
+	err = open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, New: fresh, Created: &created, Agent: agentCmd, Mark: mark,
+		WorkerGoTrimpath: p.WorkerGoTrimpath, CodexRules: rules, CodexApprovalHook: codexApprovalHook, Boss: boss, Start: start, SubagentModel: subagent}, out)
+	return created, err
 }
 
 // printAvailable lists the project names.

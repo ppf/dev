@@ -244,6 +244,10 @@ func (s Store) hasRuleFeedbackPause(ruleID int, ruleSHA string, approvedAt time.
 				if err := json.Unmarshal(ev.Data, &rt); err != nil {
 					return fmt.Errorf("corrupt rating row in journal %q: %w", ev.Project, err)
 				}
+				// Unverified chat-batch ratings and undo rows never pause active rules.
+				if ev.Actor != "user" || ev.Via == ViaOpenBotChat || rt.Unverified || rt.BatchID != "" || rt.Verdict == "cleared" {
+					break
+				}
 				if rt.Verdict == "disagree" && matchedSettles[projSeq{project: ev.Project, seq: rt.DecisionSeq}] && ev.At.After(approvedAt) {
 					pauseWhy = cmp.Or(rt.WhyNot, "disagree rating")
 				}

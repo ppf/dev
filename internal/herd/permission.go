@@ -2,9 +2,11 @@ package herd
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 
@@ -12,6 +14,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/textcheck"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -22,6 +25,9 @@ type Permission struct {
 	Options                 []PermissionOption
 	// Typing: the cursor isn't on a plain Yes or No; the user may be adding words (tab to amend), and a digit would join them
 	Typing bool
+	// Counting: Claude denies the call itself in DeniesIn seconds, unless a key stops that. Its line is not in Head or Note.
+	Counting bool
+	DeniesIn int
 }
 
 type PermissionOption struct {
@@ -48,16 +54,16 @@ func ParsePermission(capture string) (Permission, bool) {
 	}
 	cursor := d.option(d.cursor)
 	p := Permission{Title: d.title, Typing: cursor < 0 || d.opts[cursor].desc != "" || d.opts[cursor].label != "Yes" && d.opts[cursor].label != "No"}
-	width := screenWidth(capture)
-	frame := func(l string) bool { return strings.HasPrefix(l, "╌") && isRule(l) && ansi.StringWidth(l) >= width }
-	if first := slices.IndexFunc(asks, frame); first < 0 {
+	if first, last := frameOf(asks, screenWidth(capture)); first < 0 {
 		p.Body = block(asks)
 	} else {
-		last := len(asks) - 1
-		for !frame(asks[last]) {
-			last--
-		}
 		p.Head, p.Note = block(asks[:first]), block(asks[last+1:])
+		// Only outside the frame: inside it is the command's or file's own text
+		for _, part := range []*string{&p.Head, &p.Note} {
+			if rest, left, ok := cutCountdown(*part); ok {
+				*part, p.Counting, p.DeniesIn = rest, true, left
+			}
+		}
 		if last > first {
 			p.Body = block(unbarred(asks[first+1 : last]))
 		}
@@ -73,6 +79,69 @@ func ParsePermission(capture string) (Permission, bool) {
 	}
 	return p, true
 }
+
+// countdown is the line of a prompt that Claude answers itself, with a No, when nobody does in time.
+var countdown = regexp.MustCompile(`^⚠ Claude Code will automatically block this request in (\d+):(\d\d)(?:, to avoid holding up an unattended session)?$`)
+
+// cutCountdown is text without its countdown line and the seconds left on it.
+func cutCountdown(text string) (rest string, left int, ok bool) {
+	lines := strings.Split(text, "\n")
+	i, j, left, ok := countdownAt(lines)
+	if !ok {
+		return text, 0, false
+	}
+	return block(slices.Delete(lines, i, j)), left, true
+}
+
+// countdownAt is where the countdown line is in lines, lines[i:j] as a narrow screen wraps it, and the seconds left on it.
+func countdownAt(lines []string) (i, j, left int, ok bool) {
+	for i := range lines {
+		for j := min(i+3, len(lines)); j > i; j-- {
+			words := strings.Join(strings.Fields(strings.Join(lines[i:j], " ")), " ")
+			m := countdown.FindStringSubmatch(words)
+			if m == nil {
+				continue
+			}
+			minutes, _ := strconv.Atoi(m[1])
+			seconds, _ := strconv.Atoi(m[2])
+			return i, j, minutes*60 + seconds, true
+		}
+	}
+	return 0, 0, 0, false
+}
+
+// frameOf is the first and the last ╌ rule in asks, a prompt's lines on a screen width wide: its command or file is
+// between them. first is -1 for none.
+func frameOf(asks []string, width int) (first, last int) {
+	frame := func(l string) bool { return strings.HasPrefix(l, "╌") && isRule(l) && ansi.StringWidth(l) >= width }
+	first = slices.IndexFunc(asks, frame)
+	for last = len(asks) - 1; last > first && !frame(asks[last]); last-- {
+	}
+	return first, last
+}
+
+// steady is asks, a whole prompt's lines above its title on a screen width wide, without the time left on its countdown
+// line: with it the same prompt would be another one each second, to a reply from the page and to the wait for a key to
+// take. Only outside the frame: inside it the time is the command's or file's own text, a part of what an answer allows.
+// With no frame nothing says whose text it is, and the time stays.
+func steady(asks []string, width int) []string {
+	first, last := frameOf(asks, width)
+	if first < 0 {
+		return asks
+	}
+	out := slices.Clone(asks)
+	for _, part := range [][]string{out[:first], out[last+1:]} {
+		if i, j, _, ok := countdownAt(part); ok {
+			for k := i; k < j; k++ {
+				part[k] = clockTime.ReplaceAllString(part[k], "")
+			}
+		}
+	}
+	return out
+}
+
+// clockTime is the time left, the only digits of a countdown line.
+var clockTime = regexp.MustCompile(`\d+:\d\d`)
 
 // asked is the lines of d, capture's dialog, from its top rule to its title; ok=false when some are off screen. The
 // rule starts at the left edge and is as wide as the screen: a line of a file's or command's own ─ is indented, and the
@@ -149,25 +218,49 @@ func (p Permission) Asks(q agent.QuestionDetail) bool {
 	for _, o := range p.Options {
 		texts = append(texts, o.Label, o.Desc)
 	}
-	text := strings.Join(texts, "\n")
-	if strings.ContainsFunc(text, unseen) || plainVariant.MatchString(text) || strings.Contains(q.Command+q.File+q.URL, "\u00a0") {
+	if _, found := MarkUnseen(strings.Join(texts, "\n")); found || strings.Contains(q.Command+q.File+q.URL, "\u00a0") {
 		return false
 	}
 	return (q.Command == "" || wraps(p.Body, q.Command)) && (q.URL == "" || p.fetches(q.URL)) && (q.File == "" || p.names(q.File, q.Cwd))
 }
-
-// plainVariant is an emoji's selector after a plain letter or digit, where it can't be seen; a keycap (1, selector, U+20E3) can.
-var plainVariant = regexp.MustCompile(`[\x00-"$-)+-/:-\x7f]\x{fe0f}|[0-9#*]\x{fe0f}(?:[^\x{20e3}]|$)`)
 
 // unseen is a character a reader can't see, or that moves others: controls, bidi marks, fillers, selectors of a variant.
 func unseen(r rune) bool {
 	switch r {
 	case '\n', '\t', '\u00a0', '\ufe0f': // the last one is in many emoji
 		return false
-	case '\u2800': // a braille cell without dots
-		return true
 	}
-	return !unicode.IsPrint(r) || unicode.In(r, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector)
+	return !unicode.IsPrint(r) || textcheck.Invisible(r)
+}
+
+// MarkUnseen is text with each character a reader can't see, or that moves others, written out as [U+202E]; found is
+// whether there was one. An emoji's selector is seen only on its emoji or in a keycap (1, selector, U+20E3), a combining
+// mark only on a letter, a digit, a seen mark or a keycap's selector: on a path's slash it would change the next name.
+func MarkUnseen(text string) (marked string, found bool) {
+	var b strings.Builder
+	rs := []rune(text)
+	based := false   // a seen character stands before, for a selector to show on
+	carries := false // and it is one a mark shows on
+	for i, r := range rs {
+		hidden, keycap := unseen(r), false
+		switch {
+		case r == '\ufe0f':
+			keycap = i > 0 && strings.ContainsRune("0123456789#*", rs[i-1]) && i+1 < len(rs) && rs[i+1] == '\u20e3'
+			hidden = !based || !keycap && !unicode.Is(textcheck.EmojiBase, rs[i-1])
+		case unicode.IsMark(r):
+			hidden = hidden || !carries
+		}
+		if hidden {
+			fmt.Fprintf(&b, "[U+%04X]", r)
+			found, based, carries = true, false, false
+			continue
+		}
+		based = unicode.IsMark(r) || !unicode.IsSpace(r)
+		bare := (r == '#' || r == '*') && i+1 < len(rs) && rs[i+1] == '\u20e3' // a keycap with no selector
+		carries = keycap || bare || r != '\ufe0f' && (unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r))
+		b.WriteRune(r)
+	}
+	return b.String(), found
 }
 
 // wraps is whether body is text as a screen wraps it: the same words, a gap wherever text has one. Only a line's end may

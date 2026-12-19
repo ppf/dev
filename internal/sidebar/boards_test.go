@@ -91,6 +91,7 @@ func TestBoardLinks(t *testing.T) {
 		{boardsMsg{}, " TO DO  Mac off · Tailscale off · n", nil},
 		{boardsMsg{urls: BoardURLs{Mac: mac.url}}, " TO DO  Mac · Tailscale off · n", []link{mac}},
 		{boardsMsg{err: failed}, " TO DO  Mac · Tailscale error · n", []link{{0, 8, 11, LocalBoard, true}}},
+		{boardsMsg{urls: BoardURLs{Mac: mac.url}, err: failed}, " TO DO  Mac · Tailscale error · n", []link{mac}},
 	} {
 		m := withBoards(both, c.msg)
 		f := m.render()

@@ -21,6 +21,9 @@ const OptQuestion = "@agent_question"
 // AskUserQuestion is Claude's question tool.
 const AskUserQuestion = "AskUserQuestion"
 
+// OpenCodeAsk is OpenCode's question tool: a Question of it has the Questions its form asks.
+const OpenCodeAsk = "question"
+
 // maxDetail bounds each text kept (a command, a question, an option's description): the option is read on
 // every boss refresh, and tmux caps a command's size.
 const maxDetail = 300
@@ -37,6 +40,8 @@ type Question struct {
 	URL         string `json:"url,omitempty"`
 	Description string `json:"description,omitempty"`
 	Questions   []Ask  `json:"questions,omitempty"`
+	// Taken is another call of the pane, which the user took to the terminal while this one waits on the manager page
+	Taken string `json:"taken,omitempty"`
 }
 
 // Ask is one of AskUserQuestion's questions.
@@ -164,10 +169,10 @@ func HookPick(input []byte) []Pick {
 	return picks
 }
 
-// Ask is what q asks in one line: AskUserQuestion's first question with its options' labels and how many
-// follow it, or the tool a permission is for with its command, file or URL.
+// Ask is what q asks in one line: the first question of AskUserQuestion, or of an OpenCode form, with its options'
+// labels and how many follow it, or the tool a permission is for with its command, file or URL.
 func (q Question) Ask() string {
-	if q.Tool == AskUserQuestion && len(q.Questions) > 0 {
+	if (q.Tool == AskUserQuestion || q.Tool == OpenCodeAsk) && len(q.Questions) > 0 {
 		a := q.Questions[0]
 		s := a.Question
 		if len(a.Options) > 0 {
@@ -257,17 +262,23 @@ func agyDialogParts(screen string) (title, body string, ok bool) {
 	if lastOpt < 0 {
 		return "", "", false
 	}
-	firstOpt, hasCursor := -1, false
+	shellDeny := strings.HasSuffix(plain[lastOpt], ". No, cancel")
+	firstOpt, hasCursor, crossedBlank := -1, false, false
 	for i := lastOpt; i >= 0 && i >= lastOpt-40; i-- {
 		l := plain[i]
-		if l == "" || agyRule(l) {
+		if agyRule(l) || (l == "" && !shellDeny) {
 			break
+		}
+		if l == "" {
+			crossedBlank = true
+			continue
 		}
 		if agyNumbered(l) {
 			if strings.HasPrefix(l, "> ") {
 				hasCursor = true
 			}
-			if strings.HasPrefix(strings.TrimPrefix(l, "> "), "1.") {
+			trimmed := strings.TrimPrefix(l, "> ")
+			if trimmed == "1. Yes, run command" || (!crossedBlank && strings.HasPrefix(trimmed, "1.")) {
 				firstOpt = i
 				break
 			}
@@ -500,6 +511,19 @@ func ParseQuestion(v string) (Question, bool) {
 		return Question{}, false
 	}
 	return q, true
+}
+
+// OpenCodeForm is the question of an OpenCode form asking asks, each text cut to what the pane option takes.
+func OpenCodeForm(asks []Ask) Question {
+	q := Question{Tool: OpenCodeAsk}
+	for _, a := range asks {
+		a.Question, a.Header, a.Options = cut(a.Question), cut(a.Header), slices.Clone(a.Options)
+		for i, o := range a.Options {
+			a.Options[i] = Choice{Label: cut(o.Label), Description: cut(o.Description)}
+		}
+		q.Questions = append(q.Questions, a)
+	}
+	return q
 }
 
 // OpenCodeQuestion is the permission question of an OpenCode request: what it asks to do (action: edit, shell,

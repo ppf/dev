@@ -1,6 +1,7 @@
 package sidebar
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,8 +26,9 @@ type Ended struct {
 	Boss    bool   `json:"boss,omitempty"` // a dev boss session
 	Agent   string `json:"agent,omitempty"`
 	Path    string `json:"path,omitempty"`
-	// Conversation is its agent's last Claude conversation, to resume by hand (claude --resume)
+	// Conversation is the agent's last conversation or the Codex manager's thread.
 	Conversation    string `json:"conversation,omitempty"`
+	CodexHome       string `json:"codex_home,omitempty"`
 	Transcript      string `json:"transcript,omitempty"`
 	Worktree        string `json:"worktree,omitempty"`
 	WorktreeRemoved bool   `json:"worktree_removed,omitempty"`
@@ -41,13 +43,18 @@ type Ended struct {
 	Socket   string `json:"socket,omitempty"`
 	// Guard, when set, makes the kill conditional (CloseUnasked)
 	Guard *Guard `json:"-"`
-	log   bool   // write a worker's close to the selector log (logClose): not for dev agent close, which writes its own
+	// NeedsFile refuses the close of a boss whose last-session file can't be written (BossEnding), which else is only noted.
+	NeedsFile bool `json:"-"`
+	log       bool // write a worker's close to the selector log (logClose): not for dev agent close, which writes its own
 }
 
 // Guard kills session Session (its tmux id) only while If, a tmux format condition evaluated at Pane, holds, both in
 // one tmux command: nothing changes the session between the check and the kill.
 type Guard struct {
 	Pane, If, Session string
+	// Last, when set, runs the kill it is given or refuses it. What it locks is held for the kill alone: the record and a
+	// boss's last-session file, which take a to-do list's lock, are written before
+	Last func(kill func() error) error
 }
 
 // BossEnding, when set, writes a boss's last-session file before the kill closing it, returning undo for a kill that
@@ -72,6 +79,11 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 		StartedBy       string `tmux:"@dev_started_by"`
 		Herd            string `tmux:"@dev_herd"`
 		BossAgent       string `tmux:"@dev_boss_agent"`
+		Role            string `tmux:"@dev_boss_pane"`
+		Thread          string `tmux:"@dev_codex_thread"`
+		CodexSession    string `tmux:"@agent_codex_session"`
+		Rollout         string `tmux:"@dev_codex_transcript"`
+		CodexHome       string `tmux:"@dev_codex_home"`
 		Command         string `tmux:"pane_current_command"`
 	}](c, "list-panes", "-s", "-t", tmux.SessionTarget(session))
 	if err != nil {
@@ -97,8 +109,20 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 				e.Agent = agent.Codex
 			}
 		}
+		if session == Manager && e.Agent == agent.Codex {
+			if p.Role == "coordinator" {
+				e.CodexHome = p.CodexHome
+				e.Conversation, e.Transcript = p.Thread, p.Rollout
+				endedID, endedTranscript = p.EndedID, p.EndedTranscript
+			}
+			continue
+		}
 		if e.Conversation == "" && p.ID != "" {
 			e.Conversation, e.Transcript = p.ID, p.Transcript
+		}
+		if e.Conversation == "" && e.Agent == agent.Codex {
+			// Its hooks give no @agent_session: a boss's thread, else what codex resume takes
+			e.Conversation, e.Transcript = cmp.Or(p.Thread, p.CodexSession), p.Rollout
 		}
 		if endedID == "" && p.EndedID != "" {
 			endedID, endedTranscript = p.EndedID, p.EndedTranscript
@@ -126,8 +150,13 @@ func archive(c *tmux.Client, session string, e Ended) (dir string, undo func() e
 		}
 		if BossEnding != nil && p.Herd != "" {
 			if undo, err = BossEnding(c, session, created); err != nil {
+				if e.NeedsFile {
+					return "", undo, fmt.Errorf("its last-session file isn't written: %w", err)
+				}
 				e.addNote("its last-session file isn't written: " + err.Error())
 			}
+		} else if e.NeedsFile && p.Herd != "" {
+			return "", nil, errors.New("nothing writes its last-session file")
 		}
 	}
 	if dir, err = config.StateDir(); err != nil {

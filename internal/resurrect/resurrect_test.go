@@ -635,6 +635,111 @@ func TestRestore(t *testing.T) {
 	}
 }
 
+func TestWorkerFableSubagentRestore(t *testing.T) {
+	cfg, state := t.TempDir(), t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfg)
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	// A restore asks claude nothing
+	t.Setenv("PATH", t.TempDir())
+	project := "[[project]]\nname='app'\npath='/repo'\n"
+	for _, tt := range []struct {
+		name, config, model string
+		used                int
+		want                string
+	}{
+		{"setting on, a Fable worker", "[selector]\nclaude_on_fable = true\n", "fable", 24, "CLAUDE_CODE_SUBAGENT_MODEL=fable "},
+		{"setting on, a worker on another model", "[selector]\nclaude_on_fable = true\n", "opus", 24, "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "},
+		{"setting on, Fable's week used up", "[selector]\nclaude_on_fable = true\n", "fable", 100, "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "},
+		{"setting off", "", "fable", 24, "CLAUDE_CODE_SUBAGENT_MODEL=sonnet "},
+	} {
+		writeFile(t, filepath.Join(cfg, "dev/projects.toml"), tt.config+project)
+		writeFile(t, filepath.Join(state, "dev/claude-fable.json"), fmt.Sprintf(`{"":{"used_pct":%d,"at":%q}}`, tt.used, time.Now().Add(-10*time.Minute).Format(time.RFC3339)))
+		var line string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				return "sh" + tmux.Sep + "%1" + tmux.Sep + "/repo", nil
+			case "send-keys":
+				line = args[4]
+			}
+			return "", nil
+		})
+		a := agentEntry{Session: "app-w", Pos: "1.2", Kind: agent.Claude, Path: "/repo"}
+		err := resumeAgents(c, []agentEntry{a}, []entry{{Session: "app-w", Project: "app"}},
+			[]startedByEntry{{Session: "app-w", Boss: "boss-app"}}, map[string]agent.Start{"app-w": {Model: tt.model}}, nil, "sh")
+		if err != nil || !strings.Contains(line, tt.want) {
+			t.Errorf("%s: %q, %v; want %q", tt.name, line, err, tt.want)
+		}
+	}
+}
+
+// A resume command too long to type goes to a start file, removed when the typing fails.
+func TestRestoreLongCommand(t *testing.T) {
+	state := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", state)
+	model := strings.Repeat("m", agent.TypedMax)
+	for _, fail := range []bool{true, false} {
+		var line string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				return "sh" + tmux.Sep + "%1" + tmux.Sep + "/repo", nil
+			case "send-keys":
+				line = args[4]
+				if fail {
+					return "", errors.New("no pane")
+				}
+			}
+			return "", nil
+		})
+		a := agentEntry{Session: "app", Pos: "1.2", Kind: agent.Claude, Path: "/repo"}
+		err := resumeAgents(c, []agentEntry{a}, nil, nil, map[string]agent.Start{"app": {Model: model}}, nil, "sh")
+		files, globErr := filepath.Glob(filepath.Join(state, "dev", "starts", "*"))
+		if globErr != nil || (err != nil) != fail || (len(files) == 0) != fail {
+			t.Fatalf("typing failing %t: %v, start files %q, %v", fail, err, files, globErr)
+		}
+		if fail {
+			continue
+		}
+		text, err := os.ReadFile(files[0])
+		if line != `eval "$(command cat '`+files[0]+`')"` || err != nil || !strings.Contains(string(text), "\nexport DEV_AGENT= && ") || !strings.Contains(string(text), model) {
+			t.Errorf("typed %q for %s holding %.80q, %v", line, files[0], text, err)
+		}
+	}
+}
+
+func TestWorkerTrimpathRestore(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	writeFile(t, filepath.Join(dir, "dev/projects.toml"), "[[project]]\nname='app'\npath='/repo'\nworker_go_trimpath=true\n")
+	for _, tt := range []struct {
+		session, path string
+		want          bool
+	}{
+		{"app-w", "/repo/.claude/worktrees/w", true},
+		{"app-w", "/repo-other", false},
+		{"boss-app", "/repo", false}, // manager-started boss falling back to a plain agent
+	} {
+		var line string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "display-message":
+				return "sh" + tmux.Sep + "%1" + tmux.Sep + tt.path, nil
+			case "send-keys":
+				line = args[4]
+			}
+			return "", nil
+		})
+		a := agentEntry{Session: tt.session, Pos: "1.2", Kind: agent.Claude, Path: "/repo"}
+		err := resumeAgents(c, []agentEntry{a}, []entry{{Session: tt.session, Project: "app"}},
+			[]startedByEntry{{Session: tt.session, Boss: "manager"}}, nil, nil, "sh")
+		if err != nil || line == "" || strings.Contains(line, "GOFLAGS") != tt.want {
+			t.Errorf("%s at %s: %q, %v", tt.session, tt.path, line, err)
+		}
+	}
+}
+
 func TestRestoreAgents(t *testing.T) {
 	stagger = 0
 	t.Cleanup(func() { stagger = 100 * time.Millisecond })
@@ -690,6 +795,8 @@ func TestRestoreAgents(t *testing.T) {
 	}
 	resumeT, resumeU := `'claude' '--resume' 's1' '--remote-control=devt'`, `'claude' '--resume' 's1' '--remote-control=devu'`
 	freshT, freshU := `'claude' '--remote-control=devt'`, `'claude' '--remote-control=devu'`
+	resumeWorkerT := `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--resume' 's1' ` + noRC
+	resumeWorkerTEffort := `CLAUDE_CODE_SUBAGENT_MODEL=sonnet ` + `'claude' '--resume' 's1' '--effort' 'medium' ` + noRC
 	slots := map[string]any{
 		procs:               "\"~^([^ ]*/)?lazygit( |$)\"\n",
 		slotQuery("devt"):   "zsh" + tmux.Sep + "%2" + tmux.Sep + "/repo\n",
@@ -726,24 +833,24 @@ func TestRestoreAgents(t *testing.T) {
 			name: "a worker resumes without Remote Control, another session with it",
 			state: line("devt", "claude", "s1", transcript, "/repo") + line("devu", "claude", "s1", transcript, "/repo") +
 				":started_by\tdevt\tboss-p\n",
-			replies: with(map[string]any{send("%2", `'claude' '--resume' 's1' `+noRC): "",
+			replies: with(map[string]any{send("%2", resumeWorkerT): "",
 				send("%5", resumeU): "", "has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": ""}),
 			want: []string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt"),
-				send("%2", `'claude' '--resume' 's1' `+noRC), slotQuery("devu"), send("%5", resumeU)},
+				send("%2", resumeWorkerT), slotQuery("devu"), send("%5", resumeU)},
 		},
 		{
 			name: "each keeps the model and effort it started with: a resume the effort (it keeps its model itself), a fresh one both",
 			state: line("devt", "claude", "s1", transcript, "/repo") + line("devu", "claude", "s9", transcript+".gone", "/repo") +
 				":started_by\tdevt\tboss-p\n:started_with\tdevt\tsonnet\tmedium\n:started_with\tdevu\topus\thigh\n:started_with\tlive\topus\thigh\n" +
 				":started_with\tgone\topus\t\n",
-			replies: with(map[string]any{send("%2", `'claude' '--resume' 's1' '--effort' 'medium' `+noRC): "",
+			replies: with(map[string]any{send("%2", resumeWorkerTEffort): "",
 				send("%5", `'claude' '--model' 'opus' '--effort' 'high' '--remote-control=devu'`): "",
 				"has-session -t =devt": "", "set-option -t =devt: @dev_started_by boss-p": "",
 				"has-session -t =devu": "", "has-session -t =gone": errors.New("no session"),
 				"set-option -t =devt: @dev_model sonnet ; set-option -t =devt: @dev_effort medium": "",
 				"set-option -t =devu: @dev_model opus ; set-option -t =devu: @dev_effort high":     ""}),
 			want: slices.Concat([]string{"has-session -t =devt", "set-option -t =devt: @dev_started_by boss-p", procs, slotQuery("devt"),
-				send("%2", `'claude' '--resume' 's1' '--effort' 'medium' `+noRC), slotQuery("devu")}, fresh("devu", "s9"), []string{send("%5", `'claude' '--model' 'opus' '--effort' 'high' '--remote-control=devu'`),
+				send("%2", resumeWorkerTEffort), slotQuery("devu")}, fresh("devu", "s9"), []string{send("%5", `'claude' '--model' 'opus' '--effort' 'high' '--remote-control=devu'`),
 				"has-session -t =devt", "set-option -t =devt: @dev_model sonnet ; set-option -t =devt: @dev_effort medium",
 				"has-session -t =devu", "set-option -t =devu: @dev_model opus ; set-option -t =devu: @dev_effort high", "has-session -t =gone"}),
 		},
@@ -1291,7 +1398,8 @@ func TestSnapshotTimeout(t *testing.T) {
 func TestSnapshotSignal(t *testing.T) {
 	home := t.TempDir()
 	pidFile := filepath.Join(home, "child.pid")
-	saveScript(t, home, "sleep 30 &\necho $! > '"+pidFile+".tmp'\nmv '"+pidFile+".tmp' '"+pidFile+"'\nsleep 30\n")
+	// exec avoids forking a second sleep after pidFile appears, which would race with SIGKILL on the group
+	saveScript(t, home, "sleep 30 &\necho $! > '"+pidFile+".tmp'\nmv '"+pidFile+".tmp' '"+pidFile+"'\nexec sleep 30\n")
 	f := &fakeServer{}
 	done := make(chan error, 1)
 	go func() { done <- Snapshot(f.client()) }()

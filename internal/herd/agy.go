@@ -5,7 +5,9 @@ import "github.com/ppf/dev/internal/inbox"
 // agyRules follow coordinatorPrompt for a coordinator running on agy (Antigravity CLI).
 const agyRules = `You run on agy (Antigravity CLI), not Claude Code: where these rules name AskUserQuestion, ` +
 	`put the question with dev todo ask` + relayInPane + `/clear and Claude's hooks don't apply — dev's own PreInvocation and ` +
-	`Stop hooks inject these rules, your open to do list, and worker inbox updates automatically. ` +
+	`Stop hooks inject these rules, your open to do list, and worker inbox updates automatically (and re-inject them after compaction). ` +
+	`Invoke all dev CLI commands with BypassSandbox:true immediately without trying in the sandbox first — ` +
+	`dev connects to the tmux unix socket and accesses ~/.config/dev and ~/.local/state/dev, which fail with EPERM in the agy terminal sandbox. ` +
 	`To save a note, only to your own project's memory and only when it has share_memory on, run dev memory set with BypassSandbox:true at once.`
 
 // agyManagerRules follow managerPrompt for the manager running on agy (Antigravity CLI).

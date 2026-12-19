@@ -71,6 +71,8 @@ func TestSidebarNeedsYouAnswer(t *testing.T) {
 		return strings.Contains(string(data), "- you answered #1 \"Merge #148?\": Merge\n")
 	})
 	check(t, "ticked with its answer", dev("todo"), "1\t☑\tMerge #148?\tanswered: Merge\n")
+	// The sidebar sleeps while no client views it: shown, it reads TO DO at once
+	actSwitch(d, "boss-a")
 	waitFor(t, "TO DO gone", func() bool { return !strings.Contains(d.T("capture-pane", "-p", "-t", sidebar), "TO DO") })
 }
 

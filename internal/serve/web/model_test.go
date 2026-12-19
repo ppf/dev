@@ -177,7 +177,25 @@ const sched = [
   { list: live, it: { id: 9, text: 'decide ask', column: 'todo', assignee: you, needs_you: true, status: 'decide', added: t - 50 }, done: false },
 ];
 say('lanes #696: To do urgency order', lanes(sched, now)[0].xs.map(x => x.it.text),
-  ['decide ask', 'overdue boss', 'high due', 'high undated', 'normal due', 'normal undated', 'low', 'future sooner', 'future high']);
+  ['decide ask', 'overdue boss', 'high due', 'normal due', 'low', 'normal undated', 'high undated', 'future sooner', 'future high']);
+// One order for the board's lanes and the waiting panel: decisions, overdue, due today, the rest; nearest date, then oldest.
+const wat = (h, m = 0) => new Date(now).setHours(h, m, 0, 0) / 1000;
+const wmix = [
+  { id: 1, text: 'old undated', added: t - 900 },
+  { id: 2, text: 'new undated', added: t - 10 },
+  { id: 3, text: 'tomorrow', due: wat(24, 5), added: t - 800 },
+  { id: 4, text: 'today late', due: wat(23, 59), added: t - 700 },
+  { id: 5, text: 'overdue recent', due: t - 60, overdue: true, added: t - 600 },
+  { id: 6, text: 'overdue old', due: t - 7200, overdue: true, added: t - 500 },
+  { id: 7, text: 'decision new', options: ['a', 'b'], added: t - 20 },
+  { id: 8, text: 'decision old', options: ['a', 'b'], added: t - 30 },
+  { id: 9, text: 'hand-on', hand_on: {}, added: t - 5 },
+].map(it => ({ list: live, it }));
+const sorted = f => [...wmix].sort(f).map(x => x.it.text);
+const lane = lanes([{ list: live, it: { id: 1, text: 'blocked worker', column: 'progress', needs_you: true, waiting: true, added: t - 10 } }, { list: live, it: { id: 2, text: 'late task', column: 'progress', waiting: true, due: t - 60, overdue: true, added: t - 5 } }]);
+say('lane and panel order agree on needs_you vs overdue', lane[1].xs.map(x => x.it.text), ['late task', 'blocked worker']);
+say('waitOrder', sorted((a, b) => waitOrder(a.it, b.it, now)), ['decision old', 'decision new', 'hand-on', 'overdue old', 'overdue recent', 'today late', 'tomorrow', 'old undated', 'new undated']);
+
 say('tally #696: overdue and scheduled counted', tally(sched, now), { need: 1, mine: 3, open: 9, overdue: 1, scheduled: 2 });
 say('priority filter: overdue', sched.filter(x => matches(x, { project: '', who: [], needs: false, origin: '', priority: 'overdue' }, now)).map(x => x.it.text), ['overdue boss']);
 say('priority filter: high', sched.filter(x => matches(x, { project: '', who: [], needs: false, origin: '', priority: 'high' }, now)).map(x => x.it.text), ['future high', 'high undated', 'high due']);

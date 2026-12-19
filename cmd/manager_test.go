@@ -36,9 +36,14 @@ func TestNeutralWakeEnvStripsAgentMarkers(t *testing.T) {
 		agent.BotMarkerEnv + "=1",
 		"XDG_STATE_HOME=/tmp/state",
 	}
+	banned := []string{"TMUX_PANE=", "CLAUDECODE=", agent.MarkerEnv + "=", agent.OpenBotMarkerEnv + "=", agent.BotMarkerEnv + "="}
+	for _, k := range agent.ToolMarkers {
+		base = append(base, k+"=1")
+		banned = append(banned, k+"=")
+	}
 	got := neutralWakeEnv(base, "/tmp/custom-sock")
 	joined := strings.Join(got, "\n")
-	for _, banned := range []string{"TMUX_PANE=", "CLAUDECODE=", agent.MarkerEnv + "=", agent.OpenBotMarkerEnv + "=", agent.BotMarkerEnv + "="} {
+	for _, banned := range banned {
 		if strings.Contains(joined, banned) {
 			t.Errorf("neutralWakeEnv kept %s:\n%s", banned, joined)
 		}
@@ -183,7 +188,7 @@ func TestPageManagerSendOfflinePersistsAndDeliversAfterBlockedWake(t *testing.T)
 		t.Fatalf("ManagerPending = (%+v, %v), want Total=1 Urgent=1", sum, err)
 	}
 
-	// 2. First wake is blocked by low quota: message remains durably queued without any client retry.
+	// 2. First wake is blocked by a used-up quota: message remains durably queued without any client retry.
 	started := false
 	w := &managerwake.Waker{
 		Dir:       filepath.Join(t.TempDir(), "mgr-wake"),
@@ -201,7 +206,7 @@ func TestPageManagerSendOfflinePersistsAndDeliversAfterBlockedWake(t *testing.T)
 			return &selector.QuotaSnapshot{
 				FetchedAt: now,
 				Pools: map[string]selector.PoolQuota{
-					"claude": {Known: true, RemainingPct: 2, FiveHour: &selector.Window{RemainingPct: 2, ResetAt: &reset, At: now}},
+					"claude": {Known: true, RemainingPct: 0, FiveHour: &selector.Window{RemainingPct: 0, ResetAt: &reset, At: now}},
 				},
 			}, nil
 		},
@@ -336,14 +341,20 @@ func TestCleanupFailedAutoManagerGuard(t *testing.T) {
 	}
 }
 
-// Regression for review-466-r1 finding #4: selectAgyModelForPool picks a model strictly from the requested pool.
+// Regression for Stage 2 (#1216): selectAgyModelForPool picks only from agy-gemini and refuses agy-claude.
 func TestSelectAgyModelForPool(t *testing.T) {
 	models := []string{"claude-opus-5-5-medium", "gemini-4-neon-medium", "gemini-4-neon-high"}
-	if got, err := selectAgyModelForPool(models, "agy-gemini"); err != nil || got != "gemini-4-neon-high" {
-		t.Fatalf("agy-gemini pick = (%q, %v), want gemini-4-neon-high", got, err)
+	if got, err := selectAgyModelForPool(models, "agy-gemini"); err != nil || got != "gemini-4-neon-medium" {
+		t.Fatalf("agy-gemini pick = (%q, %v), want gemini-4-neon-medium", got, err)
 	}
-	if got, err := selectAgyModelForPool(models, "agy-claude"); err != nil || got != "claude-opus-5-5-medium" {
-		t.Fatalf("agy-claude pick = (%q, %v), want claude-opus-5-5-medium", got, err)
+	if got, err := selectAgyModelForPool([]string{"gemini-4-hydrogen-high", "gemini-helium-low", "gemini-helium-high"}, "agy-gemini"); err != nil || got != "gemini-helium-high" {
+		t.Fatalf("agy-gemini pick without neon = (%q, %v), want gemini-helium-high", got, err)
+	}
+	if got, err := selectAgyModelForPool([]string{"gemini-4-hydrogen-low", "gemini-4-hydrogen-high"}, "agy-gemini"); err != nil || got != "gemini-4-hydrogen-high" {
+		t.Fatalf("agy-gemini pick of an agy without helium = (%q, %v), want gemini-4-hydrogen-high", got, err)
+	}
+	if _, err := selectAgyModelForPool(models, "agy-claude"); err == nil {
+		t.Fatal("expected error for disallowed agy-claude pool")
 	}
 	if _, err := selectAgyModelForPool([]string{"claude-opus-5-5-medium"}, "agy-gemini"); err == nil {
 		t.Fatal("expected error when no model belongs to agy-gemini")

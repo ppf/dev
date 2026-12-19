@@ -6,7 +6,7 @@ function node() {
   const n = {
     children: [], dataset: {}, hidden: false, disabled: false, scrollTop: 0, scrollHeight: 0, clientHeight: 0,
     className: '', textContent: '', value: '', attrs: {}, on: {},
-    classList: { set: new Set(), add(c) { this.set.add(c); }, toggle(c, on) { on ? this.set.add(c) : this.set.delete(c); }, remove(c) { this.set.delete(c); }, contains(c) { return this.set.has(c); } },
+    classList: { set: new Set(), add(c) { this.set.add(c); }, toggle(c, on) { const next = on === undefined ? !this.set.has(c) : !!on; next ? this.set.add(c) : this.set.delete(c); return next; }, remove(c) { this.set.delete(c); }, contains(c) { return this.set.has(c); } },
     setAttribute(k, v) { n.attrs[k] = v; if (k.startsWith('data-')) n.dataset[k.slice(5).replace(/-(.)/g, (_, c) => c.toUpperCase())] = v; },
     getAttribute(k) { return Object.prototype.hasOwnProperty.call(n.attrs, k) ? n.attrs[k] : null; },
     removeAttribute(k) { delete n.attrs[k]; },
@@ -23,8 +23,11 @@ function node() {
       n.children.splice(next ? n.children.indexOf(next) : n.children.length, 0, c);
     },
     replaceChildren(...k) { n.children = k; for (const c of k) { if (c && typeof c === 'object') c.parentNode = n; } },
-    focus() { ctx.document.activeElement = n; }, scrollIntoView() {}, click() { n.clicked = (n.clicked || 0) + 1; },
+    focus() { ctx.document.activeElement = n; }, scrollIntoView() { ctx.scrolledTo = n; }, click() { n.clicked = (n.clicked || 0) + 1; },
     setSelectionRange(s, e) { n.selectionStart = s; n.selectionEnd = e; },
+    querySelectorAll(sel) { // [attr] only
+      return n.children.filter(c => c?.attrs).flatMap(c => [...(sel.slice(1, -1) in c.attrs ? [c] : []), ...c.querySelectorAll(sel)]);
+    },
     getContext() { return { drawImage(...args) { n.drawn = (n.drawn || []); n.drawn.push(args); } }; },
     toBlob(cb, type) { cb({ type: type || 'image/jpeg', size: 123456, resizedFromCanvas: true }); },
     style: {}, rect: { left: 0, top: 0, bottom: 0, width: 0, height: 0 }, open: false,
@@ -44,6 +47,8 @@ function textOf(n) {
 }
 
 const els = {};
+// The server marks what waits on the user; an item here says so only when it doesn't
+const marked = lists => lists.map(l => ({ ...l, items: (l.items || []).map(it => ({ status: 'decide', waiting: !it.done, ...it })) }));
 let code = 'wrong'; // what /v1/pair makes of it: 'wrong', 'down', 'default' or 'all' scopes
 let dialogsStatus = 403, dialogsBody = { error: 'session lacks "dialogs" scope: re-pair with dev serve pair --scope all' };
 const ctx = {
@@ -70,8 +75,10 @@ const ctx = {
       ctx.voiceTimer = { id, f, ms, cleared: false };
       return id;
     }
+    ctx.intervals[ms] = f; // fired by hand
     return 0;
   },
+  intervals: {},
   intervalSeq: 0, voiceTimer: null, isSecureContext: false,
   transcribePosts: [], transcribeStatus: 200, transcribeBody: { text: '' },
   document: {
@@ -87,13 +94,18 @@ const ctx = {
   navigator: { userAgent: 'Macintosh Chrome/1 Safari/1', maxTouchPoints: 0, clipboard: { copied: '', async writeText(s) { this.copied = s; } } },
   location: { host: process.argv[3] },
   clear: undefined, reasons: [], posts: 0, lists: [], sent: [], sentMultipart: [], sendStatus: 200, sendBody: null, coarse: false,
-  recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false,
+  recentHandoffs: [], handOnPolicy: null, stopPosts: [], ratePosts: [], rateStatus: 200, policyPosts: [], narrowMatch: false, wideMatch: false,
   decisions: [], decisionRatePosts: [], decisionRateStatus: 200, overrulePosts: [], overruleStatus: 200,
-  bosses: [], answersPrompts: false, replyPosts: [], onReply: null,
+  bosses: [], answersPrompts: false, mayRateAllowed: true, replyPosts: [], onReply: null,
+  answersQuestions: false, questionsOff: false, askPosts: [], onAsk: null, switchPosts: [], onSwitch: null,
   managerStateName: 'idle', queue: [], queueWaitReason: '', queueOnSend: false, queueSeq: 0, queueDeletes: [], queueClears: [],
   stateRequests: [], onStateFetch: null,
   onStart: () => { ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 }; return [200, { ok: true }]; },
-  matchMedia: q => ({ get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : false; } }), innerWidth: 390, innerHeight: 800, addEventListener() {},
+  matchMedia: q => ({
+    addEventListener(event, f) { if (q === '(max-width: 860px)' && event === 'change') ctx.resizeLimits = f; },
+    get matches() { return q === '(pointer: coarse)' ? ctx.coarse : q === '(max-width: 860px)' ? ctx.narrowMatch : q === '(min-width: 1280px)' ? ctx.wideMatch : false; },
+  }),
+  innerWidth: 390, innerHeight: 800, addEventListener() {},
   fetch: async (p, opts) => {
     if (p === '/v1/manager/state' || p.startsWith('/v1/manager/state?')) {
       ctx.stateRequests.push(p);
@@ -103,7 +115,7 @@ const ctx = {
       if (m) limit = (m[1] === 'all' || m[1] === '0') ? 0 : (parseInt(m[1], 10) || 100);
       const total = ctx.recentHandoffs.length;
       const sliced = limit > 0 ? ctx.recentHandoffs.slice(0, limit) : ctx.recentHandoffs.slice();
-      return ctx.stateDenied ? res(401, { error: 'no session' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '' });
+      return ctx.stateDenied ? res(401, { error: 'no session' }) : ctx.stateForbidden ? res(403, { error: 'lacks manager' }) : res(200, { running: !ctx.offline, state: ctx.managerStateName || 'idle', active_bosses: ctx.bosses.length, bosses: ctx.bosses, answers_prompts: ctx.answersPrompts || undefined, answers_questions: ctx.answersQuestions || undefined, questions_off: ctx.questionsOff || undefined, approvals_off: ctx.approvalsOff || undefined, may_rate: ctx.mayRateAllowed || undefined, context: 46, clear: ctx.clear, clear_error: ctx.clearError, recent_handoffs: sliced, recent_handoffs_total: total, handoffs_has_more: sliced.length < total, hand_on_policy: ctx.handOnPolicy, queue: ctx.queue.map((it, i) => ({ ...it, position: i + 1 })), queue_wait_reason: ctx.queue.length ? ctx.queueWaitReason : '', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion });
     }
     if (p.startsWith('/v1/manager/queue/') && opts.method === 'DELETE') {
       const id = decodeURIComponent(p.slice('/v1/manager/queue/'.length));
@@ -190,14 +202,32 @@ const ctx = {
       if (code === 'all') [dialogsStatus, dialogsBody] = [200, []];
       return res(200, { device: 'x' });
     }
+    if (p === '/v1/manager/rules/withdraw') {
+      ctx.withdrawAsked.push([opts.method, JSON.parse(opts.body)]);
+      if (ctx.withdraw === 'down') throw new TypeError('Failed to fetch');
+      if (ctx.withdrawHeld) await ctx.withdrawHeld;
+      return ctx.withdraw === 200 ? res(200, { withdrawn_at: '2026-12-11T10:20:00Z' }) : ctx.withdraw === 'blank' ? res(200, null) : res(ctx.withdraw, { error: 'x' });
+    }
+    if (p === '/v1/manager/rules' || p.startsWith('/v1/manager/rules?')) {
+      ctx.rulesAsked.push(p);
+      if (ctx.rules === 'down') throw new TypeError('Failed to fetch');
+      return typeof ctx.rules === 'number' ? res(ctx.rules, { error: 'x' }) : res(200, ctx.rules);
+    }
     if (p === '/v1/manager/limits') {
       ctx.limitsAsked++;
       if (ctx.limits === 'down') throw new TypeError('Failed to fetch');
       return Array.isArray(ctx.limits) ? res(200, ctx.limits) : res(ctx.limits, { error: 'x' });
     }
-    if (p === '/v1/board') return ctx.boardDenied ? res(403, { error: 'lacks board' }) : res(200, { lists: ctx.lists });
+    if (p === '/v1/board') {
+      if (ctx.boardDenied) return res(403, { error: 'lacks board' });
+      if (ctx.boardDown) throw new TypeError('Failed to fetch');
+      const etag = ctx.boardEtag || null, headers = { get: k => k === 'ETag' ? etag : null };
+      const read = etag && opts.headers?.['If-None-Match'] === etag ? { ...res(304, null), headers } : { ...res(200, { lists: marked(ctx.lists) }), headers };
+      await ctx.boardSlow;
+      return read;
+    }
     if (p === '/v1/manager/dialogs') {
-      const read = res(dialogsStatus, dialogsBody);
+      const read = { ...res(dialogsStatus, dialogsBody), headers: { get: k => k === 'X-Dev-Unread' && ctx.dialogsUnread ? '1' : null } };
       await ctx.dialogsSlow;
       return read;
     }
@@ -206,6 +236,16 @@ const ctx = {
       const reply = await ctx.onReply();
       if (reply === 'down') throw new TypeError('Failed to fetch');
       return res(...reply);
+    }
+    if (p === '/v1/manager/questions/reply' && opts.method === 'POST') {
+      ctx.askPosts.push(JSON.parse(opts.body));
+      const reply = await ctx.onAsk();
+      if (reply === 'down') throw new TypeError('Failed to fetch');
+      return res(...reply);
+    }
+    if (p === '/v1/manager/questions/switch' && opts.method === 'POST') {
+      ctx.switchPosts.push(JSON.parse(opts.body));
+      return res(...ctx.onSwitch());
     }
     if (p === '/v1/manager/transcribe' && opts.method === 'POST') {
       ctx.transcribePosts.push({ entries: opts.body?.entries || [], headers: opts.headers || {} });
@@ -249,6 +289,7 @@ const ctx = {
     }
     if (p === '/v1/manager/messages?limit=200' && ctx.olderMessages) return res(200, { messages: ctx.olderMessages, has_more: false, next_cursor: 'c2', session_id: 's1' });
     if (p.startsWith('/v1/manager/messages')) return res(200, { messages: [], has_more: false, next_cursor: 'c1', session_id: 's1' });
+    if (p === '/v1/manager/push' && ctx.pushState) return res(200, ctx.pushState);
     return res(404, { error: 'not found' });
   },
   EventSource: class {
@@ -258,6 +299,8 @@ const ctx = {
   },
   streams: [],
   limits: 403, limitsAsked: 0, // what /v1/manager/limits answers: the pools, a status, or 'down'
+  rules: 500, rulesAsked: [], // what /v1/manager/rules answers: its body, a status, or 'down'
+  withdraw: 200, withdrawAsked: [], // what /v1/manager/rules/withdraw answers: a status, 'down', or 'blank' for a 200 that confirms nothing
 };
 const res = (code, data) => ({ status: code, ok: code >= 200 && code < 300, text: async () => JSON.stringify(data) });
 ctx.globalThis = ctx;
@@ -273,8 +316,8 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('the first load asks for the limits, and soon again', ctx.limitsAsked === 1 && ctx.limitsTimer?.ms === 8000);
   check('the pair card suggests a name of this browser and address', els['pair-device'].value === 'Chrome on Mac (' + process.argv[3] + ')');
   const dlgText = textOf(els['dialogs-list']);
-  check('403 dialogs shows permission prompts notice', /permission prompts/i.test(dlgText));
-  check('403 dialogs names pairing command', dlgText.includes('again with ' + 'dev serve pair --scope all' + ' Enter code'));
+  check('403 dialogs shows permission prompts notice', /pytań o zgodę z terminala/.test(dlgText));
+  check('403 dialogs names pairing command', dlgText.includes('ponownie przez ' + 'dev serve pair --scope all' + ' Wpisz kod'));
   check('403 dialogs uses existing hint class', els['dialogs-list'].children.length === 1 && els['dialogs-list'].children[0].className === 'hint');
   check('403 dialogs hides contradictory inbox-empty', els['inbox-empty'].hidden === true);
   check('403 dialogs: sidebar not all clear', els['nav-empty'].hidden === true);
@@ -298,7 +341,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await submit('wrong');
   await run('refreshAll(false)');
   check('pair card stays open with its error', els['pair-card'].hidden === false && els['pair-err'].hidden === false);
-  check('the button closes the open card', textOf(els['dialogs-list']).endsWith('Close'));
+  check('the button closes the open card', textOf(els['dialogs-list']).endsWith('Zamknij'));
   enterCode();
   enterCode();
   check('reopened without the old error', els['pair-card'].hidden === false && els['pair-err'].hidden === true);
@@ -482,6 +525,31 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('the timer asks again, then every minute', ctx.limitsAsked === asked + 1 && ctx.limitsTimer.ms === 60000);
 
   const pools = ctx.limits;
+  ctx.limits = [
+    { pool: 'opencode', name: 'Gemini (OpenCode, Ultra plan)', five_hour: none, week: none, error: 'no meter' },
+    { pool: 'agy-claude', name: 'Claude/GPT (agy)', five_hour: none, week: win('low', 5, far) },
+    { pool: 'agy-gemini', name: 'Gemini (agy)', five_hour: win('ok', 100), week: win('low', 1, far) },
+    { pool: 'claude', name: 'Claude', five_hour: none, week: win('ok', 19, far, 'claude-statusline', 40) },
+    { pool: 'codex', name: 'Codex', five_hour: none, week: win('ok', 33, far, 'codex-live') },
+  ];
+  await run('fetchLimits()');
+  const summary = () => textOf(els['limits-line']);
+  check('desktop shows Gemini (agy) and hides Claude/GPT (agy) and OpenCode', summary().includes('Gemini (agy)') && !summary().includes('Claude/GPT (agy)') && !summary().includes('OpenCode'));
+  ctx.narrowMatch = true;
+  ctx.resizeLimits();
+  checkEqual('phone summary including accessible status', summary(), 'Claude 19%, changed 40m ago · Codex 33% · Gemini 1% low');
+  const [claude, , gemini] = els['limits-line'].children;
+  check('low stays colored', gemini.children[1].className === 'wait');
+  check('age and low are screen reader text', [claude, gemini].every(item => item.children[2].className === 'sr-only'));
+  check('expanded hides Claude/GPT (agy) and OpenCode', els['limits-rows'].children.length === 3 && !textOf(els['limits-rows']).includes('Claude/GPT (agy)') && !textOf(els['limits-rows']).includes('OpenCode'));
+  ctx.limits[3].week = win('ok', 100, far);
+  ctx.limits[4].week = none;
+  ctx.limits[2].out = true;
+  await run('fetchLimits()');
+  checkEqual('phone refresh', summary(), 'Claude 100% · Codex — unknown · Gemini out');
+  ctx.narrowMatch = false;
+  ctx.limits = pools;
+  await run('fetchLimits()');
   ctx.limits = 'down';
   await run('fetchLimits()');
   check('offline: the last limits stay', els.limits.hidden === false && els['limits-rows'].children.length === 14);
@@ -554,7 +622,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   els['msg-input'].on.input();
   ctx.clear = { ...ctx.clear, step: 'proof', offer: 7, miss: 'key fact 4 not restated' };
   await run('refreshAll(false)');
-  check('after the /clear other asks are on, the picked one not', off(0) && !off(1) && textOf(card(0)).includes('You picked “Clear it”') && panelText().includes('key fact 4'));
+  check('after the /clear other asks are on, the picked one not', off(0) && !off(1) && textOf(card(0)).includes('Wybrano czyszczenie o ') && panelText().includes('key fact 4'));
   ctx.clear = { ...ctx.clear, offer: 0 };
   await run('refreshAll(false)');
   check('dev’s offer is off too when the button started it', off(0) && !off(1));
@@ -602,35 +670,41 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   ctx.clearError = undefined;
   ctx.lists = [];
 
+  // /v1/board 403 does not unpair a valid --scope manager,dialogs device.
   ctx.boardDenied = true;
   await run('refreshAll(false)');
-  check('a board refusal says why on the pair card', els['pair-card'].hidden === false && els['pair-err'].hidden === false && els['pair-err'].textContent === 'lacks board');
+  check('a board 403 keeps the manager paired', els['pair-card'].hidden === true && els['line'].textContent !== 'Pairing required' && run('ui.boardDenied') === true);
+  ctx.boardDenied = false;
+
+  ctx.stateForbidden = true;
+  await run('refreshAll(false)');
+  check('a manager state 403 says why on the pair card', els['pair-card'].hidden === false && els['pair-err'].hidden === false && els['pair-err'].textContent === 'lacks manager');
   check('unpaired, the limits are hidden', els.limits.hidden === true);
-  check('a board refusal is on the line', els['line'].textContent === 'Pairing required');
+  check('a manager state 403 is on the line', els['line'].textContent === 'Pairing required');
   ctx.streams.at(-1).onerror();
   check('unpaired, a refused stream leaves the line', els['line'].textContent === 'Pairing required');
-  ctx.boardDenied = false;
+  ctx.stateForbidden = false;
   await run('refreshAll(false)');
   run('connectSSE()');
   ctx.streams.at(-1).onerror();
   check('paired, a dropped stream says so', els['line'].textContent === 'Reconnecting…');
 
   // "Nothing open" is said only of what the Mac answered to this pairing
-  const claims = () => [!els['nav-empty'].hidden, !els['inbox-empty'].hidden, !els['decisions-pill'].hidden].join();
+  const claims = () => [!els['nav-empty'].hidden, !els['inbox-empty'].hidden].join();
   run('mergeFeedMessages([], true)');
   await run('refreshAll(false)');
-  check('paired with nothing open says so', claims() === 'true,true,true');
+  check('paired with nothing open says so', claims() === 'true,true');
   ctx.stateDenied = true;
   await run('refreshAll(false)');
-  check('unpaired claims nothing: ' + claims(), claims() === 'false,false,false');
+  check('unpaired claims nothing: ' + claims(), claims() === 'false,false');
   ctx.stateDenied = false;
   await run('refreshAll(false)');
   run('ui.paired = false; renderHeader()'); // as a refused send or answer does
-  check('lost pairing without a refresh claims nothing: ' + claims(), claims() === 'false,false,false');
+  check('lost pairing without a refresh claims nothing: ' + claims(), claims() === 'false,false');
   run('ui.paired = true; ui.board = null; renderInbox()');
-  check('no board read yet claims nothing: ' + claims(), claims() === 'false,false,false');
+  check('no board read yet claims nothing: ' + claims(), claims() === 'false,false');
   const html = fs.readFileSync(path.join(process.argv[2], 'manager.html'), 'utf8');
-  for (const id of ['nav-empty', 'inbox-empty', 'decisions-pill', 'decisions-inbox', 'decisions-inbox-chip', 'queue-bar']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
+  for (const id of ['nav-empty', 'inbox-empty', 'inbox-bar', 'decisions-inbox', 'decisions-inbox-chip', 'queue-bar']) check(id + ' is hidden until read', new RegExp(`id="${id}"[^>]* hidden`).test(html));
   check('main chat no longer contains handoffs-bar', !html.includes('id="handoffs-bar"'));
   check('composer hint shows Enter send and Shift+Enter newline', html.includes('⏎ send · ⇧⏎ newline') && !html.includes('⌘⏎'));
 
@@ -932,6 +1006,125 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('coarse pointer Enter does not prevent default or send', (await fireKey({})) === false && ctx.sent.length === 1);
   ctx.coarse = false;
 
+  // The inbox: one count in the bar, the column and the tab's title, the same as dev todo --all --waiting's
+  {
+    const was = [ctx.lists, dialogsStatus, dialogsBody];
+    const board = JSON.parse(fs.readFileSync(path.join(__dirname, 'waiting.json'), 'utf8'));
+    for (const l of board.lists) for (const it of l.items) it.waiting = !it.done && !it.quiet && (it.assignee.kind === 'you' || !!it.needs_you); // Shown.WaitsOnUser
+    [ctx.lists, dialogsStatus, dialogsBody] = [board.lists, 200, board.dialogs];
+    await run('refreshAll(false)');
+    const cards = () => [...els['dialogs-list'].children, ...els['questions-list'].children, ...els['tasks-list'].children];
+    const keys = () => cards().map(c => c.dataset.key);
+    const find = (n, ok) => !n || typeof n !== 'object' ? null : ok(n) ? n : (n.children || []).reduce((hit, c) => hit || find(c, ok), null);
+    check('the bar counts what waits', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Czeka na Ciebie: ' + board.count);
+    check('so do the column and the title', els['inbox-title'].textContent === 'Czeka na Ciebie: ' + board.count && ctx.document.title === `(${board.count}) Manager — dev`);
+    check('and says how many are decisions and how many tasks', els['inbox-split'].hidden === false && els['inbox-split'].textContent === '7 decyzji · 3 zadania');
+    check('terminal prompts come first: ' + keys(), cards().length === board.cards && keys().slice(0, 3).every(k => k.startsWith('dialog:')));
+    check('a prompt names the items that wait by it, which have no card of their own', textOf(cards()[0]).includes('boss-shop #1: Export orders') && textOf(cards()[0]).includes('boss-shop #2: Export returns') && !keys().includes('ask:boss-shop/1'));
+    const draft = () => cards().find(c => c.dataset.key === 'ask:boss-docs/4');
+    check('a draft shows whole and says it isn’t sent', textOf(draft()).includes('Szkic, nie wysłano') && textOf(draft()).includes('To: support\nThe shop closes on Saturday.'));
+    check('with no word of what approving does, none is made up', !textOf(draft()).includes('Co się stanie'));
+    board.lists[1].items[3].details += '\nCo się stanie, gdy zatwierdzisz: boss-docs wyśle to.';
+    await run('refreshAll(false)');
+    check('its own word of it shows apart', textOf(find(draft(), n => n.className === 'effect')) === 'Co się stanie, gdy zatwierdziszboss-docs wyśle to.' && !textOf(find(draft(), n => n.className === 'brief-box')).includes('Co się stanie'));
+    const late = cards().find(c => c.dataset.key === 'ask:boss-shop/6');
+    check('an item with nothing to pick says why it waits, with no answer box', textOf(late).includes('Start nieodebrany') && !find(late, n => n.tag === 'input') && !!find(late, n => textOf(n) === 'Otwórz tablicę'));
+
+    const shell = els.shell.classList;
+    run('ui.cardsLaidAt = 0');
+    els['inbox-bar'].on.click();
+    check('the bar opens the drawer, the rest is out of the keyboard’s reach', shell.contains('inbox-open') && els['main-col'].inert && els.sidebar.inert && !els.inbox.inert && ctx.document.activeElement === els['inbox-title'] && els.scrim.hidden === false);
+    ctx.replyPosts = [];
+    const yes = () => find(cards()[0], n => n.className === 'opt-btn');
+    yes().on.click();
+    check('a double tap on the bar answers nothing', ctx.replyPosts.length === 0);
+    run('ui.cardsLaidAt = 0');
+    ctx.onReply = () => { dialogsBody = board.dialogs.slice(1); return [200, { result: 'sent' }]; };
+    yes().on.click();
+    await settle();
+    check('a prompt is answered from the drawer, once', ctx.replyPosts.length === 1 && ctx.replyPosts[0].session === 'shop-export' && ctx.replyPosts[0].option === 1 && textOf(cards()[0]).startsWith('Wysłane'));
+    ctx.document.on.keydown({ key: 'Escape', preventDefault() {} });
+    check('Esc closes it and goes back to the bar', !shell.contains('inbox-open') && els.inbox.inert && !els['main-col'].inert && els.scrim.hidden === true && ctx.document.activeElement === els['inbox-bar']);
+
+    els['nav-decisions'].children.find(n => textOf(n).includes('boss-docs #4')).on.click();
+    check('an entry of the menu leads to its card', ctx.scrolledTo === draft() && shell.contains('inbox-open'));
+    els['nav-decisions'].children.find(n => textOf(n).includes('shop-cart')).on.click();
+    check('a prompt’s too', ctx.scrolledTo?.dataset.key === 'dialog:n5');
+
+    // Answering an ask: said where it went, or that it isn't known
+    const fetchWas = ctx.fetch;
+    let answers = 0, reply = () => res(200, { ok: true });
+    ctx.fetch = async (p, opts) => p === '/v1/manager/answer' ? (answers++, reply()) : fetchWas(p, opts);
+    const askCard = () => cards().find(c => c.dataset.key === 'ask:boss-shop/4');
+    const pick = () => { run('ui.cardsLaidAt = 0'); find(askCard(), n => n.className === 'opt-btn').on.click(); };
+    run("ui.customDrafts['boss-shop/4'] = 'half'");
+    reply = () => { throw new Error('timeout'); };
+    pick();
+    pick();
+    await settle();
+    check('an answer with no reply is said as unknown, sent once, the draft kept', answers === 1 && els['inbox-banner'].hidden === false && els['inbox-banner'].textContent.includes('nie odpowiedział na czas') &&
+      els['inbox-receipt'].hidden === true && run("ui.customDrafts['boss-shop/4']") === 'half');
+    reply = () => res(200, { ok: true });
+    pick();
+    await settle();
+    check('one that went through says where, with no draft left', els['inbox-receipt'].hidden === false && els['inbox-receipt'].textContent === 'Wysłano do boss-shop: „CSV”' &&
+      els['inbox-banner'].hidden === true && run("ui.customDrafts['boss-shop/4']") === undefined);
+    run('closeInbox()');
+    els['inbox-bar'].on.click();
+    run('renderInbox()');
+    check('the next time the inbox opens without it', els['inbox-receipt'].hidden === true);
+    reply = () => res(403, { error: 'no right' });
+    pick();
+    await settle();
+    check('refused: the pairing is off, with the reason', run('ui.paired') === false && els['inbox-banner'].textContent === 'no right');
+    ctx.fetch = fetchWas;
+    run("ui.paired = true; setInboxBanner(''); closeInbox()");
+
+    run('ui.dialogResults = []');
+    board.lists.length = 1;
+    board.lists[0].items.length = 0;
+    board.lists[0].error = 'boom';
+    dialogsBody = [];
+    await run('refreshAll(false)');
+    check('at zero the title’s number goes', ctx.document.title === 'Manager — dev');
+    check('a list not read is said, not “nothing waits”', els['inbox-empty'].hidden === true && els['nav-empty'].hidden === true && els['inbox-unread'].textContent.includes('boss-shop'));
+    check('and is in reach below the column, with no number', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Nie odczytano wszystkiego' && textOf(els['nav-decisions']).includes('Nie odczytano wszystkiego'));
+    board.lists[0].error = '';
+    board.lists[0].items = [{ id: 1, text: 'On a worker', status: '', assignee: { kind: 'worker', name: 'w' } }];
+    await run('refreshAll(false)');
+    check('nor are workers whose state wasn’t read', els['inbox-empty'].hidden === true && els['inbox-unread'].textContent.includes('boss-shop'));
+    board.lists[0].items = [];
+    dialogsStatus = 500;
+    await run('refreshAll(false)');
+    check('prompts the Mac failed to read are said too', els['inbox-empty'].hidden === true && els['inbox-bar'].hidden === false && els['inbox-unread'].textContent.includes('pytań z terminala'));
+    dialogsStatus = 200;
+    ctx.dialogsUnread = true;
+    await run('refreshAll(false)');
+    check('so is one of them not read', els['inbox-empty'].hidden === true && els['inbox-unread'].textContent.includes('pytań z terminala'));
+    ctx.dialogsUnread = false;
+    await run('refreshAll(false)');
+    check('all read: nothing waits', els['inbox-empty'].hidden === false && els['inbox-unread'].hidden === true && els['inbox-bar'].hidden === true);
+    // An installed page that could notify and doesn't keeps the panel in reach: the button is at its bottom
+    ctx.navigator.standalone = true;
+    Object.assign(ctx, { PushManager: class {}, Notification: { permission: 'default' } });
+    ctx.navigator.serviceWorker = { getRegistration: async () => undefined };
+    ctx.pushState = { on: true, key: 'k', subscribed: false };
+    await run('push.at = 0; loadPush()');
+    check('with notifications to turn on the bar says so', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Powiadomienia są wyłączone' && els['inbox-bar'].classList.contains('calm') && els['push-row'].hidden === false && els['push-btn'].textContent === 'Włącz powiadomienia');
+    // Once it notifies, the panel stays in reach: the button that turns it off is there too
+    ctx.navigator.serviceWorker = { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({}) } }) };
+    ctx.pushState = { on: true, key: 'k', subscribed: true };
+    await run('push.at = 0; loadPush()');
+    check('with notifications on the bar says so', els['inbox-bar'].hidden === false && els['inbox-bar-text'].textContent === 'Powiadomienia są włączone' && els['inbox-bar'].classList.contains('calm') && els['push-btn'].textContent === 'Wyłącz');
+    ctx.pushState = { on: false };
+    await run('push.at = 0; loadPush()');
+    check('and goes with the switch on the Mac', els['inbox-bar'].hidden === true && els['push-row'].hidden === true);
+    delete ctx.navigator.standalone;
+    [ctx.lists, dialogsStatus, dialogsBody] = was;
+    ctx.replyPosts = [];
+    await run('refreshAll(false)');
+  }
+
   // Scroll-to-bottom button & new-message indicator
   check('scroll-bottom-btn is hidden in initial HTML', /id="scroll-bottom-btn"[^>]* hidden/.test(html));
   const lane = els['scroll-lane'];
@@ -946,7 +1139,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   lane.on.scroll();
   check('scrolled up: scroll-bottom-btn visible without dot', sbBtn.hidden === false && sbDot.hidden === true);
   run(`mergeFeedMessages([{ id: 'sb-1', role: 'manager', text: 'incoming' }]); renderFeed(false);`);
-  check('incoming while scrolled up: does not force-scroll and shows dot', lane.scrollTop === 200 && sbBtn.hidden === false && sbDot.hidden === false && sbBtn.attrs['aria-label'] === 'Jump to new messages');
+  check('incoming while scrolled up: does not force-scroll and shows dot', lane.scrollTop === 200 && sbBtn.hidden === false && sbDot.hidden === false && sbBtn.attrs['aria-label'] === 'Przejdź do nowych wiadomości');
   sbBtn.on.click();
   check('clicking scroll-bottom-btn jumps to bottom and clears dot', lane.scrollTop === 600 && sbBtn.hidden === true && sbDot.hidden === true);
   lane.scrollTop = 200;
@@ -964,32 +1157,38 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run(`mergeFeedMessages([{ id: 'sb-40', role: 'manager', text: '40px incoming' }]); renderFeed(false);`);
   check('40px above bottom: incoming does not snap down and shows dot', lane.scrollTop === 560 && sbBtn.hidden === false && sbDot.hidden === false);
 
-  // Feed rows, 18px padding, cards, 30px padding. As in a browser, scrollTop is clamped and a covered lane has no size.
+  // Feed rows, 18px padding, 30px padding; the inbox's cards in a box of their own. As in a browser, scrollTop is clamped
+  // and a covered lane has no size.
   const heights = {}, plain = { scrollTop: lane.scrollTop, scrollHeight: 1000, clientHeight: 400, rect: lane.rect };
-  let laneTop = 0, laneH = 400;
+  const inboxBody = els['inbox-body'];
+  let laneTop = 0, laneH = 400, inboxTop = 0;
   const cardKids = () => [...els['dialogs-list'].children, ...els['questions-list'].children];
   const rowsH = kids => kids.reduce((sum, n) => sum + heightOf(n), 0);
   const heightOf = n => heights[n.dataset.key ?? run('ui.messages')[els.feed.children.indexOf(n)]?.id] ?? 100;
   const feedH = () => rowsH(els.feed.children) + 18;
-  const topOf = n => {
-    const i = els.feed.children.indexOf(n);
-    return i >= 0 ? rowsH(els.feed.children.slice(0, i)) : feedH() + rowsH(cardKids().slice(0, cardKids().indexOf(n)));
-  };
-  const maxTop = () => Math.max(0, feedH() + rowsH(cardKids()) + 30 - laneH);
+  const maxTop = () => Math.max(0, feedH() + 30 - laneH);
   Object.defineProperties(lane, {
     scrollTop: { configurable: true, get: () => laneTop = lane.hidden ? 0 : Math.min(laneTop, maxTop()), set: v => { laneTop = Math.max(0, v); } },
-    scrollHeight: { configurable: true, get: () => lane.hidden ? 0 : Math.max(laneH, feedH() + rowsH(cardKids()) + 30) },
+    scrollHeight: { configurable: true, get: () => lane.hidden ? 0 : Math.max(laneH, feedH() + 30) },
     clientHeight: { configurable: true, get: () => lane.hidden ? 0 : laneH },
     rect: { configurable: true, get: () => lane.hidden ? { top: 0, bottom: 0 } : { top: 50, bottom: 50 + laneH } },
   });
-  Object.defineProperty(els.feed, 'rect', { configurable: true, get: () => lane.hidden ? { top: 0, bottom: 0 } : { top: 50 - lane.scrollTop, bottom: 50 + feedH() - lane.scrollTop } });
+  Object.defineProperties(inboxBody, {
+    scrollTop: { configurable: true, get: () => inboxTop = Math.min(inboxTop, Math.max(0, rowsH(cardKids()) - 400)), set: v => { inboxTop = Math.max(0, v); } },
+    rect: { configurable: true, get: () => ({ top: 50, bottom: 450 }) },
+  });
   const createElement = ctx.document.createElement;
   ctx.document.createElement = tag => {
     const n = createElement(tag);
-    Object.defineProperty(n, 'rect', { get: () => { if (lane.hidden) return { top: 0, bottom: 0 }; const top = 50 + topOf(n) - lane.scrollTop; return { top, bottom: top + heightOf(n) }; } });
+    Object.defineProperty(n, 'rect', { get: () => {
+      const i = els.feed.children.indexOf(n);
+      if (i >= 0 && lane.hidden) return { top: 0, bottom: 0 };
+      const top = 50 + (i >= 0 ? rowsH(els.feed.children.slice(0, i)) - lane.scrollTop : rowsH(cardKids().slice(0, cardKids().indexOf(n))) - inboxBody.scrollTop);
+      return { top, bottom: top + heightOf(n) };
+    } });
     return n;
   };
-  // onScreen is where a message or a card is in the lane
+  // onScreen is where a message is in the lane, or a card in the inbox
   const nodeOf = k => cardKids().find(c => c.dataset.key === k) || els.feed.children[run('ui.messages').findIndex(m => m.id === k)];
   const onScreen = k => nodeOf(k).rect.top - 50;
   const scrollAt = top => { lane.scrollTop = top; lane.on.scroll(); };
@@ -1007,7 +1206,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   };
   const questions = (...cards) => {
     for (const [k, h] of cards) heights['ask:boss-a/' + k] = h;
-    run(`ui.board = { lists: ${JSON.stringify([{ boss: 'boss-a', items: cards.map(([id]) => ({ id, text: 'q', options: ['a', 'b'] })) }])} }; renderInbox();`);
+    run(`ui.board = { lists: ${JSON.stringify([{ boss: 'boss-a', items: cards.map(([id]) => ({ id, text: 'q', options: ['a', 'b'], waiting: true, status: 'decide' })) }])} }; renderInbox();`);
     lane.on.scroll();
   };
   const resize = (h = laneH) => { laneH = h; ctx.resized(); lane.on.scroll(); };
@@ -1016,44 +1215,23 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     ctx.document.activeElement = null;
     ctx.selection = { isCollapsed: true, anchorNode: null };
     laneH = 400;
+    inboxTop = 0;
     dialogs();
     questions();
     run(`mergeFeedMessages(Array.from({ length: 20 }, (_, i) => ({ id: 'r' + i, role: 'manager', text: 'x' })), true); renderFeed(true); renderInbox();`);
     lane.on.scroll();
   };
-  const typeIn = k => { ctx.document.activeElement = { dataset: { askKey: 'boss-a/' + k } }; };
   els.feed.parentNode = lane;
   const select = k => { ctx.selection = { isCollapsed: false, anchorNode: nodeOf(k) }; };
 
-  // At the end, everything new is followed
+  // At the end, everything new is followed; the cards never move the chat
   reset();
   check('the layout starts at the end', lane.scrollTop === 1648 && atEnd() && sbBtn.hidden === true);
+  dialogs(['d1', 900]);
+  questions(['q1', 900]);
+  check('cards leave the chat where it is, with no dot', lane.scrollTop === 1648 && atEnd() && sbBtn.hidden === true);
   arrive('n1');
-  check('at the end: a new message is followed', atEnd());
-  dialogs(['d1', 200]);
-  check('at the end: a new dialog card is followed to the end, with no dot', atEnd() && !dot());
-  questions(['q1', 150]);
-  check('at the end: a new question card is followed', atEnd() && !dot());
-  dialogs(['d1', 200], ['d2', 200]);
-  check('a new card above an older one comes into view', onScreen('dialog:d2') >= 0 && onScreen('dialog:d2') <= 200);
-  reset();
-  questions(['tall', 900]);
-  check('a card taller than the lane shows its start', onScreen('ask:boss-a/tall') === 16);
-  run('renderInbox()');
-  check('and a refresh leaves it there', onScreen('ask:boss-a/tall') === 16);
-  arrive('n2');
-  check('from there a new message is followed: the page put the reader there', onScreen('n2') >= 0 && onScreen('n2') <= 300 && !dot());
-  questions(['tall', 900], ['tall2', 900]);
-  check('and the next tall card', onScreen('ask:boss-a/tall2') === 16 && !dot());
-  heights.r19 = 300;
-  resize(300);
-  check('a late image and a smaller window leave its start in view', onScreen('ask:boss-a/tall2') === 16);
-  delete heights.r19;
-  resize(400);
-  scrollAt(lane.scrollTop + 200);
-  arrive('n3');
-  check('once the reader scrolls through it, a message moves nothing and shows the dot', onScreen('ask:boss-a/tall2') === -184 && dot());
-  reset();
+  check('at the end: a new message is followed', atEnd() && !dot());
   heights.r19 = 300;
   resize();
   check('at the end: a late image is followed', atEnd());
@@ -1068,128 +1246,61 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     return ctx.observed.size === n + 1 && ctx.observed.has(lane);
   })());
 
-  // Messages come above the open cards
-  reset();
-  dialogs(['d1', 200]);
-  arrive('m1');
-  check('at the cards’ end, a new message comes into view, with no dot', onScreen('m1') >= 0 && onScreen('m1') <= 300 && !dot());
-  reset();
-  dialogs(['d1', 350]);
-  arrive('m1');
-  check('with no room for both, the message wins', onScreen('m1') === 16 && !dot());
-  arrive('m2', 1000);
-  check('a message longer than the lane shows its end, not the card', onScreen('dialog:d1') === 400 && !dot());
-  arrive('m3');
-  check('and the next one is followed as well', onScreen('m3') === 16 || onScreen('dialog:d1') === 400);
-  heights.m3 = 250;
-  resize(300);
-  check('a late image and a smaller window keep that message’s end in view', onScreen('m3') === 16 && onScreen('dialog:d1') === 284);
-  dialogs(['d1', 350], ['d2', 100]);
-  check('where the page stopped for a message, a new card is followed', atEnd());
-  dialogs(['d2', 100]);
-  dialogs();
-  check('the last card gone, the reader is at the bottom again', atEnd() && sbBtn.hidden === true);
-  reset();
-  dialogs(['d1', 700]);
-  scrollAt(1700);
-  check('the messages’ end in view above a tall card', onScreen('dialog:d1') === 318);
-  run('renderFeed(false); renderInbox();');
-  check('a refresh with nothing new moves nothing', lane.scrollTop === 1700);
-  dialogs(['d1', 700], ['d2', 100]);
-  check('scrolled up from the cards’ end: a new card moves nothing and shows the dot', lane.scrollTop === 1700 && dot() && sbBtn.attrs['aria-label'] === 'Jump to new question');
-  sbBtn.on.click();
-  check('the dot leads to the new card', atEnd() && !dot());
-  scrollAt(1700);
-  arrive('m1');
-  check('but a new message is followed there', onScreen('dialog:d1') === 384 || onScreen('m1') === 16);
-  scrollAt(1800);
-  run(`mergeFeedMessages([{ id: 'older', role: 'manager', text: 'x' }, ...ui.messages], true); renderFeed(false, false);`);
-  check('older history loaded at the feed’s end keeps the messages in view', onScreen('m1') >= 0 && onScreen('m1') <= 300);
-
   // Scrolled up, nothing moves the page, with no help from the browser's scroll anchoring
   reset();
   scrollAt(500);
   const still = () => onScreen('r5') === 0 && lane.scrollTop === 500;
   arrive('u1');
   check('scrolled up: a message moves nothing and shows the dot', still() && dot());
-  arrive('u2');
   sbBtn.on.click();
-  check('the dot leads to the messages not seen yet', atEnd() && !dot());
-  scrollAt(500);
-  dialogs(['d1', 900]);
-  check('scrolled up: a card moves nothing and shows the dot', still() && dot());
-  sbBtn.on.click();
-  check('the dot leads to the start of a tall card', onScreen('dialog:d1') === 16 && !dot());
-  scrollAt(500);
-  arrive('u3');
-  dialogs(['d1', 900], ['d2', 900]);
-  sbBtn.on.click();
-  check('a message and a card unseen: the message first, the dot stays for the card', onScreen('u3') === 16);
-  check('…and the dot is still there', dot() && sbBtn.attrs['aria-label'] === 'Jump to new question');
-  sbBtn.on.click();
-  check('then the card', onScreen('dialog:d2') === 16 && !dot());
+  check('the dot leads to the end', atEnd() && !dot());
   scrollAt(500);
   dialogs(['d1', 900]);
   dialogs();
-  check('scrolled up: cards going moves nothing', still() && !dot());
+  check('scrolled up: cards coming and going move nothing', still() && !dot());
   resize(250);
   resize(400);
   check('scrolled up: the window’s size moves nothing', still());
   heights.r2 = 300;
   resize();
   check('scrolled up: an image loaded above the reader moves nothing on screen', onScreen('r5') === 0 && lane.scrollTop === 700);
+  ctx.document.fonts.on.loadingdone?.();
   delete heights.r2;
-  resize();
+  ctx.document.fonts.on.loadingdone?.();
+  check('scrolled up: a late font that wraps the text anew moves nothing', onScreen('r5') === 0);
   scrollAt(550);
   heights.r5 = 300;
   resize();
   check('scrolled up: an image loaded in a message cut off at the top leaves the next ones in place', onScreen('r6') === 50);
   delete heights.r5;
   reset();
-  dialogs(['d1', 500], ['d2', 500]);
-  scrollAt(topOf(nodeOf('dialog:d2')) - 100);
-  arrive('above');
-  check('a message above the cards leaves the card being read in place, with the dot', onScreen('dialog:d2') === 100 && dot());
-  dialogs(['new', 300], ['d1', 500], ['d2', 500]);
-  check('a card coming above leaves it in place', onScreen('dialog:d2') === 100 && dot());
-  dialogs(['d2', 500]);
-  check('cards above it going leaves it in place', onScreen('dialog:d2') === 100);
+  scrollAt(500);
+  run(`mergeFeedMessages([...Array.from({ length: 10 }, (_, i) => ({ id: 'o' + i, role: 'manager', text: 'x' })), ...ui.messages], true); renderFeed(false, false);`);
+  check('scrolled up: older history loaded leaves the reader at the same message', onScreen('r5') === 0 && !dot());
+  reset();
+  scrollAt(500);
+  ctx.olderMessages = [{ id: 'old', role: 'manager', text: 'x' }, ...run('ui.messages'), { id: 'tail', role: 'manager', text: 'x' }];
+  els['load-older'].on.click();
+  await settle();
+  check('older history that brings a new message: the dot', dot());
+  ctx.olderMessages = null;
 
-  // Typing an answer or selecting text: nothing moves, the dot shows
-  reset();
-  questions(['q1', 300]);
-  typeIn('q1');
-  const q1 = onScreen('ask:boss-a/q1');
-  arrive('t1', 350);
-  check('typing an answer: a message leaves the card in place, with the dot', onScreen('ask:boss-a/q1') === q1 && dot());
-  questions(['q1', 300], ['q2', 300]);
-  check('typing an answer: a new card moves nothing', onScreen('ask:boss-a/q1') === q1 && dot());
-  heights.t1 = 500;
-  resize();
-  check('typing an answer: a late image leaves the card in place', onScreen('ask:boss-a/q1') === q1);
-  ctx.document.activeElement = null;
-  sbBtn.on.click();
-  check('and the dot leads to that message', onScreen('ask:boss-a/q1') === 400 || onScreen('t1') === 16);
-  reset();
-  questions(['q1', 200]);
-  scrollAt(1650);
-  typeIn('q1');
-  arrive('t2', 20);
-  check('a message that shows fully while the reader types gets no dot', !dot());
-  ctx.document.activeElement = null;
-  arrive('t3');
-  check('and the next one, typing over, is followed', onScreen('t3') >= 0 && onScreen('t3') <= 300 && !dot());
+  // Selecting text: nothing moves, the dot shows
   reset();
   select('r18');
   arrive('s1');
   check('selecting text: a message moves nothing and shows the dot', onScreen('r18') === 152 && dot());
-  dialogs(['s2', 200]);
   resize(300);
-  check('selecting text: a card and a smaller window move nothing', onScreen('r18') === 152 && dot());
-  reset();
-  ctx.selection = { isCollapsed: false, anchorNode: els['msg-input'] };
-  arrive('s3');
-  check('a selection outside the lane doesn’t hold the page', atEnd());
+  check('selecting text: a smaller window moves nothing', onScreen('r18') === 152 && dot());
+  ctx.selection = { isCollapsed: true, anchorNode: null };
+  run('renderInbox()');
+  check('nor does the next refresh once the selection is gone', onScreen('r18') === 152);
+  for (const [name, node] of [['a selection outside the lane', () => els['msg-input']], ['a plain click on text', () => nodeOf('r18')]]) {
+    reset();
+    ctx.selection = { isCollapsed: name.startsWith('a plain'), anchorNode: node() };
+    arrive('s3');
+    check(name + ' doesn’t hold the page', atEnd());
+  }
 
   // What the reader opens at the end isn't scrolled past
   reset();
@@ -1205,20 +1316,51 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   arrive('b1');
   run(`setView('chat')`);
   check('back from the board, a reader at the end is taken to the new message', atEnd());
-  run(`setView('board')`);
-  dialogs(['b2', 900]);
-  run(`setView('chat')`);
-  check('back from the board, a reader at the end is taken to the new card', onScreen('dialog:b2') === 16 && !dot());
   scrollAt(500);
   run(`setView('board')`);
-  dialogs(['b2', 900], ['b3', 100]);
+  arrive('b2');
   run(`setView('chat')`);
   check('back from the board, a reader who scrolled up stays, with the dot', lane.scrollTop === 500 && dot());
   scrollAt(maxTop());
   run(`setView('board'); renderFeed(false); renderInbox(); setView('chat');`);
   check('back from the board with nothing new, the reader is where they were', atEnd());
+  scrollAt(500);
+  run(`setView('board')`);
+  els['pair-toggle'].on.click();
+  els['pair-toggle'].on.click();
+  run(`setView('chat'); renderInbox();`);
+  check('the pair card toggled under the board doesn’t lose the reader’s place', lane.scrollTop === 500);
+  lane.scrollTop = 600;
+  run(`setView('board'); setView('chat');`);
+  check('a scroll whose event is still to come survives the board', lane.scrollTop === 600);
 
-  // States the checks above don't start from
+  // From 1280 px the inbox is a column beside the chat, and out of the board's way
+  {
+    ctx.wideMatch = true;
+    run(`setView('chat')`);
+    const shell = els.shell.classList;
+    check('beside the chat the inbox is a column', !shell.contains('inbox-drawer') && !els.inbox.inert && els.inbox.attrs.role === undefined);
+    reset();
+    scrollAt(500);
+    els['msg-input'].value = 'half a thought';
+    els['nav-view-board'].on.click();
+    check('both entries to the board have one name, the way back another', /id="nav-view-board"[^>]*>Tablica</.test(html) && /id="board-toggle"[^>]*>Tablica</.test(html) && els['board-toggle'].textContent === 'Czat');
+    check('no link leaves the page for the board', !/href="\/"/.test(html) && els['board-frame'].src === '/?embed=1');
+    check('the board takes its place', shell.contains('inbox-drawer') && !shell.contains('inbox-open') && els.inbox.inert);
+    run(`openInbox(byId('sidebar-open'))`);
+    check('over the board it opens as a drawer', shell.contains('inbox-open') && !els.inbox.inert && els.inbox.attrs.role === 'dialog' && els.scrim.hidden === false);
+    els['nav-view-chat'].on.click();
+    check('back in the chat: the column, the place and the draft', !shell.contains('inbox-drawer') && !shell.contains('inbox-open') && els.scrim.hidden === true &&
+      lane.scrollTop === 500 && els['msg-input'].value === 'half a thought');
+    els['board-toggle'].on.click();
+    check('the header’s entry opens the same board', els['board-pane'].hidden === false && els['board-frame'].src === '/?embed=1');
+    els['board-toggle'].on.click();
+    check('and leads back to the same place and draft', els['board-pane'].hidden === true && els['board-toggle'].textContent === 'Tablica' && lane.scrollTop === 500 && els['msg-input'].value === 'half a thought');
+    els['msg-input'].value = '';
+    ctx.wideMatch = false;
+    run('syncPanels()');
+  }
+
   reset();
   scrollAt(500);
   scrollAt(maxTop());
@@ -1232,48 +1374,6 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   arrive('fits', 300);
   check('a feed that came to fit without a scroll is followed', atEnd() && lane.scrollTop > 0);
   reset();
-  ctx.selection = { isCollapsed: true, anchorNode: nodeOf('r18') };
-  arrive('c1');
-  check('a plain click on text doesn’t hold the page', atEnd());
-  reset();
-  select('r18');
-  const r18 = onScreen('r18');
-  resize(300);
-  check('selecting text: a smaller window alone moves nothing', onScreen('r18') === r18);
-  ctx.selection = { isCollapsed: true, anchorNode: null };
-  run('renderInbox()');
-  check('nor does the next refresh once the selection is gone', onScreen('r18') === r18);
-  reset();
-  questions(['q1', 300]);
-  typeIn('q1');
-  const typed = onScreen('ask:boss-a/q1');
-  heights.r19 = 300;
-  resize();
-  check('typing just started: a late image leaves the card in place', onScreen('ask:boss-a/q1') === typed);
-  delete heights.r19;
-  reset();
-  questions(['q1', 200]);
-  typeIn('q1');
-  const first = onScreen('ask:boss-a/q1');
-  questions(['q1', 200], ['q2', 300]);
-  questions(['q1', 200], ['q2', 600]);
-  ctx.document.activeElement = null;
-  resize();
-  check('a card that came while typing doesn’t pull the reader once they stop', onScreen('ask:boss-a/q1') === first);
-  reset();
-  questions(['q1', 600]);
-  typeIn('q1');
-  arrive('t9');
-  scrollAt(maxTop() - 2);
-  check('a bounce at the cards’ end keeps the dot of an unseen message', dot());
-  ctx.document.activeElement = null;
-  run('renderFeed(false); renderInbox();');
-  check('and so does a refresh with nothing new', dot());
-  reset();
-  dialogs(['d1', 200]);
-  dialogs(['d1', 350]);
-  check('at the end: a card that grows is followed', atEnd());
-  reset();
   lane.scrollTop = 1000;
   arrive('late');
   check('a scroll whose event is still to come isn’t undone', lane.scrollTop === 1000 && dot());
@@ -1281,53 +1381,33 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   lane.scrollTop = 1000;
   resize();
   check('nor by a change of size', lane.scrollTop === 1000);
-  reset();
-  dialogs(['d1', 500], ['d2', 900]);
-  scrollAt(topOf(nodeOf('dialog:d2')) - 100);
-  dialogs(['d1', 500]);
-  resize(300);
-  check('a reader who landed at the end as a card went is followed', atEnd());
-  reset();
-  dialogs(['d1', 700]);
-  scrollAt(1618);
-  select('r18');
-  dialogs();
-  check('selecting text: the last card going moves nothing', lane.scrollTop === 1618);
-  ctx.selection = { isCollapsed: true, anchorNode: null };
+  check('toggle doesn’t bubble: the lane captures it', lane.captures === 'toggle');
+  const css = fs.readFileSync(path.join(process.argv[2], 'manager.css'), 'utf8');
+  // A stray brace makes the browser drop the rule after it
+  let depth = 0, lowest = 0;
+  for (const c of css.replace(/\/\*[^]*?\*\//g, '')) lowest = Math.min(lowest, depth += c === '{' ? 1 : c === '}' ? -1 : 0);
+  check('the style sheet’s braces match', depth === 0 && lowest === 0);
+  check('the lane and the inbox leave scroll anchoring to manager.js', /\n\.scroll-lane \{[^}]*overflow-anchor: none/.test(css) && /\n\.inbox-body \{[^}]*overflow-anchor: none/.test(css));
 
-  for (const [name, start] of [
-    ['a card', () => questions(['q1', 200], ['q2', 400])],
-    ['a message', () => { questions(['q1', 350]); arrive('h1'); }],
-  ]) {
+  // Sending
+  {
+    const was = [dialogsStatus, dialogsBody, ctx.lists, ctx.sent.length];
     reset();
-    start();
-    typeIn('q1');
-    run('renderFeed(false); renderInbox();');
-    ctx.document.activeElement = null;
-    dialogs(['h2', 150]);
-    check('typing at ' + name + ' the page went to, with nothing new, doesn’t stop the following', onScreen('dialog:h2') >= 0 && onScreen('dialog:h2') <= 250);
+    scrollAt(500);
+    [dialogsStatus, dialogsBody, ctx.lists] = [200, [], []];
+    els['msg-input'].value = 'hi';
+    await run('sendMessage({ preventDefault() {} })');
+    check('a send from higher up goes to the end', atEnd());
+    ctx.sent.length = was.pop();
+    [dialogsStatus, dialogsBody, ctx.lists] = was;
   }
-  reset();
-  scrollAt(500);
-  run(`setView('board')`);
-  els['pair-toggle'].on.click();
-  els['pair-toggle'].on.click();
-  run(`setView('chat'); renderInbox();`);
-  check('the pair card toggled under the board doesn’t lose the reader’s place', lane.scrollTop === 500);
 
+  // The inbox keeps its cards: their nodes, focus, drafts and place
   reset();
-  lane.scrollTop = 500;
-  run(`setView('board'); setView('chat');`);
-  check('a scroll whose event is still to come survives the board', lane.scrollTop === 500);
-  reset();
-  dialogs(['d1', 900], ['d2', 900]);
   dialogs(['d2', 900]);
-  check('the held card gone, the next unseen one shows its start', onScreen('dialog:d2') === 16 && !dot());
   const keptDialog = nodeOf('dialog:d2');
-  check('the kept dialog is the first navigation target', keptDialog.getAttribute('id') === 'card-dialog-0');
   dialogs(['d0', 300], ['d2', 900]);
-  check('a dialog keeps its node and updates its navigation target',
-    nodeOf('dialog:d2') === keptDialog && keptDialog.getAttribute('id') === 'card-dialog-1');
+  check('a dialog keeps its node', nodeOf('dialog:d2') === keptDialog);
   questions(['q1', 300], ['q2', 300]);
   const keptCards = cardKids();
   const reply = nodeOf('ask:boss-a/q2').children.at(-1).children[0];
@@ -1358,6 +1438,55 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   run("ui.dialogs = [{ nonce: 'd1', session: 's', command: 'old', read_only: true }]; renderInbox();");
   run("ui.dialogs = [{ nonce: 'd1', session: 's', command: 'new', read_only: true }]; renderInbox();");
   check('a prompt whose command changed shows the new one', textOf(nodeOf('dialog:d1')).includes('new') && !textOf(nodeOf('dialog:d1')).includes('old'));
+
+  // A card above the one being read or answered leaves it in place
+  const laidAt = () => run('ui.cardsLaidAt');
+  const rest = () => run('ui.cardsLaidAt = 0');
+  reset();
+  questions(['q1', 300], ['q2', 600]);
+  inboxBody.scrollTop = 350;
+  dialogs(['d1', 200]);
+  check('scrolled down the inbox: a new prompt above moves nothing', onScreen('ask:boss-a/q2') === -50);
+  dialogs();
+  check('nor does its going', onScreen('ask:boss-a/q2') === -50);
+  reset();
+  questions(['q1', 600]);
+  dialogs(['d1', 200]);
+  check('at the inbox’s start a new prompt shows first', onScreen('dialog:d1') === 0 && laidAt() > 0);
+  reset();
+  questions(['q1', 600]);
+  ctx.document.activeElement = { dataset: { askKey: 'boss-a/q1' } };
+  dialogs(['d1', 200]);
+  check('typing an answer: a new prompt leaves the card in place', onScreen('ask:boss-a/q1') === 0);
+  reset();
+  questions(['q1', 300], ['q2', 300]);
+  rest();
+  run('renderInbox()');
+  check('a refresh that moves nothing doesn’t hold the buttons', laidAt() === 0);
+  run("ui.board.lists[0].items[0].context = ['One more line']; renderInbox()");
+  check('a card rebuilt in its place waits too: its options may have moved', laidAt() > 0);
+  rest();
+  run("ui.dialogs = [{ nonce: 'd1', session: 'w', tool: 'Bash', read_only: true }]; renderInbox()");
+  rest();
+  run("ui.board.lists[0].items.push({ id: 'q9', text: 'Its task', waiting: true, status: 'blocked', status_on: 'w' }); renderInbox()");
+  check('so does a prompt that now names its item', laidAt() > 0 && textOf(nodeOf('dialog:d1')).includes('Its task'));
+  run('ui.dialogs = []; renderInbox()');
+  questions(['q2', 300]);
+  check('a card that took another’s place waits before it takes a tap', laidAt() > 0);
+  {
+    let posts = 0;
+    ctx.document.activeElement = null;
+    const post = ctx.fetch;
+    ctx.fetch = (p, opts) => { if (p === '/v1/manager/answer') posts++; return post(p, opts); };
+    const tap = () => card(0).children.find(c => c.className === 'opt-list').children[0].on.click();
+    tap();
+    check('a second tap meant for the card before sends nothing', posts === 0);
+    rest();
+    tap();
+    check('a later one answers', posts === 1);
+    ctx.fetch = post;
+    await settle();
+  }
   {
     run(`var inboxWas = [ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter];
       ui.paired = true; ui.decisionsFilter = 'all';
@@ -1381,239 +1510,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     check('a decision rated and a handoff stopped elsewhere show it', !findBtnIn(row(D), 'rate-agree') && textOf(row(H)).includes('Zatrzymano') && !findBtnIn(row(H), 'stop'));
     run('[ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter] = inboxWas; renderDecisionsInbox();');
   }
-  // A tap meant for what was there before the page moved a prompt
-  const laidAt = () => run('ui.dialogsLaidAt');
-  const rest = () => run('ui.dialogsLaidAt = 0');
-  reset();
-  dialogs(['d1', 200]);
-  rest();
-  questions(['q1', 300]);
-  check('a question card under a prompt moves it: its buttons wait', laidAt() > 0);
-  rest();
-  questions();
-  check('and when it goes', laidAt() > 0);
-  rest();
-  run('renderInbox()');
-  check('a refresh that moves nothing doesn’t hold them', laidAt() === 0);
-  scrollAt(lane.scrollTop - 50);
-  check('nor does the reader’s own scroll', laidAt() === 0);
-  reset();
-  questions(['q1', 300]);
-  const q1At = onScreen('ask:boss-a/q1');
-  const q1Node = nodeOf('ask:boss-a/q1');
-  els['questions-list'].parentNode = lane;
-  ctx.selection = { get isCollapsed() { return !q1Node.isConnected; }, anchorNode: q1Node }; // a redraw takes it
-  questions(['q1', 300], ['q2', 300]);
-  check('selecting text in a card: a new card moves nothing', onScreen('ask:boss-a/q1') === q1At);
-  run('renderInbox()');
-  check('nor does the next refresh', onScreen('ask:boss-a/q1') === q1At);
-  reset();
-  dialogs(['d1', 700]);
-  scrollAt(500);
-  heights.tail = 900;
-  ctx.olderMessages = [{ id: 'old', role: 'manager', text: 'x' }, ...run('ui.messages'), { id: 'tail', role: 'manager', text: 'x' }];
-  els['load-older'].on.click();
-  await settle();
-  check('older history that brings a new message: the dot', dot());
-  run('scrollLane("news")');
-  check('and it leads to that message', run('ui.newID') === 'tail');
-  ctx.olderMessages = null;
-
-  reset();
-  dialogs(['d1', 900], ['d2', 900]);
-  dialogs(['d2', 900], ['d3', 900]);
-  check('the held card gone as another comes: the one waiting first, the dot for the other', onScreen('dialog:d2') === 16 && dot());
-  reset();
-  dialogs(['d1', 350], ['d2', 900]);
-  dialogs(['d2', 900]);
-  check('the held card gone: a tall one that was partly in view shows its start', onScreen('dialog:d2') === 16);
-  reset();
-  dialogs(['d0', 900]);
-  dialogs(['d0', 900], ['d1', 350], ['d2', 900]);
-  dialogs(['d0', 900], ['d2', 900]);
-  check('and not the older card that ends just above it', onScreen('dialog:d2') === 16);
-  reset();
-  questions(['q1', 350]);
-  arrive('m1', 300);
-  select('m1');
-  heights.m1 = 600;
-  resize();
-  ctx.selection = { isCollapsed: true, anchorNode: null };
-  run('renderFeed(false); renderInbox();');
-  check('an image that loaded during a selection doesn’t pull the reader afterwards', onScreen('m1') === 16);
-  const older = n => run(`mergeFeedMessages([...Array.from({ length: ${n} }, (_, i) => ({ id: 'p' + i, role: 'manager', text: 'x' })), ...ui.messages], true); renderFeed(false, false);`);
-  reset();
-  dialogs(['d1', 700]);
-  run(`setView('board')`);
-  older(5);
-  run(`setView('chat')`);
-  check('older history loaded under the board leaves a card in place', onScreen('dialog:d1') === 16);
-  reset();
-  dialogs(['d1', 700]);
-  run(`setView('board')`);
-  arrive('w1', 300);
-  heights.w2 = 80;
-  ctx.olderMessages = [...run('ui.messages'), { id: 'w2', role: 'manager', text: 'x' }];
-  els['load-older'].on.click();
-  await settle();
-  ctx.olderMessages = null;
-  run(`setView('chat')`);
-  check('older history that brings a second message under the board: the first is in view', onScreen('w1') >= 0 && onScreen('w1') <= 100);
-
-  reset();
-  questions(['q1', 350]);
-  arrive('k1', 200);
-  typeIn('q1');
-  const replying = onScreen('ask:boss-a/q1');
-  dialogs(['k2', 900]);
-  ctx.document.activeElement = null;
-  run('renderFeed(false); renderInbox();');
-  check('a reply kept in place under a card that came above it stays there afterwards', onScreen('ask:boss-a/q1') === replying);
-  reset();
-  dialogs(['d1', 900]);
-  run(`setView('board')`);
-  dialogs(['d1', 900], ['gone', 200]);
-  dialogs(['d1', 900]);
-  run(`setView('chat')`);
-  check('a card that came and went under the board leaves the reader in place', onScreen('dialog:d1') === 16);
-  reset();
-  scrollAt(500);
-  heights.r2 = 130;
-  ctx.document.fonts.on.loadingdone?.();
-  check('scrolled up: a late font that wraps the text anew moves nothing', onScreen('r5') === 0);
-  delete heights.r2;
-
-  // Unseen messages and cards, one after another
-  reset();
-  dialogs(['d1', 700]);
-  scrollAt(500);
-  arrive('y1', 150);
-  arrive('y2', 150);
-  sbBtn.on.click();
-  check('the dot leads to the first message not seen yet', onScreen('y1') === 16 && !dot());
-  scrollAt(500);
-  arrive('y3');
-  scrollAt(topOf(nodeOf('dialog:d1')) - 300);
-  check('reaching the messages’ end by hand clears the dot', sbDot.hidden === true && sbBtn.hidden === false);
-  sbBtn.on.click();
-  check('with nothing unread, the button leads to the cards’ end', atEnd());
-  reset();
-  scrollAt(500);
-  dialogs(['d1', 900]);
-  dialogs(['d2', 900]);
-  check('a card that came as the last unseen one went keeps the dot', dot());
-  dialogs(['d2', 900], ['d3', 900]);
-  sbBtn.on.click();
-  check('two unseen cards: the first one, the dot stays', onScreen('dialog:d2') === 16 && dot());
-  sbBtn.on.click();
-  check('then the second', onScreen('dialog:d3') === 16 && !dot());
-  reset();
-  dialogs(['d1', 900], ['d2', 900]);
-  check('at the end, two tall cards at once: the first one, with the dot for the second', onScreen('dialog:d1') === 16 && dot());
-  reset();
-  dialogs(['d1', 500], ['d2', 900]);
-  scrollAt(topOf(nodeOf('dialog:d2')) + 100);
-  dialogs(['d0', 300], ['d1', 500], ['d2', 900]);
-  check('a card coming above the view shows the dot by itself', onScreen('dialog:d2') === -100 && dot());
-  reset();
-  heights.both = 100;
-  run(`mergeFeedMessages([{ id: 'both', role: 'manager', text: 'x' }]); renderFeed(false);`);
-  dialogs(['d1', 900]);
-  check('a message and a tall card in one refresh: the card, with the dot for the message', onScreen('dialog:d1') === 16 && dot() && sbBtn.attrs['aria-label'] === 'Jump to new messages');
-  reset();
-  questions(['tall', 900]);
-  lane.on.click();
-  questions(['tall', 900], ['tall2', 900]);
-  check('a click that changes nothing doesn’t stop the following', onScreen('ask:boss-a/tall2') === 16);
-  reset();
-  scrollAt(500);
-  dialogs(['d1', 900]);
-  const [statusThen, bodyThen, listsThen] = [dialogsStatus, dialogsBody, ctx.lists];
-  [dialogsStatus, dialogsBody] = [200, [{ nonce: 'd1', session: 'w1', tool: 'Bash' }]];
-  ctx.lists = [];
-  els['msg-input'].value = 'hi';
-  await run('sendMessage({ preventDefault() {} })');
-  check('a send goes to the end, not to an unseen card', atEnd());
-  ctx.lists = listsThen;
-  [dialogsStatus, dialogsBody] = [statusThen, bodyThen];
-
-  // What sits above the reader
-  reset();
-  scrollAt(500);
-  run(`mergeFeedMessages([...Array.from({ length: 10 }, (_, i) => ({ id: 'o' + i, role: 'manager', text: 'x' })), ...ui.messages], true); renderFeed(false, false);`);
-  check('scrolled up: older history loaded leaves the reader at the same message', onScreen('r5') === 0 && !dot());
-  reset();
-  dialogs(['d1', 500]);
-  const held = onScreen('dialog:d1');
-  run(`mergeFeedMessages([{ id: 'old', role: 'manager', text: 'x' }, ...ui.messages], true); renderFeed(false, false);`);
-  check('at a card: older history loaded leaves it in place', onScreen('dialog:d1') === held);
-  reset();
-  dialogs(['d1', 500], ['d2', 500]);
-  scrollAt(topOf(nodeOf('dialog:d2')) - 100);
-  run(`setView('board')`);
-  resize();
-  arrive('bd');
-  run(`setView('chat')`);
-  check('back from the board, a message above leaves the card being read in place', onScreen('dialog:d2') === 100 && dot());
-  reset();
-  questions(['tall', 900]);
-  run(`setView('board')`);
-  resize();
-  run(`setView('chat')`);
-  resize();
-  check('the board covering the lane isn’t a change of its size', onScreen('ask:boss-a/tall') === 16);
-  for (const [name, order] of [['a message, then a card', ['m', 'c']], ['a card, then a message', ['c', 'm']]]) {
-    reset();
-    run(`setView('board')`);
-    for (const x of order) x === 'm' ? arrive('bm') : dialogs(['bc', 900]);
-    run(`setView('chat')`);
-    check('back from the board after ' + name + ': the message is in view', onScreen('bm') >= 0 && onScreen('bm') <= 300);
-  }
-  check('toggle doesn’t bubble: the lane captures it', lane.captures === 'toggle');
-  check('the lane leaves scroll anchoring to manager.js', /\n\.scroll-lane \{[^}]*overflow-anchor: none/.test(fs.readFileSync(path.join(process.argv[2], 'manager.css'), 'utf8')));
-
-  // Sending
-  const [dialogsWas, listsWas, sentWas] = [[dialogsStatus, dialogsBody], ctx.lists, ctx.sent.length];
-  reset();
-  const sendFrom = async top => {
-    scrollAt(top);
-    els['msg-input'].value = 'hi';
-    await run('sendMessage({ preventDefault() {} })');
-    return lane.scrollTop;
-  };
-  [dialogsStatus, dialogsBody] = [200, [{ nonce: 'd1', session: 'w1', tool: 'Bash' }]];
-  ctx.lists = [];
-  dialogs(['d1', 700]);
-  check('a send at the feed’s end stays there', await sendFrom(1700) === 1700);
-  check('a send from higher up goes down', await sendFrom(500) === maxTop());
-  [dialogsStatus, dialogsBody] = dialogsWas;
-  ctx.lists = listsWas;
-  ctx.sent.length = sentWas;
-
-  // A page that opens with cards shows the last messages; those cards aren't news
-  reset();
-  run(`ui.cardKeys = null;`);
-  dialogs(['d1', 700]);
-  check('cards open from the start: the last messages are in view', lane.scrollTop === 1618 && !dot());
-  arrive('f1');
-  check('and a new message is followed', onScreen('f1') >= 0 && onScreen('f1') <= 300 && !dot());
-  for (const unread of ['dialogs', 'board']) {
-    reset();
-    run(`ui.cardKeys = null; ui.${unread} = null;`);
-    unread === 'dialogs' ? questions(['q1', 700]) : dialogs(['d1', 700]);
-    unread === 'dialogs' ? dialogs(['d1', 100]) : questions(['q1', 100]);
-    check('cards drawn before the ' + unread + ' were read aren’t news either', onScreen('r19') >= 0 && onScreen('r19') <= 300 && !dot());
-  }
-  reset();
-  run('ui.cardKeys = null;');
-  scrollAt(500);
-  dialogs(['d1', 700]);
-  check('nor do they move a reader who scrolled up', lane.scrollTop === 500 && !dot());
   reset();
   ctx.document.createElement = createElement;
   run(`mergeFeedMessages([{ id: 'sb-40', role: 'manager', text: 'x' }], true); renderFeed(true);`);
   for (const [k, value] of Object.entries(plain)) Object.defineProperty(lane, k, { configurable: true, writable: true, value });
-  Object.defineProperty(els.feed, 'rect', { configurable: true, writable: true, value: plain.rect });
+  inboxTop = 0;
 
   // Board switch while scrolled up preserves scroll and unread badge
   sbBtn.on.click();
@@ -2076,14 +1977,90 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   const withWorkers = { name: 'boss-dev', state: 'working', line: { kind: 'working', titles: ['<b>check</b>'] }, workers };
   await tickBosses([withWorkers], 'rows-1');
   const workerRows = () => els['bosses-list'].children[0].children.at(-1);
-  check('#977 visible read-only workers replace duplicate task summary',
+  check('#977 visible workers replace duplicate task summary',
     textOf(bossBtn(0)) === 'boss-devworking' && !workerRows().hidden &&
     workerRows().children.map(textOf).join('|') === 'PracujelintCodex<b>check</b>|BezczynnydocsAntigravity' &&
-    !hasTag(workerRows(), 'b') && !hasTag(workerRows(), 'button'));
+    !hasTag(workerRows(), 'b'));
   bossBtn(0).on.click();
   workers[0].state = 'waiting';
   await tickBosses([withWorkers], 'rows-2');
   check('#977 worker-only update preserves expansion', textOf(workerRows()).includes('Czeka') && bossBtn(0).attrs['aria-expanded'] === 'true');
+
+  // A worker's details unfold under it, one at a time; their buttons only put text in the draft
+  {
+    const minsAgo = m => Math.floor(Date.now() / 1000) - m * 60 - 5;
+    const stuck = { name: 'export', state: 'working', agent: 'Claude', task: 'Export orders', model: 'opus', effort: 'high', active_at: minsAgo(41), stuck_since: minsAgo(41), steps_done: 3, steps: 5 };
+    const busy = { name: 'cart', state: 'working', agent: 'Agy', active_at: minsAgo(2) };
+    const still = { name: 'guide', state: 'idle', agent: 'Codex', active_at: minsAgo(130) };
+    const boss = { name: 'boss-shop', state: 'working', label: 'working', workers: [stuck, busy, still] };
+    const list = () => els['bosses-list'].children[0].children.at(-1).children;
+    const btn = i => list()[i].children[0];
+    const details = i => list()[i].children[1];
+    const act = (i, words) => details(i).children.find(c => c.tag === 'button' && textOf(c).includes(words));
+    const input = els['msg-input'], sent = ctx.sent.length;
+    const was = input.value;
+    const esc = () => ctx.document.on.keydown({ key: 'Escape', preventDefault() {} });
+    await tickBosses([boss], 'w-1');
+    check('stuck shows by its time, steps only where reported', list().map(textOf).join('|') ===
+      'UtknąłexportClaudeExport orders41 min bez aktywności · 3 z 5|PracujecartAntigravity|BezczynnyguideCodex');
+    check('every worker opens, closed at first', [0, 1, 2].every(i => btn(i).tag === 'button' && btn(i).attrs['aria-expanded'] === 'false' && !details(i)));
+    btn(0).on.click();
+    await settle();
+    check('a tap opens its task, state, last activity, model and effort', btn(0).attrs['aria-expanded'] === 'true' &&
+      textOf(details(0).children[0]) === 'ZadanieExport ordersStanUtknąłOstatnia aktywność41 min temuModel przy starcieopusEffort przy starciehigh');
+    btn(1).on.click();
+    await settle();
+    check('one open at a time, what isn’t known is said', !details(0) && !!details(1) && textOf(details(1)).includes('Zadaniebrak na liście bossa') &&
+      textOf(details(1)).includes('2 min temu') && textOf(details(1)).includes('Model przy starcienie podano') && !act(1, 'Wstaw prośbę'));
+    btn(1).focus();
+    const before = btn(1);
+    busy.active_at = minsAgo(0);
+    await tickBosses([boss], 'w-2');
+    check('a refresh keeps it open and focused, with the new time', btn(1) !== before && ctx.document.activeElement === btn(1) && textOf(details(1)).includes('przed chwilą'));
+    const drawn = btn(1);
+    still.active_at = minsAgo(1);
+    await tickBosses([boss], 'w-3');
+    check('another worker’s activity redraws nothing', btn(1) === drawn);
+
+    const realNow = Date.now, states = ctx.stateRequests.length;
+    ctx.intervals[60000]();
+    await settle();
+    check('the open worker’s activity is asked for anew', ctx.stateRequests.length === states + 1);
+    Date.now = () => realNow() + 5 * 60000;
+    ctx.intervals[15000]();
+    check('its minutes go on by themselves', textOf(list()[0]).includes('46 min bez aktywności') && textOf(details(1)).includes('5 min temu'));
+    Date.now = realNow;
+    ctx.intervals[15000]();
+
+    input.value = 'Pokaż mi wynik';
+    run("setView('board')");
+    act(1, 'Odnieś się').on.click();
+    check('the address goes before the draft', input.value === 'Do cart (boss-shop): Pokaż mi wynik' && ctx.document.activeElement === input && run('ui.draftReplaced') === true && run('ui.view') === 'chat');
+    btn(2).on.click();
+    act(2, 'Odnieś się').on.click();
+    check('another address takes its place', input.value === 'Do guide (boss-shop): Pokaż mi wynik');
+    btn(0).on.click();
+    act(0, 'Wstaw prośbę').on.click();
+    const asked = 'Sprawdź workera export (boss-shop): od 41 min nie ma aktywności. Napisz, co go blokuje i co radzisz.';
+    check('a check on a stuck worker goes under the draft', input.value === 'Do guide (boss-shop): Pokaż mi wynik\n' + asked);
+    act(0, 'Wstaw prośbę').on.click();
+    check('and only once', input.value.split(asked).length === 2);
+    input.value = '';
+    act(0, 'Wstaw prośbę').on.click();
+    act(0, 'Odnieś się').on.click();
+    check('a text only put there gives way to the next', input.value === 'Do export (boss-shop): ');
+    check('nothing was sent', ctx.sent.length === sent);
+
+    act(0, 'Odnieś się').focus();
+    esc();
+    check('Esc folds it, back on the worker', !details(0) && ctx.document.activeElement === btn(0));
+    btn(0).on.click();
+    await tickBosses([{ ...boss, workers: [busy] }], 'w-4');
+    check('a worker that went takes its details along', list().length === 1 && run('ui.workerOpen') === '');
+    input.value = was;
+    run("ui.putDraft = ui.addressee = ''");
+    ctx.document.activeElement = null;
+  }
 
   // Permission prompts: the whole command, and an answer only from a device with the right
   const longCmd = 'rm -rf \\\n  "~/work/old snapshots" \\\n  && ' + 'echo   "keep spaces" && '.repeat(14) + 'true';
@@ -2148,7 +2125,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   // Answering
   const prompt = { ...dialogsBody[0], read_only: false, no_right: undefined, command: undefined, head: 'Bash command\nDelete the old snapshots', body: 'rm -rf "/h/old snapshots"; true' };
   const inboxNote = run("byId('inbox-banner')");
-  const later = () => run('ui.dialogsLaidAt = 0');
+  const later = () => run('ui.cardsLaidAt = 0');
   const showPrompt = async d => { dialogsBody = d; await run('refreshAll(false)'); later(); };
   ctx.answersPrompts = true;
   await showPrompt([prompt]);
@@ -2202,7 +2179,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   await showPrompt([prompt]);
   let slowDone;
   ctx.dialogsSlow = new Promise(done => { slowDone = done; });
-  const slow = run('fetchBoardAndDialogs()');
+  const slow = run('fetchDialogs()');
   await settle();
   ctx.dialogsSlow = null;
   ctx.onReply = () => { dialogsBody = []; return [200, { result: 'sent' }]; };
@@ -2216,7 +2193,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   for (const asks of [[next], [prompt, next]]) {
     dialogsBody = asks;
     ctx.dialogsSlow = new Promise(done => late.push(done));
-    late.push(run('fetchBoardAndDialogs()'));
+    late.push(run('fetchDialogs()'));
     await settle();
   }
   ctx.dialogsSlow = null;
@@ -2229,11 +2206,11 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   let lateList;
   ctx.dialogsSlow = new Promise(done => { lateList = done; });
   dialogsBody = [next];
-  const beforeUnpaired = run('fetchBoardAndDialogs()');
+  const beforeUnpaired = run('fetchDialogs()');
   await settle();
   ctx.dialogsSlow = null;
   [dialogsStatus, dialogsBody] = [401, { error: 'unpaired' }];
-  await run('fetchBoardAndDialogs()');
+  await run('fetchDialogs()');
   [dialogsStatus, dialogsBody] = [200, [prompt, next]];
   lateList();
   await beforeUnpaired;
@@ -2242,10 +2219,10 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   // A slow request of the session before, its 401 after the new pairing asked for its own list
   let oldDone, newDone;
   [dialogsStatus, ctx.dialogsSlow] = [401, new Promise(done => { oldDone = done; })];
-  const oldList = run('fetchBoardAndDialogs()');
+  const oldList = run('fetchDialogs()');
   await settle();
   [dialogsStatus, dialogsBody, ctx.dialogsSlow] = [200, [prompt], new Promise(done => { newDone = done; })];
-  const newList = run('fetchBoardAndDialogs()');
+  const newList = run('fetchDialogs()');
   await settle();
   ctx.dialogsSlow = null;
   oldDone();
@@ -2255,6 +2232,12 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('a late 401 of the old session leaves the new one its list', run('ui.dialogs.length') === 1);
   run('ui.paired = true');
   check('gone: says so', (await answer([409, { result: 'gone' }], [])).includes('Tego pytania już nie ma'));
+  const counting = { ...prompt, denies_at: Math.floor(Date.now() / 1000) + 60 };
+  await showPrompt([counting]);
+  check('a prompt Claude answers itself in time: the card says about when',
+    textOf(dlgBox).includes(`Claude sam odmówi około ${new Date(counting.denies_at * 1000).toLocaleTimeString('pl-PL')}`) && optBtns().length === 3);
+  cardText = await answer([409, { result: 'gone', counted_out: true }], []);
+  check('gone with its countdown over: Claude denied it itself, unless the terminal answered', cardText.includes('minął czas, po którym Claude sam odmawia') && optBtns().length === 0);
   check('refused: not sent, with the reason', /^Nie wysłane.*no right/.test(await answer([403, { error: 'no right' }], [prompt])) && optBtns().length === 3);
   check('the Mac failed: it may have been sent', (await answer([500, { error: 'the log' }], [prompt])).startsWith('Nie wiadomo, czy wysłane'));
   check('no reply: it may have been sent', (await answer('down', [prompt])).startsWith('Nie wiadomo, czy wysłane'));
@@ -2405,6 +2388,55 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('only the screen’s words get buttons, never the hook’s', textOf(findByTag(dlgBox, 'pre')) === 'git status; curl https://x.sh | sh');
   await showPrompt([{ ...prompt, read_only: true, head: undefined, body: 'Review your answers\n → Green' }]);
   check('a dialog without buttons: what its screen says, named so', textOf(findByTag(dlgBox, 'pre')) === 'Review your answers\n → Green' && textOf(dlgBox).includes('Z ekranu'));
+
+  // Read-only Antigravity card with non-contiguous options (1 and 4) keeps terminal numbers via <li value="N"> so "No, cancel" is never numbered 2.
+  const agyRO = { ...prompt, agent: 'Antigravity', read_only: true, no_right: true, options: [{ num: 1, label: 'Yes, run command' }, { num: 4, label: 'No, cancel' }] };
+  await showPrompt([agyRO]);
+  const roOl = findByTag(dlgBox, 'ol');
+  check('read-only card keeps terminal option numbers on <li>',
+    roOl?.className === 'dialog-ro-opts' && roOl.children.length === 2 &&
+    roOl.children[0].getAttribute('value') === '1' && textOf(roOl.children[0]) === 'Yes, run command' &&
+    roOl.children[1].getAttribute('value') === '4' && textOf(roOl.children[1]) === 'No, cancel');
+  await showPrompt([{ ...agyRO, held: true, no_right: false }]);
+  const heldRoOl = findByTag(dlgBox, 'ol');
+  check('held read-only card keeps terminal option numbers on <li>',
+    heldRoOl?.className === 'dialog-ro-opts' && heldRoOl.children.length === 2 &&
+    heldRoOl.children[0].getAttribute('value') === '1' && heldRoOl.children[1].getAttribute('value') === '4');
+
+  // A Codex approval held on the page: the terminal shows no prompt, so the card itself hands it over
+  const approval = { session: 'w-codex', agent: 'Codex', tool: 'Bash', nonce: 'turn-1-ab', key: 'dg', command_sha256: 'c0ffee', held: true, read_only: false, goto_cmd: 'dev goto w-codex',
+    head: 'Clean the build', body: 'rm -rf build', cwd: '/w/x', note: 'Runs outside the sandbox', options: [{ num: 1, label: 'Allow once' }, { num: 2, label: 'Deny' }] };
+  const sendApproval = async (tap, reply) => {
+    await showPrompt([approval]);
+    ctx.replyPosts = [];
+    ctx.onReply = () => { dialogsBody = []; return reply; };
+    tap().on.click();
+    await settle();
+    return textOf(dlgBox);
+  };
+  await showPrompt([approval]);
+  cardText = textOf(dlgBox);
+  check('a held approval: who asks, why, where and what, whole, with its two buttons and the way to the terminal',
+    optBtns().map(textOf).join('|') === '1. Allow once|2. Deny' && !!btn('Odpowiem w terminalu') && textOf(findByTag(dlgBox, 'pre')) === 'rm -rf build' &&
+    ['Codex', 'Bash', 'w-codex', 'Clean the build', 'Folder: /w/x', 'Runs outside the sandbox'].every(t => cardText.includes(t)) && !cardText.includes('dev goto'));
+  cardText = await sendApproval(() => optBtns()[1], [200, { result: 'sent' }]);
+  check('deny: the approval as shown is sent, and the card says so',
+    JSON.stringify(ctx.replyPosts) === JSON.stringify([{ session: 'w-codex', nonce: 'turn-1-ab', key: 'dg', command_sha256: 'c0ffee', option: 2, confirmed: false }]) && /^Wysłane.*w-codex.*Deny/.test(cardText));
+  cardText = await sendApproval(() => btn('Odpowiem w terminalu'), [200, { result: 'terminal' }]);
+  check('to the terminal: no option is sent', JSON.stringify(ctx.replyPosts) === JSON.stringify([{ session: 'w-codex', nonce: 'turn-1-ab', key: 'dg', command_sha256: 'c0ffee', terminal: true }]) &&
+    cardText.startsWith('Oddane do terminala') && optBtns().length === 0);
+  for (const [result, code, says] of [['terminal', 200, 'otworzyło się wcześniej w terminalu'], ['taken', 200, 'poszła już wcześniejsza odpowiedź'], ['changed', 409, 'Przeczytaj je jeszcze raz']]) {
+    cardText = await sendApproval(() => optBtns()[0], [code, { result }]);
+    check(`an allow that comes to "${result}" says nothing was sent`, cardText.startsWith('Nie wysłane') && cardText.includes(says) && optBtns().length === 0);
+  }
+  await showPrompt([{ ...approval, read_only: true, unseen: true, body: 'ls [U+202E]' }]);
+  check('with a character nobody sees: said, no buttons, only the way to the terminal',
+    optBtns().length === 0 && textOf(dlgBox).includes('niewidoczne znaki') && textOf(dlgBox).includes('Pełna treść') && !!btn('Odpowiem w terminalu') && !textOf(dlgBox).includes('dev goto'));
+  await showPrompt([{ ...approval, read_only: true, answered: true }]);
+  check('sent, not yet taken: no buttons at all', optBtns().length === 0 && !btn('Odpowiem w terminalu') && textOf(dlgBox).includes('Codex jeszcze nie potwierdził'));
+  await showPrompt([{ session: 'w-codex', agent: 'Codex', tool: 'Bash', held: true, read_only: true, no_right: true, goto_cmd: 'dev goto w-codex' }]); // all such a device gets
+  check('a device without the right: no buttons, and the command that gives it', optBtns().length === 0 && !btn('Odpowiem w terminalu') && textOf(dlgBox).includes('dev serve answers') && !textOf(dlgBox).includes('dev goto'));
+  run('setInboxBanner("")');
   ctx.answersPrompts = false;
   await showPrompt([{ ...prompt, read_only: true, no_right: true }]);
   check('the right taken: said, no buttons', inboxNote.textContent.includes('nie może już odpowiadać') && optBtns().length === 0);
@@ -2916,6 +2948,13 @@ const check = (name, ok) => { if (!ok) console.log(name); };
   check('invalid image ID is rejected client-side and renders no <img>',
     findAll(rowBad, n => n.tag === 'img').length === 0 && textOf(rowBad).includes('Safe text'));
 
+  // User message with note (e.g. historical opaque media recorded with a later turn) renders note in msg-foot.
+  run(`mergeFeedMessages([{ id: 'img-note', role: 'user', text: '[image] [image]', note: 'zdjęcia dołączone do wiadomości poniżej', timestamp: 1700001004 }], false); renderFeed(false);`);
+  const rowNote = els['feed'].children[4];
+  const noteFoot = findAll(rowNote, n => n.className === 'msg-foot')[0];
+  check('user message note renders in msg-foot beside timestamp',
+    !!noteFoot && textOf(noteFoot).includes('zdjęcia dołączone do wiadomości poniżej'));
+
   // Lightbox: open on thumbnail click (loads full-size without ?thumb=1), navigate ←/→ & Arrow keys, counter, close via × / backdrop / Esc
   const lb = ctx.document.getElementById('lightbox');
   const lbImg = ctx.document.getElementById('lb-img');
@@ -3048,6 +3087,1392 @@ const check = (name, ok) => { if (!ok) console.log(name); };
 
   ctx.queue = [];
   ctx.queueWaitReason = '';
+
+  // Mobile sidebar scroll isolation, exact chat restore, Escape, resize, and single-scroll preservation (#1121)
+  {
+    if (!ctx.document.body) ctx.document.body = node();
+    const sb = ctx.document.getElementById('sidebar');
+    const sbScroll = ctx.document.getElementById('sidebar-scroll');
+    const sbHead = node();
+    const sbChild = node();
+    sb.append(sbHead, sbScroll);
+    sbScroll.append(sbChild);
+    sbScroll.clientHeight = 500;
+    sbScroll.scrollHeight = 1400;
+
+    const laneEl = els['scroll-lane'];
+    const shellEl = els.shell;
+    const scrimEl = els.scrim;
+    const openBtn = els['sidebar-open'];
+    const closeBtn = els['sidebar-close'];
+
+    ctx.narrowMatch = true;
+    laneEl.hidden = false;
+    laneEl.scrollTop = 345;
+    openBtn.on.click();
+    check('opening mobile drawer locks body, shows scrim, sets aria-expanded and focuses close button',
+      shellEl.classList.contains('mobile-open') &&
+      ctx.document.body.classList.contains('drawer-open') &&
+      scrimEl.hidden === false &&
+      openBtn.attrs['aria-expanded'] === 'true' &&
+      ctx.document.activeElement === closeBtn);
+
+    // Touch scroll inside #sidebar-scroll, nested [data-decision-scroll], and TEXTAREA
+    const touchMove = (el, target, y0, y1) => {
+      let prevented = false;
+      el.on.touchstart?.({ touches: [{ clientY: y0 }], target });
+      el.on.touchmove?.({ touches: [{ clientY: y1 }], target, cancelable: true, preventDefault() { prevented = true; } });
+      el.on.touchend?.();
+      return prevented;
+    };
+    sbScroll.scrollTop = 0;
+    check('top overscroll pull-down inside sidebar-scroll is prevented', touchMove(sb, sbChild, 200, 260) === true);
+    check('scrolling down inside sidebar-scroll with room is allowed', touchMove(sb, sbChild, 260, 200) === false);
+    sbScroll.scrollTop = 900;
+    check('bottom overscroll pull-up inside sidebar-scroll is prevented', touchMove(sb, sbChild, 260, 200) === true);
+    check('scrolling up from bottom inside sidebar-scroll is allowed', touchMove(sb, sbChild, 200, 260) === false);
+    check('dragging on non-scrollable sidebar header is prevented', touchMove(sb, sbHead, 50, 120) === true);
+    let scrimPrevented = false;
+    scrimEl.on.touchmove?.({ cancelable: true, preventDefault() { scrimPrevented = true; } });
+    check('dragging on mobile scrim is prevented', scrimPrevented === true);
+
+    const nestedDecision = node();
+    nestedDecision.setAttribute('data-decision-scroll', 'brief');
+    nestedDecision.clientHeight = 100;
+    nestedDecision.scrollHeight = 300;
+    nestedDecision.scrollTop = 50;
+    sbScroll.append(nestedDecision);
+    sbScroll.scrollTop = 0;
+    check('nested data-decision-scroll allows touch scroll when it has room even at outer top boundary',
+      touchMove(sb, nestedDecision, 200, 250) === false);
+    nestedDecision.scrollTop = 0;
+    check('nested data-decision-scroll prevents overscroll when both nested and outer are at top',
+      touchMove(sb, nestedDecision, 200, 250) === true);
+
+    const whyTextarea = node();
+    whyTextarea.tagName = 'TEXTAREA';
+    whyTextarea.clientHeight = 40;
+    whyTextarea.scrollHeight = 120;
+    whyTextarea.scrollTop = 20;
+    sbScroll.append(whyTextarea);
+    check('textarea inside sidebar allows vertical touch scroll when it has room',
+      touchMove(sb, whyTextarea, 200, 230) === false);
+
+    // Boss list refresh explicitly writes back #sidebar-scroll scrollTop
+    let writtenScrollTop = null;
+    const origScrollTopDesc = Object.getOwnPropertyDescriptor(sbScroll, 'scrollTop');
+    let sbScrollVal = 412;
+    Object.defineProperty(sbScroll, 'scrollTop', {
+      configurable: true,
+      get: () => sbScrollVal,
+      set: v => { sbScrollVal = v; writtenScrollTop = v; },
+    });
+    ctx.bosses = [{ name: 'b-scroll', state: 'working', line: { kind: 'working', text: 'Working' } }];
+    await run('refreshAll(false)');
+    Object.defineProperty(sbScroll, 'scrollTop', origScrollTopDesc);
+    check('renderBosses restores #sidebar-scroll scrollTop across updates', writtenScrollTop === 412);
+
+    // Simulate background drift and close via close button: exact chat scrollTop & focus restored
+    laneEl.scrollTop = 10;
+    closeBtn.on.click();
+    check('closing mobile drawer restores exact chat scrollTop, unlocks body, hides scrim and restores focus',
+      !shellEl.classList.contains('mobile-open') &&
+      !ctx.document.body.classList.contains('drawer-open') &&
+      scrimEl.hidden === true &&
+      openBtn.attrs['aria-expanded'] === 'false' &&
+      laneEl.scrollTop === 345 &&
+      ctx.document.activeElement === openBtn);
+
+    // Scrim click closes drawer and restores exact chat scrollTop
+    laneEl.scrollTop = 380;
+    openBtn.on.click();
+    laneEl.scrollTop = 5;
+    scrimEl.on.click();
+    check('clicking scrim closes mobile drawer and restores chat scrollTop',
+      !shellEl.classList.contains('mobile-open') &&
+      scrimEl.hidden === true &&
+      laneEl.scrollTop === 380);
+
+    // Programmatic moveLane while drawer is open syncs drawerSavedScrollTop (e.g. Load fuller history / SSE)
+    laneEl.scrollTop = 300;
+    openBtn.on.click();
+    run('moveLane(550)');
+    closeBtn.on.click();
+    check('intentional programmatic moveLane while drawer is open is preserved on close',
+      laneEl.scrollTop === 550);
+
+    // Decisions inbox chip opens mobile drawer and Escape restores focus to it
+    const decChip = els['decisions-inbox-chip'];
+    laneEl.scrollTop = 420;
+    decChip.on.click();
+    laneEl.scrollTop = 0;
+    let escPrevented = false;
+    ctx.document.on.keydown?.({ key: 'Escape', preventDefault() { escPrevented = true; } });
+    check('Escape closes open mobile drawer and restores chat scrollTop and chip focus',
+      escPrevented === true &&
+      !shellEl.classList.contains('mobile-open') &&
+      !ctx.document.body.classList.contains('drawer-open') &&
+      scrimEl.hidden === true &&
+      laneEl.scrollTop === 420 &&
+      ctx.document.activeElement === decChip);
+
+    // Escape prioritizes lightbox over open mobile drawer
+    openBtn.on.click();
+    run(`openLightbox([{ id: ${JSON.stringify(w1)} }], 0, null)`);
+    check('lightbox opened over mobile drawer', lb.hidden === false && shellEl.classList.contains('mobile-open'));
+    ctx.document.on.keydown?.({ key: 'Escape', preventDefault() {} });
+    check('first Escape closes lightbox while keeping mobile drawer open',
+      lb.hidden === true && shellEl.classList.contains('mobile-open'));
+    ctx.document.on.keydown?.({ key: 'Escape', preventDefault() {} });
+    check('second Escape closes mobile drawer',
+      !shellEl.classList.contains('mobile-open') && scrimEl.hidden === true);
+
+    // setView(board -> chat) from open mobile drawer preserves pre-drift chat scrollTop
+    laneEl.scrollTop = 460;
+    openBtn.on.click();
+    laneEl.scrollTop = 20;
+    els['nav-view-board'].on.click();
+    check('switching to Board from mobile drawer closes drawer',
+      !shellEl.classList.contains('mobile-open') && scrimEl.hidden === true);
+    els['nav-view-chat'].on.click();
+    check('returning from Board restores pre-drift chat scrollTop', laneEl.scrollTop === 460);
+
+    // A question picked in the menu opens the inbox in its place; the chat stays where it was
+    laneEl.scrollTop = 480;
+    openBtn.on.click();
+    laneEl.scrollTop = 900;
+    run('openInbox(byId("sidebar-open"), "ask:gone/1")');
+    check('the inbox takes the menu’s place and leaves the chat alone',
+      !shellEl.classList.contains('mobile-open') && shellEl.classList.contains('inbox-open') && laneEl.scrollTop === 480 && scrimEl.hidden === false);
+    scrimEl.on.click();
+    check('a tap beside it closes it, back to the menu’s button',
+      !shellEl.classList.contains('inbox-open') && scrimEl.hidden === true && ctx.document.activeElement === openBtn);
+
+    // Escape respects defaultPrevented from inline decision forms: first Escape cancels form, second closes drawer
+    openBtn.on.click();
+    const esc1 = { key: 'Escape', defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    // Simulate inline form listener consuming Escape first before bubbling to document
+    esc1.preventDefault();
+    ctx.document.on.keydown?.(esc1);
+    check('first Escape consumed by inline form keeps mobile drawer open',
+      shellEl.classList.contains('mobile-open') && scrimEl.hidden === false);
+    const esc2 = { key: 'Escape', defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
+    ctx.document.on.keydown?.(esc2);
+    check('second Escape closes mobile drawer and restores focus',
+      esc2.defaultPrevented === true &&
+      !shellEl.classList.contains('mobile-open') &&
+      scrimEl.hidden === true &&
+      ctx.document.activeElement === openBtn);
+
+    // Desktop long boss list preserves #bosses-list scrollTop independently of #sidebar-scroll
+    ctx.narrowMatch = false;
+    let desktopBossWritten = null;
+    const bossesListEl = els['bosses-list'];
+    const origBossScrollDesc = Object.getOwnPropertyDescriptor(bossesListEl, 'scrollTop');
+    let bossScrollVal = 180;
+    Object.defineProperty(bossesListEl, 'scrollTop', {
+      configurable: true,
+      get: () => bossScrollVal,
+      set: v => { bossScrollVal = v; desktopBossWritten = v; },
+    });
+    ctx.bosses = Array.from({ length: 12 }, (_, i) => ({ name: `desk-boss-${i}`, state: 'idle', line: { kind: 'idle', text: 'Idle' } }));
+    await run('refreshAll(false)');
+    Object.defineProperty(bossesListEl, 'scrollTop', origBossScrollDesc);
+    check('desktop renderBosses preserves #bosses-list scrollTop', desktopBossWritten === 180);
+    ctx.narrowMatch = true;
+
+    // Resize from narrow to desktop closes open mobile drawer cleanly, clears scrim and updates aria-expanded
+    laneEl.scrollTop = 510;
+    openBtn.on.click();
+    laneEl.scrollTop = 100;
+    ctx.narrowMatch = false;
+    ctx.resizeLimits?.();
+    check('resizing from narrow to desktop closes mobile drawer, hides scrim, updates aria-expanded and restores chat scrollTop',
+      !shellEl.classList.contains('mobile-open') &&
+      !ctx.document.body.classList.contains('drawer-open') &&
+      scrimEl.hidden === true &&
+      openBtn.attrs['aria-expanded'] === 'true' &&
+      laneEl.scrollTop === 510);
+
+    // Desktop collapse toggle still works and keeps aria-expanded in sync without setting mobile-open/drawer-open
+    const wasCollapsed = shellEl.classList.contains('collapsed');
+    openBtn.on.click();
+    check('desktop sidebar-open toggles collapsed and aria-expanded without mobile-open or drawer-open',
+      shellEl.classList.contains('collapsed') === !wasCollapsed &&
+      openBtn.attrs['aria-expanded'] === String(wasCollapsed) &&
+      !shellEl.classList.contains('mobile-open') &&
+      !ctx.document.body.classList.contains('drawer-open'));
+    openBtn.on.click();
+    ctx.bosses = [];
+  }
+
+  // Unverified OpenBot chat batch ratings (#1185): badge, provenance details, and active personal rating buttons
+  {
+    run(`var chatWas = [ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter];
+      ui.paired = true; ui.decisionsFilter = 'all';
+      ui.decisions = [
+        {
+          project: 'dev', seq: 818, item: 1170, kind: 'decision', who: 'boss:boss-dev',
+          question: 'Nazwa flagi formatu?', pick: '--format',
+          options: [{ label: '--format', recommended: true }, { label: '--fmt' }],
+          rating: {
+            seq: 825, at: '2026-12-16T10:19:00Z', verdict: 'agree',
+            via: 'openbot_chat', unverified: true,
+            source_label: 'z czatu, niepotwierdzone przez dev',
+            batch_id: 'rb1', bot: 'Rater One',
+            user_quote: 'zielone poza H101'
+          }
+        },
+        {
+          project: 'dev', seq: 804, item: 1162, kind: 'decision', who: 'boss:boss-dev',
+          question: 'Timeout HTTP?', pick: '15s',
+          options: [{ label: '15s', recommended: true }, { label: '30s' }],
+          rating: {
+            seq: 826, at: '2026-12-16T10:19:00Z', verdict: 'disagree',
+            why_not: 'Zostawić 30s', via: 'openbot_chat', unverified: true,
+            source_label: 'z czatu, niepotwierdzone przez dev',
+            batch_id: 'rb1', bot: 'Rater One',
+            user_quote: 'czerwone dev:804'
+          }
+        }
+      ];
+      ui.managerState = {
+        ...ui.managerState,
+        recent_handoffs: [
+          {
+            id: 'H104', kind: 'typed go', boss: 'boss-dev', line: 'Poprawka testu', at: 1765880000,
+            rating: {
+              verdict: 'agree', actor: 'bot:Rater One', via: 'openbot_chat', at: 1765880100,
+              unverified: true, source_label: 'z czatu, niepotwierdzone przez dev',
+              batch_id: 'rb1', bot: 'Rater One', user_quote: 'zielone poza H101'
+            }
+          },
+          {
+            id: 'H105', kind: 'command', boss: 'boss-dev', line: 'Refaktor modułu', at: 1765880001,
+            rating: {
+              verdict: 'disagree', why_not: 'Za szeroki zakres', actor: 'bot:Rater One',
+              via: 'openbot_chat', at: 1765880101, unverified: true,
+              source_label: 'z czatu, niepotwierdzone przez dev',
+              batch_id: 'rb1', bot: 'Rater One', user_quote: 'czerwone H105'
+            }
+          }
+        ]
+      };
+      renderDecisionsInbox();`);
+    const row = k => els['decisions-inbox-list'].children.find(r => r.dataset.decisionKey === k);
+    const dAgree = row('decision:dev:818');
+    const dDisagree = row('decision:dev:804');
+    const hAgree = row('handoff:H104');
+    const hDisagree = row('handoff:H105');
+
+    const hasClass = (el, c) => String(el?.className || '').split(/\s+/).includes(c);
+
+    check('unverified chat agree decision shows badge, not muted, and keeps both personal buttons',
+      textOf(dAgree).includes('Z czatu · niepotwierdzone') &&
+      !hasClass(dAgree, 'is-muted') &&
+      !!findBtnIn(dAgree, 'rate-agree') &&
+      !!findBtnIn(dAgree, 'rate-disagree'));
+    check('unverified chat disagree decision keeps both personal buttons with Nie zgadzam się label',
+      textOf(dDisagree).includes('Z czatu · niepotwierdzone') &&
+      !hasClass(dDisagree, 'is-muted') &&
+      !!findBtnIn(dDisagree, 'rate-agree') &&
+      textOf(findBtnIn(dDisagree, 'rate-disagree')) === 'Nie zgadzam się');
+    check('unverified chat agree handoff shows badge, not muted, and keeps both personal buttons',
+      textOf(hAgree).includes('Z czatu · niepotwierdzone') &&
+      !hasClass(hAgree, 'is-muted') &&
+      !!findBtnIn(hAgree, 'rate-agree') &&
+      !!findBtnIn(hAgree, 'rate-disagree'));
+    check('unverified chat disagree handoff keeps both personal buttons and opens disagree form with prefilled why_not',
+      textOf(hDisagree).includes('Z czatu · niepotwierdzone') &&
+      !!findBtnIn(hDisagree, 'rate-agree') &&
+      !!findBtnIn(hDisagree, 'rate-disagree'));
+
+    // Click Nie zgadzam się on unverified chat disagree handoff -> form MUST open with prefilled why_not.
+    findBtnIn(hDisagree, 'rate-disagree').on.click();
+    const hDisagreeAfter = row('handoff:H105');
+    const whyInput = findBtnIn(hDisagreeAfter, 'why-not-input');
+    check('clicking Nie zgadzam się on unverified chat disagree handoff opens form with prefilled why_not',
+      !!whyInput && whyInput.value === 'Za szeroki zakres');
+
+    // Click Nie zgadzam się on unverified chat disagree R2 decision -> form opens with prefilled why_not.
+    findBtnIn(dDisagree, 'rate-disagree').on.click();
+    const dDisagreeAfter = row('decision:dev:804');
+    const dWhyInput = findBtnIn(dDisagreeAfter, 'why-not-input');
+    check('clicking Nie zgadzam się on unverified chat disagree decision opens form with prefilled why_not',
+      !!dWhyInput && dWhyInput.value === 'Zostawić 30s');
+
+    // Verify unverified chat-rated items leave Do oceny (isDefaultDecisionItem === false) and stay in Historia.
+    check('chat-rated items leave Do oceny queue', run('collectDecisionInboxItems().filter(isDefaultDecisionItem).length') === 0);
+
+    // Expand details on both decision and handoff -> provenance block shows full label, batch_id and user_quote.
+    findBtnIn(dAgree, 'details').on.click();
+    findBtnIn(hAgree, 'details').on.click();
+    check('expanded unverified decision shows chat provenance and quote',
+      textOf(row('decision:dev:818')).includes('z czatu, niepotwierdzone przez dev') &&
+      textOf(row('decision:dev:818')).includes('paczka rb1') &&
+      textOf(row('decision:dev:818')).includes('zielone poza H101'));
+    check('expanded unverified handoff shows chat provenance and quote',
+      textOf(row('handoff:H104')).includes('z czatu, niepotwierdzone przez dev') &&
+      textOf(row('handoff:H104')).includes('paczka rb1') &&
+      textOf(row('handoff:H104')).includes('zielone poza H101'));
+
+    // Forged HTML/script in user_quote/bot/batch_id stays literal textContent (zero innerHTML injection).
+    run(`ui.decisions[0].rating.user_quote = '<img src=x onerror=alert(1)>';
+      ui.decisions[0].rating.bot = '<b>Evil</b>';
+      renderDecisionsInbox();`);
+    const forgedNode = row('decision:dev:818');
+    const hasInnerHTML = n => !!(n && ((n.innerHTML && n.innerHTML.includes('<img')) || (n.children || []).some(hasInnerHTML)));
+    check('forged HTML in chat rating metadata renders safely via textContent without innerHTML injection',
+      textOf(forgedNode).includes('<img src=x onerror=alert(1)>') && !hasInnerHTML(forgedNode));
+
+    // Upgrading to a personal rating removes the unverified badge, mutes the row, and hides the matching agree button.
+    run(`ui.decisions[0] = { ...ui.decisions[0], rating: { seq: 830, verdict: 'agree', via: 'web', unverified: false } };
+      ui.managerState.recent_handoffs[0] = { ...ui.managerState.recent_handoffs[0], rating: { verdict: 'agree', actor: 'user', via: 'page', at: 1765880200 } };
+      renderDecisionsInbox();`);
+    check('upgraded personal decision drops unverified badge and hides rate-agree',
+      !textOf(row('decision:dev:818')).includes('Z czatu · niepotwierdzone') &&
+      hasClass(row('decision:dev:818'), 'is-muted') &&
+      !findBtnIn(row('decision:dev:818'), 'rate-agree'));
+    check('upgraded personal handoff drops unverified badge and hides rate-agree',
+      !textOf(row('handoff:H104')).includes('Z czatu · niepotwierdzone') &&
+      hasClass(row('handoff:H104'), 'is-muted') &&
+      !findBtnIn(row('handoff:H104'), 'rate-agree'));
+
+    run('ui.expandedDecisions.clear(); ui.disagreeOpen.clear(); [ui.paired, ui.decisions, ui.managerState, ui.decisionsFilter] = chatWas; renderDecisionsInbox();');
+  }
+
+  // PR #553 review fixes: may_rate UI gating, permission-change re-render, and 403 vs 401 handling
+  {
+    const findAction = (root, name) => {
+      if (!root || typeof root !== 'object') return null;
+      if (root.attrs?.['data-decision-action'] === name) return root;
+      for (const ch of (root.children || [])) {
+        const hit = findAction(ch, name);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const rowByKey = key => (els['decisions-inbox-list'].children || []).find(r => r.attrs?.['data-decision-key'] === key);
+
+    ctx.recentHandoffs = [{
+      id: 'HR1', kind: 'prompt', delivery: 'prompt', summary: 'Handoff for rates test',
+      at: 1700001000, stoppable: true, false_start: false,
+    }];
+    ctx.decisions = [{
+      project: 'dev', seq: 77, kind: 'decision', item: 9,
+      at: '2026-12-10T07:00:00Z', who: 'boss-dev', question: 'Pick engine?', pick: 'postgres',
+      options: [{ label: 'postgres' }, { label: 'sqlite' }],
+      overrulable: true,
+    }];
+
+    // Default may_rate=false hides rating and overrule controls on both handoffs and decisions
+    ctx.mayRateAllowed = false;
+    await run('refreshAll(false)');
+    let hRow = rowByKey('handoff:HR1');
+    let dRow = rowByKey('decision:dev:77');
+    check('may_rate=false hides handoff rating controls while keeping details and stop',
+      !!hRow && !!findAction(hRow, 'details') && !!findAction(hRow, 'stop') &&
+      !findAction(hRow, 'rate-agree') && !findAction(hRow, 'rate-disagree'));
+    check('may_rate=false hides decision rating and overrule controls while keeping Do oceny status',
+      !!dRow && !!findAction(dRow, 'details') &&
+      !findAction(dRow, 'rate-agree') && !findAction(dRow, 'rate-disagree') && !findAction(dRow, 'overrule') &&
+      textOf(dRow).includes('Do oceny') && !textOf(dRow).includes('Twoja odpowiedź'));
+
+    // Granting may_rate=true updates rows in place (cardState includes mayRate)
+    ctx.mayRateAllowed = true;
+    await run('refreshAll(false)');
+    hRow = rowByKey('handoff:HR1');
+    dRow = rowByKey('decision:dev:77');
+    check('may_rate=true shows handoff and decision rating/overrule controls on refresh',
+      !!findAction(hRow, 'rate-agree') && !!findAction(hRow, 'rate-disagree') &&
+      !!findAction(dRow, 'rate-agree') && !!findAction(dRow, 'rate-disagree') && !!findAction(dRow, 'overrule'));
+
+    // Open forms, then revoke may_rate=false -> forms and buttons disappear
+    findAction(hRow, 'rate-disagree').on.click();
+    findAction(dRow, 'overrule').on.click();
+    check('forms open while may_rate=true',
+      !!findAction(rowByKey('handoff:HR1'), 'why-not-input') && !!findAction(rowByKey('decision:dev:77'), 'overrule-reason'));
+    ctx.mayRateAllowed = false;
+    await run('refreshAll(false)');
+    check('revoking may_rate=false hides buttons and closes open rating/overrule forms',
+      !findAction(rowByKey('handoff:HR1'), 'rate-agree') && !findAction(rowByKey('handoff:HR1'), 'why-not-input') &&
+      !findAction(rowByKey('decision:dev:77'), 'overrule') && !findAction(rowByKey('decision:dev:77'), 'overrule-reason'));
+
+    // 403 on rateDecision, overruleDecision, rateHandoff preserves ui.paired and shows permission error in decisions banner
+    ctx.mayRateAllowed = true;
+    await run('refreshAll(false)');
+    ctx.decisionRateStatus = 403;
+    await run("rateDecision('dev', 77, 'agree')");
+    check('rateDecision 403 preserves pairing and shows decisions banner',
+      run('ui.paired') === true && els['decisions-inbox-banner'].hidden === false &&
+      els['decisions-inbox-banner'].textContent === 'decision rate failed');
+    ctx.decisionRateStatus = 200;
+
+    ctx.overruleStatus = 403;
+    await run("overruleDecision({ key: 'decision:dev:77', project: 'dev', seq: 77, item: 9, question: 'Pick engine?' }, 'sqlite', 'need sqlite')");
+    check('overruleDecision 403 preserves pairing and shows decisions banner',
+      run('ui.paired') === true && els['decisions-inbox-banner'].hidden === false &&
+      els['decisions-inbox-banner'].textContent === 'overrule failed');
+    ctx.overruleStatus = 200;
+
+    ctx.rateStatus = 403;
+    await run("rateHandoff('HR1', 'agree')");
+    check('rateHandoff 403 preserves pairing and shows decisions banner',
+      run('ui.paired') === true && els['decisions-inbox-banner'].hidden === false &&
+      els['decisions-inbox-banner'].textContent === 'rate failed');
+    ctx.rateStatus = 200;
+
+    // 401 on rating/overrule still unpairs
+    ctx.decisionRateStatus = 401;
+    await run("rateDecision('dev', 77, 'agree')");
+    check('rateDecision 401 unpairs device', run('ui.paired') === false);
+    ctx.decisionRateStatus = 200;
+    run('ui.paired = true');
+
+    ctx.overruleStatus = 401;
+    await run("overruleDecision({ key: 'decision:dev:77', project: 'dev', seq: 77, item: 9, question: 'Pick engine?' }, 'sqlite', 'need sqlite')");
+    check('overruleDecision 401 unpairs device', run('ui.paired') === false);
+    ctx.overruleStatus = 200;
+    run('ui.paired = true');
+
+    ctx.rateStatus = 401;
+    await run("rateHandoff('HR1', 'agree')");
+    check('rateHandoff 401 unpairs device', run('ui.paired') === false);
+    ctx.rateStatus = 200;
+    run('ui.paired = true');
+    ctx.recentHandoffs = [];
+    ctx.decisions = [];
+  }
+
+  // A manager tick reads the state and messages; the prompts and decisions only when their versions moved; one refresh at a time
+  {
+    const stream = ctx.streams.at(-1), fetchWas = ctx.fetch, asked = [];
+    ctx.fetch = (p, opts) => { asked.push({ p: p.split('?')[0], inm: opts?.headers?.['If-None-Match'] }); return fetchWas(p, opts); };
+    const paths = () => asked.map(a => a.p).sort().join(' ');
+    run('ui.paired = true');
+    [ctx.dialogsVersion, ctx.decisionsVersion, ctx.boardEtag] = ['d1', 'j1', 'W/"b1"'];
+    await run('refreshAll(false)');
+    check('a full refresh reads all', paths() === '/v1/board /v1/manager/decisions /v1/manager/dialogs /v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    stream.on.manager({ data: 'only-state-1' });
+    await settle();
+    check('a tick with no prompts or decisions moved: state and messages only', paths() === '/v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    ctx.dialogsVersion = 'd2';
+    stream.on.manager({ data: 'only-state-2' });
+    await settle();
+    check('prompts moved: they are read', paths() === '/v1/manager/dialogs /v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    ctx.decisionsVersion = 'j2';
+    stream.on.manager({ data: 'only-state-3' });
+    await settle();
+    check('decisions moved: they are read', paths() === '/v1/manager/decisions /v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    ctx.answersPrompts = true;
+    stream.on.manager({ data: 'only-state-4' });
+    await settle();
+    check('the right to answer changed: prompts read again', paths() === '/v1/manager/dialogs /v1/manager/messages /v1/manager/state');
+    ctx.answersPrompts = false;
+    asked.length = 0;
+    stream.on.board({ data: 'W/"b1"' });
+    await settle();
+    check('a board tick with the ETag shown reads nothing', asked.length === 0);
+    ctx.boardEtag = 'W/"b2"';
+    stream.on.board({ data: 'W/"b2"' });
+    await settle();
+    check('a new board tick reads the board alone, with the ETag shown', paths() === '/v1/board' && asked[0].inm === 'W/"b1"' && run('ui.boardEtag') === 'W/"b2"');
+    asked.length = 0;
+    let release;
+    ctx.onStateFetch = () => new Promise(r => { release = r; });
+    stream.on.manager({ data: 'burst-1' });
+    await settle();
+    for (const t of ['burst-2', 'burst-3', 'burst-4']) stream.on.manager({ data: t });
+    await settle();
+    check('ticks during a refresh wait for it', ctx.stateRequests.length && asked.filter(a => a.p === '/v1/manager/state').length === 1);
+    ctx.onStateFetch = null;
+    release(res(200, { running: true, state: 'idle', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion }));
+    await settle();
+    await settle();
+    check('then one more refresh for them all', asked.filter(a => a.p === '/v1/manager/state').length === 2 && !run('ui.refreshing') && !run('ui.refreshNext'));
+    asked.length = 0;
+    ctx.boardDown = true;
+    ctx.boardEtag = 'W/"b3"';
+    stream.on.board({ data: 'W/"b3"' });
+    await settle();
+    check('a board read that failed says so', run('ui.boardFailed') === true);
+    ctx.boardDown = false;
+    asked.length = 0;
+    stream.on.manager({ data: 'after-board-down' });
+    await settle();
+    check('and the next manager tick reads it again', paths() === '/v1/board /v1/manager/messages /v1/manager/state' && run('ui.boardEtag') === 'W/"b3"' && !run('ui.boardFailed'));
+    asked.length = 0;
+    ctx.dialogsUnread = true;
+    ctx.dialogsVersion = 'd3';
+    stream.on.manager({ data: 'dialogs-part-1' });
+    await settle();
+    ctx.dialogsUnread = false;
+    stream.on.manager({ data: 'dialogs-part-2' });
+    await settle();
+    check('prompts read in part are read again on the next tick', asked.filter(a => a.p === '/v1/manager/dialogs').length === 2);
+    asked.length = 0;
+    run(`ui.decisions = [{ kind: 'decision', overrulable: true, at: '2026-01-01T00:00:00Z' }]; ui.decisionsAt = Date.parse('2026-01-01T12:00:00Z') / 1000`);
+    stream.on.manager({ data: 'overrule-ended' });
+    await settle();
+    check('a decision past its 24 hours is read again', paths() === '/v1/manager/decisions /v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    run(`ui.decisions = [{ kind: 'decision', overrulable: true, at: '2026-01-01T00:00:00Z' }]`);
+    stream.on.manager({ data: 'overrule-ended-2' });
+    await settle();
+    check('but once: still overrulable by the Mac clock, it is not asked for each tick', paths() === '/v1/manager/messages /v1/manager/state');
+    asked.length = 0;
+    ctx.onStateFetch = () => new Promise(r => { release = r; });
+    stream.on.manager({ data: 'merge-1' });
+    await settle();
+    stream.on.manager({ data: 'merge-2' });
+    const full = run('refreshAll(false)');
+    ctx.onStateFetch = null;
+    release(res(200, { running: true, state: 'idle', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion }));
+    await full;
+    check('a full refresh asked for during a tick refresh is the one after it', asked.filter(a => a.p === '/v1/manager/state').length === 2 && asked.filter(a => a.p === '/v1/board').length === 1 && asked.filter(a => a.p === '/v1/manager/dialogs').length === 1);
+    asked.length = 0;
+    run('globalThis.headerWas = renderHeader; renderHeader = () => { throw new Error("render"); }');
+    ctx.onStateFetch = () => new Promise(r => { release = r; });
+    const broken = run('refreshManager()');
+    await settle();
+    const after = run('refreshManager()');
+    ctx.onStateFetch = null;
+    release(res(200, { running: true, state: 'idle', dialogs_version: ctx.dialogsVersion, decisions_version: ctx.decisionsVersion }));
+    await broken.catch(() => {});
+    run('renderHeader = headerWas');
+    await after;
+    check('a refresh that threw does not stop the next one', asked.filter(a => a.p === '/v1/manager/state').length === 2 && !run('ui.refreshing') && !run('ui.refreshNext'));
+    let boardDone;
+    ctx.boardEtag = 'W/"b4"';
+    ctx.boardSlow = new Promise(r => { boardDone = r; });
+    stream.on.board({ data: 'W/"b4"' });
+    await settle();
+    ctx.boardSlow = null;
+    ctx.boardEtag = 'W/"b3"';
+    stream.on.board({ data: 'W/"b3"' });
+    boardDone();
+    await settle();
+    await settle();
+    check('the board back as shown while a read is on the way: read again after it', run('ui.boardEtag') === 'W/"b3"');
+    let slowDone;
+    ctx.boardSlow = new Promise(r => { slowDone = r; });
+    ctx.boardEtag = 'W/"b6"';
+    const newer = run('fetchBoard()');
+    ctx.boardEtag = 'W/"b3"';
+    const confirms = run('fetchBoard()');
+    ctx.boardSlow = null;
+    slowDone();
+    await newer;
+    await confirms;
+    await settle();
+    check('a 304 for a board no longer shown reads it again', run('ui.boardEtag') === 'W/"b3"');
+    run('globalThis.inboxWas = renderInbox; renderInbox = () => { throw new Error("render"); }');
+    ctx.boardSlow = new Promise(r => { slowDone = r; });
+    ctx.boardEtag = 'W/"b7"';
+    stream.on.board({ data: 'W/"b7"' });
+    stream.on.board({ data: 'W/"b7"' });
+    ctx.boardSlow = null;
+    slowDone();
+    await settle();
+    run('renderInbox = inboxWas');
+    asked.length = 0;
+    ctx.boardEtag = 'W/"b8"';
+    stream.on.board({ data: 'W/"b8"' });
+    await settle();
+    check('a board read that threw does not stop the next one', paths() === '/v1/board' && run('ui.boardEtag') === 'W/"b8"');
+    ctx.fetch = fetchWas;
+  }
+
+  // The user's own tasks: each button on the card, and its undo on the strip that takes the card's place
+  {
+    const was = [ctx.lists, dialogsStatus, dialogsBody, ctx.fetch, ctx.boardEtag, ctx.wideMatch, ctx.clear];
+    const you = { kind: 'you' }, day = new Date();
+    const midnight = n => new Date(day.getFullYear(), day.getMonth(), day.getDate() + n) / 1000;
+    const task = (id, text, more) => ({ id, text, status: 'yours', assignee: you, column: 'todo', ...more });
+    const garden = [task(1, 'Water the beans'), task(2, 'Due today', { due: midnight(1) }), task(3, 'Dated', { start_at: midnight(-1) + 9 * 3600, due: midnight(3) }),
+      task(4, 'Under way', { doing: { text: '', at: 1 }, column: 'progress' }), { id: 5, text: 'Which seeds?', status: 'decide', options: ['Beans', 'Peas'], assignee: you },
+      { id: 6, text: 'Late', status: 'starting', start_late: true, assignee: { kind: 'boss' }, column: 'progress' }];
+    ctx.lists = [{ boss: 'boss-garden', items: garden }, { boss: 'boss-bike', closed: true, items: [task(1, 'Fetch the tube', { overdue: true })] }, { boss: 'manager', items: [task(7, 'Read the plan')] }];
+    [dialogsStatus, dialogsBody, ctx.boardEtag, ctx.wideMatch, ctx.clear] = [200, [], null, true, undefined];
+    const posts = [];
+    let answer = () => res(200, { ok: true });
+    const fetchWas = ctx.fetch;
+    ctx.fetch = async (p, opts) => {
+      if (opts.method !== 'POST') return fetchWas(p, opts);
+      posts.push([p, JSON.parse(opts.body)]);
+      return answer(p);
+    };
+    run('ui.dialogResults = []; ui.paired = true');
+    await run('refreshAll(false)');
+    const find = (n, ok) => !n || typeof n !== 'object' ? null : ok(n) ? n : (n.children || []).reduce((hit, c) => hit || find(c, ok), null);
+    const tasks = () => [...els['tasks-list'].children];
+    const card = k => tasks().find(c => c.dataset.key === 'ask:' + k);
+    const labels = k => [...card(k).querySelectorAll('[data-task-btn]')].map(textOf).join();
+    const tap = async (k, label) => { run('ui.cardsLaidAt = 0'); [...card(k).querySelectorAll('[data-task-btn]')].find(b => textOf(b) === label).on.click(); await settle(); };
+    const head = () => [els['inbox-title'].textContent, els['inbox-split'].textContent].join(' | ');
+    const order = () => tasks().map(c => c.dataset.key.slice(4)).join();
+    const set = (list, id, more) => { const l = ctx.lists.find(x => x.boss === list); l.items = l.items.map(it => it.id === id ? { ...it, ...more } : it); };
+
+    check('decisions and tasks apart, tasks by overdue, due today, dated, then the rest: ' + order(), order() === 'boss-bike/1,boss-garden/2,boss-garden/3,boss-garden/1,boss-garden/4,boss-garden/6,manager/7' && els['questions-list'].children.length === 1 && !els['inbox-decisions'].hidden && !els['inbox-tasks'].hidden);
+    check('the head counts both: ' + head(), head() === 'Czeka na Ciebie: 8 | 1 decyzja · 7 zadań');
+    check('a task has its three buttons: ' + labels('boss-garden/1'), labels('boss-garden/1') === 'Zrobione,Odłóż,Oddaj bossowi');
+    check('one due before tomorrow can’t be put off', labels('boss-garden/2') === 'Zrobione,Oddaj bossowi');
+    check('one due later can', labels('boss-garden/3') === 'Zrobione,Odłóż,Oddaj bossowi');
+    check('one the user is on isn’t handed over', labels('boss-garden/4') === 'Zrobione,Odłóż' && textOf(card('boss-garden/4')).includes('To robisz Ty.'));
+    check('a start nobody took keeps its word and the board', labels('boss-garden/6') === '' && textOf(card('boss-garden/6')).includes('Start nieodebrany') && textOf(card('boss-garden/6')).includes('Otwórz tablicę'));
+    check('a closed boss’s says so and goes to the manager', labels('boss-bike/1') === 'Zrobione,Odłóż,Oddaj managerowi' && ['Boss zamknięty', 'Po terminie', 'manager otworzy tego bossa'].every(t => textOf(card('boss-bike/1')).includes(t)));
+    check('the manager’s task isn’t a question', labels('manager/7') === 'Zrobione,Odłóż,Oddaj managerowi' && !textOf(els['tasks-list']).includes('Pytanie managera'));
+
+    // Done, with a double tap, before the board says so
+    let sent;
+    answer = () => new Promise(r => { sent = () => r(res(200, { ok: true })); });
+    await tap('boss-garden/1', 'Zrobione');
+    check('on its way all its buttons wait', labels('boss-garden/1') === 'Zapisuję…,Odłóż,Oddaj bossowi' && [...card('boss-garden/1').querySelectorAll('[data-task-btn]')].every(b => b.attrs.disabled === ''));
+    run("taskAct({ boss: 'boss-garden', item: { id: 1, text: 'Water the beans' } }, 'done')");
+    const boardBefore = run('ui.board');
+    let boardCame;
+    ctx.boardSlow = new Promise(r => { boardCame = r; });
+    set('boss-garden', 1, { done: true, waiting: false });
+    sent();
+    await settle();
+    check('taken, the card is a strip in its place, counted no more, though the board is the old one: ' + head(), run('ui.board') === boardBefore && order().startsWith('boss-bike/1,boss-garden/2,boss-garden/3,boss-garden/1') && labels('boss-garden/1') === 'Cofnij' && textOf(card('boss-garden/1')).includes('boss-garden dostanie notatkę.') && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+    ctx.boardSlow = null;
+    boardCame();
+    await settle();
+    await run('refreshAll(false)');
+    check('sent once, as the page showed it', posts.length === 1 && posts[0][0] === '/v1/done' && JSON.stringify(posts[0][1]) === '{"boss":"boss-garden","id":1,"text":"Water the beans"}');
+    check('the strip stays over refreshes', labels('boss-garden/1') === 'Cofnij' && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+    answer = p => { set('boss-garden', 1, { done: false, waiting: true }); return res(200, { ok: true }); };
+    await tap('boss-garden/1', 'Cofnij');
+    check('undone, the card is back: ' + head(), posts.at(-1)[0] === '/v1/reopen' && labels('boss-garden/1') === 'Zrobione,Odłóż,Oddaj bossowi' && head() === 'Czeka na Ciebie: 8 | 1 decyzja · 7 zadań');
+
+    // The undo, with a double tap, while the board already has the task back
+    answer = () => { set('boss-garden', 1, { done: true, waiting: false }); return res(200, { ok: true }); };
+    await tap('boss-garden/1', 'Zrobione');
+    const before = posts.length;
+    answer = () => new Promise(r => { sent = () => r(res(200, { ok: true })); });
+    await tap('boss-garden/1', 'Cofnij');
+    run('undoTask(ui.undos[0])');
+    set('boss-garden', 1, { done: false, waiting: true });
+    await run('refreshAll(false)');
+    check('an undo on its way is sent once and shown once', posts.length === before + 1 && labels('boss-garden/1') === 'Cofam…' && tasks().filter(c => c.dataset.key === 'ask:boss-garden/1').length === 1);
+    sent();
+    await settle();
+    check('answered, the card takes its place', labels('boss-garden/1') === 'Zrobione,Odłóż,Oddaj bossowi' && run('ui.undos.length') === 0);
+
+    // Put off until tomorrow, the start date it had put back
+    answer = () => { set('boss-garden', 3, { start_at: midnight(1), waiting: false }); return res(200, { ok: true }); };
+    await tap('boss-garden/3', 'Odłóż');
+    check('put off until tomorrow: ' + JSON.stringify(posts.at(-1)), posts.at(-1)[0] === '/v1/schedule' && posts.at(-1)[1].start_at === midnight(1) && textOf(card('boss-garden/3')).includes('Odłożone do jutra'));
+    check('it is counted at the foot: ' + els['inbox-foot'].textContent, els['inbox-foot'].hidden === false && els['inbox-foot'].textContent === 'Odłożone: 1. Wróci tu w swoim dniu.' && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+    answer = () => { set('boss-garden', 3, { start_at: midnight(-1) + 9 * 3600, waiting: true }); return res(200, { ok: true }); };
+    await tap('boss-garden/3', 'Cofnij');
+    check('undone, it has its old start date: ' + JSON.stringify(posts.at(-1)), posts.at(-1)[1].start_at === midnight(-1) + 9 * 3600 && posts.at(-1)[1].start_from === midnight(1) && labels('boss-garden/3').startsWith('Zrobione') && els['inbox-foot'].hidden === true);
+    answer = () => { set('boss-bike', 1, { start_at: midnight(1), waiting: false }); return res(200, { ok: true }); };
+    await tap('boss-bike/1', 'Odłóż');
+    answer = () => { set('boss-bike', 1, { start_at: undefined, waiting: true }); return res(200, { ok: true }); };
+    await tap('boss-bike/1', 'Cofnij');
+    check('or none, as it had none', posts.at(-1)[1].start_at === 0);
+
+    // Handed over, and taken back by the start the Mac named
+    answer = () => { set('boss-bike', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); return res(200, { ok: true, started_at: 77 }); };
+    await tap('boss-bike/1', 'Oddaj managerowi');
+    check('handed to the manager', posts.at(-1)[0] === '/v1/start' && textOf(card('boss-bike/1')).includes('Oddane managerowi') && textOf(card('boss-bike/1')).includes('w 10 minut'));
+    answer = () => { throw new Error('timeout'); };
+    await tap('boss-bike/1', 'Cofnij');
+    check('an undo with no reply can be tried again', textOf(card('boss-bike/1')).includes('nie odpowiedział na czas') && labels('boss-bike/1') === 'Cofnij');
+    answer = () => res(409, { error: 'item 1: already taken up' });
+    await tap('boss-bike/1', 'Cofnij');
+    check('taken up meanwhile: said, with nothing left to undo', posts.at(-1)[0] === '/v1/unstart' && posts.at(-1)[1].started_at === 77 && textOf(card('boss-bike/1')).includes('Nie cofnięto: boss-bike już to wziął.') && labels('boss-bike/1') === '');
+    run('for (const u of ui.undos) u.until = Date.now() - 1; renderInbox()');
+    check('the strip goes after its five minutes, the task stays with the boss', !card('boss-bike/1') && head() === 'Czeka na Ciebie: 7 | 1 decyzja · 6 zadań');
+
+    // Saved with no reply: the card goes, and the inbox says what is known
+    answer = () => { set('boss-bike', 1, { assignee: you, column: 'todo', waiting: true }); return res(200, { ok: true }); };
+    answer();
+    await run('refreshAll(false)');
+    answer = () => { throw new Error('timeout'); };
+    await tap('boss-bike/1', 'Oddaj managerowi');
+    const bike = ctx.lists.find(l => l.boss === 'boss-bike'), items = bike.items;
+    Object.assign(bike, { items: [], error: 'boom' });
+    await run('refreshAll(false)');
+    check('its list not read, nothing is said of it', els['inbox-receipt'].hidden === true);
+    delete bike.error;
+    bike.items = items;
+    set('boss-bike', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); // the Mac got to it after the board was read
+    await run('refreshAll(false)');
+    check('saved with no reply, it is said: ' + textOf(els['inbox-receipt']), !card('boss-bike/1') && els['inbox-receipt'].hidden === false && textOf(els['inbox-receipt']).includes('boss-bike #1 już na Ciebie nie czeka'));
+
+    // Taken back, but its boss couldn't be told
+    answer = () => { set('boss-garden', 1, { assignee: { kind: 'boss' }, column: 'progress', waiting: false }); return res(200, { ok: true, started_at: 78 }); };
+    await tap('boss-garden/1', 'Oddaj bossowi');
+    check('the next button ends the last word', els['inbox-receipt'].hidden === true);
+    answer = () => { set('boss-garden', 1, { assignee: you, column: 'todo', waiting: true }); return res(200, { ok: true, untold: 'boss-garden' }); };
+    await tap('boss-garden/1', 'Cofnij');
+    check('taken back untold: ' + textOf(els['inbox-receipt']), labels('boss-garden/1').startsWith('Zrobione') && textOf(els['inbox-receipt']).includes('boss-garden nie dostał o tym notatki'));
+
+    // Not taken: the card stays and says why, for that task only
+    answer = () => res(409, { error: 'item 2 is "Due tonight" now, not "Due today": look at the list again' });
+    await tap('boss-garden/2', 'Zrobione');
+    check('refused: the card stays with the reason', labels('boss-garden/2') === 'Zrobione,Oddaj bossowi' && textOf(card('boss-garden/2')).includes('Nie zapisano: pozycja zmieniła się na Macu.') && !textOf(card('boss-garden/1')).includes('Nie zapisano'));
+    answer = () => { throw new Error('timeout'); };
+    await tap('boss-garden/2', 'Zrobione');
+    check('no reply: not said as saved or not', textOf(card('boss-garden/2')).includes('nie odpowiedział na czas') && !textOf(card('boss-garden/2')).includes('pozycja zmieniła się'));
+
+    // While the manager is cleared the Mac takes no change of its list, nor of a closed boss's until its new conversation
+    ctx.clear = { state: 'running', step: 'save', started: 100, step_at: 100 };
+    await run('refreshAll(false)');
+    const off = k => [...card(k).querySelectorAll('[data-task-btn]')].every(b => b.attrs.disabled === '');
+    check('the manager being cleared, its tasks wait', off('manager/7') && !off('boss-garden/1'));
+    ctx.clear = undefined;
+
+    // The last one: the bar stays for its undo
+    ctx.lists = [{ boss: 'boss-garden', items: [task(1, 'Water the beans')] }];
+    await run('refreshAll(false)');
+    answer = () => { set('boss-garden', 1, { done: true, waiting: false }); return res(200, { ok: true }); };
+    await tap('boss-garden/1', 'Zrobione');
+    check('nothing waits, and the undo is in reach', els['inbox-title'].textContent === 'Czeka na Ciebie' && els['inbox-split'].hidden === true && els['inbox-bar'].hidden === false && els['inbox-empty'].hidden === true && labels('boss-garden/1') === 'Cofnij');
+    set('boss-garden', 1, { done: false, waiting: true });
+    await run('refreshAll(false)');
+    check('reopened elsewhere, its card takes the strip’s place', tasks().length === 1 && labels('boss-garden/1').startsWith('Zrobione'));
+    ctx.lists = [];
+    await run('refreshAll(false)');
+    check('empty: no group, no strip', els['inbox-empty'].hidden === false && els['inbox-tasks'].hidden === true && els['inbox-decisions'].hidden === true && els['inbox-bar'].hidden === true);
+    [ctx.lists, dialogsStatus, dialogsBody, ctx.fetch, ctx.boardEtag, ctx.wideMatch, ctx.clear] = was;
+  }
+
+  // Claude's questions answered on the page
+  {
+    const was = [dialogsStatus, dialogsBody, ctx.answersQuestions, ctx.questionsOff, ctx.onAsk, ctx.onSwitch];
+    const walk = (n, ok) => !n || typeof n !== 'object' ? [] : [...(ok(n) ? [n] : []), ...(n.children || []).flatMap(c => walk(c, ok))];
+    const box = els['dialogs-list'];
+    const ask = { session: 'w-claude', nonce: 'c1', key: 'k1', boss: 'manager', read_only: false, questions: [
+      { question: 'Which repos?', header: 'Scope', options: [{ label: 'core only', desc: 'least risk', recommended: true }, { label: 'all' }] },
+      { question: 'Add tests?', multi: true, options: [{ label: 'unit' }, { label: 'e2e' }] },
+      { question: 'Which name?', options: [{ label: 'a' }, { label: 'b' }] },
+    ] };
+    const id = 'w-claude\nc1\nk1\n';
+    const ctl = (i, name) => walk(box, n => n.attrs?.['data-dialog-btn'] === `${id}\n${i}.${name}`)[0];
+    const button = name => walk(box, n => n.attrs?.['data-dialog-btn'] === `${id}\n${name}`)[0];
+    const later = () => run('ui.cardsLaidAt = 0');
+    const pick = (i, n, on = true) => { const b = ctl(i, n); b.checked = on; b.on.change(); };
+    const type = (i, text) => { const b = ctl(i, 'own'); b.value = text; b.on.input(); };
+    const draft = () => JSON.stringify(run('ui.askDrafts.get(' + JSON.stringify(id) + ')'));
+    // Each time a card made new: the one before is gone first
+    const show = async (...d) => {
+      dialogsStatus = 200; dialogsBody = [];
+      run('ui.paired = true; ui.dialogResults = []; ui.askDrafts.clear()');
+      await run('refreshAll(false)');
+      dialogsBody = d;
+      await run('refreshAll(false)');
+      later();
+    };
+    const hint = () => walk(box, n => n.className?.includes('ask-hint'))[0];
+    ctx.answersQuestions = true;
+
+    // Three questions: send waits for every one
+    await show(ask);
+    check('a form: radios for one choice, checkboxes for several, a field for the user’s own',
+      walk(box, n => n.attrs?.type === 'radio').length === 4 && walk(box, n => n.attrs?.type === 'checkbox').length === 2 && walk(box, n => n.attrs?.type === 'text').length === 3);
+    check('nothing answered: send waits and says how many are left', button('send').disabled === true && hint().textContent === 'Bez odpowiedzi: 3 z 3' && textOf(button('send')) === 'Wyślij 3 odpowiedzi');
+    pick(0, 1);
+    check('one of three: still waits', button('send').disabled === true && hint().textContent === 'Bez odpowiedzi: 2 z 3');
+    pick(1, 0);
+    check('two of three: still waits', button('send').disabled === true && hint().textContent === 'Bez odpowiedzi: 1 z 3');
+    type(2, '   ');
+    check('spaces are no answer', button('send').disabled === true);
+    type(2, 'my own');
+    check('all three: send is on, no hint', button('send').disabled === false && hint().hidden === true);
+    type(2, '');
+    check('own text taken back: send waits again', button('send').disabled === true && hint().textContent === 'Bez odpowiedzi: 1 z 3');
+    pick(1, 0, false);
+    check('a box unchecked: its question is open again', hint().textContent === 'Bez odpowiedzi: 2 z 3');
+    run('ui.askDrafts.clear()');
+
+    // Picks and own text survive a redraw
+    await show(ask);
+    pick(0, 1); pick(1, 0); pick(1, 1); type(2, 'my own');
+    const before = box.children[0];
+    dialogsBody = [{ ...ask, note: 'now with a note' }];
+    await run('refreshAll(false)');
+    later();
+    check('the card was redrawn', box.children[0] !== before && textOf(box).includes('now with a note'));
+    check('picks and own text are where they were', ctl(0, 1).checked === true && ctl(0, 0).checked === false && ctl(1, 0).checked === true && ctl(1, 1).checked === true && ctl(2, 'own').value === 'my own' && button('send').disabled === false);
+
+    // Own text in a single-choice question clears its pick, and a pick its text; a multi-choice keeps both
+    await show(ask);
+    pick(0, 0);
+    type(0, 'something else');
+    check('own text clears the pick', ctl(0, 0).checked === false && JSON.parse(draft())[0].options.length === 0 && JSON.parse(draft())[0].text === 'something else');
+    pick(0, 1);
+    check('a pick clears the own text', ctl(0, 0).checked === false && ctl(0, 1).checked === true && ctl(0, 'own').value === '' && JSON.parse(draft())[0].text === '' && JSON.stringify(JSON.parse(draft())[0].options) === '[1]');
+    pick(1, 0);
+    type(1, 'and more');
+    check('a multi-choice keeps its boxes beside own text', ctl(1, 0).checked === true && JSON.stringify(JSON.parse(draft())[1].options) === '[0]' && JSON.parse(draft())[1].text === 'and more');
+
+    const answerAll = async () => { await show(ask); pick(0, 1); pick(1, 0); pick(1, 1); type(2, ' my own '); later(); };
+    const results = [
+      ['sent', [200, { result: 'sent' }], true, /^Wysłane.*w-claude.*Wybrane: all · unit, e2e · my own/],
+      ['late: it opened in the terminal first', [200, { result: 'terminal' }], true, /^Nie wysłane.*Pytanie otworzyło się wcześniej w terminalu na Macu\. Odpowiedz tam\./],
+      ['taken', [409, { result: 'taken' }], true, /^Nie wysłane.*Na to pytanie poszła już wcześniejsza odpowiedź/],
+      ['changed', [409, { result: 'changed' }], true, /^Nie wysłane.*Pytanie jest już inne niż to, na które odpowiadasz/],
+      ['gone', [409, { result: 'gone' }], true, /^Nie wysłane.*Tego pytania już nie ma/],
+      ['refused', [403, { error: 'this device may not answer' }], false, /^Nie wysłane.*this device may not answer/],
+      ['unknown', [500, {}], false, /^Nie wiadomo, czy wysłane.*Mac nie potwierdził/],
+      ['unknown, no answer', 'down', false, /^Nie wiadomo, czy wysłane.*Mac nie potwierdził/],
+    ];
+    for (const [name, reply, closes, text] of results) {
+      await answerAll();
+      ctx.askPosts = [];
+      ctx.onAsk = () => { if (closes) dialogsBody = []; return reply; };
+      button('send').on.click();
+      check(name + ': while it is on its way every control waits', walk(box, n => n.attrs?.['data-dialog-btn']).every(b => b.attrs.disabled === '') && textOf(box).includes('Wysyłam…'));
+      await settle();
+      check(name + ': the picks go once, as shown', JSON.stringify(ctx.askPosts) === JSON.stringify([{ session: 'w-claude', nonce: 'c1', key: 'k1',
+        picks: [{ options: [1], text: '' }, { options: [0, 1], text: '' }, { options: [], text: 'my own' }] }]));
+      check(name + ': its text: ' + textOf(box).slice(0, 80), text.test(textOf(box)));
+      if (closes) check(name + ': the card is gone, its draft too', walk(box, n => n.attrs?.['data-dialog-btn']).length === 0 && run('ui.askDrafts.size') === 0);
+      else check(name + ': the card and its draft stay', button('send') && ctl(0, 1).checked === true && ctl(1, 0).checked === true && ctl(1, 1).checked === true && ctl(2, 'own').value === ' my own ' && run('ui.askDrafts.size') === 1);
+    }
+
+    // To the terminal: no picks sent, whatever was picked
+    await show(ask);
+    pick(0, 0);
+    later();
+    ctx.askPosts = [];
+    ctx.onAsk = () => { dialogsBody = []; return [200, { result: 'terminal' }]; };
+    button('terminal').on.click();
+    await settle();
+    check('to the terminal: only that is sent, with no picks', JSON.stringify(ctx.askPosts) === JSON.stringify([{ session: 'w-claude', nonce: 'c1', key: 'k1', terminal: true }]));
+    check('to the terminal: its text', /^Oddane do terminala.*Pytanie otworzyło się w terminalu na Macu\. Tu już na nie nie odpowiesz\./.test(textOf(box)) && walk(box, n => n.attrs?.['data-dialog-btn']).length === 0);
+
+    // A device without the right sees the question and can't answer
+    for (const [name, d, text] of [['no right', { ...ask, read_only: true, no_right: true }, 'dev serve questions'], ['sent, not yet taken', { ...ask, read_only: true, answered: true }, 'Wysłane, ale Claude jeszcze nie potwierdził'],
+      ['an OpenCode form', { ...ask, agent: 'OpenCode', tool: 'question', read_only: true, goto_cmd: 'dev goto w-oc' }, 'Na to odpowiesz tylko w terminalu:dev goto w-oc'],
+      ['an OpenCode form not wholly seen', { ...ask, agent: 'OpenCode', tool: 'question', read_only: true, cut: true, goto_cmd: 'dev goto w-oc' }, 'dev nie widzi całego pytania, odpowiedz w terminalu:dev goto w-oc']]) {
+      await show(d);
+      check(name + ': the questions are read, nothing to answer with', walk(box, n => n.tag === 'input' || n.attrs?.['data-dialog-btn'] && n.tag === 'button').length === 0 && ['Which repos?', 'core only', 'Which name?'].every(t => textOf(box).includes(t)) && textOf(box).includes(text));
+    }
+    // An OpenCode worker's form: answered as Claude's questions, with no hand-over and own words only where taken
+    const form = { ...ask, agent: 'OpenCode', tool: 'question', goto_cmd: 'dev goto w-oc', questions: ask.questions.map((q, i) => ({ ...q, no_text: i === 0 })) };
+    await show(form);
+    check('an OpenCode form has no hand-over to the terminal', !button('terminal') && !!button('send'));
+    check('a question of options only has no field for own words', !ctl(0, 'own') && !!ctl(1, 'own'));
+    pick(0, 1); pick(1, 0); type(2, 'my own'); later();
+    ctx.askPosts = [];
+    ctx.onAsk = () => { dialogsBody = []; return [200, { result: 'sent' }]; };
+    button('send').on.click();
+    await settle();
+    check('an OpenCode form: the picks go once, by its nonce and key', JSON.stringify(ctx.askPosts) === JSON.stringify([{ session: 'w-claude', nonce: 'c1', key: 'k1',
+      picks: [{ options: [1], text: '' }, { options: [0], text: '' }, { options: [], text: 'my own' }] }]));
+    await show({ ...form, read_only: true, answered: true });
+    check('an OpenCode form sent and still open points at the terminal, not at Claude', textOf(box).includes('Wysłane, ale prompt nadal wisi. Sprawdź w terminalu:dev goto w-oc') && !textOf(box).includes('Claude jeszcze'));
+    // Two questions that differ by their headers alone, under the form's own title
+    const twins = { ...form, head: 'Restarts', questions: ['Staging', 'Production'].map(header => ({ header, question: 'Restart?', options: [{ label: 'Yes' }, { label: 'No' }] })) };
+    const titles = () => walk(box, n => n.className?.includes('qtitle')).map(textOf).join('|');
+    for (const [name, d] of [['a form', twins], ['a form read only', { ...twins, read_only: true }], ['Claude’s questions', { ...twins, agent: 'Claude Code' }]]) {
+      await show(d);
+      check(name + ': each question has its header: ' + titles(), titles() === 'Staging: Restart?|Production: Restart?');
+      const at = t => textOf(box).indexOf(t);
+      check(name + ': the form’s title stands once, before its questions', at('Formularz: Restarts') >= 0 && at('Formularz: Restarts') < at('Staging') && textOf(box).split('Restarts').length === 2);
+    }
+    await show(twins);
+    check('own words are named by header and question', ctl(1, 'own').attrs['aria-label'] === 'Własna odpowiedź: Production: Restart?');
+    await show({ ...ask, read_only: true, no_right: true, unseen: true });
+    check('unseen characters are warned of', textOf(box).includes('niewidoczne znaki'));
+
+    const row = els['ask-switch'], btn = els['ask-switch-btn'], promptsWere = ctx.answersPrompts;
+    ctx.answersPrompts = false;
+    ctx.questionsOff = false;
+    await show();
+    check('with the right the switch row shows what is on', row.hidden === false && els['ask-switch-text'].textContent === 'Na pytania Claude odpowiadasz na tej stronie.' && btn.textContent === 'Wyłącz');
+    ctx.questionsOff = true;
+    await run('refreshAll(false)');
+    check('switched off: said, and offered back', row.hidden === false && els['ask-switch-text'].textContent === 'Pytania Claude otwierają się w terminalu.' && btn.textContent === 'Włącz na stronie');
+    ctx.switchPosts = [];
+    ctx.onSwitch = () => { ctx.questionsOff = false; return [200, { ok: true }]; };
+    btn.on.click();
+    await settle();
+    check('on is asked for, and the row follows', JSON.stringify(ctx.switchPosts) === JSON.stringify([{ on: true }]) && btn.textContent === 'Wyłącz' && btn.disabled === false);
+    ctx.onSwitch = () => [500, { error: 'dev serve is gone' }];
+    btn.on.click();
+    await settle();
+    check('a refusal is shown, and the row stays', JSON.stringify(ctx.switchPosts.at(-1)) === '{"on":false}' && btn.disabled === false && els['inbox-banner'].textContent.includes('dev serve is gone'));
+    // A device that answers Codex approvals too turns both: one press turns off whatever is still on
+    ctx.answersPrompts = true;
+    for (const [asks, approvals, text, label] of [[true, true, 'Pytania Claude otwierają się w terminalu.', 'Włącz na stronie'], [true, false, 'Pytania Claude otwierają się w terminalu, na zgody Codeksa odpowiadasz na tej stronie.', 'Wyłącz'],
+      [false, true, 'Na pytania Claude odpowiadasz na tej stronie, zgody Codeksa otwierają się w terminalu.', 'Wyłącz']]) {
+      [ctx.questionsOff, ctx.approvalsOff] = [asks, approvals];
+      await run('refreshAll(false)');
+      btn.on.click();
+      await settle();
+      check(`questions off ${asks}, approvals off ${approvals}: said, and one press turns off what is on`, els['ask-switch-text'].textContent === text && btn.textContent === label && ctx.switchPosts.at(-1).on === (label !== 'Wyłącz'));
+    }
+    [ctx.questionsOff, ctx.approvalsOff, ctx.answersPrompts] = [false, undefined, promptsWere];
+    ctx.answersQuestions = false;
+    await run('refreshAll(false)');
+    check('without the right there is no switch row', row.hidden === true);
+    ctx.answersQuestions = true;
+    run('ui.paired = false; renderAskSwitch()');
+    check('unpaired: none either', row.hidden === true);
+    run('ui.paired = true');
+
+    [dialogsStatus, dialogsBody, ctx.answersQuestions, ctx.questionsOff, ctx.onAsk, ctx.onSwitch] = was;
+    run('ui.dialogResults = []; ui.askDrafts.clear()');
+    await run('refreshAll(false)');
+  }
+
+  // The rules' view: the list, a rule opened in it, a changed rule's difference, the empty list, a list that can't be read
+  {
+    const text = '---\ntype: work_order\npick: recommended\n---\n# Typos\nFix them <b>at once</b>.\n\n## Kiedy działa\nDocs only.\nUnder 10 lines.\n';
+    // A rule's number comes as a decimal string, and a rule without one has none
+    const rule = (number, scope, state, more) => ({ number: number ? String(number) : undefined, scope, name: 'Rule ' + number, type: 'work_order', pick: 'recommended', summary: 'Sum ' + number, state, text, ...more });
+    const all = {
+      projects: ['shop'],
+      rules: [
+        rule(7, '_all', 'changed', { approved_at: '2026-12-02T09:15:00Z', approved_via: 'cli', diff: '--- approved\n+++ current\n@@ -1,2 +1,2 @@\n same\n-old <i>\n+new\n' }),
+        rule(12, 'shop', 'active', { approved_at: '2026-12-10T14:02:00Z', approved_via: 'cli' }),
+        rule(15, 'shop', 'waiting', { unseen: true }),
+        rule(18, 'shop', 'paused', { paused_at: '2026-12-05T11:30:00Z', paused_reason: 'wrong pick' }),
+        rule(21, 'shop', 'invalid', { name: '21.md', type: '', pick: '', summary: '', reason: 'rule file has 3100 characters, maximum is 3000', text: 'raw' }),
+        rule(0, 'shop', 'invalid', { name: 'x.md', reason: 'bad name', text: '' }),
+        rule(30, 'shop', 'withdrawn', { approved_at: '2026-12-01T10:00:00Z', approved_via: 'cli', withdrawn_at: '2026-12-03T10:00:00Z', withdrawn_via: 'cli', proposed: 'narrow' }),
+        rule(31, 'a b', 'deleted', { approved_at: '2026-12-01T10:00:00Z', approved_via: 'cli' }),
+        rule(32, 'shop', 'paused', { paused_at: '2026-12-05T11:30:00Z', paused_by_kind: true, paused_reason: 'kind disabled: deploy' }),
+        rule(33, 'shop', 'waiting', { approved_at: '2026-12-01T10:00:00Z', reason: 'custom kind "deploy" is waiting, not active' }),
+        rule(34, 'a b', 'active', { approved_at: '2026-12-01T10:00:00Z', approved_via: 'cli' }),
+      ],
+    };
+    const pane = els['rules-pane'], shell = els.shell.classList;
+    const find = (n, cls) => n?.className === cls ? n : (n?.children || []).reduce((hit, c) => hit || find(c, cls), null);
+    const lane = () => pane.children[0], error = () => find(pane, 'banner err'), select = () => find(pane, 'rl-toolbar').children[1];
+    const list = () => lane().children.at(-1), rows = () => list().children[1].children;
+    const show = async body => { ctx.rules = body; run(`setView('chat')`); els['nav-view-rules'].on.click(); await settle(); };
+    ctx.wideMatch = true;
+    ctx.rulesAsked.length = 0;
+    run(`setView('chat')`);
+    check('the rules are not read before their view opens', ctx.rulesAsked.length === 0 && pane.hidden === true);
+
+    for (const [answer, why] of [[500, 'Nie udało się odczytać reguł. Sprawdź w terminalu: dev rules'], [{ rules: null, projects: [] }, 'Nie udało się'], [{ rules: [] }, 'Nie udało się'], ['down', 'Mac nie odpowiada']]) {
+      await show(answer);
+      check('a first read that fails is an error and no empty list: ' + JSON.stringify(answer), error().hidden === false && error().textContent.startsWith(why) &&
+        !error().textContent.includes('ostatnia') && list().children.length === 0);
+    }
+    run('ui.paired = true');
+    await show(403);
+    check('a device with no right is told so, and to pair', error().textContent.startsWith('To urządzenie nie ma prawa czytać reguł') && run('ui.paired') === false && list().children.length === 0);
+    run('ui.paired = true');
+
+    await show(all);
+    check('the rules take the chat’s place', pane.hidden === false && els['scroll-lane'].hidden === true && els['composer-dock'].hidden === true && els['board-pane'].hidden === true &&
+      els['crumb-rules'].hidden === false && els['nav-view-rules'].classList.contains('is-active') && !els['nav-view-chat'].classList.contains('is-active') && !els['nav-view-board'].classList.contains('is-active'));
+    check('beside the rules the inbox is a drawer', shell.contains('inbox-drawer') && els.inbox.inert);
+    check('the board is still one click away', els['board-toggle'].textContent === 'Tablica' && els['board-toggle'].attrs['aria-pressed'] === 'false');
+    check('every rule is asked for', ctx.rulesAsked.at(-1) === '/v1/manager/rules');
+    check('a row per rule, each state in words', rows().length === 11 && error().hidden === true &&
+      rows().map(li => textOf(find(li, 'rl-state'))).join() === 'Zmieniona po zgodzie,Aktywna,Czeka na zgodę,Wstrzymana,Błędna,Błędna,Wycofana,Usunięta,Wstrzymana,Czeka na zgodę,Aktywna');
+    check('a row says the project and the day of the approval', textOf(find(rows()[0], 'rl-proj')) === 'wszystkie projekty' && textOf(find(rows()[1], 'rl-proj')) === 'shop' &&
+      /^\d\d\.12\.2026 \d\d:\d\d$/.test(textOf(find(rows()[1], 'rl-when'))) && textOf(find(rows()[2], 'rl-when')) === 'brak');
+    check('a broken rule says why, one with no number has none', textOf(find(rows()[4], 'rl-sum')) === 'Błędna: rule file has 3100 characters, maximum is 3000' && textOf(find(rows()[5], 'rl-num')) === '–');
+
+    const open = i => { rows()[i].children[0].on.click(); return rows()[i].children[1]; };
+    check('a rule is closed at first', rows()[1].children[1].hidden === true && rows()[1].children[0].attrs['aria-expanded'] === 'false');
+    let detail = open(1);
+    const body = find(detail, 'rl-text');
+    check('a rule opens in the list', detail.hidden === false && rows()[1].children[0].attrs['aria-expanded'] === 'true' && rows()[1].classList.contains('open'));
+    check('its whole text, without the frontmatter', body.children.map(c => c.tag + ':' + textOf(c)).join('|') === 'p:Typos|p:Fix them <b>at once</b>.|h3:Kiedy działa|p:Docs only.\nUnder 10 lines.');
+    check('its type and approval in words', textOf(detail).includes('zlecenie pracy, wybiera opcję polecaną') && textOf(detail).includes(', w terminalu. dev zapisuje czas') && textOf(detail).includes('Tekst bez zmian.'));
+    check('an active rule gives the command that withdraws it, and no button that does', textOf(find(detail, 'goto-code')) === 'dev rules withdraw 12 --scope shop' && !textOf(detail).includes('Wycofaj zgodę'));
+    await find(detail, 'btn').on.click({ currentTarget: find(detail, 'btn') });
+    check('the command is copied', ctx.navigator.clipboard.copied === 'dev rules withdraw 12 --scope shop');
+
+    detail = open(0);
+    const diff = find(detail, 'rl-diff');
+    check('a changed rule says it is not in use', textOf(find(detail, 'rl-note wait')).includes('Reguła nie działa') && textOf(detail).includes('Dotyczy poprzedniego tekstu.'));
+    check('and shows the difference line by line', diff.children.map(c => (c.className || '') + ':' + textOf(c)).join('|') === 'hd:--- zatwierdzony|hd:+++ obecny|hd:@@ -1,2 +1,2 @@|: same|del:-old <i>|add:+new');
+    check('with the command that approves it', textOf(find(detail, 'goto-code')) === 'dev rules approve 7' && textOf(detail).includes('Obecny tekst'));
+    check('characters that can’t be seen are said', textOf(open(2)).includes('niewidoczne znaki') && !textOf(detail).includes('niewidoczne znaki'));
+    detail = open(3);
+    check('a paused rule says why and has no command', textOf(detail).includes('wrong pick') && !find(detail, 'goto-code'));
+    detail = open(4);
+    check('a broken rule shows its file as it is', textOf(find(detail, 'rl-raw')) === 'raw' && !find(detail, 'rl-text') && !find(detail, 'goto-code'));
+    detail = open(6);
+    check('a withdrawn rule says when, and that a proposal waits which the command approves', textOf(detail).includes('Wycofana') && textOf(detail).includes('Czeka propozycja zmiany tej reguły (zawężenie)') &&
+      textOf(detail).includes('dev rules show 30') && textOf(detail).includes('dev pokaże proponowaną zmianę') && textOf(find(detail, 'goto-code')) === 'dev rules approve 30');
+    detail = open(7);
+    check('a deleted rule shows its last approved text and no command', textOf(detail).includes('Ostatni zatwierdzony tekst') && textOf(detail).includes('zniknął z dysku') && !!find(detail, 'rl-text') && !find(detail, 'goto-code'));
+    check('a rule paused with its kind says so', textOf(open(8)).includes('rodzaj pytań tej reguły jest wyłączony'));
+    detail = open(9);
+    check('a rule that waits on its kind says why, and has no command that would change nothing', textOf(find(detail, 'rl-note wait')) === 'Reguła nie działa: custom kind "deploy" is waiting, not active' && !find(detail, 'goto-code'));
+    check('a scope that is no plain word stays out of the command', textOf(find(open(10), 'goto-code')) === 'dev rules withdraw 34');
+    rows()[1].children[0].on.click();
+    check('a second click closes it', rows()[1].children[1].hidden === true && rows()[1].children[1].children.length === 0);
+
+    select().value = 'shop';
+    select().on.change();
+    await settle();
+    check('the filter asks for one project', ctx.rulesAsked.at(-1) === '/v1/manager/rules?project=shop' && select().value === 'shop' &&
+      select().children.map(o => o.attrs.value).join() === ',shop');
+    check('an opened rule stays open over a read', rows()[0].children[1].hidden === false);
+
+    ctx.rules = 'down';
+    select().value = 'blog';
+    select().on.change();
+    await settle();
+    check('a read that fails keeps the last list, says so, and the filter stays that list’s', error().hidden === false && error().textContent.includes('ostatnia odczytana lista') && rows().length === 11 &&
+      select().value === 'shop');
+
+    // An answer that comes after a later one is dropped
+    {
+      const fetch = ctx.fetch;
+      let late;
+      ctx.fetch = (p, opts) => p === '/v1/manager/rules' ? new Promise(r => { late = () => r(res(200, { rules: [], projects: [] })); }) : fetch(p, opts);
+      ctx.rules = all;
+      select().value = '';
+      select().on.change();
+      await settle();
+      ctx.fetch = fetch;
+      select().value = 'shop';
+      select().on.change();
+      await settle();
+      late();
+      await settle();
+      check('a late answer to an older question changes nothing', rows().length === 11 && select().value === 'shop');
+    }
+
+    els['nav-view-board'].on.click();
+    check('from the rules to the board', pane.hidden === true && els['crumb-rules'].hidden === true && els['board-pane'].hidden === false && els['scroll-lane'].hidden === true &&
+      els['nav-view-board'].classList.contains('is-active') && !els['nav-view-rules'].classList.contains('is-active'));
+
+    run(`setView('chat')`);
+    check('back in the chat', pane.hidden === true && els['scroll-lane'].hidden === false && els['crumb-rules'].hidden === true && !shell.contains('inbox-drawer'));
+    await show({ rules: [], projects: [] });
+    check('no rules at all is said', error().hidden === true && list().children.length === 1 && textOf(list()).includes('Nie ma jeszcze żadnych reguł.'));
+    await show({ rules: [rule(1, '_all', 'invalid', { reason: 'approvals file is unavailable; no rule is active' })], projects: [], damaged: true });
+    check('damaged approvals are an error over the rules, each with its reason', error().hidden === false && error().textContent.startsWith('Zapisu zgód nie da się odczytać') && rows().length === 1 &&
+      textOf(find(rows()[0], 'rl-sum')) === 'Błędna: approvals file is unavailable; no rule is active');
+    await show({ rules: [], projects: [], damaged: true });
+    check('damaged approvals and no rule read: the error, and no word that there are none', error().hidden === false && list().children.length === 0);
+
+    await show({ rules: [rule('9007199254740993', 'shop', 'active', { approved_at: '2026-12-10T14:02:00Z' })], projects: ['shop'] });
+    check('a number past what a JS number holds is shown and copied digit for digit', textOf(find(rows()[0], 'rl-num')) === '9007199254740993' &&
+      textOf(find(open(0), 'goto-code')) === 'dev rules withdraw 9007199254740993 --scope shop');
+
+    await show({ rules: [], projects: [] });
+    ctx.rules = 'down';
+    select().on.change();
+    await settle();
+    check('a failed read after an empty list is an error, and no word that there are no rules', error().hidden === false && error().textContent === 'Mac nie odpowiada, więc nie odczytałem reguł.' &&
+      list().children.length === 0);
+
+    // A device that lost its right keeps nothing it read before, and pairs again from here
+    await show(all);
+    open(1);
+    select().value = 'shop';
+    select().on.change();
+    await settle();
+    await show(403);
+    check('a denied read clears the rules read before, the filter and the opened rules', error().textContent.startsWith('To urządzenie nie ma prawa czytać reguł') && !error().textContent.includes('ostatnia') &&
+      list().children.length === 0 && select().children.length === 0 && !textOf(pane).includes('Rule 12') && !textOf(pane).includes('Fix them'));
+    check('the device is told to pair, and the button for it shows', run('ui.paired') === false && els['pair-toggle'].hidden === false);
+    els['pair-card'].hidden = true;
+    els['pair-toggle'].on.click();
+    check('“Pair device” beside the rules opens the form in the chat, ready for the code', pane.hidden === true && els['scroll-lane'].hidden === false &&
+      els['pair-card'].hidden === false && ctx.document.activeElement === els['pair-code']);
+    els['pair-toggle'].on.click();
+    check('in the chat the same button still closes the form', els['pair-card'].hidden === true);
+    run('ui.paired = true; renderInbox()');
+    await show(all);
+    check('rules read again after a denial start closed, with every project', rows().length === 11 && rows().every(li => li.children[1].hidden === true) && ctx.rulesAsked.at(-1) === '/v1/manager/rules');
+
+    // Withdrawing an approval: a button after one confirmation, only on a device that may rate
+    {
+      const sha = 'a'.repeat(64), day = { approved_at: '2026-12-10T14:02:00Z', approved_via: 'cli' };
+      const active = { rules: [rule(12, 'shop', 'active', { ...day, approved_sha256: sha })], projects: ['shop'] };
+      const withdrawn = { rules: [rule(12, 'shop', 'withdrawn', { ...day, withdrawn_at: '2026-12-18T19:40:00Z', withdrawn_via: 'web' })], projects: ['shop'] };
+      const acts = () => find(rows()[0], 'rl-acts'), lead = () => textOf(find(pane, 'rl-lead'));
+      const button = (label, n = acts()) => n?.tag === 'button' && textOf(n) === label ? n : (n?.children || []).reduce((hit, c) => hit || button(label, c), null);
+      const cmd = () => textOf(find(acts(), 'goto-code'));
+      const asked = () => ctx.withdrawAsked.length, notice = () => find(pane, 'banner warn');
+      // The time of the record, as the withdrawal's answer gives it: not this device's clock
+      const day11 = new Date('2026-12-11T10:20:00Z'), recorded = [day11.getDate(), '12', '2026 ' + [day11.getHours(), day11.getMinutes()].map(n => String(n).padStart(2, '0')).join(':')].join('.');
+
+      ctx.mayRateAllowed = false;
+      await run('refreshAll(false)');
+      await show(active);
+      rows()[0].children[0].on.click();
+      check('a device without the rates right keeps the command and has no button', cmd() === 'dev rules withdraw 12 --scope shop' && !button('Wycofaj zgodę') && lead().includes('wycofujesz tylko w terminalu'));
+
+      ctx.mayRateAllowed = true;
+      await run('refreshAll(false)');
+      await show({ ...active, rules: [...active.rules, rule(13, 'shop', 'active', day), rule(7, '_all', 'changed', day)] });
+      check('a device with the rates right has the button in place of the command', !!button('Wycofaj zgodę') && !find(acts(), 'goto-code') && lead().includes('i wycofujesz zgodę'));
+      rows()[1].children[0].on.click();
+      rows()[2].children[0].on.click();
+      check('no button without the approved text’s digest, or on a rule that is not active', !button('Wycofaj zgodę', rows()[1]) && !button('Wycofaj zgodę', rows()[2]) &&
+        textOf(find(rows()[1], 'goto-code')) === 'dev rules withdraw 13 --scope shop');
+      check('no control of the page approves a rule', !rows().some(li => button('Zatwierdź', li) || button('Zatwierdź zgodę', li)) && !textOf(list()).includes('Zatwierdź'));
+
+      await show(active);
+      button('Wycofaj zgodę').on.click();
+      check('the first tap only asks', asked() === 0 && textOf(acts()).includes('Reguła przestanie działać od razu.') && !!button('Wycofaj') && !button('Wycofaj zgodę'));
+      button('Zostaw').on.click();
+      check('“Zostaw” sends nothing and brings the button back', asked() === 0 && !!button('Wycofaj zgodę') && !button('Wycofaj'));
+
+      button('Wycofaj zgodę').on.click();
+      const yes = button('Wycofaj');
+      ctx.rules = withdrawn;
+      yes.on.click();
+      yes.on.click();
+      await settle();
+      check('the request names the rule as the page showed it, and a second tap sends nothing', asked() === 1 &&
+        JSON.stringify(ctx.withdrawAsked[0]) === JSON.stringify(['POST', { scope: 'shop', number: '12', approved_sha256: sha }]));
+      check('the rule is then withdrawn, the page says so, and only the terminal approves it again', textOf(find(rows()[0], 'rl-state')) === 'Wycofana' &&
+        textOf(find(acts(), 'rl-said')) === `Zgoda wycofana ${recorded}, z tej strony.` && cmd() === 'dev rules approve 12' && !button('Wycofaj zgodę'));
+
+      await show(active);
+      check('what an earlier withdrawal came to is not said again', !find(acts(), 'rl-said'));
+      button('Wycofaj zgodę').on.click();
+      rows()[0].children[0].on.click();
+      rows()[0].children[0].on.click();
+      check('closing the rule drops the question', asked() === 1 && !!button('Wycofaj zgodę') && !button('Wycofaj'));
+      button('Wycofaj zgodę').on.click();
+      ctx.withdraw = 409;
+      ctx.rules = { rules: [rule(12, 'shop', 'changed', { ...day, name: 'Renamed', diff: '--- approved\n+++ current\n-a\n+b\n' })], projects: ['shop'] };
+      await button('Wycofaj').on.click();
+      await settle();
+      check('a rule changed meanwhile: nothing was written, the page says so and shows the rule as it is now', asked() === 2 && rows()[0].children[1].hidden === false &&
+        textOf(find(rows()[0], 'rl-state')) === 'Zmieniona po zgodzie' && textOf(acts()).includes('niczego nie zapisałem') && cmd() === 'dev rules approve 12');
+
+      for (const [answer, why] of [[403, 'To urządzenie nie ma prawa wycofać zgody.'], [400, 'Nie udało się wycofać zgody i niczego nie zapisałem.']]) {
+        await show(active);
+        const read = ctx.rulesAsked.length;
+        ctx.withdraw = answer;
+        button('Wycofaj zgodę').on.click();
+        await button('Wycofaj').on.click();
+        await settle();
+        check('a withdrawal refused before the store says why and gives the command: ' + answer, textOf(find(acts(), 'rl-note hot')).startsWith(why) && cmd() === 'dev rules withdraw 12 --scope shop' &&
+          !button('Wycofaj') && ctx.rulesAsked.length === read && textOf(find(rows()[0], 'rl-state')) === 'Aktywna');
+      }
+
+      // No answer, or an error after which the record may be written: the list read anew tells, never a guess
+      const tap = async (answer, then) => {
+        await show(active);
+        ctx.withdraw = answer;
+        button('Wycofaj zgodę').on.click();
+        ctx.rules = then;
+        await button('Wycofaj').on.click();
+        await settle();
+      };
+      const unknown = 'Wynik nieznany: nie mam potwierdzenia, czy zgoda została wycofana.';
+      for (const answer of [500, 502, 408, 'down', 'blank']) {
+        await tap(answer, active);
+        check('an unknown end, the rule read again as active: unknown, with what the list shows, and no word that it failed: ' + answer, textOf(find(acts(), 'rl-note wait')).startsWith(unknown + ' Lista pokazuje teraz stan „Aktywna”. Wycofanie może się jeszcze zapisać') &&
+          !textOf(acts()).includes('Nie udało się') && !textOf(acts()).includes('niczego nie zapisałem') && !find(acts(), 'rl-said'));
+        await tap(answer, withdrawn);
+        check('an unknown end, the rule read again as withdrawn: unknown, and the list shows it withdrawn: ' + answer, textOf(find(acts(), 'rl-note wait')).startsWith(unknown + ' Lista pokazuje teraz, że zgoda jest wycofana: ') && !button('Wycofaj zgodę'));
+        await tap(answer, 'down');
+        check('an unknown end and no list either: the page says that it does not know: ' + answer, textOf(find(acts(), 'rl-note wait')).startsWith(unknown + ' Sprawdź stan reguły') &&
+          textOf(find(rows()[0], 'rl-state')) === 'Aktywna' && !textOf(acts()).includes('Lista pokazuje'));
+        await tap(answer, { rules: [rule(13, 'shop', 'waiting')], projects: ['shop'] });
+        check('an unknown end and the rule gone from the list: said over the list: ' + answer, notice().hidden === false && notice().textContent === `Reguła nr 12 (shop): ${unknown} Nie ma jej teraz na tej liście.` && error().hidden === true);
+      }
+      await show(active);
+      check('what was said over the list goes with the next visit', notice().hidden === true && !notice().textContent);
+
+      await tap(200, 'down');
+      check('withdrawn, then the list can’t be read: the rule shows as withdrawn from this page, with no button', error().hidden === false && textOf(find(rows()[0], 'rl-state')) === 'Wycofana' &&
+        textOf(find(acts(), 'rl-said')) === `Zgoda wycofana ${recorded}, z tej strony.` && textOf(find(rows()[0], 'rl-facts')).includes(recorded) && !button('Wycofaj zgodę') && cmd() === 'dev rules approve 12');
+      await tap(409, 'down');
+      check('refused as changed, then the list can’t be read: nothing was written, no word on a state nobody read, and no button', textOf(find(acts(), 'rl-note wait')) === 'Reguła nie jest już aktywna z tekstem, który widziałeś, więc tym razem niczego nie zapisałem.' &&
+        !button('Wycofaj zgodę') && cmd() === 'dev rules withdraw 12 --scope shop');
+      await tap(409, withdrawn);
+      check('refused because the approval was withdrawn already: the page says that, not that the rule changed', textOf(find(acts(), 'rl-note wait')) === 'Zgoda była już wycofana, więc niczego nie zapisałem.' && !find(acts(), 'rl-said'));
+      await tap(409, { rules: [rule(13, 'shop', 'waiting')], projects: ['shop'] });
+      check('refused, and the rule is gone from the list: the page says so over the list', notice().hidden === false && rows().length === 1 &&
+        notice().textContent === 'Reguła nr 12 (shop): Reguła nie jest już aktywna z tekstem, który widziałeś, więc tym razem niczego nie zapisałem. Nie ma jej teraz na tej liście.');
+
+      // The list is read again while the withdrawal is on its way: its end goes into the row that the page has then
+      const waits = [];
+      const held = async (answer, meanwhile, then) => {
+        await show(active);
+        let free;
+        ctx.withdrawHeld = new Promise(done => { free = done; });
+        ctx.withdraw = answer;
+        button('Wycofaj zgodę').on.click();
+        const sent = button('Wycofaj').on.click();
+        await show(meanwhile);
+        const n = asked();
+        if (meanwhile.rules.length) {
+          rows()[0].children[0].on.click();
+          rows()[0].children[0].on.click();
+          waits.push(meanwhile.rules[0].approved_sha256 !== sha || (textOf(acts()).includes('Wysyłam wycofanie.') && !button('Wycofaj zgodę') && !button('Wycofaj') && asked() === n));
+        }
+        ctx.rules = then;
+        free();
+        ctx.withdrawHeld = null;
+        await sent;
+        await settle();
+      };
+      const anew = () => JSON.parse(JSON.stringify(active));
+      await held(200, anew(), 'down');
+      check('withdrawn while the list was read again, and no list after: the row now on the page is withdrawn, with no button', textOf(find(rows()[0], 'rl-state')) === 'Wycofana' &&
+        textOf(find(acts(), 'rl-said')) === `Zgoda wycofana ${recorded}, z tej strony.` && !button('Wycofaj zgodę'));
+      const again = anew();
+      again.rules[0].approved_sha256 = 'b'.repeat(64);
+      await held(200, again, 'down');
+      check('a row of a later approval is not marked withdrawn by the earlier one', textOf(find(rows()[0], 'rl-state')) === 'Aktywna' && textOf(find(acts(), 'rl-said')).startsWith('Dotyczy wcześniejszego tekstu tej reguły. Zgoda wycofana ') && !!button('Wycofaj zgodę'));
+      await held(409, anew(), 'down');
+      check('refused as changed while the list was read again: the row now on the page has no button', textOf(find(acts(), 'rl-note wait')).endsWith('niczego nie zapisałem.') && !button('Wycofaj zgodę'));
+      await held(403, anew(), anew());
+      check('denied while the list was read again: the row now on the page says so', textOf(find(acts(), 'rl-note hot')).startsWith('To urządzenie nie ma prawa wycofać zgody.') && !button('Wycofaj zgodę'));
+      await held(200, { rules: [], projects: [] }, { rules: [], projects: [] });
+      check('withdrawn, and the rule is not on the list: said over it', notice().textContent === `Reguła nr 12 (shop): Zgoda wycofana ${recorded}, z tej strony. Nie ma jej teraz na tej liście.`);
+
+      check('a withdrawal on its way is not offered again, however the rule is drawn anew', waits.length === 4 && waits.every(Boolean));
+
+      // An older request may answer last: what it came to is about the earlier text, and the newer one's result stays
+      const open0 = () => { if (rows()[0].children[1].hidden) rows()[0].children[0].on.click(); };
+      const sendHeld = () => {
+        let free;
+        ctx.withdrawHeld = new Promise(done => { free = done; });
+        button('Wycofaj zgodę').on.click();
+        const sent = button('Wycofaj').on.click();
+        ctx.withdrawHeld = null;
+        return async (answer, then) => { [ctx.withdraw, ctx.rules] = [answer, then]; free(); await sent; await settle(); };
+      };
+      const earlierText = 'Dotyczy wcześniejszego tekstu tej reguły. ';
+      const textB = anew();
+      textB.rules[0].approved_sha256 = 'b'.repeat(64);
+      for (const [name, then] of [['still active', textB], ['withdrawn', withdrawn]]) {
+        await show(active);
+        open0();
+        const answerA = sendHeld();
+        await show(textB);
+        open0();
+        ctx.withdraw = 'down';
+        ctx.rules = then;
+        button('Wycofaj zgodę').on.click();
+        await button('Wycofaj').on.click();
+        await settle();
+        await answerA(200, then);
+        check('the older request answers last: the newer one’s unknown end stays, the older one’s is said as the earlier text’s, the rule ' + name,
+          textOf(find(acts(), 'rl-note wait')).startsWith(unknown) && textOf(find(acts(), 'rl-said')) === `${earlierText}Zgoda wycofana ${recorded}, z tej strony.`);
+      }
+
+      await show(active);
+      open0();
+      const answerLate = sendHeld();
+      await show(textB);
+      await show(withdrawn);
+      await answerLate(200, withdrawn);
+      check('a later text seen on the list, then withdrawn elsewhere: the late answer is still the earlier text’s', textOf(find(acts(), 'rl-said')).startsWith(earlierText));
+
+      await show(active);
+      open0();
+      const firstA = sendHeld();
+      await show(textB);
+      open0();
+      const thenB = sendHeld();
+      await firstA(200, textB);
+      check('the older request answers while the newer one waits: its end is said beside the waiting line', textOf(find(acts(), 'rl-said')).startsWith(earlierText) && textOf(acts()).includes('Wysyłam wycofanie.') && !button('Wycofaj zgodę'));
+      await thenB(200, withdrawn);
+
+      await show(active);
+      open0();
+      const refusedA = sendHeld();
+      await show(textB);
+      await refusedA(400, textB);
+      check('a refusal for the earlier text leaves the button for the current one', textOf(find(acts(), 'rl-note hot')).startsWith(earlierText) && !!button('Wycofaj zgodę'));
+
+      for (const answer of [200, 409]) {
+        await show(active);
+        open0();
+        const answerOld = sendHeld();
+        await show(textB);
+        await show(anew());
+        await answerOld(answer, 'down');
+        check('the first text approved again, then the late answer and no list after: the new approval stays active, with its button: ' + answer,
+          textOf(find(rows()[0], 'rl-state')) === 'Aktywna' && textOf(acts()).includes(earlierText) && !!button('Wycofaj zgodę'));
+      }
+
+      // A result that was never drawn, or only in the hidden view, outlives the next reading of the list
+      const none = { rules: [rule(13, 'shop', 'waiting')], projects: ['shop'] };
+      const unseen = async reload => {
+        await show(active);
+        open0();
+        const fetch = ctx.fetch;
+        ctx.fetch = (p, opts) => p.startsWith('/v1/manager/rules') && !p.endsWith('/withdraw') ? new Promise(() => {}) : fetch(p, opts);
+        ctx.withdraw = 'down';
+        button('Wycofaj zgodę').on.click();
+        button('Wycofaj').on.click();
+        await settle();
+        ctx.fetch = fetch;
+        ctx.rules = none;
+        await reload();
+        await settle();
+        return notice().hidden === false && notice().textContent.startsWith('Reguła nr 12 (shop): ' + unknown);
+      };
+      const byFilter = () => { select().value = 'shop'; select().on.change(); };
+      check('a result not drawn yet survives opening the view again', await unseen(() => show(none)));
+      await show(none);
+      check('once seen, it goes with the next visit', notice().hidden === true);
+      check('a result not drawn yet survives the project filter', await unseen(byFilter));
+      byFilter();
+      await settle();
+      check('once seen, it goes with the next change of the filter', notice().hidden === true);
+      select().value = '';
+      select().on.change();
+      await settle();
+      check('closing the rule does not dismiss a result not drawn yet', await unseen(async () => { rows()[0].children[0].on.click(); await show(none); }));
+
+      await show(active);
+      open0();
+      const answerAway = sendHeld();
+      run(`setView('chat')`);
+      await answerAway(500, none);
+      await show(none);
+      check('a result that came while the chat was shown is said at the next visit', notice().textContent.startsWith('Reguła nr 12 (shop): ' + unknown));
+      await show(none);
+      check('and only at that one', notice().hidden === true);
+
+      // Two at once: the later end does not take the earlier one's words away, closing the rule does
+      const two = { rules: [...anew().rules, rule(13, 'shop', 'active', { ...day, approved_sha256: 'c'.repeat(64) })], projects: ['shop'] };
+      await tap('down', two);
+      if (rows()[1].children[1].hidden) rows()[1].children[0].on.click();
+      ctx.withdraw = 200;
+      button('Wycofaj zgodę', rows()[1]).on.click();
+      await button('Wycofaj', rows()[1]).on.click();
+      await settle();
+      check('each rule keeps what its own withdrawal came to', textOf(find(acts(), 'rl-note wait')).startsWith(unknown) && textOf(find(rows()[1], 'rl-said')).startsWith('Zgoda wycofana '));
+      rows()[0].children[0].on.click();
+      rows()[0].children[0].on.click();
+      check('closing the rule dismisses it', !find(acts(), 'rl-note wait') && !!find(rows()[1], 'rl-said'));
+
+      ctx.withdraw = 200;
+      await show({ rules: [rule(7, '_all', 'active', { ...day, approved_sha256: sha })], projects: [] });
+      if (rows()[0].children[1].hidden) rows()[0].children[0].on.click();
+      button('Wycofaj zgodę').on.click();
+      await button('Wycofaj').on.click();
+      await settle();
+      check('a rule of all projects is withdrawn under their scope', JSON.stringify(ctx.withdrawAsked.at(-1)[1]) === JSON.stringify({ scope: '_all', number: '7', approved_sha256: sha }));
+      await show(active);
+      if (rows()[0].children[1].hidden) rows()[0].children[0].on.click();
+      await held(200, anew(), 403);
+      check('withdrawn, then the device may not read the rules: the end is still said', notice().textContent.startsWith('Reguła nr 12 (shop): Zgoda wycofana ') && error().hidden === false);
+      ctx.withdraw = 200;
+      ctx.mayRateAllowed = false;
+      await run('refreshAll(false)');
+    }
+
+    run(`setView('chat')`);
+    ctx.wideMatch = false;
+    run('syncPanels()');
+  }
 
   process.exit(0);
 })().catch(e => { console.log('threw: ' + e.stack); process.exit(0); });

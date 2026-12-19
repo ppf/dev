@@ -106,3 +106,82 @@ func TestNeedLineCheck(t *testing.T) {
 		t.Errorf("overdue line %q", line)
 	}
 }
+
+func TestNeedRowOverdueDueAndCheck(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	due := now.Add(-2 * time.Hour).Unix()
+	earlier := now.Add(-5 * time.Hour).Unix()
+	merged := &Check{Kind: CheckMerged, PR: 418, Since: now.Add(-40 * time.Minute).Unix()}
+	closed := &Check{Kind: CheckBossClosed, Since: now.Add(-time.Hour).Unix()}
+
+	// --due overdue item with Until == 0 uses Due, never epoch 0 ("overdue 20804d")
+	rows := NeedRows(nil, []NeedList{{
+		Boss: "boss-kite",
+		Items: []NeedItem{{
+			ID: 1, Text: "Renew cert", Due: due, Overdue: true,
+			Status: StatusYours, Column: ColumnTodo, Assignee: you,
+		}},
+	}}, "")
+	if len(rows) != 1 || rows[0].Deadline() != due || rows[0].Age(now) != "overdue 2h" {
+		t.Fatalf("due-only overdue row = %+v, age=%q", rows, rows[0].Age(now))
+	}
+
+	// Earliest nonzero deadline wins when both Due and Until are set
+	both := NeedRow{Due: due, Until: earlier, Overdue: true}
+	if got := both.Deadline(); got != earlier {
+		t.Errorf("Deadline() = %d, want %d", got, earlier)
+	}
+	if got := both.Age(now); got != "overdue 5h" {
+		t.Errorf("both Age = %q, want %q", got, "overdue 5h")
+	}
+
+	// Zero deadline falls back to plain "overdue"
+	if got := OverdueAge(0, now); got != "overdue" {
+		t.Errorf("OverdueAge(0) = %q, want %q", got, "overdue")
+	}
+
+	// Overdue + PR check surfaces both; Tone stays ToneFlag for merged, elevates to ToneAlert for boss closed
+	ovMerged := NeedRow{Kind: NeedPlain, Project: "kite", Text: "Ship PR", Due: due, Overdue: true, Check: merged}
+	if got, want := ovMerged.Age(now), "overdue 2h · #418 merged 40m"; got != want {
+		t.Errorf("overdue+merged Age = %q, want %q", got, want)
+	}
+	if got := ovMerged.Tone(); got != ToneFlag {
+		t.Errorf("overdue+merged Tone = %v, want ToneFlag", got)
+	}
+	ovClosed := NeedRow{Kind: NeedPlain, Project: "kite", Text: "Ship PR", Due: due, Overdue: true, Check: closed}
+	if got, want := ovClosed.Age(now), "overdue 2h · boss closed"; got != want {
+		t.Errorf("overdue+closed Age = %q, want %q", got, want)
+	}
+	if got := ovClosed.Tone(); got != ToneAlert {
+		t.Errorf("overdue+closed Tone = %v, want ToneAlert", got)
+	}
+
+	// needLine renders overdue+check with accurate display width (middle dot is multi-byte),
+	// and falls back to OverdueAge alone when the combined mark is too wide for a narrow pane.
+	m := Model{}
+	r := NeedRow{Kind: NeedPlain, Project: "kite", Text: "Ship PR", Due: time.Now().Add(-2 * time.Hour).Unix(), Overdue: true,
+		Check: &Check{Kind: CheckMerged, PR: 418, Since: time.Now().Add(-40 * time.Minute).Unix()}}
+	line := m.needLine(r, 64, true)
+	if w := ansi.StringWidth(line); w != 64 {
+		t.Errorf("needLine width = %d, want 64: %q", w, ansi.Strip(line))
+	}
+	if !strings.Contains(ansi.Strip(line), "overdue 2h · #418 merged 40m") {
+		t.Errorf("needLine missing overdue+check: %q", ansi.Strip(line))
+	}
+	narrow := ansi.Strip(m.needLine(r, 36, false))
+	if !strings.Contains(narrow, "overdue 2h") || strings.Contains(narrow, "merged") {
+		t.Errorf("narrow needLine = %q, want fallback to overdue 2h", narrow)
+	}
+
+	// cardOrder sorts Due-only items by earliest Due first
+	ordered := NeedRows(nil, []NeedList{{
+		Boss: "boss-kite",
+		Items: []NeedItem{
+			{ID: 1, Text: "Later due", Due: due, Status: StatusYours, Column: ColumnTodo, Assignee: you},
+			{ID: 2, Text: "Earlier due", Due: earlier, Status: StatusYours, Column: ColumnTodo, Assignee: you},
+		},
+	}}, "")
+	if len(ordered) != 2 || ordered[0].ID != 2 || ordered[1].ID != 1 {
+		t.Errorf("Due-only sort order = %+v, want #2 before #1", ordered)
+	}
+}

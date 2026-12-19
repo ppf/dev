@@ -2,6 +2,7 @@ package inbox
 
 import (
 	"cmp"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -666,9 +668,10 @@ func AddPendingNoteIf(socket, boss string, n Note, check func() (bool, error)) e
 	return nil
 }
 
-// wakeClosed wakes boss, closed, for n added to its pending queue when boss is the manager and n is urgent.
+// wakeClosed wakes boss, closed, for n added to its pending queue when boss is the manager and n is urgent. Not for a
+// routine's task: dev routines alone starts its target, on what was approved and while it is.
 func wakeClosed(socket, boss string, n Note) {
-	if boss == Manager && WakeUrgent(n) && OnManagerPendingWake != nil {
+	if boss == Manager && n.Kind != Routine && WakeUrgent(n) && OnManagerPendingWake != nil {
 		OnManagerPendingWake(socket, n)
 	}
 }
@@ -725,7 +728,7 @@ func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error)
 	}
 	var sum ManagerPendingSummary
 	for _, n := range notes {
-		if n.quiet() || pendingObsolete(stateDir, socket, Manager, n, notes, now) {
+		if n.quiet() || n.Kind == Routine || pendingObsolete(stateDir, socket, Manager, n, notes, now) {
 			continue
 		}
 		sum.Total++
@@ -915,6 +918,48 @@ func withdrawLegacyAnswer(dir, socket, boss string, it todo.Item, match func(Not
 	return gone, nil
 }
 
+// dropPending drops boss's pending notes that is reports, from the inbox they went to too; dropped: there were some, and
+// its coordinator has none of them. One onWay (nil: none) reports on its way to the coordinator stays where it is.
+func dropPending(socket, boss string, is func(Note) bool, onWay func(*state, Note) bool) (dropped bool, err error) {
+	p, err := pendingPath(socket, boss)
+	if err != nil || !havePending(p) {
+		return false, err
+	}
+	some, unread := false, true
+	var boxErr error
+	err = changePending(p, func(all []Note) []Note {
+		return slices.DeleteFunc(all, func(n Note) bool {
+			if !is(n) {
+				return false
+			}
+			if n.Box != "" && boxMatchesSocket(n.Box, socket, "") {
+				// Its inbox first: one that can't be changed keeps the note pending too, for the next try
+				stays := false
+				err := Box{path: filepath.Join(filepath.Dir(p), filepath.Base(n.Box))}.update(func(s *state) error {
+					if stays = onWay != nil && onWay(s, n); stays {
+						return nil
+					}
+					unread = unread && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Key == n.Key })
+					s.drop(n.Key)
+					return nil
+				})
+				if err != nil {
+					boxErr = errors.Join(boxErr, err)
+					return false
+				}
+				if stays {
+					unread = false
+					return false
+				}
+			}
+			some = true
+			return true
+		})
+	}, nil)
+	err = errors.Join(err, boxErr)
+	return some && unread && err == nil, err
+}
+
 // WithdrawPending drops the newest answer to item id, text, boss's coordinator hasn't got, if any: from its pending notes
 // and from the inbox it went to.
 func WithdrawPending(socket, boss string, id int, text string) error {
@@ -980,21 +1025,34 @@ func pendingHandoff(all []Note, path, socket string, h Handoff) (Box, int) {
 	return Box{}, -1
 }
 
-func queuedHandoff(socket, session string, h Handoff) bool {
+// waitingHandoff reports whether h is still queued in s.Notes (queued) or already taken into s.InFlight/s.Held
+// without being marked Gone (taken) in its owning session's inbox.
+func waitingHandoff(socket, session string, h Handoff) (queued, taken bool) {
 	path, err := pendingPath(socket, h.Boss)
-	if err != nil {
-		return false
+	if err == nil {
+		if all, rerr := readPending(path); rerr == nil {
+			if box, i := pendingHandoff(all, path, socket, h); i >= 0 {
+				if session != "" && box.Base() != boxFileName(socket, session) {
+					return false, false
+				}
+				if q, qerr := box.HasPendingNote(all[i].Key); qerr == nil && q {
+					return true, false
+				}
+				if tk, terr := box.hasTakenHandoff(all[i].Key, h.ID); terr == nil && tk {
+					return false, true
+				}
+				return false, false
+			}
+		}
 	}
-	all, err := readPending(path)
-	if err != nil {
-		return false
+	if h.Session != "" && (session == "" || session == h.Session) {
+		if box, oerr := Open(socket, h.Session); oerr == nil {
+			if tk, terr := box.hasTakenHandoff(h.MessageID, h.ID); terr == nil && tk {
+				return false, true
+			}
+		}
 	}
-	box, i := pendingHandoff(all, path, socket, h)
-	if i < 0 || (session != "" && box.Base() != boxFileName(socket, session)) {
-		return false
-	}
-	queued, err := box.HasPendingNote(all[i].Key)
-	return err == nil && queued
+	return false, false
 }
 
 func withdrawQueuedHandoff(socket string, h Handoff) (bool, error) {
@@ -1017,6 +1075,129 @@ func withdrawQueuedHandoff(socket string, h Handoff) (bool, error) {
 		return slices.Delete(all, i, i+1)
 	}, nil)
 	return removed, errors.Join(err, boxErr)
+}
+
+// withdrawTakenHandoff marks an already-taken handoff note (in s.Held or s.InFlight) as Gone in its owning box
+// and removes it from pending.json so expire/restore/restart cannot redeliver it.
+func withdrawTakenHandoff(socket string, h Handoff) (taken bool, owner Box, err error) {
+	if h.Boss != "" {
+		path, perr := pendingPath(socket, h.Boss)
+		if perr != nil {
+			return false, Box{}, perr
+		}
+		var boxErr error
+		err = changePending(path, func(all []Note) []Note {
+			box, i := pendingHandoff(all, path, socket, h)
+			if i < 0 {
+				return all
+			}
+			taken, boxErr = box.markHandoffGone(all[i].Key, h.ID)
+			if boxErr != nil || !taken {
+				return all
+			}
+			owner = box
+			return slices.Delete(all, i, i+1)
+		}, nil)
+		if err != nil || boxErr != nil || taken {
+			return taken, owner, errors.Join(err, boxErr)
+		}
+	}
+	if h.Session != "" {
+		box, oerr := Open(socket, h.Session)
+		if oerr != nil {
+			return false, Box{}, oerr
+		}
+		taken, boxErr := box.markHandoffGone(h.MessageID, h.ID)
+		if taken {
+			owner = box
+		}
+		return taken, owner, boxErr
+	}
+	return false, Box{}, nil
+}
+
+// WithdrawApproval removes a queued note carrying approvalID from targetBoss's pending.json and owning inbox
+// (cancelledQueued=true), or marks an already-taken Held/InFlight note Gone and removes it from pending.json
+// (taken=true, owner set) so expire/restore/restart cannot redeliver it.
+func WithdrawApproval(socket, targetBoss, approvalID string) (cancelledQueued, taken bool, owner Box, err error) {
+	approvalID = strings.TrimSpace(approvalID)
+	if socket == "" || targetBoss == "" || approvalID == "" {
+		return false, false, Box{}, nil
+	}
+	path, err := pendingPath(socket, targetBoss)
+	if err != nil {
+		return false, false, Box{}, err
+	}
+	if !havePending(path) {
+		return false, false, Box{}, nil
+	}
+	var boxErr error
+	err = changePending(path, func(all []Note) []Note {
+		for i := len(all) - 1; i >= 0; i-- {
+			n := all[i]
+			if n.ApprovalID != approvalID || n.Socket != socket || !strings.EqualFold(n.Boss, targetBoss) {
+				continue
+			}
+			if n.Box != "" && boxMatchesSocket(n.Box, socket, "") {
+				box := Box{path: filepath.Join(filepath.Dir(path), filepath.Base(n.Box))}
+				rem, tk, berr := box.WithdrawApprovalNote(approvalID)
+				if berr != nil {
+					boxErr = errors.Join(boxErr, berr)
+					continue
+				}
+				if rem {
+					cancelledQueued = true
+				}
+				if tk {
+					taken = true
+					owner = box
+				}
+				if rem || tk {
+					all = slices.Delete(all, i, i+1)
+				}
+			} else {
+				// Queued in pending for a closed boss's next session (not yet in any box): removing from pending cancels it.
+				cancelledQueued = true
+				all = slices.Delete(all, i, i+1)
+			}
+		}
+		return all
+	}, nil)
+	return cancelledQueued, taken, owner, errors.Join(err, boxErr)
+}
+
+// pendingHasApproval reports whether targetBoss's pending.json still holds an unacknowledged note for approvalID.
+// Uses a lock-free atomic snapshot read (preserving lock order); unexpected read errors return true (fail safe).
+func pendingHasApproval(socket, targetBoss, approvalID string) bool {
+	if socket == "" || targetBoss == "" || approvalID == "" {
+		return false
+	}
+	path, err := pendingPath(socket, targetBoss)
+	if err != nil {
+		return true
+	}
+	all, err := readPending(path)
+	if err != nil {
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	return slices.ContainsFunc(all, func(n Note) bool {
+		return n.ApprovalID == approvalID && n.Socket == socket && strings.EqualFold(n.Boss, targetBoss)
+	})
+}
+
+func (b Boss) dropPendingKeys(keys []string) error {
+	if len(keys) == 0 || b.socket == "" || b.Name == "" {
+		return nil
+	}
+	path := b.pendingPath()
+	if !havePending(path) {
+		return nil
+	}
+	return changePending(path, func(all []Note) []Note {
+		return slices.DeleteFunc(all, func(n Note) bool {
+			return slices.Contains(keys, n.Key)
+		})
+	}, nil)
 }
 
 // pull brings b's pending notes into its inbox (keep).
@@ -1178,6 +1359,7 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 			if !waits {
 				q := n
 				q.Box, q.Socket, q.Boss, q.SkipSession = "", "", "", ""
+				q.OnPage = false // the inbox that would have it asked later (pageFirst) isn't this one
 				fresh = append(fresh, q)
 			}
 			n.Box = here
@@ -1194,7 +1376,7 @@ func (b Boss) keepWith(now time.Time, check func() (bool, error), edit func([]No
 		if promoteErr != nil {
 			return promoteErr
 		}
-		kept = true
+		kept = curErr == nil || keepOnBoxErr
 		if curErr != nil || (!record && len(withdrawnKeys) == 0) {
 			return curErr
 		}
@@ -1273,11 +1455,30 @@ func (s *state) hold(now time.Time) Batch {
 	bt.id = batchID("h")
 	s.Held = bt.flight(now)
 	s.Held.PID = os.Getpid()
+	s.Held.Token = procToken
 	return bt
 }
 
-// batchID is a held ("h") or pasted ("p") batch's own: Seq counts only those queued to Codex, which it shows.
-func batchID(kind string) string { return kind + strconv.FormatInt(time.Now().UnixNano(), 10) }
+var procToken = newProcToken()
+
+func newProcToken() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return strconv.FormatInt(time.Now().UnixNano(), 36)
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func heldBySelf(f *flight) bool {
+	return f != nil && f.PID == os.Getpid() && f.Token == procToken
+}
+
+var batchSeq atomic.Uint64
+
+// batchID is a held ("h"), pasted ("p") or socket-sent ("s") batch's own: Seq counts only those queued to Codex, which it shows.
+func batchID(kind string) string {
+	return kind + strconv.FormatInt(time.Now().UnixNano(), 10) + "-" + strconv.FormatUint(batchSeq.Add(1), 10)
+}
 
 func (bt Batch) flight(now time.Time) *flight {
 	return &flight{Notes: bt.Notes, Dropped: bt.Dropped, DroppedIn: bt.DroppedIn, At: now.Unix(), ID: bt.id}
@@ -1307,9 +1508,11 @@ func (b Box) unhold() (back bool, err error) {
 	return b.unholdIf(func(f *flight) bool { return f.PID == os.Getpid() || !alive(f.PID) })
 }
 
-// backAndCheck is unhold, then withdrawStale, for a hook about to take b's notes.
+// backAndCheck puts back any held batch whose hook process is gone or expired, then withdraws stale notes.
 func (b Boss) backAndCheck(c *tmux.Client, now time.Time) error {
-	_, err := b.Box.unhold()
+	_, err := b.Box.unholdIf(func(f *flight) bool {
+		return f.PID == os.Getpid() || !alive(f.PID) || now.Unix()-f.At >= int64(flightTimeout.Seconds())
+	})
 	return errors.Join(err, b.withdrawStale(c, now))
 }
 
@@ -1336,6 +1539,9 @@ func (b Box) unholdIf(match func(*flight) bool) (back bool, err error) {
 }
 
 func alive(pid int) bool {
+	if pid <= 0 {
+		return false
+	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
 }
@@ -1344,6 +1550,16 @@ func alive(pid int) bool {
 func (b Box) pasting() (bool, error) {
 	s, err := b.locked()
 	return s.InFlight != nil && strings.HasPrefix(s.InFlight.ID, "p"), err
+}
+
+// releaseHeld clears s.Held under one lock when this process holds it (matching PID and token).
+func (b Box) releaseHeld() error {
+	return b.update(func(s *state) error {
+		if heldBySelf(s.Held) {
+			s.Held = nil
+		}
+		return nil
+	})
 }
 
 // HookPrinted records the batch this process's hook took for the coordinator in pane as received: dev printed it, and
@@ -1359,9 +1575,5 @@ func HookPrinted(c *tmux.Client, pane string) error {
 	if !ok || err != nil {
 		return err
 	}
-	s, err := b.Box.locked()
-	if err != nil || s.Held == nil || s.Held.PID != os.Getpid() {
-		return err
-	}
-	return b.Box.got(s.Held.ID)
+	return b.Box.releaseHeld()
 }

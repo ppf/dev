@@ -14,6 +14,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -22,11 +23,13 @@ import (
 // Command is the OpenCode binary, and a pane's command while its TUI runs.
 const Command = "opencode"
 
-// OptSession is the pane option holding the id of the session a worker pane's TUI shows, and OptAsk the
-// "<session> <request>" of the permission request it waits on.
+// OptSession is the pane option holding the id of the session a worker pane's TUI shows, OptAsk the
+// "<session> <request>" of the permission request it waits on, and OptForm the "<session> <form>" of the form it
+// waits on with no request.
 const (
 	OptSession = "@opencode_session"
 	OptAsk     = "@opencode_ask"
+	OptForm    = "@opencode_form"
 )
 
 // Service is where a worker's OpenCode server listens, its password (HTTP basic auth, user "opencode") and process.
@@ -102,7 +105,7 @@ func (c *Client) call(method, path string, body, out any) error {
 		return fmt.Errorf("opencode: %s %s: %w", method, path, err)
 	}
 	if resp.StatusCode/100 != 2 {
-		return unsent{fmt.Errorf("opencode: %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))}
+		return unsent{statusError{resp.StatusCode, fmt.Errorf("opencode: %s %s: %s: %s", method, path, resp.Status, strings.TrimSpace(string(data)))}}
 	}
 	if out == nil || len(data) == 0 {
 		return nil
@@ -133,8 +136,8 @@ type NewSession struct {
 	Rules     []Rule
 }
 
-// CreateSession creates s on the server and returns its id.
-func (c *Client) CreateSession(s NewSession) (string, error) {
+// CreateSession creates s on the server and returns its id and its project's.
+func (c *Client) CreateSession(s NewSession) (id, project string, err error) {
 	body := map[string]any{
 		"title":       s.Title,
 		"location":    map[string]string{"directory": s.Directory},
@@ -144,21 +147,52 @@ func (c *Client) CreateSession(s NewSession) (string, error) {
 		body["model"] = s.Model
 	}
 	var out struct {
-		ID string `json:"id"`
+		ID        string `json:"id"`
+		ProjectID string `json:"projectID"`
 	}
 	if err := c.call(http.MethodPost, "/api/session", body, &out); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if !strings.HasPrefix(out.ID, "ses") {
-		return "", fmt.Errorf("opencode: new session has no id: %q", out.ID)
+		return "", "", fmt.Errorf("opencode: new session has no id: %q", out.ID)
 	}
-	return out.ID, nil
+	return out.ID, out.ProjectID, nil
+}
+
+// SetRules replaces session id's permission rules.
+func (c *Client) SetRules(id string, rules []Rule) error {
+	return c.call(http.MethodPatch, "/api/session/"+id, map[string]any{"permissions": rules}, nil)
+}
+
+// NewWorkerSession creates a worker's session on model ("": WorkerModel) in the worktree dir, with RulesFor. A
+// local model's gets the rules for its project's shell output folder only after the server named the project as
+// dev does, so a wrong id never allows a folder: unread says why they are missing, and the asks stay.
+func (c *Client) NewWorkerSession(title, dir, model string) (id string, unread, err error) {
+	m := WorkerModel
+	local, isLocal := strings.CutPrefix(model, "local/")
+	if isLocal {
+		m.ProviderID, m.ID = "local", local
+	} else if model != "" {
+		m.ID = model
+	}
+	id, project, err := c.CreateSession(NewSession{Title: title, Directory: dir, Model: m, Rules: RulesFor(model, dir, "")})
+	if err != nil || !isLocal {
+		return id, nil, err
+	}
+	output, err := outputFolder(dir, project)
+	if err == nil {
+		err = c.SetRules(id, RulesFor(model, dir, output))
+	}
+	if err != nil {
+		return id, fmt.Errorf("the worker asks before it reads its own command output: %w", err), nil
+	}
+	return id, nil, nil
 }
 
 // SessionExists reports whether the server still has session id.
 func (c *Client) SessionExists(id string) (bool, error) {
 	err := c.call(http.MethodGet, "/api/session/"+id, nil, nil)
-	if err != nil && strings.Contains(err.Error(), ": 404 ") {
+	if notFound(err) {
 		return false, nil
 	}
 	return err == nil, err
@@ -191,12 +225,23 @@ func (c *Client) Interrupt(id string) error {
 	return c.call(http.MethodPost, "/api/session/"+id+"/interrupt", nil, nil)
 }
 
-// Permission is a pending permission request: what it asks to do (action: edit, shell, subagent …) on what.
+// Permission is a pending permission request: what it asks to do (action: edit, shell, subagent …) on what. Resources
+// are a shell command's parts, an edit's files or a folder; Metadata has an edit's change, Source the tool call asking.
 type Permission struct {
 	ID        string   `json:"id"`
 	SessionID string   `json:"sessionID"`
 	Action    string   `json:"action"`
 	Resources []string `json:"resources"`
+	Metadata  struct {
+		Files []struct {
+			File  string `json:"file"`
+			Patch string `json:"patch"`
+		} `json:"files"`
+	} `json:"metadata"`
+	Source struct {
+		MessageID string `json:"messageID"`
+		ID        string `json:"id"`
+	} `json:"source"`
 }
 
 // Pending lists session id's pending permission requests.
@@ -205,6 +250,140 @@ func (c *Client) Pending(id string) ([]Permission, error) {
 	err := c.call(http.MethodGet, "/api/session/"+id+"/permission", nil, &out)
 	return out, err
 }
+
+// PendingRequest is session id's pending permission request req, as the server has it now; ok=false once it is
+// answered or gone, which the server says by name: another 404 (no such route) is an error.
+func (c *Client) PendingRequest(id, req string) (p Permission, ok bool, err error) {
+	err = c.call(http.MethodGet, "/api/session/"+id+"/permission/"+req, nil, &p)
+	if notFound(err) && strings.Contains(err.Error(), "PermissionNotFoundError") {
+		return Permission{}, false, nil
+	}
+	return p, err == nil && p.ID == req, err
+}
+
+// Form is what a session's question tool asks the user: a question a field. Raw is the form as the server gave it,
+// with what dev doesn't read of it too.
+type Form struct {
+	ID        string      `json:"id"`
+	SessionID string      `json:"sessionID"`
+	Title     string      `json:"title"`
+	Fields    []FormField `json:"fields"`
+	Raw       []byte      `json:"-"`
+}
+
+// FormField is one question of a Form: Title its short header, Description its text, Type "string" for one choice and
+// "multiselect" for many, Custom whether the user may answer in their own words.
+type FormField struct {
+	Key         string       `json:"key"`
+	Title       string       `json:"title"`
+	Description string       `json:"description"`
+	Type        string       `json:"type"`
+	Options     []FormOption `json:"options"`
+	Custom      bool         `json:"custom"`
+}
+
+// FormOption is a choice of a FormField: Value is what an answer names it by.
+type FormOption struct {
+	Value       string `json:"value"`
+	Label       string `json:"label"`
+	Description string `json:"description"`
+}
+
+func (f *Form) UnmarshalJSON(data []byte) error {
+	type plain Form
+	if err := json.Unmarshal(data, (*plain)(f)); err != nil {
+		return err
+	}
+	f.Raw = slices.Clone(data)
+	return nil
+}
+
+func (c *Client) Forms(id string) ([]Form, error) {
+	var out []Form
+	err := c.call(http.MethodGet, "/api/session/"+id+"/form", nil, &out)
+	return out, err
+}
+
+// PendingForm is the form of session id the server waits on now; ok=false once it is answered or gone.
+func (c *Client) PendingForm(id, form string) (f Form, ok bool, err error) {
+	forms, err := c.Forms(id)
+	if i := slices.IndexFunc(forms, func(x Form) bool { return x.ID == form }); i >= 0 {
+		return forms[i], true, err
+	}
+	return Form{}, false, err
+}
+
+// ReplyForm answers session id's form: answer has, by a field's key, the value picked or, for a field of many, the
+// values. The server checks none of it against the form, and takes one answer a form.
+func (c *Client) ReplyForm(id, form string, answer map[string]any) error {
+	return c.call(http.MethodPost, "/api/session/"+id+"/form/"+form+"/reply", map[string]any{"answer": answer}, nil)
+}
+
+// FormSettled reports err the server's word that the form was answered or cancelled before.
+func FormSettled(err error) bool {
+	return Status(err) == http.StatusConflict && strings.Contains(err.Error(), "FormAlreadySettledError")
+}
+
+// ToolCall is a tool call of the model: the tool and, of its input, what a permission request for it is about.
+type ToolCall struct {
+	Name  string
+	Input struct {
+		Command string `json:"command"`
+		Workdir string `json:"workdir"`
+		Path    string `json:"path"`
+	}
+}
+
+// Asking is the tool call p's request is for, whole: p's resources are only a shell command's parts; ok=false when
+// the server names none. One it names and doesn't have is an error.
+func (c *Client) Asking(p Permission) (call ToolCall, ok bool, err error) {
+	if p.Source.MessageID == "" || p.Source.ID == "" {
+		return call, false, nil
+	}
+	var msg struct {
+		Content []struct {
+			Type  string `json:"type"`
+			ID    string `json:"id"`
+			Name  string `json:"name"`
+			State struct {
+				Input json.RawMessage `json:"input"`
+			} `json:"state"`
+		} `json:"content"`
+	}
+	if err := c.call(http.MethodGet, "/api/session/"+p.SessionID+"/message/"+p.Source.MessageID, nil, &msg); err != nil {
+		return call, false, err
+	}
+	for _, part := range msg.Content {
+		if part.Type != "tool" || part.ID != p.Source.ID {
+			continue
+		}
+		call.Name = part.Name
+		if err := json.Unmarshal(part.State.Input, &call.Input); err != nil {
+			return call, false, fmt.Errorf("opencode: tool call %s: %w", part.ID, err)
+		}
+		return call, true, nil
+	}
+	return call, false, fmt.Errorf("opencode: message %s has no tool call %s", p.Source.MessageID, p.Source.ID)
+}
+
+// statusError is the server's refusal of a call, with its HTTP status.
+type statusError struct {
+	status int
+	error
+}
+
+func (e statusError) Unwrap() error { return e.error }
+
+// Status is the HTTP status the server refused a call with, 0 for an err that is none: a 5xx may come after it acted.
+func Status(err error) int {
+	var s statusError
+	if errors.As(err, &s) {
+		return s.status
+	}
+	return 0
+}
+
+func notFound(err error) bool { return Status(err) == http.StatusNotFound }
 
 // Event is one server event: its type and its data.
 type Event struct {
@@ -278,6 +457,20 @@ func (c *Client) PendingOf(ids []string) ([]Permission, error) {
 	return all, nil
 }
 
+// FormsOf lists the pending forms of sessions ids; failed are those it couldn't read, with the errors.
+func (c *Client) FormsOf(ids []string) (all []Form, failed map[string]bool, err error) {
+	failed = map[string]bool{}
+	for _, id := range ids {
+		f, ferr := c.Forms(id)
+		if ferr != nil {
+			failed[id], err = true, errors.Join(err, ferr)
+			continue
+		}
+		all = append(all, f...)
+	}
+	return all, failed, err
+}
+
 // Children lists the sessions under session id, theirs too: the subagents' of a worker.
 func (c *Client) Children(id string) ([]string, error) {
 	var all []string
@@ -309,7 +502,8 @@ type unsent struct{ error }
 
 func (e unsent) Unwrap() error { return e.error }
 
-// Unsent reports err a call's the server didn't act on; any other may have reached it before it broke off.
+// Unsent reports err a call's the server didn't act on, or refused with a status (Status: a 5xx may come after it
+// acted); any other may have reached it before it broke off.
 func Unsent(err error) bool {
 	var u unsent
 	return errors.As(err, &u)

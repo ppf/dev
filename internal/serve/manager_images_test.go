@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -914,6 +915,254 @@ func TestReadManagerFeedStructuredImages(t *testing.T) {
 	}
 	if aFeed.Messages[1].Text != "" || len(aFeed.Messages[1].Images) != 1 || aFeed.Messages[1].Images[0].ID != id4 {
 		t.Errorf("agy step 1 = %+v", aFeed.Messages[1])
+	}
+}
+
+func TestReadManagerFeedAgyImageOnlyAndMedia(t *testing.T) {
+	stateDir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	home := "/Users/alice"
+
+	id1 := "web-11111111111111111111111111111111-1.png"
+	id2 := "web-11111111111111111111111111111111-2.jpg"
+	id3 := "web-11111111111111111111111111111111-3.webp"
+	id4 := "web-11111111111111111111111111111111-4.gif"
+	shot1 := filepath.Join(home, ".local", "state", "dev", "screenshots", id1)
+	shot2 := filepath.Join(home, ".local", "state", "dev", "screenshots", id2)
+	shot3 := filepath.Join(home, ".local", "state", "dev", "screenshots", id3)
+	shot4 := filepath.Join(home, ".local", "state", "dev", "screenshots", id4)
+
+	imgMarker := "<!-- dev-images:0123456789abcdef0123456789abcdef -->"
+	agyTr := filepath.Join(t.TempDir(), "transcript_full.jsonl")
+	agyLines := strings.Join([]string{
+		// 1. Image-only send with 4 web-* paths + per-send dev-images marker -> empty Text, 4 Images in exact order, marker stripped.
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T09:00:00Z","content":"<USER_REQUEST>\n` + shot1 + `\n` + shot2 + `\n` + shot3 + `\n` + shot4 + `\n` + imgMarker + `\n</USER_REQUEST>"}`,
+		// 2. Media-only USER_INPUT with standalone per-send dev-images marker and .user_uploaded/ media -> NOT dropped, shows [image] markers, no path leak.
+		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T09:05:00Z","content":"<USER_REQUEST>\n` + imgMarker + `\n</USER_REQUEST>","media":[{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_0_abc.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_1_def.jpg"}]}`,
+		// 3. Historical mixed turn (like 11:07): 1 web-* path in content + text + 4 .user_uploaded/ in media ->
+		// emits 4 opaque images as a separate labeled bubble (:media), NOT merged into the later caption bubble!
+		`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:07:20Z","content":"<USER_REQUEST>\nCaption text\n\n` + shot1 + `\n<!-- dev-page:0123456789abcdef0123456789abcdef -->\n</USER_REQUEST>","media":[{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_0_aaa.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_1_bbb.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_2_ccc.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_3_ddd.jpg"}]}`,
+		// 4. Historical boss inbox burst that swallowed 3 stuck .user_uploaded/ images -> emits user bubble (:media) + inbox_pill.
+		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T08:09:16Z","content":"<USER_REQUEST>\n[dev boss inbox]\nboss-dev finished: task ready\n</USER_REQUEST>","media":[{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_0_111.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_1_222.jpg"},{"mime_type":"image/jpeg","uri":"/Users/alice/.gemini/brain/s/.user_uploaded/uploaded_media_2_333.jpg"}]}`,
+		// 5. Non-array media (object) does not break unmarshaling or drop the row.
+		`{"step_index":4,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:10:00Z","content":"<USER_REQUEST>\n\n</USER_REQUEST>","media":{"mime_type":"image/png","uri":"` + shot2 + `"}}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(agyTr, []byte(agyLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions := []ManagerSession{{SessionID: "a1", Agent: "agy", TranscriptPath: agyTr}}
+	feed, err := ReadManagerFeed(sessions, "a1:0", 20, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(feed)
+	for _, leak := range []string{home, "dev-images", "dev-page", ".user_uploaded", "uploaded_media"} {
+		if strings.Contains(string(raw), leak) {
+			t.Fatalf("agy feed leaked %q: %s", leak, raw)
+		}
+	}
+	// Expect 7 messages: step 0, step 1, step 2 (:media), step 2 (caption + 1 thumb), step 3 (:media), step 3 (inbox_pill), step 4.
+	if len(feed.Messages) != 7 {
+		t.Fatalf("got %d messages, want 7: %+v", len(feed.Messages), feed.Messages)
+	}
+	if m := feed.Messages[0]; m.Role != "user" || m.Text != "" || m.Note != "" || len(m.Images) != 4 ||
+		m.Images[0].ID != id1 || m.Images[1].ID != id2 || m.Images[2].ID != id3 || m.Images[3].ID != id4 {
+		t.Errorf("step 0 (4 image-only) = %+v", m)
+	}
+	if m := feed.Messages[1]; m.Role != "user" || m.Text != "[image] [image]" || m.Note != "" || len(m.Images) != 0 {
+		t.Errorf("step 1 (media-only) = %+v", m)
+	}
+	if m := feed.Messages[2]; m.ID != "a1:step:2:media" || m.Role != "user" || m.Text != "[image] [image] [image] [image]" || m.Note != "zdjęcia dołączone do wiadomości poniżej" || len(m.Images) != 0 {
+		t.Errorf("step 2 (:media separate from caption) = %+v", m)
+	}
+	if m := feed.Messages[3]; m.ID != "a1:step:2" || m.Role != "user" || m.Text != "Caption text" || m.Note != "" || len(m.Images) != 1 || m.Images[0].ID != id1 {
+		t.Errorf("step 2 (caption + 1 thumb only) = %+v", m)
+	}
+	if m := feed.Messages[4]; m.ID != "a1:step:3:media" || m.Role != "user" || m.Kind != "chat" || m.Text != "[image] [image] [image]" || m.Note != "zdjęcia dołączone do wiadomości poniżej" {
+		t.Errorf("step 3 (:media) = %+v", m)
+	}
+	if m := feed.Messages[5]; m.ID != "a1:step:3" || m.Role != "system" || m.Kind != "inbox_pill" {
+		t.Errorf("step 3 (inbox_pill) = %+v", m)
+	}
+	if m := feed.Messages[6]; m.Role != "user" || m.Text != "" || len(m.Images) != 1 || m.Images[0].ID != id2 {
+		t.Errorf("step 4 (object media web ID) = %+v", m)
+	}
+
+	// Cursor pagination with limit=5 lands between step 3 (:media) and step 3 (inbox_pill) ->
+	// must keep the line atomic so step 3's inbox_pill is NEVER skipped!
+	p1, err := ReadManagerFeed(sessions, "a1:0", 5, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p1.HasMore || len(p1.Messages) != 4 {
+		t.Fatalf("page 1 = %d msgs (hasMore=%v), want 4 atomic msgs before step 3", len(p1.Messages), p1.HasMore)
+	}
+	p2, err := ReadManagerFeed(sessions, p1.NextCursor, 10, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.HasMore || len(p2.Messages) != 3 || p2.Messages[0].ID != "a1:step:3:media" || p2.Messages[1].ID != "a1:step:3" || p2.Messages[2].ID != "a1:step:4" {
+		t.Fatalf("page 2 = %+v, want [a1:step:3:media, a1:step:3, a1:step:4]", p2.Messages)
+	}
+
+	// Finding 3: literal user text / slash command / standalone dev-images marker without media stays whole!
+	litTr := filepath.Join(t.TempDir(), "literal_transcript_full.jsonl")
+	litRows := strings.Join([]string{
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:00Z","content":"<USER_REQUEST>\nHello terminal\n` + imgMarker + `\n</USER_REQUEST>"}`,
+		`{"step_index":1,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:01Z","content":"<USER_REQUEST>\n/status\n` + imgMarker + `\n</USER_REQUEST>"}`,
+		`{"step_index":2,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:02Z","content":"<USER_REQUEST>\n` + imgMarker + `\n</USER_REQUEST>"}`,
+		`{"step_index":3,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:00:03Z","content":"<USER_REQUEST>\nFollowup text\n</USER_REQUEST>","media":[{"mime_type":"image/jpeg","uri":"/tmp/.user_uploaded/one.jpg"}]}`,
+	}, "\n") + "\n"
+	if err := os.WriteFile(litTr, []byte(litRows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	litFeed, err := ReadManagerFeed([]ManagerSession{{SessionID: "lit", Agent: "agy", TranscriptPath: litTr}}, "lit:0", 10, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(litFeed.Messages) != 5 {
+		t.Fatalf("literal feed got %d msgs, want 5: %+v", len(litFeed.Messages), litFeed.Messages)
+	}
+	if litFeed.Messages[0].Text != "Hello terminal\n"+imgMarker {
+		t.Errorf("terminal text lost literal marker: %q", litFeed.Messages[0].Text)
+	}
+	if litFeed.Messages[1].Text != "/status\n"+imgMarker {
+		t.Errorf("slash command lost literal marker: %q", litFeed.Messages[1].Text)
+	}
+	if litFeed.Messages[2].Text != imgMarker {
+		t.Errorf("standalone literal marker dropped/altered: %q", litFeed.Messages[2].Text)
+	}
+	if litFeed.Messages[3].ID != "lit:step:3:media" || litFeed.Messages[3].Note != "zdjęcie dołączone do wiadomości poniżej" || litFeed.Messages[4].Text != "Followup text" {
+		t.Errorf("single opaque media with later text = %+v / %+v", litFeed.Messages[3], litFeed.Messages[4])
+	}
+
+	// Finding 4: initial load (cursor=="") and stale-cursor reload keep sibling pairs together at limit=1 and limit=80!
+	pairOnlyTr := filepath.Join(t.TempDir(), "pair_only_transcript_full.jsonl")
+	pairLine := `{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:11:00Z","content":"<USER_REQUEST>\n[dev boss inbox]\nboss-dev: done\n</USER_REQUEST>","media":[{"mime_type":"image/png","uri":"/tmp/.user_uploaded/u0.png"}]}` + "\n"
+	if err := os.WriteFile(pairOnlyTr, []byte(pairLine), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pairSess := []ManagerSession{{SessionID: "pair", Agent: "agy", TranscriptPath: pairOnlyTr}}
+	for _, cur := range []string{"", "pruned-session:999"} {
+		f, err := ReadManagerFeed(pairSess, cur, 1, home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.HasMore || len(f.Messages) != 2 || f.Messages[0].ID != "pair:step:0:media" || f.Messages[1].ID != "pair:step:0" {
+			t.Fatalf("reload cursor=%q limit=1 split pair: %+v", cur, f)
+		}
+	}
+	// 80-message page boundary: pair at start followed by 79 text turns (81 messages total) must not split the pair!
+	var b80 strings.Builder
+	b80.WriteString(pairLine)
+	for i := 1; i <= 79; i++ {
+		b80.WriteString(`{"step_index":` + strconv.Itoa(i) + `,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:12:00Z","content":"<USER_REQUEST>\nmsg\n</USER_REQUEST>"}` + "\n")
+	}
+	tr80 := filepath.Join(t.TempDir(), "boundary80_transcript_full.jsonl")
+	if err := os.WriteFile(tr80, []byte(b80.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f80, err := ReadManagerFeed([]ManagerSession{{SessionID: "b80", Agent: "agy", TranscriptPath: tr80}}, "", 80, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f80.HasMore || len(f80.Messages) != 81 || f80.Messages[0].ID != "b80:step:0:media" || f80.Messages[1].ID != "b80:step:0" {
+		t.Fatalf("80-msg reload boundary split pair: len=%d hasMore=%v first=%+v", len(f80.Messages), f80.HasMore, f80.Messages[:min(2, len(f80.Messages))])
+	}
+
+	// Cursor pagination with limit=1 on a 2-message line (:media + inbox_pill) keeps the line atomic and never drops inbox_pill.
+	oneLineTr := filepath.Join(t.TempDir(), "one_line_transcript_full.jsonl")
+	oneLineRows := `{"step_index":10,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:11:00Z","content":"<USER_REQUEST>\n[dev boss inbox]\nboss-dev: done\n</USER_REQUEST>","media":[{"mime_type":"image/png","uri":"/tmp/.user_uploaded/u0.png"}]}` + "\n" +
+		`{"step_index":11,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:12:00Z","content":"<USER_REQUEST>\n<system-reminder>internal</system-reminder>\n</USER_REQUEST>","media":[{"mime_type":"image/png","uri":"/tmp/.user_uploaded/u1.png"}]}` + "\n" +
+		`{"step_index":12,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:13:00Z","content":"<USER_REQUEST></USER_REQUEST>\n<ADDITIONAL_METADATA>\ntime\n</ADDITIONAL_METADATA>","media":[{"mime_type":"image/png","uri":"/tmp/.user_uploaded/u2.png"}]}` + "\n"
+	if err := os.WriteFile(oneLineTr, []byte(oneLineRows), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oneSess := []ManagerSession{{SessionID: "a2", Agent: "agy", TranscriptPath: oneLineTr}}
+	lim1, err := ReadManagerFeed(oneSess, "a2:0", 1, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lim1.Messages) != 2 || lim1.Messages[0].ID != "a2:step:10:media" || lim1.Messages[1].ID != "a2:step:10" {
+		t.Fatalf("limit=1 atomic pair = %+v, want [a2:step:10:media, a2:step:10]", lim1.Messages)
+	}
+	lim2, err := ReadManagerFeed(oneSess, lim1.NextCursor, 10, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lim2.Messages) != 2 || lim2.Messages[0].ID != "a2:step:11:media" || lim2.Messages[1].ID != "a2:step:12" || lim2.Messages[1].Text != "[image]" {
+		t.Fatalf("after limit=1 pair = %+v, want [<system-reminder>:media, empty USER_REQUEST media]", lim2.Messages)
+	}
+	// Stale/unknown cursor falls back to tail slicing (newest messages, not oldest).
+	staleTail, err := ReadManagerFeed(oneSess, "pruned-session:999", 2, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !staleTail.HasMore || len(staleTail.Messages) != 2 || staleTail.Messages[0].ID != "a2:step:11:media" || staleTail.Messages[1].ID != "a2:step:12" {
+		t.Fatalf("stale cursor tail = %+v, want newest 2 msgs", staleTail.Messages)
+	}
+
+	// Multi-chunk (> maxFeedReadBytes) transcript whose final chunk starts with a sibling pair (:media + inbox_pill)
+	// followed by limit-1 messages: walking start back to 0 must still keep HasMore=true because earlier bytes exist.
+	chunkTr := filepath.Join(t.TempDir(), "multichunk_transcript_full.jsonl")
+	var chunkBuf bytes.Buffer
+	chunkBuf.WriteString(`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T08:00:00Z","content":"<USER_REQUEST>\nearlier turn\n</USER_REQUEST>"}` + "\n")
+	pad := strings.Repeat("x", 64*1024)
+	for i := 0; i < 36; i++ { // >2 MiB of non-message tool rows so readSessionTail stops with end > 0
+		chunkBuf.WriteString(`{"step_index":` + strconv.Itoa(i+1) + `,"source":"MODEL","type":"TOOL_RESULT","status":"DONE","content":"` + pad + `"}` + "\n")
+	}
+	chunkBuf.WriteString(`{"step_index":100,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:20:00Z","content":"<USER_REQUEST>\n[dev boss inbox]\nboss-dev: done\n</USER_REQUEST>","media":[{"mime_type":"image/png","uri":"/tmp/.user_uploaded/u0.png"}]}` + "\n")
+	chunkBuf.WriteString(`{"step_index":101,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","created_at":"2026-12-16T10:21:00Z","content":"<USER_REQUEST>\nlatest\n</USER_REQUEST>"}` + "\n")
+	if err := os.WriteFile(chunkTr, chunkBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	chunkFeed, err := ReadManagerFeed([]ManagerSession{{SessionID: "a3", Agent: "agy", TranscriptPath: chunkTr}}, "", 2, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !chunkFeed.HasMore || len(chunkFeed.Messages) != 3 || chunkFeed.Messages[0].ID != "a3:step:100:media" || chunkFeed.Messages[1].ID != "a3:step:100" {
+		t.Fatalf("multi-chunk tail pair = (hasMore=%v, len=%d, ids=%+v), want HasMore=true and kept pair", chunkFeed.HasMore, len(chunkFeed.Messages), chunkFeed.Messages)
+	}
+
+	// Codex local_images containing allowlisted web-* screenshot paths with empty message extracts thumbnails,
+	// and non-web paths/text+local_images stay deduplicated without doubling [image].
+	codexTr := filepath.Join(t.TempDir(), "rollout.jsonl")
+	codexLines := `{"timestamp":"2026-12-16T10:15:00Z","type":"event_msg","payload":{"type":"user_message","message":"","local_images":["` + shot1 + `","` + shot3 + `"]}}` + "\n" +
+		`{"timestamp":"2026-12-16T10:16:00Z","type":"event_msg","payload":{"type":"user_message","message":"","images":["private-blob"],"local_images":["` + shot2 + `","/private/other.png"]}}` + "\n" +
+		`{"timestamp":"2026-12-16T10:17:00Z","type":"event_msg","payload":{"type":"user_message","message":"/private/same.png","local_images":["/private/same.png"]}}` + "\n" +
+		`{"timestamp":"2026-12-16T10:18:00Z","type":"event_msg","payload":{"type":"user_message","message":"Caption\n` + shot1 + `","local_images":["` + shot1 + `","` + shot4 + `"]}}` + "\n" +
+		`{"timestamp":"2026-12-16T10:19:00Z","type":"event_msg","payload":{"type":"user_message","message":"Mixed\n` + shot1 + `","local_images":["` + shot1 + `","/private/other.png"]}}` + "\n"
+	if err := os.WriteFile(codexTr, []byte(codexLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cFeed, err := ReadManagerFeed([]ManagerSession{{SessionID: "cx1", Agent: "codex", TranscriptPath: codexTr}}, "cx1:0", 10, home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cRaw, _ := json.Marshal(cFeed)
+	for _, leak := range []string{home, "/private/other.png", "/private/same.png", "private-blob", "screenshots/"} {
+		if strings.Contains(string(cRaw), leak) {
+			t.Fatalf("codex feed leaked %q: %s", leak, cRaw)
+		}
+	}
+	if len(cFeed.Messages) != 5 {
+		t.Fatalf("codex got %d msgs, want 5: %+v", len(cFeed.Messages), cFeed.Messages)
+	}
+	if m := cFeed.Messages[0]; m.Text != "" || len(m.Images) != 2 || m.Images[0].ID != id1 || m.Images[1].ID != id3 {
+		t.Errorf("codex msg 0 = %+v", m)
+	}
+	if m := cFeed.Messages[1]; m.Text != "[image] [image]" || len(m.Images) != 1 || m.Images[0].ID != id2 {
+		t.Errorf("codex msg 1 = %+v", m)
+	}
+	if m := cFeed.Messages[2]; m.Text != "[image]" || len(m.Images) != 0 {
+		t.Errorf("codex msg 2 (same non-web path dedup) = %+v, want single [image]", m)
+	}
+	if m := cFeed.Messages[3]; m.Text != "Caption" || len(m.Images) != 2 || m.Images[0].ID != id1 || m.Images[1].ID != id4 {
+		t.Errorf("codex msg 3 (caption + deduped web IDs) = %+v", m)
+	}
+	if m := cFeed.Messages[4]; m.Text != "[image]\n\nMixed" || len(m.Images) != 1 || m.Images[0].ID != id1 {
+		t.Errorf("codex msg 4 (web path + opaque local_image) = %+v", m)
 	}
 }
 

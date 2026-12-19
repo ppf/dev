@@ -41,6 +41,7 @@ type opened struct {
 	sessions, clients string
 	sidebar           string // the sidebar pane's start command
 	sidebarPath       string // and its directory
+	made              string // each pane with dev's mark of what it started there
 	agent             string // the agent pane's current command
 	stub              string // the stub command line the agent pane ran
 }
@@ -75,6 +76,7 @@ func TestOpenParity(t *testing.T) {
 		r.second = d.snapshot("app")
 		r.sessions = d.T("list-sessions", "-F", "#{session_name}")
 		r.clients = d.T("list-clients", "-F", "#{client_session}")
+		r.made = d.T("list-panes", "-s", "-t", "=app:", "-F", "#{window_index}.#{pane_index} #{@dev_made}")
 		r.sidebar = d.sidebarStart("app")
 		sidebarPane := d.T("show-option", "-qv", "-t", "=app:", "@sidebar_pane")
 		r.sidebarPath = d.T("display", "-t", sidebarPane, "-p", "#{pane_current_path}")
@@ -101,6 +103,8 @@ func TestOpenParity(t *testing.T) {
 	check(t, "dev: sidebar runs dev sidebar", devSidebarStart(dev.sidebar), "true")
 	// project.sh's sidebar starts in the caller's directory, dev's in the project's
 	check(t, "dev: sidebar in the project's directory", dev.sidebarPath, dir)
+	// A close by dev itself takes a pane without its mark for the user's own
+	check(t, "dev: its panes marked", dev.made, "1.1 \n1.2 \n1.3 lazygit\n1.4 shell\n2.1 nvim\n2.2 shell\n2.3 shell")
 	// And claude runs under dev pty-wrap
 	check(t, "bash: claude runs as is", bash.agent, "sleep")
 	check(t, "dev: claude runs under dev pty-wrap", dev.agent, filepath.Base(devBin))

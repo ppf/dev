@@ -29,6 +29,7 @@ import (
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/ptywrap"
+	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/wait"
@@ -332,6 +333,10 @@ func PreRestore(c *tmux.Client) error {
 // restored zooms and rebuilds the sidebar of each session in the last snapshot's .dev file that the restore created,
 // preserving its active window and focus, and records again the model and effort its agent started with.
 func Restore(c *tmux.Client) error {
+	return restore(c, nil)
+}
+
+func restore(c *tmux.Client, checkManager managerPreflight) error {
 	last, err := helper("last_resurrect_file")
 	if err != nil {
 		return fail(c, "last snapshot unknown, sidebars not rebuilt", err)
@@ -370,6 +375,14 @@ func Restore(c *tmux.Client) error {
 	liveSessions := strings.Split(string(liveData), "\n")
 	entries, agents, startedBy, bosses, starts, waits := parseState(string(data))
 	var errs []error
+	if !slices.Contains(liveSessions, herd.Manager) && hasCodexManager(bosses) {
+		// A refused or competing manager must also be left alone by every later pass.
+		liveSessions = append(liveSessions, herd.Manager)
+		if err := restoreManager(c, bosses, entries, starts[herd.Manager], shell, checkManager); err != nil {
+			warn(c, herd.Manager+": "+err.Error())
+			errs = append(errs, err)
+		}
+	}
 	// First: rebuilding a sidebar renumbers its window's panes, and agents and bosses are saved by position.
 	// A coordinator restarts with its boss, or as a plain agent when the saved agent can resume on its own.
 	type slot struct{ session, pos string }
@@ -403,7 +416,7 @@ func Restore(c *tmux.Client) error {
 			errs = append(errs, err)
 		}
 	}
-	if err := resumeAgents(c, agents, startedBy, starts, liveSessions, shell); err != nil {
+	if err := resumeAgents(c, agents, entries, startedBy, starts, liveSessions, shell); err != nil {
 		errs = append(errs, err)
 	}
 	// By position too, before a sidebar's rebuild renumbers the panes; without @agent_prompts to compare, as the
@@ -423,7 +436,7 @@ func Restore(c *tmux.Client) error {
 		if slices.Contains(liveSessions, e.Session) {
 			continue
 		}
-		if err := restoreSession(c, e, shell); err != nil {
+		if err := restoreSession(c, e, shell, shellIdentity{}); err != nil {
 			warn(c, e.Session+": "+err.Error())
 			errs = append(errs, err)
 		}
@@ -452,7 +465,7 @@ func Restore(c *tmux.Client) error {
 
 // restoreSession sets e's @project, undoes its zooms and rebuilds its sidebar. The problems bash
 // warned about are warned here; it returns the tmux failures bash didn't check.
-func restoreSession(c *tmux.Client, e entry, shell string) error {
+func restoreSession(c *tmux.Client, e entry, shell string, expected shellIdentity) error {
 	target := tmux.SessionTarget(e.Session)
 	// Resurrect didn't create it (it existed or failed to restore): nothing to rebuild
 	if _, err := c.Run("has-session", "-t", "="+e.Session); err != nil {
@@ -483,11 +496,11 @@ func restoreSession(c *tmux.Client, e entry, shell string) error {
 	if e.Pos == "" {
 		return nil
 	}
-	return rebuildSidebar(c, e, shell)
+	return rebuildSidebar(c, e, shell, expected)
 }
 
 // rebuildSidebar replaces the bare shell resurrect restored in e's sidebar slot with a live sidebar.
-func rebuildSidebar(c *tmux.Client, e entry, shell string) error {
+func rebuildSidebar(c *tmux.Client, e entry, shell string, expected shellIdentity) error {
 	target := tmux.SessionTarget(e.Session)
 	index, _, _ := strings.Cut(e.Pos, ".")
 	window, slot := target+index, target+e.Pos
@@ -507,6 +520,13 @@ func rebuildSidebar(c *tmux.Client, e entry, shell string) error {
 	}
 	if focus == slotID {
 		focus = ""
+	}
+	if expected.id != "" {
+		current, err := display(c, slot, "#{pane_id}"+tmux.Sep+"#{pane_pid}"+tmux.Sep+"#{pane_current_command}")
+		if err != nil || current != expected.id+tmux.Sep+expected.pid+tmux.Sep+shell {
+			return errors.New("sidebar shell changed during manager restore")
+		}
+		slot = expected.id
 	}
 	if _, err := c.Run("kill-pane", "-t", slot); err != nil {
 		return &stepError{"kill-pane " + slot, err}
@@ -555,12 +575,58 @@ func restartsClaude(procs string) bool {
 	return false
 }
 
-// resumeAgents types each saved agent's resume command into its restored pane, in a session the restore
+// workerFable is the claude_on_fable state by the figure dev last kept (a restore asks claude nothing), nil when off.
+func workerFable(c *tmux.Client) *selector.Fable {
+	path, err := config.DefaultPath()
+	var cfg config.SelectorConfig
+	if err == nil {
+		cfg, err = config.Selector(path)
+	}
+	var fable *selector.Fable
+	if err == nil {
+		fable, err = selector.ConfiguredFable(context.Background(), cfg, time.Now(), false)
+	}
+	if err != nil {
+		warn(c, "claude_on_fable skipped, workers' subagents stay on "+agent.SonnetSubagentModel+": "+err.Error())
+	}
+	return fable
+}
+
+func workerTrimpathRoots(c *tmux.Client, entries []entry) map[string]string {
+	path, err := config.DefaultPath()
+	var projects []config.Project
+	if err == nil {
+		projects, err = config.Load(path, nil)
+	}
+	if err != nil {
+		if !errors.Is(err, fs.ErrNotExist) {
+			warn(c, "worker Go flags skipped: "+err.Error())
+		}
+		return nil
+	}
+	roots := make(map[string]string)
+	for _, e := range entries {
+		p, ok := config.Find(projects, e.Project)
+		// A boss started by the manager also has startedBy when it falls back to a plain agent.
+		if !ok || !p.WorkerGoTrimpath || e.Session == herd.SessionName(e.Project) {
+			continue
+		}
+		dir, err := p.Dir()
+		if err != nil {
+			warn(c, e.Session+": worker Go flags skipped: "+err.Error())
+			continue
+		}
+		roots[e.Session] = filepath.Clean(dir)
+	}
+	return roots
+}
+
+// resumeAgents types each saved agent's resume command (as agent.Typed has it) into its restored pane, in a session the restore
 // created; a pane back in another directory gets a fresh agent, as its conversation is stored by directory.
 // Nothing is restarted while resurrect restarts claude itself: two commands would be typed into one pane.
 // A worker (in startedBy) resumes without Remote Control, as it started, and each agent with its Start's args
 // (starts, by session: only --effort when resumed); a clean exit closes the session, as at its start.
-func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntry, starts map[string]agent.Start, live []string, shell string) error {
+func resumeAgents(c *tmux.Client, agents []agentEntry, entries []entry, startedBy []startedByEntry, starts map[string]agent.Start, live []string, shell string) error {
 	if len(agents) == 0 {
 		return nil
 	}
@@ -585,6 +651,12 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		warn(c, "dev executable unknown, agents not restarted")
 		return &stepError{"dev executable", err}
 	}
+	var roots map[string]string
+	var fable *selector.Fable
+	if len(startedBy) > 0 {
+		roots = workerTrimpathRoots(c, entries)
+		fable = workerFable(c)
+	}
 	var errs []error
 	started := false
 	for _, a := range agents {
@@ -604,7 +676,7 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		if slices.ContainsFunc(startedBy, func(w startedByEntry) bool { return w.Session == a.Session }) {
 			workerExe = exe
 		}
-		cmd, resumed, err := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, path, workerExe, starts[a.Session])
+		cmd, resumed, err := agent.ResumeCommand(a.Kind, id, a.Transcript, a.Session, path, workerExe, fable.Subagent(starts[a.Session].Model), starts[a.Session])
 		if err != nil {
 			warn(c, a.Session+":"+a.Pos+": "+err.Error()+", conversation "+a.ID+" not restarted")
 			continue
@@ -625,9 +697,17 @@ func resumeAgents(c *tmux.Client, agents []agentEntry, startedBy []startedByEntr
 		if a.Kind == agent.Claude {
 			cmd = wrap + " " + cmd
 		}
-		line := agent.Marked(a.Kind, cmd)
+		root, optedIn := roots[a.Session]
+		trimpath := workerExe != "" && optedIn && (path == root || strings.HasPrefix(path, root+"/"))
+		line, remove, err := agent.Typed(config.StateDir, agent.Marked(a.Kind, cmd, trimpath))
+		if err != nil {
+			err = &stepError{"start file " + a.Session + ":" + a.Pos, err}
+			warn(c, err.Error())
+			errs = append(errs, err)
+			continue
+		}
 		if _, err := c.Run("send-keys", "-t", pane, "-l", line, ";", "send-keys", "-t", pane, "Enter"); err != nil {
-			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, err}
+			err = &stepError{"send-keys " + a.Session + ":" + a.Pos, errors.Join(err, remove())}
 			warn(c, err.Error())
 			errs = append(errs, err)
 		}
@@ -817,17 +897,21 @@ func parseState(data string) ([]entry, []agentEntry, []startedByEntry, []bossEnt
 			continue
 		}
 		if session == bossPrefix {
-			if f := strings.Split(rest, "\t"); (len(f) == 3 || len(f) == 4 || len(f) == 8) && f[0] != "" && f[1] != "" && f[2] != "" {
+			f := strings.Split(rest, "\t")
+			// Keep malformed Codex manager records from falling through to plain agent restore.
+			manager := len(f) >= 4 && f[0] == herd.Manager && f[3] == agent.Codex
+			if manager || (len(f) == 3 || len(f) == 4 || len(f) == 8) && f[0] != "" && f[1] != "" && f[2] != "" {
 				b := bossEntry{Session: f[0], Coordinator: f[1], Previews: f[2]}
 				if len(f) >= 4 {
 					b.Agent = f[3]
 				}
 				if len(f) == 8 {
 					home, err := strconv.Unquote(f[7])
-					if b.Agent != agent.Codex || err != nil {
+					if b.Agent == agent.Codex && err == nil {
+						b.CodexThread, b.CodexFile, b.CodexPath, b.CodexHome = f[4], f[5], f[6], &home
+					} else if !manager {
 						continue
 					}
-					b.CodexThread, b.CodexFile, b.CodexPath, b.CodexHome = f[4], f[5], f[6], &home
 				}
 				bosses = append(bosses, b)
 			}

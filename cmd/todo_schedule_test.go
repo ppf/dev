@@ -79,6 +79,7 @@ func TestTodoAddAskPriorityAndDatesCLI(t *testing.T) {
 	for _, args := range [][]string{
 		{"todo", "add", "--on", "boss", "--priority", "urgent", "Bad prio"},
 		{"todo", "add", "--on", "boss", "--start", "2099-05-20", "--due", "2099-05-10", "Inverted"},
+		{"todo", "add", "--on", "boss", "--start", "2099-05-20", "--until", "2099-05-10", "Start after until"},
 		{"todo", "add", "--on", "boss", "--start", "", "Empty start"},
 		{"todo", "add", "--on", "boss", "--due", "-", "Dash due"},
 	} {
@@ -93,12 +94,11 @@ func TestBotTodoAddAndListsPriorityAndDates(t *testing.T) {
 	t.Setenv("TMUX_TMPDIR", t.TempDir())
 	t.Setenv("TMUX", "")
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
-	withConfig(t, `bot_todo_done_agents = ["Czysciciel"]
-
-[[project]]
+	withConfig(t, `[[project]]
 name = "dev"
 path = "/tmp/dev"
 bot_todo = true
+bot_todo_done = true
 `)
 
 	withFakeTodoTmux(t, func([]string) (string, error) {
@@ -174,5 +174,25 @@ bot_todo = true
 	}
 	if len(l.Items) != 1 || l.Items[0].On != todo.Boss || l.Items[0].Priority != todo.PriorityHigh {
 		t.Errorf("stored item = %+v", l.Items)
+	}
+}
+
+func TestTodoLineOverdueDueAndUntil(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.Local)
+	pastDue := now.Add(-3 * time.Hour).Unix()
+	pastUntil := now.Add(-time.Hour).Unix()
+	futureUntil := now.Add(2 * time.Hour).Unix()
+
+	both := todoLine(todo.Shown{ID: 1, Text: "Both", Due: pastDue, Until: pastUntil, Overdue: true}, now)
+	if !strings.Contains(both, "⚠ overdue (due ") || !strings.Contains(both, "⚠ overdue ("+time.Unix(pastUntil, 0).Format(todo.UntilLayout)+")") {
+		t.Errorf("both past todoLine = %q", both)
+	}
+	if strings.Contains(both, "\tuntil ") {
+		t.Errorf("both past todoLine rendered future until: %q", both)
+	}
+
+	dueOnly := todoLine(todo.Shown{ID: 2, Text: "Due only", Due: pastDue, Until: futureUntil, Overdue: true}, now)
+	if !strings.Contains(dueOnly, "⚠ overdue (due ") || !strings.Contains(dueOnly, "\tuntil "+time.Unix(futureUntil, 0).Format(todo.UntilLayout)) {
+		t.Errorf("due past + future until todoLine = %q", dueOnly)
 	}
 }

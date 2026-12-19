@@ -242,7 +242,7 @@ func TestCloseOffer(t *testing.T) {
 	}
 	s.T("set-option", "-pu", "-t", app, bossclear.OptOffered)
 
-	// A thread it started and waits on blocks its close, unless idle over 24 h
+	// A thread it started and waits on blocks its close, unless quiet over 24 h
 	msgs, err := inbox.OpenMessages(opt(app, "socket_path"))
 	if err != nil {
 		t.Fatal(err)

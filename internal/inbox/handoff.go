@@ -96,20 +96,46 @@ type Handoff struct {
 
 // Decision rating verdicts and limits matching R2 (#705) semantics.
 const (
-	RatingAgree     = "agree"
-	RatingDisagree  = "disagree"
-	MaxRatingWhyNot = 500
+	RatingAgree           = "agree"
+	RatingDisagree        = "disagree"
+	RatingCleared         = "cleared"
+	RatingViaOpenBotChat  = "openbot_chat"
+	ChatUnverifiedLabelPL = "z czatu, niepotwierdzone przez dev"
+	MaxRatingWhyNot       = 500
 )
 
-// HandoffRating records the user's explicit rating of a manager no-card handoff decision.
+// HandoffRating records an explicit rating (or undo) of a manager no-card handoff decision.
 // Its fields mirror R2 (#705) rating rows so Etap 2 can present handoffs and R2 decisions in one inbox.
 type HandoffRating struct {
-	Verdict string `json:"verdict"`           // "agree" | "disagree"
-	WhyNot  string `json:"why_not,omitempty"` // optional reason for "disagree" (<= 500 runes)
-	Actor   string `json:"actor"`             // "user" (user-only)
-	Via     string `json:"via"`               // "page" | "cli"
-	At      int64  `json:"at"`                // unix seconds
-	Device  string `json:"device,omitempty"`  // paired device label when rated via page
+	Verdict       string `json:"verdict"`                   // "agree" | "disagree" | "cleared"
+	WhyNot        string `json:"why_not,omitempty"`         // optional reason for "disagree" (<= 500 runes)
+	Actor         string `json:"actor"`                     // "user" or "bot:<name>"
+	Via           string `json:"via"`                       // "page" | "cli" | "openbot_chat"
+	At            int64  `json:"at"`                        // unix seconds
+	Device        string `json:"device,omitempty"`          // paired device label when rated via page
+	Unverified    bool   `json:"unverified,omitempty"`      // true for OpenBot chat batch ratings
+	SourceLabel   string `json:"source_label,omitempty"`    // ChatUnverifiedLabelPL for chat batch ratings
+	BatchID       string `json:"batch_id,omitempty"`        // rating batch ID (e.g. "rb1")
+	BatchHash     string `json:"batch_hash,omitempty"`      // canonical SHA-256 of the frozen batch
+	Mode          string `json:"mode,omitempty"`            // "batch" | "individual"
+	Bot           string `json:"bot,omitempty"`             // the applying bot's --by signature
+	ProposedBy    string `json:"proposed_by,omitempty"`     // the proposing bot's --by signature
+	Proposed      string `json:"proposed,omitempty"`        // bot's proposed verdict
+	UserQuote     string `json:"user_quote,omitempty"`      // verbatim user chat reply supplied by bot
+	ConfirmQuote  string `json:"confirm_quote,omitempty"`   // verbatim user confirmation reply supplied by bot
+	UndoesBatchID string `json:"undoes_batch_id,omitempty"` // set on "cleared" undo rows
+	UndoReason    string `json:"undo_reason,omitempty"`     // optional user reason on undo
+}
+
+// IsPersonal reports whether r is a confirmed personal user rating (not an unverified chat-batch rating or undo).
+func (r *HandoffRating) IsPersonal() bool {
+	if r == nil {
+		return false
+	}
+	if r.Unverified || r.Via == RatingViaOpenBotChat || r.BatchID != "" || r.Verdict == RatingCleared {
+		return false
+	}
+	return r.Actor == "" || r.Actor == "user"
 }
 
 // IsNoCardWork reports whether h is a work handoff that skipped the approval card (--go or --command).
@@ -130,7 +156,10 @@ func TextSum(text string) string {
 }
 
 // Handoffs is the manager's hand-on record of one tmux server.
-type Handoffs struct{ path string }
+type Handoffs struct {
+	path   string
+	socket string
+}
 
 // OpenHandoffs is the hand-on record of the tmux server at socket, under $XDG_STATE_HOME/dev/handoffs.
 func OpenHandoffs(socket string) (Handoffs, error) {
@@ -138,7 +167,7 @@ func OpenHandoffs(socket string) (Handoffs, error) {
 	if err != nil {
 		return Handoffs{}, err
 	}
-	return Handoffs{path: filepath.Join(dir, "handoffs", config.ServerKey(socket)+".json")}, nil
+	return Handoffs{path: filepath.Join(dir, "handoffs", config.ServerKey(socket)+".json"), socket: socket}, nil
 }
 
 // Add records h, assigning a unique H<n> ID to no-card work handoffs.
@@ -216,6 +245,9 @@ func (s Handoffs) Reserve(h Handoff) (Handoff, bool, error) {
 // ErrMessageSpent is returned by ReserveNoCard when another handoff already spent the same transcript message
 // (e.g. concurrent --go and --command, or duplicate --command to the same boss).
 var ErrMessageSpent = errors.New("the user's latest message was used for a send already")
+
+// ErrHandoffStopped is returned when a no-card handoff is stopped before it is queued or pasted to its boss.
+var ErrHandoffStopped = errors.New("handoff stopped before delivery")
 
 // ReserveNoCard allocates a sequential H<n> ID for a no-card work handoff before delivery, storing it as Pending
 // until Sent confirms delivery (or Drop removes it if nothing reached the boss).
@@ -390,8 +422,131 @@ func (s Handoffs) Sent(h Handoff) error {
 }
 
 // Drop removes h, as Reserve gave it, reserved for a send that never went.
+// If h was already stopped as a false start while Pending, the record is preserved with Pending=false and
+// CancelState=CancelConfirmed so the stop and auto-fallback count are never lost.
 func (s Handoffs) Drop(h Handoff) error {
-	return s.change(h, func(all []Handoff, i int) []Handoff { return slices.Delete(all, i, i+1) })
+	return s.change(h, func(all []Handoff, i int) []Handoff {
+		if all[i].FalseStart {
+			all[i].Pending = false
+			if all[i].CancelState != CancelConfirmed {
+				all[i].CancelState = CancelConfirmed
+			}
+			return all
+		}
+		return slices.Delete(all, i, i+1)
+	})
+}
+
+// IsStopped reports whether the no-card handoff id has already been marked FalseStart.
+func (s Handoffs) IsStopped(id string) (bool, error) {
+	want := NormalizeHandoffID(id)
+	if want == "" {
+		return false, nil
+	}
+	stopped, err := s.stoppedSet([]string{want})
+	return stopped[want], err
+}
+
+func normalizeIDSet(ids []string) map[string]bool {
+	want := make(map[string]bool, len(ids))
+	for _, raw := range ids {
+		if id := NormalizeHandoffID(raw); id != "" {
+			want[id] = true
+		}
+	}
+	return want
+}
+
+func (s Handoffs) stoppedSet(ids []string) (map[string]bool, error) {
+	want := normalizeIDSet(ids)
+	if len(want) == 0 {
+		return nil, nil
+	}
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(want))
+	for _, h := range all {
+		id := NormalizeHandoffID(h.ID)
+		if want[id] && h.FalseStart {
+			out[id] = true
+		}
+	}
+	return out, nil
+}
+
+// ConfirmStoppedBeforeDelivery marks already-stopped handoffs in ids as Pending=false, CancelState=CancelConfirmed
+// after a send or delivery dropped them before reaching the boss.
+func (s Handoffs) ConfirmStoppedBeforeDelivery(ids ...string) error {
+	want := normalizeIDSet(ids)
+	if len(want) == 0 {
+		return nil
+	}
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return err
+	}
+	changed := false
+	for i := range all {
+		id := NormalizeHandoffID(all[i].ID)
+		if want[id] && all[i].FalseStart {
+			if all[i].Pending || all[i].CancelState != CancelConfirmed {
+				all[i].Pending = false
+				all[i].CancelState = CancelConfirmed
+				changed = true
+			}
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return writeJSON(s.path, all)
+}
+
+// WithNoCardLock holds the handoffs file lock across the final FalseStart check and the irreversible direct paste fn.
+// If id was already stopped via /stop, it confirms Pending=false, CancelState=CancelConfirmed and returns ErrHandoffStopped
+// without invoking fn.
+func (s Handoffs) WithNoCardLock(id string, fn func() (sent bool, err error)) error {
+	want := NormalizeHandoffID(id)
+	if want == "" {
+		_, err := fn()
+		return err
+	}
+	lock, err := lockPath(s.path)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	all, err := s.read()
+	if err != nil {
+		return err
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		if strings.EqualFold(all[i].ID, want) {
+			if all[i].FalseStart {
+				if all[i].Pending || all[i].CancelState != CancelConfirmed {
+					all[i].Pending = false
+					all[i].CancelState = CancelConfirmed
+					_ = writeJSON(s.path, all)
+				}
+				return fmt.Errorf("handoff #%s was stopped before delivery: %w", want, ErrHandoffStopped)
+			}
+			break
+		}
+	}
+	_, sendErr := fn()
+	return sendErr
 }
 
 // change writes the record f makes of it, i being h's place; nothing when h isn't there. An older dev that wrote the

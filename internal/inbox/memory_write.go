@@ -27,6 +27,9 @@ var closedKinds = []string{agent.Codex, agent.Agy, agent.OpenCode}
 // CurrentMemoryWriter reads the writer from pane ($TMUX_PANE, "" outside tmux). agent.MarkerEnv never lifts what the
 // pane says, only closes what it leaves open; a pane that can't be read is an error.
 func CurrentMemoryWriter(c *tmux.Client, pane string) (MemoryWriter, error) {
+	if os.Getenv(agent.CodexManagerEnv) != "" {
+		return MemoryWriter{Kind: agent.Codex, Session: Manager, Project: Manager}, nil
+	}
 	marked := os.Getenv(agent.MarkerEnv)
 	if !slices.Contains(closedKinds, marked) {
 		marked = ""
@@ -94,11 +97,22 @@ func (w MemoryWriter) CheckSave(scope string) error {
 	return notLinked(scope)
 }
 
-// CheckNoSave refuses every save by a Codex working on agent.CodexNoSaveProject.
+// IsCodexManager reports whether w is the manager running on Codex.
+func (w MemoryWriter) IsCodexManager() bool {
+	return w.Kind == agent.Codex && (w.Project == Manager || w.Session == Manager)
+}
+
+// CheckNoSave refuses every save by a Codex working on agent.CodexNoSaveProject or in the manager.
 func (w MemoryWriter) CheckNoSave() error {
+	if w.Kind != agent.Codex {
+		return nil
+	}
 	// Its boss by name too: @project may have failed to set
-	if w.Kind == agent.Codex && (w.Project == agent.CodexNoSaveProject || w.Session == "boss-"+agent.CodexNoSaveProject) {
+	if w.Project == agent.CodexNoSaveProject || w.Session == "boss-"+agent.CodexNoSaveProject {
 		return fmt.Errorf("codex in %s saves no memory", agent.CodexNoSaveProject)
+	}
+	if w.IsCodexManager() {
+		return errors.New("codex in manager saves no memory")
 	}
 	return nil
 }
@@ -107,6 +121,9 @@ func (w MemoryWriter) CheckNoSave() error {
 func (w MemoryWriter) CheckOwn(scope string) error {
 	if w.Kind == "" {
 		return nil
+	}
+	if err := w.CheckNoSave(); err != nil {
+		return err
 	}
 	if scope == memory.ManagerScope {
 		// Unlike reading, where projectShare lets the manager on agy have its own

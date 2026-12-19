@@ -2,14 +2,19 @@ package bossclear
 
 import (
 	"errors"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/control"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
+	"github.com/ppf/dev/internal/todo"
 )
 
 // A boss with no manager over it is looked up once per CheckEvery, not in every watch round.
@@ -154,5 +159,157 @@ func TestChannelBossNotClosedTooEarly(t *testing.T) {
 		if unmarked != tt.unmark || !tt.unmark && len(sets) != 0 {
 			t.Errorf("%s: set %v", tt.name, sets)
 		}
+	}
+}
+
+func TestOfferClearWordingForCodexVsClaudeManager(t *testing.T) {
+	since := time.Unix(1_700_000_000, 0)
+	now := since.Add(QuietFor + time.Minute) // < IdleLimit so mayClose=false, >= QuietFor with BigContext so mayClear=true
+
+	for _, tc := range []struct {
+		name     string
+		mgrAgent string
+		want     string
+		forbid   string
+	}{
+		{"Codex manager", agent.Codex, "pass to the user to run dev agent clear boss-a", "(dev agent clear boss-a, in the background)"},
+		{"Claude manager", agent.Claude, "(dev agent clear boss-a, in the background)", "pass to the user"},
+		{"agy manager", agent.Agy, "(dev agent clear boss-a, in the background)", "pass to the user"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("XDG_STATE_HOME", state)
+			var home string
+			if tc.mgrAgent == agent.Codex {
+				home, err = managerhome.Prepare()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			sock := filepath.Join(t.TempDir(), "s")
+			mgrBox, err := inbox.Open(sock, "$1-100")
+			if err != nil {
+				t.Fatal(err)
+			}
+			opts := map[string]string{
+				"pane_id":              "%2",
+				"session_name":         "boss-a",
+				"session_id":           "$2",
+				"session_created":      "200",
+				"session_attached":     "0",
+				"window_index":         "1",
+				"window_name":          "claude",
+				"pane_current_path":    t.TempDir(),
+				"pane_title":           "boss-a",
+				"pane_current_command": "claude",
+				"pane_dead":            "0",
+				"socket_path":          sock,
+				"@dev_herd":            "1",
+				"@dev_boss_inbox":      "1",
+				"@dev_boss_pane":       "coordinator",
+				"@dev_started_by":      "manager",
+				"@agent_state":         "idle",
+				"@agent_cmd":           "claude",
+				"@agent_since":         strconv.FormatInt(since.Unix(), 10),
+				"@agent_prompts":       "5",
+				"@agent_session":       "conv-1",
+				"@agent_transcript":    "/tmp/boss-a.jsonl",
+				"@agent_context":       strconv.Itoa(BigContext),
+			}
+			mgrOpts := map[string]string{
+				"pane_id":              "%1",
+				"session_name":         "manager",
+				"session_id":           "$1",
+				"session_created":      "100",
+				"window_index":         "1",
+				"window_name":          tc.mgrAgent,
+				"pane_current_path":    t.TempDir(),
+				"pane_title":           "manager",
+				"pane_current_command": tc.mgrAgent,
+				"pane_dead":            "0",
+				"socket_path":          sock,
+				"@dev_herd":            "1",
+				"@dev_boss_inbox":      "1",
+				"@dev_boss_pane":       "coordinator",
+				"@dev_boss_agent":      tc.mgrAgent,
+				"@agent_state":         "working",
+				"@agent_cmd":           tc.mgrAgent,
+				"@agent_since":         strconv.FormatInt(since.Unix(), 10),
+			}
+			formatVals := func(m map[string]string, format string) string {
+				format = strings.TrimRight(format, "\n\x1e"+tmux.Sep)
+				var values []string
+				for _, f := range strings.Split(format, tmux.Sep) {
+					values = append(values, m[strings.TrimSuffix(strings.TrimPrefix(f, "#{"), "}")])
+				}
+				return tmux.FormatRow(values...)
+			}
+			c := tmux.NewFake(func(args []string) (string, error) {
+				if len(args) == 0 {
+					return "", nil
+				}
+				joined := strings.Join(args, " ")
+				switch args[0] {
+				case "set-option":
+					return "", nil
+				case "capture-pane":
+					return "────────────────────\n❯ \n────────────────────\n", nil
+				case "display-message":
+					if strings.Contains(joined, inbox.OptCodexThread) && strings.Contains(joined, inbox.OptCodexHome) {
+						return "\t\t" + home + "\n", nil
+					}
+					format := args[len(args)-1]
+					if strings.Contains(joined, "=manager:") || strings.Contains(joined, "-t %1") {
+						if !strings.Contains(format, tmux.Sep) {
+							return mgrOpts[strings.TrimSuffix(strings.TrimPrefix(format, "#{"), "}")] + "\n", nil
+						}
+						return formatVals(mgrOpts, format), nil
+					}
+					if !strings.Contains(format, tmux.Sep) {
+						return opts[strings.TrimSuffix(strings.TrimPrefix(format, "#{"), "}")] + "\n", nil
+					}
+					return formatVals(opts, format), nil
+				case "list-panes":
+					format := args[len(args)-1]
+					if i := slices.Index(args, "-F"); i >= 0 {
+						format = args[i+1]
+					}
+					if slices.Contains(args, "-a") {
+						return formatVals(mgrOpts, format) + formatVals(opts, format), nil
+					}
+					if strings.Contains(joined, "=manager:") || strings.Contains(joined, "-t %1") {
+						return formatVals(mgrOpts, format), nil
+					}
+					return formatVals(opts, format), nil
+				}
+				return "", nil
+			})
+
+			// Give boss-a an open ask so closeFree=false (not closable), forcing offerClear=true.
+			bossTodo, err := todo.ForPane(c, "%2")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := bossTodo.Add(todo.Item{Text: "Proceed?", On: "you", Options: []string{"Yes (Recommended)", "No"}}, now); err != nil {
+				t.Fatal(err)
+			}
+			if err := Offer(c, control.Clock{Now: func() time.Time { return now }, Sleep: func(time.Duration) {}}, "%2"); err != nil {
+				t.Fatalf("Offer: %v", err)
+			}
+			bt, err := mgrBox.Take()
+			if err != nil || len(bt.Notes) != 1 {
+				t.Fatalf("manager inbox after Offer = (%+v, %v), want 1 ClearIt note", bt.Notes, err)
+			}
+			got := bt.Notes[0].Text
+			if !strings.Contains(got, tc.want) {
+				t.Fatalf("%s clear offer = %q, want %q", tc.name, got, tc.want)
+			}
+			if strings.Contains(got, tc.forbid) {
+				t.Fatalf("%s clear offer = %q, must NOT contain %q", tc.name, got, tc.forbid)
+			}
+		})
 	}
 }

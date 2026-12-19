@@ -34,6 +34,13 @@ const (
 	OptNeedsFocus = "@dev_needs_focus"
 )
 
+// OptMade marks a pane dev made beside a session's agent with what dev started in it: MadeShell for a shell, else the
+// program's name. A pane without it isn't dev's own to close unasked (control.RestPanes).
+const (
+	OptMade   = "@dev_made"
+	MadeShell = "shell"
+)
+
 // Starter is the @dev_started_by value dev agent start writes for a worker started from a session: a
 // boss's name, which outlives its session id across a reopen and a tmux restart, else the session id ($N),
 // which every reader still takes, as older versions wrote it for bosses too.

@@ -30,13 +30,16 @@ import (
 	"github.com/ppf/dev/internal/config"
 	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/openbot"
+	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/selector"
 	"github.com/ppf/dev/internal/selfreload"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/serve/web"
 	"github.com/ppf/dev/internal/sidebar"
+	"github.com/ppf/dev/internal/stateclean"
 	"github.com/ppf/dev/internal/tmux"
 	"github.com/ppf/dev/internal/todo"
 )
@@ -62,6 +65,9 @@ refused as well.`, serve.DefaultPort),
 				return runServeTest(cmd.Context(), addr, cmd.OutOrStdout(), cmd.ErrOrStderr())
 			}
 			if install || uninstall {
+				if err := refuseCodexManager(tmux.New(), "dev serve"); err != nil {
+					return err
+				}
 				return launchAgent(cmd.OutOrStdout(), install, addr, awake)
 			}
 			ap, kind, err := bind(addr)
@@ -182,7 +188,7 @@ refused as well.`, serve.DefaultPort),
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
 	cmd.MarkFlagsMutuallyExclusive("test", "install")
 	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
-	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd())
+	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeQuestionsCmd(), newServeApprovalsCmd(), newServePushCmd(), newServeRatesCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
 	return cmd
 }
 
@@ -337,6 +343,9 @@ func newServeUnpairCmd() *cobra.Command {
 		Short: "Drop a paired device's session, or every one",
 		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev serve unpair"); err != nil {
+				return err
+			}
 			dir, err := authDir()
 			if err != nil {
 				return err
@@ -397,7 +406,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeManager, false)(next))
 	}
 	rateGuard := func(next http.Handler) http.Handler {
-		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
+		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeRates, false)(next))
 	}
 	dialogsGuard := func(next http.Handler) http.Handler {
 		return serve.SameOrigin(auth.SessionWithScope(serve.ScopeDialogs, false)(next))
@@ -406,7 +415,18 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeAnswers, false)(next))
 	}
 	listsFn := boardLists(tmux.New(), &unrepeated{w: stderr, now: time.Now}, time.Now)
+	questionsGuard := func(next http.Handler) http.Handler {
+		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeQuestions, false)(next))
+	}
+	pushGuard := func(next http.Handler) http.Handler {
+		return serve.SameOrigin(auth.BrowserSessionWithScope(serve.ScopeManager, false)(next))
+	}
 	dialogs := newDialogs(tmux.New(), filepath.Join(dir, answersLog))
+	questions := dialogs.onPage(dir, auth)
+	questionsRun := questions.run
+	if kind == serve.LAN { // no device may answer here: leave the questions to another dev serve
+		questionsRun = nil
+	}
 	dialogsFn := dialogs.list
 	drainer := newManagerDrainer(tmux.New())
 	stateWithLimitFn := managerStateWithLimitAndDrainerFn(tmux.New(), listsFn, dialogsFn, drainer)
@@ -422,8 +442,10 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerAnswer:         pageManagerAnswer,
 		Done:                  pageDone(stderr),
 		Start:                 pageStart(stderr),
+		Unstart:               pageUnstart(stderr),
 		Doing:                 pageDoing(stderr),
 		Reopen:                pageReopen(stderr),
+		ReopenNote:            pageReopenNote(stderr),
 		Overrule:              pageOverrule(stderr),
 		Schedule:              pageSchedule(stderr),
 		ManagerState:          func() (serve.ManagerState, error) { return stateWithLimitFn(100) },
@@ -431,6 +453,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerFeed:           managerFeedFn(tmux.New()),
 		ManagerDialogs:        dialogsFn,
 		MayAnswerDialogs:      auth.MayAnswer,
+		MayRate:               auth.MayRate,
 		ManagerDialogReply:    dialogs.reply,
 		ScrubHome:             screenHomeScrubber(),
 		ManagerSend:           drainer.Send,
@@ -444,6 +467,8 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerRateDecision:   pageManagerRateDecision,
 		ManagerSetPolicy:      pageManagerSetPolicy,
 		ManagerLimits:         (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
+		ManagerRules:          managerRules,
+		ManagerWithdrawRule:   managerWithdrawRule,
 		ManagerClear:          func() error { return clearing.start(0) },
 		ClearCheck:            clearing.check,
 		ClearPick:             clearing.pick,
@@ -451,6 +476,15 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerGuard:          mgrGuard,
 		DialogsGuard:          dialogsGuard,
 		AnswersGuard:          answersGuard,
+		QuestionsGuard:        questionsGuard,
+		MayAnswerQuestions:    auth.MayAnswerQuestions,
+		QuestionReply:         routeQuestionReply(dialogs, questions),
+		QuestionsOff:          func() (bool, error) { return pageask.Off(dir) },
+		ApprovalsOff:          func() (bool, error) { return pageask.OffApprovals(dir) },
+		QuestionsSwitch:       questions.flip,
+		QuestionsRun:          questionsRun,
+		PushGuard:             pushGuard,
+		PushDir:               dir,
 		ManagerSendGuard:      mgrGuard,
 		ManagerRateGuard:      rateGuard,
 		Pair:                  http.HandlerFunc(auth.Pair),
@@ -496,6 +530,13 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 			}
 			var r sidebar.Ended
 			if json.Unmarshal(data, &r) == nil && r.Session == sidebar.Manager && r.Transcript != "" {
+				if r.Agent == agent.Codex {
+					r.Transcript, err = managerhome.History(r.CodexHome, r.Transcript)
+					if err != nil {
+						fmt.Fprintf(os.Stderr, "dev serve: cannot read Codex manager archive %s: %v\n", p, err)
+						continue
+					}
+				}
 				recs = append(recs, r)
 			}
 		}
@@ -522,52 +563,71 @@ func managerSessions(c *tmux.Client) []serve.ManagerSession {
 		}
 	}
 	if a, err := control.Resolve(c, sidebar.Manager); err == nil {
-		raw, rerr := c.Run("display-message", "-p", "-t", a.Pane, "#{@agent_session}\x1f#{@agent_transcript}\x1f#{@dev_boss_agent}\x1f#{pane_current_command}")
-		if rerr == nil {
-			parts := strings.Split(strings.TrimSuffix(raw, "\n"), "\x1f")
-			var sid, tr, bossAgent, paneCmd string
-			if len(parts) > 0 {
-				sid = strings.TrimSpace(parts[0])
+		if p, err := readManagerPane(c, a); err == nil && (p.Session != "" || p.Transcript != "") {
+			if p.Session == "" {
+				p.Session = strings.TrimSuffix(filepath.Base(p.Transcript), ".jsonl")
 			}
-			if len(parts) > 1 {
-				tr = strings.TrimSpace(parts[1])
-			}
-			if len(parts) > 2 {
-				bossAgent = strings.TrimSpace(parts[2])
-			}
-			if len(parts) > 3 {
-				paneCmd = strings.TrimSpace(parts[3])
-			}
-			if sid != "" || tr != "" {
-				if sid == "" && tr != "" {
-					sid = strings.TrimSuffix(filepath.Base(tr), ".jsonl")
-				}
-				liveAgent := bossAgent
-				if liveAgent == "" {
-					switch {
-					case agent.AgyCommand(paneCmd) || a.Label == "Agy":
-						liveAgent = agent.Agy
-					case agent.CodexCommand(paneCmd) || a.Label == "Codex":
-						liveAgent = agent.Codex
-					default:
-						liveAgent = agent.Claude
-					}
-				}
-				idx := slices.IndexFunc(sessions, func(s serve.ManagerSession) bool { return s.SessionID == sid })
-				live := serve.ManagerSession{
-					SessionID:      sid,
-					Agent:          liveAgent,
-					TranscriptPath: tr,
-				}
-				if idx >= 0 {
-					sessions[idx] = live
-				} else {
-					sessions = append(sessions, live)
-				}
+			live := serve.ManagerSession{SessionID: p.Session, Agent: p.Agent, TranscriptPath: p.Transcript}
+			if idx := slices.IndexFunc(sessions, func(s serve.ManagerSession) bool { return s.SessionID == p.Session }); idx >= 0 && p.Agent != agent.Codex {
+				sessions[idx] = live
+			} else {
+				sessions = append(sessions, live)
 			}
 		}
 	}
-	return sessions
+	// A resumed thread may have several archive records. Keep its newest position and path.
+	seen := map[string]int{}
+	for i := len(sessions) - 1; i >= 0; i-- {
+		s := sessions[i]
+		if s.Agent != agent.Codex {
+			continue
+		}
+		if latest, ok := seen[s.SessionID]; ok {
+			if sessions[latest].TranscriptPath == "" {
+				sessions[latest].TranscriptPath = s.TranscriptPath
+			}
+			sessions[i].SessionID = ""
+		} else {
+			seen[s.SessionID] = i
+		}
+	}
+	return slices.DeleteFunc(sessions, func(s serve.ManagerSession) bool { return s.SessionID == "" })
+}
+
+type managerPaneState struct {
+	Agent      string `tmux:"@dev_boss_agent"`
+	Model      string `tmux:"@dev_model"`
+	State      string `tmux:"@agent_state"`
+	ResetAt    string `tmux:"@dev_resume_at"`
+	Session    string `tmux:"@agent_session"`
+	Context    string `tmux:"@agent_context"`
+	Transcript string `tmux:"@agent_transcript"`
+	Thread     string `tmux:"@dev_codex_thread"`
+	Rollout    string `tmux:"@dev_codex_transcript"`
+	CodexHome  string `tmux:"@dev_codex_home"`
+	Role       string `tmux:"@dev_boss_pane"`
+}
+
+func readManagerPane(c *tmux.Client, a control.Agent) (managerPaneState, error) {
+	p, err := tmux.Display[managerPaneState](c, a.Pane)
+	if err != nil {
+		return managerPaneState{}, err
+	}
+	p.Agent = cmp.Or(p.Agent, strings.ToLower(a.Label), agent.Claude)
+	if p.Agent == agent.Codex {
+		if p.Role != "coordinator" {
+			return p, errors.New("missing Codex manager coordinator")
+		}
+		p.Transcript, err = managerhome.LiveHistory(p.CodexHome, p.Rollout)
+		if err != nil {
+			return p, err
+		}
+		p.Session = p.Thread
+		if p.Session == "" {
+			p.Transcript = ""
+		}
+	}
+	return p, nil
 }
 
 func managerStateFn(c *tmux.Client, listsFn func() (json.RawMessage, error), dialogsFn func() ([]serve.LiveDialog, error)) func() (serve.ManagerState, error) {
@@ -585,40 +645,20 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 	return func(handoffsLimit int) (serve.ManagerState, error) {
 		st := serve.ManagerState{State: "offline"}
 		if a, err := control.Resolve(c, sidebar.Manager); err == nil {
-			st.Running = true
-			raw, _ := c.Run("display-message", "-p", "-t", a.Pane, "#{@dev_boss_agent}\x1f#{@dev_model}\x1f#{@agent_state}\x1f#{@dev_resume_at}\x1f#{@agent_session}\x1f#{"+agent.OptContext+"}\x1f#{@agent_transcript}")
-			parts := strings.Split(strings.TrimSuffix(raw, "\n"), "\x1f")
-			if len(parts) > 0 {
-				st.Agent = strings.TrimSpace(parts[0])
-			}
-			if st.Agent == "" {
-				st.Agent = strings.ToLower(cmp.Or(a.Label, agent.Claude))
-			}
-			launchModel := ""
-			if len(parts) > 1 {
-				launchModel = strings.TrimSpace(parts[1])
-			}
-			if len(parts) > 2 && strings.TrimSpace(parts[2]) != "" {
-				st.State = strings.TrimSpace(parts[2])
-			} else {
-				st.State = "idle"
-			}
-			if len(parts) > 3 {
-				st.ResetAt = strings.TrimSpace(parts[3])
-			}
-			if len(parts) > 4 {
-				st.SessionID = strings.TrimSpace(parts[4])
-			}
-			if len(parts) > 5 {
-				if n, err := strconv.Atoi(strings.TrimSpace(parts[5])); err == nil {
+			p, err := readManagerPane(c, a)
+			if err == nil {
+				st.Running = true
+				st.Agent, st.State, st.ResetAt, st.SessionID = p.Agent, cmp.Or(p.State, "idle"), p.ResetAt, p.Session
+				if n, err := strconv.Atoi(p.Context); err == nil {
 					st.Context = &n
 				}
+				st.Model = activeModel(c, a.Pane, p.Agent, p.Transcript, p.Model)
+			} else if p.Agent != "" {
+				st.Running = true
+				st.Agent = p.Agent
+				st.State = cmp.Or(p.State, "starting")
+				st.ResetAt = p.ResetAt
 			}
-			transcript := ""
-			if len(parts) > 6 {
-				transcript = strings.TrimSpace(parts[6])
-			}
-			st.Model = activeModel(c, a.Pane, st.Agent, transcript, launchModel)
 		}
 		var lists []bossItems // nil: not read
 		if raw, err := listsFn(); err == nil {
@@ -633,7 +673,7 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 			}
 		}
 		dlgs, derr := dialogsFn()
-		if derr == nil {
+		if derr == nil || len(dlgs) > 0 {
 			st.UrgentDialogs = len(dlgs)
 		}
 		if bosses, err := runningBosses(c, lists, time.Now()); err == nil {
@@ -688,7 +728,10 @@ func managerStateWithLimitAndDrainerFn(c *tmux.Client, listsFn func() (json.RawM
 		}
 		st.Queue, st.QueueWaitReason = managerQueueState(c, drainer)
 		sessions := managerSessions(c)
-		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.Bosses, st.State, st.Context, st.Clear)
+		st.DialogsVersion = serve.DialogsVersion(dlgs, derr)
+		st.DecisionsVersion = serve.StreamVersionWithDecisions("-", decisionStamps)
+		// The whole prompts list, not only who asks: the page reads it again only on a tick
+		baseVer := serve.ComputeStreamVersion(sessions, st.OpenQuestions, dlgs, st.ActiveBosses, st.Bosses, st.State, st.Context, st.Clear) + st.DialogsVersion
 		withHandoffs := serve.StreamVersionWithHandoffs(baseVer, st.RecentHandoffs, st.HandOnPolicy)
 		withDecisions := serve.StreamVersionWithDecisions(withHandoffs, decisionStamps)
 		st.StreamVersion = serve.StreamVersionWithQueue(withDecisions, st.Queue, st.QueueWaitReason)
@@ -832,6 +875,8 @@ func scrubDecisionRecord(r *todo.DecisionRecord, scrub func(string) string) {
 		rt := *r.Rating
 		rt.WhyNot = scrub(rt.WhyNot)
 		rt.Pick = scrub(rt.Pick)
+		rt.UserQuote = scrub(rt.UserQuote)
+		rt.ConfirmQuote = scrub(rt.ConfirmQuote)
 		r.Rating = &rt
 	}
 }
@@ -844,6 +889,9 @@ func runningBosses(c *tmux.Client, lists []bossItems, now time.Time) ([]serve.Ru
 		if tmux.IsNoServer(err) {
 			return nil, nil
 		}
+		return nil, err
+	}
+	if err := control.ReadActivity(c, agents); err != nil {
 		return nil, err
 	}
 	for i, a := range agents {
@@ -960,6 +1008,7 @@ func boardLists(c *tmux.Client, stderr io.Writer, now func() time.Time) func() (
 			lists[i].Error = scrub(lists[i].Error)
 			for j := range lists[i].Items {
 				it := &lists[i].Items[j]
+				it.Waiting = it.WaitsOnUser(now())
 				it.Now, it.Note, it.Details, it.Result = scrub(it.Now), scrub(it.Note), scrub(it.Details), scrub(it.Result)
 				if it.Context != nil {
 					it.Context = scrubAll(it.Context)
@@ -1106,21 +1155,23 @@ func startScreenshotCleanup(ctx context.Context, interval time.Duration, now fun
 		}
 	}
 	prune()
+	go repeat(ctx, interval, prune)
+}
+
+func repeat(ctx context.Context, interval time.Duration, do func()) {
 	if interval <= 0 {
 		return
 	}
-	go func() {
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				prune()
-			}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			do()
 		}
-	}()
+	}
 }
 
 // serveReloading serves on ln until ctx ends or SIGINT/SIGTERM; when o.Exe holds a new release it shuts down and
@@ -1231,6 +1282,7 @@ func listenAndServe(ctx context.Context, stop func(), ln net.Listener, cfg serve
 		startScreenshotCleanup(base, screenshotPruneInterval, time.Now, func(err error) {
 			fmt.Fprintf(os.Stderr, "⚠ dev serve: prune screenshots: %v\n", err)
 		})
+		go cleanState(base, screenshotPruneInterval, time.Now, stateclean.SinceBoot, os.Stderr)
 	}
 	var drainerDone chan struct{}
 	if cfg.ManagerDrainer != nil {
@@ -1239,6 +1291,9 @@ func listenAndServe(ctx context.Context, stop func(), ln net.Listener, cfg serve
 			defer close(drainerDone)
 			cfg.ManagerDrainer(base, actions)
 		}()
+	}
+	if cfg.QuestionsRun != nil {
+		go cfg.QuestionsRun(base)
 	}
 	h := serve.Handler(cfg)
 	counted := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

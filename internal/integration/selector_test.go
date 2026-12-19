@@ -60,10 +60,13 @@ func TestSelectorStart(t *testing.T) {
 	w2 := start("plain", "w2", "--kind", "scoped-code", "--item", "8")
 	check(t, "plain's pick", fmt.Sprint(w2["agent"], " ", w2["model"], " ", w2["effort"]), "Claude sonnet medium")
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature")
-	check(t, "reused session against another pick", status+" "+errOut, "1 ❌ session pilot-w1 already runs Codex, not claude\n")
+	if status != "1" || !strings.HasSuffix(errOut, "❌ session pilot-w1 already runs Codex, not claude\n") {
+		t.Errorf("❌ reused session against another pick: exit %s: %s", status, errOut)
+	}
 	_, errOut, status = devAgent(env, "", "start", "pilot", "w1", "--kind", "feature", "--agent", "claude", "--model", "opus")
-	check(t, "reused session against another pick's flags", status+" "+errOut,
-		"1 ❌ session pilot-w1 was started with --model gpt-6.3-astra, not opus: --model and --effort only apply to a new session\n")
+	if status != "1" || !strings.HasSuffix(errOut, "❌ session pilot-w1 was started with --model gpt-6.3-astra, not opus: --model and --effort only apply to a new session\n") {
+		t.Errorf("❌ reused session against another pick's flags: exit %s: %s", status, errOut)
+	}
 	// Refused before openProject, which would make the missing worktree again
 	gone := filepath.Join(pilot, ".claude", "worktrees", "w1")
 	if err := os.Rename(gone, gone+".away"); err != nil {
@@ -87,10 +90,18 @@ func TestSelectorStart(t *testing.T) {
 	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w2", "--kind", "hardest", "--effort", "medium")
 	check(t, "takeover's effort alone keeps the pick's model", status+" "+errOut,
 		"1 ❌ plain: claude opus medium is outside the hardest row for this project (claude opus high; claude fable medium): pick one of them, or pass --override \"<why>\"\n")
-	out, errOut, status := devAgent(env, "", "start", "--json", "--timeout", "10s", "--from", "plain-w2", "--kind", "hardest", "--agent", "claude", "--effort", "medium", "--item", "8")
+	const whyHint = "add --why limit|stuck|wrong|other"
+	_, errOut, status = devAgent(env, "", "start", "--from", "plain-w2", "--kind", "hardest", "--agent", "claude", "--effort", "medium", "--why", "slow")
+	check(t, "a --why off the list", status+" "+errOut, "1 ❌ --why goes with --from, and is one of limit, stuck, wrong, other\n")
+	_, errOut, status = devAgent(env, "", "start", "plain", "w6", "--why", "stuck")
+	check(t, "--why without --from", status+" "+errOut, "1 ❌ --why goes with --from, and is one of limit, stuck, wrong, other\n")
+	out, errOut, status := devAgent(env, "", "start", "--json", "--timeout", "10s", "--from", "plain-w2", "--kind", "hardest", "--agent", "claude", "--effort", "medium", "--item", "8", "--why", "stuck")
 	var took map[string]any
 	if err := json.Unmarshal([]byte(out), &took); status != "0" || err != nil || !strings.Contains(errOut, "New session: claude fable medium\n") {
 		t.Fatalf("❌ takeover: exit %s, %v: %s", status, err, errOut)
+	}
+	if strings.Contains(errOut, whyHint) {
+		t.Errorf("❌ a takeover with --why reminds of it: %s", errOut)
 	}
 	check(t, "takeover's --agent and --effort reach another model of the row", fmt.Sprint(took["agent"], " ", took["model"], " ", took["effort"]), "Claude fable medium")
 	check(t, "takeover's --item marked", d.T("show-options", "-v", "-t", "=plain-w2:", "@dev_item"), "coord:8")
@@ -113,7 +124,7 @@ func TestSelectorStart(t *testing.T) {
 			Item                                       int
 			Reused                                     bool
 			Delivered                                  *bool
-			Override                                   string
+			Override, Why                              string
 		}
 		if err := json.Unmarshal([]byte(l), &e); err != nil {
 			t.Fatalf("❌ log line %q: %v", l, err)
@@ -125,6 +136,9 @@ func TestSelectorStart(t *testing.T) {
 		if e.Delivered != nil {
 			line += fmt.Sprintf(" delivered=%v", *e.Delivered)
 		}
+		if e.Why != "" {
+			line += " why=" + e.Why
+		}
 		lines = append(lines, line)
 	}
 	check(t, "selector log", strings.Join(lines, "\n"), strings.Join([]string{
@@ -132,7 +146,7 @@ func TestSelectorStart(t *testing.T) {
 		"start plain-w2 scoped-code claude sonnet medium pick=claude item=8 reused=false",
 		"start pilot-w1 scoped-code codex gpt-6.3-astra medium pick= item=0 reused=true",
 		"close plain-w2     pick= item=0 reused=false delivered=false",
-		"takeover plain-w2 hardest claude fable medium pick=claude item=8 reused=false",
+		"takeover plain-w2 hardest claude fable medium pick=claude item=8 reused=false why=stuck",
 		"start plain-w3 none claude haiku  pick= item=0 reused=false",
 		"start plain-w3 scoped-code claude haiku  pick= item=0 reused=true",
 		"close plain-w3     pick= item=0 reused=false delivered=true",
@@ -199,13 +213,16 @@ func TestSelectorStart(t *testing.T) {
 	if status != "2" || !strings.Contains(errOut, "dev agent start plain w8 ") || !strings.Contains(errOut, "--kind scoped-code") || !strings.Contains(errOut, "--change hard --reason race") {
 		t.Errorf("❌ a timed-out takeover: exit %s: %s", status, errOut)
 	}
+	if !strings.Contains(errOut, whyHint) {
+		t.Errorf("❌ a takeover without --why doesn't remind of it: %s", errOut)
+	}
 	log, err := os.ReadFile(filepath.Join(d.tmp, "state", "dev", "selector.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{`"event":"start","session":"plain-w7"`, `"event":"takeover","session":"plain-w8"`} {
 		if !slices.ContainsFunc(strings.Split(string(log), "\n"), func(l string) bool {
-			return strings.Contains(l, want) && strings.Contains(l, `"kind":"scoped-code"`) &&
+			return strings.Contains(l, want) && strings.Contains(l, `"kind":"scoped-code"`) && !strings.Contains(l, `"why"`) &&
 				(!strings.Contains(want, "takeover") || strings.Contains(l, `"reason":"race"`))
 		}) {
 			t.Errorf("❌ no line %s with its kind: %s", want, log)

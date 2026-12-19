@@ -663,22 +663,62 @@ func TestHandOnCardFromFile(t *testing.T) {
 	if !owed() {
 		t.Error("❌ a compaction loses the approval not sent yet")
 	}
-	// Taken back, the approval is gone; approved again, the new one counts
+	// Taken back, the approval is revoked (retained as evidence) and rejected; approved again, only the new one is valid.
 	r.must("", "todo", "reopen", "manager", "1", "--question", handOnQ)
 	if owed() {
 		t.Error("❌ an approval taken back is still owed")
 	}
-	if stderr, err := send(); err == nil || !strings.Contains(stderr, "unknown approval id") {
+	if stderr, err := send(); err == nil || !strings.Contains(stderr, "approval revoked before delivery") {
 		t.Errorf("❌ sent on an approval taken back: %v %q", err, stderr)
 	}
 	approve()
 	// Its note waits: the stub manager confirms no batch
 	files, _ := filepath.Glob(filepath.Join(r.state, "dev", "handoffs", "*.approvals.json"))
-	var left []struct{ ID string }
-	if data, err := os.ReadFile(strings.Join(files, "")); err != nil || json.Unmarshal(data, &left) != nil || len(left) != 1 || left[0].ID == id {
-		t.Fatalf("❌ approvals after a new one: %v %s", err, data)
+	if len(files) != 1 {
+		t.Fatalf("❌ approvals files after re-approval: %v", files)
 	}
-	id = left[0].ID
+	var records []struct {
+		ID         string `json:"id"`
+		TargetBoss string `json:"target_boss"`
+		ConsumedAt int64  `json:"consumed_at"`
+		SentAt     int64  `json:"sent_at"`
+		RevokedAt  int64  `json:"revoked_at"`
+	}
+	data, err := os.ReadFile(files[0])
+	if err != nil || json.Unmarshal(data, &records) != nil {
+		t.Fatalf("❌ reading approvals after re-approval: %v %s", err, data)
+	}
+	if len(records) != 2 {
+		t.Fatalf("❌ expected 2 approval records (1 revoked + 1 active), got %d: %s", len(records), data)
+	}
+	var revokedOld bool
+	var newID string
+	for _, rec := range records {
+		switch {
+		case rec.ID == id:
+			if rec.RevokedAt == 0 {
+				t.Fatalf("❌ prior approval %s was not marked revoked: %s", id, data)
+			}
+			revokedOld = true
+		case rec.RevokedAt == 0:
+			if newID != "" {
+				t.Fatalf("❌ multiple unrevoked approvals after re-approval: %s", data)
+			}
+			if rec.ID == "" || rec.ConsumedAt != 0 || rec.SentAt != 0 || rec.TargetBoss != "boss-dev" {
+				t.Fatalf("❌ unexpected new approval record: %+v (%s)", rec, data)
+			}
+			newID = rec.ID
+		default:
+			t.Fatalf("❌ unexpected extra revoked approval record: %+v (%s)", rec, data)
+		}
+	}
+	if !revokedOld || newID == "" {
+		t.Fatalf("❌ approvals after re-approval missing revoked old=%v or newID=%q: %s", revokedOld, newID, data)
+	}
+	if stderr, err := send(); err == nil || !strings.Contains(stderr, "approval revoked before delivery") {
+		t.Errorf("❌ revoked approval accepted after re-approval: %v %q", err, stderr)
+	}
+	id = newID
 	if stderr, err := send(); err != nil {
 		t.Fatalf("❌ the approved brief: %v %s", err, stderr)
 	}

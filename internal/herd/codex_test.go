@@ -13,6 +13,8 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/inbox"
+	"github.com/ppf/dev/internal/managerhome"
 	"github.com/ppf/dev/internal/tmux"
 )
 
@@ -85,7 +87,7 @@ func TestCodexArgv(t *testing.T) {
 		}
 		return "/sock/dir/default\n", nil
 	})
-	argv, err := codexArgv(c, repo, prompt, "-m", "gpt-x")
+	argv, err := codexArgv(c, repo, prompt, nil, "-m", "gpt-x")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,12 +142,197 @@ func TestCodexArgv(t *testing.T) {
 	}
 	// Outside a repository: no git root
 	plain := t.TempDir()
-	if argv, err = codexArgv(c, plain, prompt); err != nil {
+	if argv, err = codexArgv(c, plain, prompt, nil); err != nil {
 		t.Fatal(err)
 	}
 	want[real] = "read"
 	delete(want, gitDir)
 	if got := profile(argv); !maps.Equal(got, want) {
 		t.Errorf("outside a repository: %q, want %q", got, want)
+	}
+}
+
+func TestCodexCoordinatorGlobalRules(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	scope := filepath.Join(dir, "dev/memory/_global")
+	if err := os.MkdirAll(scope, 0700); err != nil {
+		t.Fatal(err)
+	}
+	prompt := filepath.Join(dir, "prompt")
+	if err := os.WriteFile(prompt, []byte("role"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(scope, "AGENTS.md")
+	if err := os.Symlink(prompt, path); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	if _, err := codexCommand(nil, "boss-codex", prompt, "", &home); err == nil {
+		t.Fatal("accepted redirected global rules")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	const global = "The violet heron counts 734 lanterns.\n"
+	if err := os.WriteFile(path, []byte(global), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"boss-codex", "manager-codex"} {
+		argv, err := codexCommand(nil, role, prompt, "dev", &home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := os.ReadFile(argv[3])
+		var got struct{ V string }
+		if _, decErr := toml.Decode("v = "+string(data), &got); err != nil || decErr != nil || got.V != global+"\n\nrole" {
+			t.Errorf("%s instructions = %q, %v, %v", role, got.V, err, decErr)
+		}
+	}
+	if err := os.Symlink(path, filepath.Join(home, "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	c := tmux.NewFake(func([]string) (string, error) { return "/bin/sh\nCODEX_HOME=" + home, nil })
+	argv, err := codexCommand(c, "boss-codex", prompt, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(argv[3]); err != nil || string(data) != `"role"` {
+		t.Fatalf("native link: %q, %v", data, err)
+	}
+	if err := os.WriteFile(path, []byte("password = "+strings.Repeat("b", 24)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codexCommand(c, "boss-codex", prompt, "", nil); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("native link bypassed secret scan: %v", err)
+	}
+}
+
+func TestCodexManagerRoleAtCreation(t *testing.T) {
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	home, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	failed := errors.New("stop after session creation")
+	sawNewSession := false
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "has-session":
+			return "", errors.New("missing")
+		case "start-server":
+			return "/bin/sh\n", nil
+		case "new-session":
+			sawNewSession = true
+			line := strings.Join(args, " ")
+			for _, part := range []string{"developer_instructions=", OptAgent + " codex", OptPane + " " + RoleCoordinator, OptHerd + " 1", inbox.OptCodexHome + " " + home, tmux.ShellJoin("env", "CODEX_HOME="+home), CodexManagerEnv + "="} {
+				if !strings.Contains(line, part) {
+					t.Errorf("first tmux command lacks %q", part)
+				}
+			}
+			return "%1\t$1\t100\n", nil
+		default:
+			return "", failed
+		}
+	})
+	if _, _, err := OpenManagerBackground(c, t.TempDir(), agent.Codex, agent.Start{}); sawNewSession || err == nil {
+		t.Fatal("launched without a home")
+	}
+	if _, _, err := OpenManagerBackgroundWithCodexHome(c, t.TempDir(), agent.Codex, &home, agent.Start{}); !sawNewSession || !errors.Is(err, failed) {
+		t.Fatalf("new-session reached: %v, error: %v", sawNewSession, err)
+	}
+}
+
+func TestManagerWorkerClosure(t *testing.T) {
+	for _, s := range []string{"dev agent close <worker>", "closing a clean worker", "cleaning up workers"} {
+		if strings.Contains(CodexManagerPrompt, s) || !strings.Contains(managerPrompt, s) {
+			t.Errorf("worker closure rule %q must be exclusive to Claude and agy", s)
+		}
+	}
+	if !strings.Contains(CodexManagerPrompt, "Only the project boss closes workers") {
+		t.Error("missing worker owner")
+	}
+}
+
+func TestCodexManagerBossActions(t *testing.T) {
+	for _, rule := range []string{"clearing a boss by the procedure", "dev todo --boss boss-<project> add", "dev agent stop [id]"} {
+		if strings.Contains(CodexManagerPrompt, rule) || !strings.Contains(managerPrompt, rule) {
+			t.Errorf("unexpected manager scope for %q", rule)
+		}
+	}
+	for _, rule := range []string{`Pass a "may be cleared" note to the user`, `on your own list with todo_add (text: "<file what on boss-<project> at its next start>", on: "boss")`, "reopening the confirmed hand-on card", "on the /manager page or in the session via dev goto <session>", "dev_manager", "boss_last_session", "the now tool"} {
+		if !strings.Contains(CodexManagerPrompt, rule) {
+			t.Errorf("missing Codex manager rule %q", rule)
+		}
+	}
+}
+
+func TestCodexManagerArgsStartAndResume(t *testing.T) {
+	state, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	home, err := managerhome.Prepare()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := tmux.NewFake(func(args []string) (string, error) { return "/bin/sh\n", nil })
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"start", nil},
+		{"resume", []string{"resume", "019a-thread"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd, err := coordinatorCmd(c, Manager, t.TempDir(), agent.Codex, &home, tc.args...)
+			if err != nil {
+				t.Fatalf("coordinatorCmd(%s): %v", tc.name, err)
+			}
+			joined := strings.Join(cmd, " ")
+			for _, want := range []string{
+				tmux.ShellJoin("--sandbox", "read-only"),
+				tmux.ShellJoin("--disable", "shell_tool"),
+				tmux.ShellJoin("--disable", "unified_exec"),
+				tmux.ShellJoin("--disable", "multi_agent"),
+				tmux.ShellJoin("--disable", "goals"),
+				tmux.ShellJoin("--disable", "view_image"),
+				tmux.ShellJoin("--disable", "tui_workspace"),
+				tmux.ShellJoin("--disable", "apps"),
+				tmux.ShellJoin("--disable", "plugins"),
+				`approval_policy="never"`,
+				tmux.ShellJoin("--disable", "image_generation"),
+				"agents.enabled=false",
+				`mcp_servers.codex_tui={command="/usr/bin/false",enabled=false}`,
+				"model_catalog_json=",
+				`model="` + CodexManagerModel + `"`,
+				`web_search="disabled"`,
+				"export " + agent.MarkerEnv + "=" + agent.Codex + " " + CodexManagerEnv + "=",
+				"mcp_servers." + CodexManagerMCPServer + "=",
+				`args=["manager", "mcp"]`,
+				`default_tools_approval_mode="approve",required=true`,
+				`"` + CodexManagerEnv + `"`,
+				`"TMUX_PANE"`,
+				`"CODEX_HOME"`,
+			} {
+				if !strings.Contains(joined, want) {
+					t.Errorf("%s command missing %q\ncmd=%s", tc.name, want, joined)
+				}
+			}
+			if _, err := coordinatorCmd(c, Manager, t.TempDir(), agent.Codex, &home, append(tc.args, "-m", "gpt-9")...); err == nil || !strings.Contains(err.Error(), "runs only on "+CodexManagerModel) {
+				t.Errorf("another model: %v", err)
+			}
+			if tc.name == "resume" && !strings.Contains(joined, tmux.ShellJoin("resume", "019a-thread")) {
+				t.Errorf("resume command missing resume args: %s", joined)
+			}
+		})
 	}
 }

@@ -1017,7 +1017,7 @@ func (m Model) facts(in int, now time.Time) []string {
 		facts = append(facts, [2]string{"ticked", t})
 	}
 	if it.Until != 0 {
-		if it.Overdue && (it.Due == 0 || now.Unix() < it.Due) {
+		if it.Overdue && now.Unix() >= it.Until {
 			facts = append(facts, [2]string{"until", sidebar.Gold + "overdue since " + wait.Clock(time.Unix(it.Until, 0), now) + reset})
 		} else {
 			label := "ticks itself "

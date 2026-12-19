@@ -29,11 +29,11 @@ func TestSwapRealBuilds(t *testing.T) {
 	clone := filepath.Join(dir, "clone")
 	run(t, "", "git", "clone", "--quiet", root, clone)
 	exe := filepath.Join(dir, "bin", "dev")
-	run(t, clone, "go", "build", "-o", exe, ".")
+	run(t, clone, "go", "build", "-ldflags=-X=github.com/ppf/dev/internal/notify.underTest=1", "-o", exe, ".")
 	run(t, clone, "git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false",
 		"-c", "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "-m", "next")
 	next := filepath.Join(dir, "next")
-	run(t, clone, "go", "build", "-o", next, ".")
+	run(t, clone, "go", "build", "-ldflags=-X=github.com/ppf/dev/internal/notify.underTest=1", "-o", next, ".")
 
 	oldV := strings.TrimSpace(run(t, "", exe, "--version"))
 	newV := strings.TrimSpace(run(t, "", next, "--version"))

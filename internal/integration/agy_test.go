@@ -202,6 +202,10 @@ func main() {
 		fmt.Print("gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\n" + os.Getenv("DEV_STUB_MODELS"))
 		return
 	}
+	if os.Getenv("DEV_STUB_GO") != "" {
+		out, err := exec.Command("go", "run", ".").CombinedOutput()
+		logf(fmt.Sprintf("child %s %v", strings.TrimSpace(string(out)), err))
+	}
 	logf("agy " + strings.Join(os.Args[1:], " "))
 	// As agy, which draws a pasted draft in its input box: the tty's echo would print it under the footer
 	echo := exec.Command("stty", "-echo")

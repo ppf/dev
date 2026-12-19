@@ -1151,17 +1151,27 @@ func TestNeedsQuiet(t *testing.T) {
 // An overdue item or ask reaches its TO DO row as overdue.
 func TestNeedItemsOverdue(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
+	merged := &sidebar.Check{Kind: sidebar.CheckMerged, PR: 418, Since: now.Unix() - 2400}
 	items := needItems([]todo.Shown{
 		{ID: 1, Text: "mail", Until: now.Unix() - 7200, Overdue: true, Status: sidebar.StatusYours, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
 		{ID: 2, Text: "ask?", Options: []string{"Yes", "No"}, Until: now.Unix() - 7200, Overdue: true, Status: sidebar.StatusDecide, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
+		{ID: 3, Text: "cert", Due: now.Unix() - 7200, Overdue: true, Status: sidebar.StatusYours, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
+		{ID: 4, Text: "pr", Due: now.Unix() - 7200, Overdue: true, Check: merged, Status: sidebar.StatusYours, Placement: todo.Placement{Column: sidebar.ColumnTodo}},
 	})
 	rows := sidebar.NeedRows(nil, []sidebar.NeedList{{Boss: "boss-a", Items: items}}, "")
-	if len(rows) != 2 {
+	if len(rows) != 4 {
 		t.Fatalf("rows: %+v", rows)
 	}
 	for _, r := range rows {
-		if r.Age(now) != "overdue 2h" {
-			t.Errorf("#%d age %q", r.ID, r.Age(now))
+		want := "overdue 2h"
+		if r.ID == 4 {
+			want = "overdue 2h · #418 merged 40m"
+			if got, _ := (needRow{NeedRow: r}).right(now, false); got != "overdue 2h · ⚠ #418 merged 40m" {
+				t.Errorf("#4 right = %q, want single check", got)
+			}
+		}
+		if r.Age(now) != want {
+			t.Errorf("#%d age %q, want %q", r.ID, r.Age(now), want)
 		}
 	}
 }
@@ -1202,5 +1212,23 @@ func TestNeedsAnswerClosedAndHandOn(t *testing.T) {
 				t.Errorf("closed %v, hand-on %v: answered %v opened %v", closed, handOn, answered, opened)
 			}
 		}
+	}
+}
+
+// An OpenCode worker's permission prompt is answered from the board, its question tool's form is not.
+func TestOpenCodeAsksNotForm(t *testing.T) {
+	t1 := tile{deciding: true}
+	t1.sess.Agent = "OpenCode"
+	if !openCodeAsks(t1) {
+		t.Error("a permission prompt isn't the board's to answer")
+	}
+	t1.question = agent.OpenCodeForm([]agent.Ask{{Question: "Which?"}})
+	if openCodeAsks(t1) {
+		t.Error("a form is the board's to answer")
+	}
+	// Under older plan rules the question tool itself asks for permission
+	t1.question = agent.OpenCodeQuestion(agent.OpenCodeAsk, []string{"*"})
+	if !openCodeAsks(t1) {
+		t.Error("a permission prompt for the question tool isn't the board's to answer")
 	}
 }

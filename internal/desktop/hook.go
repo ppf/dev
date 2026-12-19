@@ -191,9 +191,12 @@ func updateExisting(path string, f func(*Hook) error) error {
 		break
 	}
 	defer func() { _ = lock.Close() }()
-	h, readErr := ReadHook(path)
+	h, err := ReadHook(path)
+	if err != nil {
+		return err
+	}
 	if err := f(&h); err != nil {
-		return errors.Join(readErr, err)
+		return err
 	}
 	data, err := json.Marshal(h)
 	if err != nil {
@@ -201,9 +204,9 @@ func updateExisting(path string, f func(*Hook) error) error {
 	}
 	tmp := path + ".tmp"
 	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return errors.Join(readErr, err)
+		return err
 	}
-	return errors.Join(readErr, os.Rename(tmp, path))
+	return os.Rename(tmp, path)
 }
 
 // RecordQuestion records what the dialog a `dev question` hook reports asks in its session's hook file. A

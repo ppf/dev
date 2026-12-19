@@ -44,6 +44,78 @@ func TestClassifyPanelGoldenAgy(t *testing.T) {
 			hookState: agent.Idle,
 			want:      PanelTerminalDraft,
 		},
+		{
+			name:      "agy collapsed 1 media attached above top rule",
+			capture:   "\n  ▸ 📎 1 media attached (file, 75 B, image/png)  (ctrl+o to expand)\n" + rule + "\n> \x1b[90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\x1b[39m\n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelTerminalDraft,
+		},
+		{
+			name:      "agy collapsed 4 media attached above top rule",
+			capture:   "\n  ▸ 📎 4 media attached  (ctrl+o to expand)\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelTerminalDraft,
+		},
+		{
+			name:      "agy narrow wrapped collapsed media bar",
+			capture:   "\n  ▸ 📎 1 media attached (file, 75 B,\n    image/png) (ctrl+o to\n    expand)\n" + rule + "\n> \n" + rule + "\n? for shortcuts\n",
+			hookState: agent.Idle,
+			want:      PanelTerminalDraft,
+		},
+		{
+			name:      "agy expanded ctrl+o media tray above top rule",
+			capture:   "\n  ▾ 📎 2 Media(s) attached\n    1. file · 75 B · image/png\n    2. file · 75 B · image/png\n  (ctrl+o to collapse)\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelTerminalDraft,
+		},
+		{
+			name:      "agy earlier turn media summary separated by blank line is ready",
+			capture:   "> earlier turn\n  ▸ 📎 4 image(s) (1.9 MB)  (ctrl+o to expand)\n\nDone.\n\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelReady,
+		},
+		{
+			name:      "agy submitted turn media summary directly above top rule is ready (no attached)",
+			capture:   "> earlier turn\n  ▸ 📎 4 image(s) (1.9 MB)  (ctrl+o to expand)\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelReady,
+		},
+		{
+			name:      "agy submitted turn summary followed by prose saying attached directly above box is ready",
+			capture:   "> earlier turn\n  ▸ 📎 4 image(s) (1.9 MB)  (ctrl+o to expand)\n  Files attached successfully.\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelReady,
+		},
+		{
+			name:      "agy wrapped pending media header with count and label is terminal_draft",
+			capture:   "\n  ▸ 📎 1 media\n    attached (file, 75 B,\n    image/png) (ctrl+o to\n    expand)\n" + rule + "\n> \n" + rule + "\n? for shortcuts\n",
+			hookState: agent.Idle,
+			want:      PanelTerminalDraft,
+		},
+		{
+			name:      "agy pending header followed by trailing prose is ready",
+			capture:   "\n  ▸ 📎 1 media attached (file, 75 B, image/png)  (ctrl+o to expand)\n  Trailing prose line.\n" + rule + "\n> \n" + rule + "\n? for shortcuts\n",
+			hookState: agent.Idle,
+			want:      PanelReady,
+		},
+		{
+			name:      "agy news banner directly above pending media bar is terminal_draft",
+			capture:   "┃ New model available  esc to dismiss ┃\n  ▸ 📎 1 media attached (file, 75 B, image/png)  (ctrl+o to expand)\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelTerminalDraft,
+		},
+		{
+			name:      "agy paperclip without ctrl+o hint is ready",
+			capture:   "  ▸ 📎 1 media attached\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelReady,
+		},
+		{
+			name:      "agy tall expanded ctrl+o media tray (>16 lines) is terminal_draft",
+			capture:   "\n  ▾ 📎 18 Media(s) attached\n" + strings.Repeat("    1. file · 75 B · image/png\n", 18) + "  (ctrl+o to collapse)\n" + rule + "\n> \n" + rule + "\n? for shortcuts   auto · Gemini 4 Neon · medium\n",
+			hookState: agent.Idle,
+			want:      PanelTerminalDraft,
+		},
 
 		// Dialogs -> dialog
 		{name: "agy-permission", file: "agy-permission", hookState: agent.Waiting, waitingFor: agent.PermissionPrompt, want: PanelDialog},

@@ -31,6 +31,7 @@ type bossItem struct {
 	Done     bool          `json:"done"`
 	Quiet    bool          `json:"quiet"`
 	Added    int64         `json:"added"`
+	StartAt  int64         `json:"start_at"`
 	Doing    *todo.Doing   `json:"doing"`
 	Assignee todo.Assignee `json:"assignee"`
 }
@@ -88,7 +89,13 @@ func workerRows(workers []control.Agent, list bossItems, scrub func(string) stri
 		if name == "" || names[name] > 1 {
 			name = a.Session
 		}
-		w := serve.RunningWorker{Name: name, State: workerState(a), Agent: a.Label}
+		w := serve.RunningWorker{Name: name, State: workerState(a), Agent: a.Label, Model: a.Model, Effort: a.Effort, ActiveAt: a.ActiveAt}
+		if w.State == "working" {
+			w.StuckSince = a.StuckSince
+		}
+		if a.Progress != nil && a.Progress.Of != nil {
+			w.StepsDone, w.Steps = a.Progress.Of[0], a.Progress.Of[1]
+		}
 		if it, ok := itemOf(list, a.Session); ok {
 			w.Task = scrub(it.Text)
 			if w.State == "idle" && it.Status == todo.StatusBlocked {
@@ -145,7 +152,7 @@ func bossLine(b serve.RunningBoss, own control.Agent, workers []control.Agent, l
 		return state
 	}
 
-	if n, titles := waitingOnUser(own, workers, list); n > 0 {
+	if n, titles := waitingOnUser(own, workers, list, now); n > 0 {
 		return &serve.BossLine{Kind: serve.BossLineAsks, Text: fmt.Sprintf("Czeka na Ciebie: %d", n), Titles: titles}
 	}
 	if line := limitLine(workers, list, now); line != nil {
@@ -222,9 +229,9 @@ func rankOf(a control.Agent) sidebar.Rank {
 	return s.Rank()
 }
 
-func waitingOnUser(own control.Agent, workers []control.Agent, list bossItems) (n int, titles []string) {
+func waitingOnUser(own control.Agent, workers []control.Agent, list bossItems, now time.Time) (n int, titles []string) {
 	for _, it := range list.Items {
-		if !it.Done && it.Status == todo.StatusDecide {
+		if !it.Done && it.Status == todo.StatusDecide && it.StartAt <= now.Unix() {
 			n++
 			titles = append(titles, it.Text)
 		}

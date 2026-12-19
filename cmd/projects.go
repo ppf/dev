@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 func newListCmd() *cobra.Command {
@@ -35,6 +36,9 @@ func newImportCmd() *cobra.Command {
 		Short: "Convert ~/.tmux/sessions/projects.conf to projects.toml",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if err := refuseCodexManager(tmux.New(), "dev import-projects"); err != nil {
+				return err
+			}
 			if from == "" {
 				home, err := os.UserHomeDir()
 				if err != nil {

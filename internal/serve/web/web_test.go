@@ -1,6 +1,7 @@
 package web
 
 import (
+	"encoding/json"
 	"io"
 	"io/fs"
 	"net/http"
@@ -165,5 +166,37 @@ func TestManagerRouteAndAssets(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestManifest(t *testing.T) {
+	srv := httptest.NewServer(Handler())
+	defer srv.Close()
+	res, err := http.Get(srv.URL + "/manifest.webmanifest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]string
+	err = json.NewDecoder(res.Body).Decode(&m)
+	if cerr := res.Body.Close(); err == nil {
+		err = cerr
+	}
+	if res.StatusCode != http.StatusOK || res.Header.Get("Content-Type") != "application/manifest+json" {
+		t.Fatalf("%d %q, want 200 application/manifest+json", res.StatusCode, res.Header.Get("Content-Type"))
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for k, want := range map[string]string{"display": "standalone", "start_url": "/manager", "scope": "/"} {
+		if m[k] != want {
+			t.Errorf("%s: %q, want %q", k, m[k], want)
+		}
+	}
+	page, err := fs.ReadFile(static, "static/manager.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(page), `<link rel="manifest" href="manifest.webmanifest">`) {
+		t.Error("manager.html doesn't link the manifest")
 	}
 }

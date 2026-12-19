@@ -130,6 +130,73 @@ func ScopeDir(root, scope string) (string, error) {
 	return filepath.Join(root, scope), nil
 }
 
+// CheckScopeContained verifies that root (if present) and <root>/<scope> (if present) are real directories
+// (not symlinks) with the resolved scope directory directly under the resolved root, and that its MEMORY.md
+// index (if present) is a regular file (not a symlink) contained within the scope directory.
+func CheckScopeContained(root, scope string) error {
+	dir, err := ScopeDir(root, scope)
+	if err != nil {
+		return err
+	}
+	root = filepath.Clean(root)
+	fiRoot, err := os.Lstat(root)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("memory: stat root: %w", err)
+	}
+	if fiRoot.Mode()&os.ModeSymlink != 0 {
+		return errors.New("memory: memory root is a symlink")
+	}
+	if !fiRoot.IsDir() {
+		return errors.New("memory: memory root is not a directory")
+	}
+	fiDir, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("memory: stat scope %s: %w", scope, err)
+	}
+	if fiDir.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("memory: scope %q is a symlink, refusing redirected scope directory", scope)
+	}
+	if !fiDir.IsDir() {
+		return fmt.Errorf("memory: scope %s is not a directory", scope)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("memory: resolve root: %w", err)
+	}
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("memory: resolve scope %s: %w", scope, err)
+	}
+	rel, err := filepath.Rel(resolvedRoot, resolvedDir)
+	if err != nil || rel != scope {
+		return fmt.Errorf("memory: scope %q escapes memory root", scope)
+	}
+	idxPath := filepath.Join(dir, IndexFile)
+	ifi, err := os.Lstat(idxPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("memory: stat %s index: %w", scope, err)
+	}
+	if ifi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("memory: %s/%s is a symlink, refusing redirected index", scope, IndexFile)
+	}
+	if !ifi.Mode().IsRegular() {
+		return fmt.Errorf("memory: %s/%s is not a regular file", scope, IndexFile)
+	}
+	if _, ok := safeSubpath(dir, idxPath); !ok {
+		return fmt.Errorf("memory: %s/%s escapes scope directory", scope, IndexFile)
+	}
+	return nil
+}
+
 // ListScopes returns sorted scope directories under root, or nil when root does not exist.
 func ListScopes(root string) ([]string, error) {
 	if root == "" {
@@ -283,6 +350,12 @@ func SetTopicWithOptions(root, scope string, t Topic, opts SetOptions, now time.
 	if t.Type != "" && !slices.Contains(validTypes, t.Type) {
 		return "", 0, fmt.Errorf("memory: invalid type %q (want one of %s)", t.Type, strings.Join(validTypes, ", "))
 	}
+	if err := CheckScopeContained(root, scope); err != nil {
+		return "", 0, err
+	}
+	if err := checkRegularFile(dir, t.File, true); err != nil {
+		return "", 0, err
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", 0, fmt.Errorf("memory: create scope dir %s: %w", scope, err)
 	}
@@ -290,6 +363,12 @@ func SetTopicWithOptions(root, scope string, t Topic, opts SetOptions, now time.
 	targetPath := filepath.Join(dir, t.File)
 
 	err = withScopeLock(dir, func() error {
+		if err := CheckScopeContained(root, scope); err != nil {
+			return err
+		}
+		if err := checkRegularFile(dir, t.File, true); err != nil {
+			return err
+		}
 		if !opts.Replace {
 			if existing, rerr := readTopicFile(targetPath, id); rerr == nil {
 				if !opts.NameSet {
@@ -339,10 +418,19 @@ func RemoveTopic(root, scope, topic string) error {
 	}
 	file := id + ".md"
 	path := filepath.Join(dir, file)
-	if _, err := os.Stat(path); err != nil {
+	if err := CheckScopeContained(root, scope); err != nil {
+		return err
+	}
+	if err := checkRegularFile(dir, file, false); err != nil {
 		return err
 	}
 	return withScopeLock(dir, func() error {
+		if err := CheckScopeContained(root, scope); err != nil {
+			return err
+		}
+		if err := checkRegularFile(dir, file, true); err != nil {
+			return err
+		}
 		if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
@@ -547,6 +635,9 @@ func writeYAMLField(b *strings.Builder, key, val string) {
 }
 
 func upsertIndexLocked(dir string, t Topic) (int, error) {
+	if err := checkRegularFile(dir, IndexFile, true); err != nil {
+		return 0, err
+	}
 	indexPath := filepath.Join(dir, IndexFile)
 	existing, err := os.ReadFile(indexPath)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -587,6 +678,9 @@ func upsertIndexLocked(dir string, t Topic) (int, error) {
 }
 
 func removeFromIndexLocked(dir, file string) error {
+	if err := checkRegularFile(dir, IndexFile, true); err != nil {
+		return err
+	}
 	indexPath := filepath.Join(dir, IndexFile)
 	data, err := os.ReadFile(indexPath)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -629,8 +723,11 @@ func withScopeLock(dir string, fn func() error) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
+	if err := checkRegularFile(dir, ".memory.lock", true); err != nil {
+		return err
+	}
 	lockPath := filepath.Join(dir, ".memory.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o644)
 	if err != nil {
 		return err
 	}
@@ -661,6 +758,30 @@ func atomicWriteFile(path string, data []byte, mode fs.FileMode) error {
 	if werr != nil || cerr != nil {
 		_ = os.Remove(tmpName)
 		return errors.Join(werr, cerr)
+	}
+	return nil
+}
+
+func checkRegularFile(dir, file string, allowMissing bool) error {
+	path := filepath.Join(dir, file)
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		if allowMissing {
+			return nil
+		}
+		return err
+	}
+	if err != nil {
+		return fmt.Errorf("memory: stat %s: %w", file, err)
+	}
+	if fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("memory: %s is a symlink, refusing redirected file", file)
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("memory: %s is not a regular file", file)
+	}
+	if _, ok := safeSubpath(dir, path); !ok {
+		return fmt.Errorf("memory: %s escapes scope directory", file)
 	}
 	return nil
 }

@@ -82,7 +82,7 @@ PR #335 · terminal#158
 ## Open threads
 Answer or close each on your turn: dev agent reply <id> "<text>" closes it (--more keeps it open); one waiting on the other boss: ask again or close it.
 - m840 with manager, your turn: Release when?
-1 idle over 24 h left out: dev agent messages lists them.
+1 open thread(s) quiet over 24 h left out: dev agent messages lists them.
 
 ## Left from the session before, still open
 - #314 Finding: the board asks to pair
@@ -398,8 +398,8 @@ func TestOpenThreads(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	post("manager", "boss-x", "Old question\nmore", false, now.Add(-48*time.Hour)) // m1: open, from an earlier session
-	post("boss-x", "boss-y", "Closed one", false, now)                             // m2: closed by m3
+	post("manager", "boss-x", "Old question\nstill open?", false, now.Add(-48*time.Hour)) // m1: open, a question from an earlier session
+	post("boss-x", "boss-y", "Closed one", false, now)                                    // m2: closed by m3
 	if _, err := store.Reply("boss-y", "m2", "Done", true, now, nil); err != nil {
 		t.Fatal(err)
 	}
@@ -529,11 +529,11 @@ func TestManagerLastLineHandoff(t *testing.T) {
 		}
 	}
 	send("boss-dev", Manager, "Old news", true, 13*time.Hour)
-	send("boss-dev", Manager, "Stale ask", false, 25*time.Hour)
+	send("boss-dev", Manager, "Stale ask?", false, 25*time.Hour)
 	send("boss-dev", Manager, "v0.116.0 live\nmore", true, 11*time.Hour)
 	send("boss-a", "boss-b", "Not yours", true, time.Hour)
 	send("boss-a", Manager, "Fresh ask", false, 23*time.Hour)
-	send(Manager, "boss-c", "Old start", false, 30*time.Hour)
+	send(Manager, "boss-c", "Old start", false, 20*time.Hour)
 	if _, err := store.Reply("boss-c", "m6", "Fresh reply", false, now.Add(-time.Hour), nil); err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestManagerLastLineHandoff(t *testing.T) {
 		"Fyi sent you in the last 12 h, newest first (sent to an earlier session, maybe not to this one):\n- m3 from boss-dev (" +
 		at(11*time.Hour) + "): v0.116.0 live more\n" +
 		"Your open threads: m8 with boss-again, your turn: Still here; m6 with boss-c (closed), your turn: Old start; " +
-		"m5 with boss-a (closed), your turn: Fresh ask. Idle over 24 h and on your turn: m2 with boss-dev (closed), your turn: Stale ask. " +
+		"m5 with boss-a (closed), your turn: Fresh ask. Open threads quiet over 24 h, on your turn: m2 with boss-dev (closed), your turn: Stale ask?. " +
 		answerOpenThreads + " Yours carry --kind; one with a closed boss waits for its next start."
 	if line != want {
 		t.Errorf("line =\n%s\nwant\n%s", line, want)
@@ -591,11 +591,11 @@ func TestManagerLastLineStaleOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.Post("boss-a", Manager, "Old", false, time.Now().Add(-48*time.Hour)); err != nil {
+	if _, err := store.Post("boss-a", Manager, "Old?", false, time.Now().Add(-48*time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	line, err := managerLastLine(c, time.Now())
-	if want := "Idle over 24 h and on your turn: m1 with boss-a (closed), your turn: Old. " + answerOpenThreads +
+	if want := "Open threads quiet over 24 h, on your turn: m1 with boss-a (closed), your turn: Old?. " + answerOpenThreads +
 		" Yours carry --kind; one with a closed boss waits for its next start."; err != nil || line != want {
 		t.Errorf("line = %q, %v; want %q", line, err, want)
 	}
@@ -622,11 +622,11 @@ func TestManagerLastLineUnread(t *testing.T) {
 	}
 }
 
-// With every open thread idle past 24 h, the last-session file only counts them.
+// With every open thread an open question quiet past 24 h, the last-session file only counts them.
 func TestLastSessionTextStaleThreads(t *testing.T) {
 	open := []Thread{{ID: "m1", State: ThreadOpen, Messages: []Msg{{ID: "m1", From: Manager, To: "boss-x", Text: "Old", At: 1000}}}}
 	text := LastSessionText("boss-x", EndedClosed, todo.SessionFacts{Start: 1000, End: 1000 + 25*3600}, nil, nil, nil, open)
-	if want := "## Open threads\n1 idle over 24 h left out: dev agent messages lists them.\n\n## Left"; !strings.Contains(text, want) {
+	if want := "## Open threads\n1 open thread(s) quiet over 24 h left out: dev agent messages lists them.\n\n## Left"; !strings.Contains(text, want) {
 		t.Errorf("text =\n%s\nwant %q", text, want)
 	}
 }
@@ -712,10 +712,10 @@ func TestManagerLastLineLimits(t *testing.T) {
 		}
 	}
 	for i := range idleNamed + 1 {
-		send("boss-a", Manager, "idle "+strconv.Itoa(i), false, staleThread+time.Duration(10-i)*time.Hour)
+		send("boss-a", Manager, "idle "+strconv.Itoa(i)+"?", false, idleThreads+time.Duration(10-i)*time.Hour)
 	}
-	send(Manager, "boss-a", "idle on theirs", false, staleThread+time.Second)
-	send("boss-a", Manager, "just active", false, staleThread)
+	send(Manager, "boss-a", "idle on theirs?", false, idleThreads+time.Second)
+	send("boss-a", Manager, "just active", false, idleThreads)
 	send("boss-a", Manager, "fyi past", true, recentFYIs+time.Second)
 	send("boss-a", Manager, "fyi edge", true, recentFYIs)
 	line, err := managerLastLine(c, now)
@@ -723,8 +723,8 @@ func TestManagerLastLineLimits(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"not running now: boss-edge (", "): fyi edge\n", "Your open threads: m6 with boss-a (closed), your turn: just active. Idle",
-		"your turn: idle 3; ", "your turn: idle 1. ", "2 idle over 24 h left out",
+		"not running now: boss-edge (", "): fyi edge\n", "Your open threads: m6 with boss-a (closed), your turn: just active. Open threads quiet",
+		"your turn: idle 3?; ", "your turn: idle 1?. ", "2 open thread(s) quiet over 24 h left out",
 	} {
 		if !strings.Contains(line, want) {
 			t.Errorf("line lacks %q:\n%s", want, line)
@@ -824,5 +824,113 @@ func TestClosedBossesStartUnread(t *testing.T) {
 	closed, _, err := closedBosses(socket, map[string]bool{}, now)
 	if err == nil || len(closed) != 1 {
 		t.Errorf("closed = %q, %v; want boss-dev and the error", closed, err)
+	}
+}
+
+func TestListAndReadLastSessionGuards(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	dir, err := LastSessionDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock := "/private/tmp/tmux-1/s1"
+	pOK, err := LastSessionPath(sock, "boss-app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pOK, []byte("# boss-app: last session\nOK-DATA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Another server's file must not show up for sock.
+	pOther, _ := LastSessionPath("/private/tmp/tmux-1/s2", "boss-other")
+	if err := os.WriteFile(pOther, []byte("OTHER"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Symlink file and hard-linked file must be skipped on list and refused on read.
+	outside := filepath.Join(t.TempDir(), "secret.md")
+	if err := os.WriteFile(outside, []byte("SECRET"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pSym, _ := LastSessionPath(sock, "boss-sym")
+	if err := os.Symlink(outside, pSym); err != nil {
+		t.Fatal(err)
+	}
+	pHard, _ := LastSessionPath(sock, "boss-hard")
+	if err := os.Link(outside, pHard); err != nil {
+		t.Fatal(err)
+	}
+
+	// Intra-directory symlink pointing to another server's file must also be refused.
+	pIntraSym, _ := LastSessionPath(sock, "boss-intrasym")
+	if err := os.Symlink(filepath.Base(pOther), pIntraSym); err != nil {
+		t.Fatal(err)
+	}
+	// File exceeding 256 KiB cap must be refused on read.
+	pBig, _ := LastSessionPath(sock, "boss-big")
+	if err := os.WriteFile(pBig, make([]byte, maxLastSessionBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Subdirectory named like a last-session file (non-regular) must be refused on read.
+	pSubDir, _ := LastSessionPath(sock, "boss-dir")
+	if err := os.Mkdir(pSubDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := ListLastSessions(sock)
+	if err != nil || !slices.Equal(got, []string{"boss-app", "boss-big"}) {
+		t.Fatalf("ListLastSessions = %v, %v; want [boss-app boss-big]", got, err)
+	}
+	text, err := ReadLastSession(sock, "boss-app")
+	if err != nil || !strings.Contains(text, "OK-DATA") {
+		t.Fatalf("ReadLastSession(boss-app) = %q, %v", text, err)
+	}
+	badCases := []struct {
+		boss string
+		want string
+	}{
+		{"", "invalid boss name"},
+		{"manager", "invalid boss name"},
+		{"app", "invalid boss name"},
+		{"boss-", "invalid boss name"},
+		{"../CLAUDE", "invalid boss name"},
+		{"boss-..", "invalid boss name"},
+		{"boss-a/b", "invalid boss name"},
+		{"boss-a\\b", "invalid boss name"},
+		{"boss-a\nb", "invalid boss name"},
+		{"boss-a@x", "invalid boss name"},
+		{"boss-a b", "invalid boss name"},
+		{"boss-sym", "symlink"},
+		{"boss-intrasym", "symlink"},
+		{"boss-hard", "hard-linked"},
+		{"boss-big", "exceeds"},
+		{"boss-dir", "not a regular file"},
+	}
+	for _, tc := range badCases {
+		if gotText, err := ReadLastSession(sock, tc.boss); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("ReadLastSession(%q) = (%q, %v), want error containing %q", tc.boss, gotText, err, tc.want)
+		}
+	}
+
+	// Symlinked bosses/ directory must be refused by both ListLastSessions and ReadLastSession.
+	symCfg := t.TempDir()
+	realBosses := filepath.Join(t.TempDir(), "real-bosses")
+	if err := os.MkdirAll(realBosses, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(symCfg, "dev", "manager"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realBosses, filepath.Join(symCfg, "dev", "manager", "bosses")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", symCfg)
+	if _, err := ListLastSessions(sock); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("ListLastSessions with symlinked bosses dir = %v, want symlink error", err)
+	}
+	if _, err := ReadLastSession(sock, "boss-app"); err == nil || !strings.Contains(err.Error(), "symlink") {
+		t.Errorf("ReadLastSession with symlinked bosses dir = %v, want symlink error", err)
 	}
 }

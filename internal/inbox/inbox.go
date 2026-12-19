@@ -21,6 +21,7 @@ import (
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/config"
+	"github.com/ppf/dev/internal/control"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/skill"
 	"github.com/ppf/dev/internal/tmux"
@@ -33,6 +34,10 @@ const OptOff = "@dev_boss_inbox"
 
 // OptNote is the pane option holding a worker's latest note (Note.Summary), which the boss previews show.
 const OptNote = "@dev_boss_note"
+
+// OptReview is the pane option holding the review line (selector.ReviewLine's form) a worker's last finished turn
+// ended with, unset when it ended with none: a close reads it without the boss's inbox.
+const OptReview = "@dev_review_line"
 
 // Note kinds.
 const (
@@ -62,6 +67,8 @@ const (
 	CloseIt = "may be closed"
 	// Channel is new messages in one of the project's channels (dev channels poll): the channel's name and its IDs' file
 	Channel = "channel"
+	// Routine is a timed task the user approved (dev routines): its whole text
+	Routine = "routine"
 	// Triage is to the manager: a bot's batch of uncertain cards waiting for its verdicts (dev bot triage send)
 	Triage = "triage batch"
 	// WorkDone is to the manager: a boss ticked a completed item on its list (dev todo done)
@@ -72,7 +79,7 @@ const (
 // workerless reports a kind of note about no worker of the boss's: its line has no worker, its key no dedupe.
 func workerless(kind string) bool {
 	switch kind {
-	case Message, Answered, Start, ToDo, UserOn, User, Channel, Triage:
+	case Message, Answered, Start, ToDo, UserOn, User, Channel, Routine, Triage:
 		return true
 	}
 	return false
@@ -92,7 +99,7 @@ func up(kind string) bool {
 // wrong, a decision or question a worker waits on, and the user's own answers and moves. Other notes wait collectWindow for more (due).
 func urgent(kind string) bool {
 	switch kind {
-	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User, Channel, Triage:
+	case Decision, Asks, Failed, Stuck, Answered, AskAnswered, Start, UserOn, User, Channel, Routine, Triage:
 		return true
 	}
 	return false
@@ -119,6 +126,11 @@ type Note struct {
 	Handed bool `json:"handed,omitempty"`
 	// Of is the boss of the worker whose decision it is, in the Manager's copy of a Handed note.
 	Of string `json:"of,omitempty"`
+	// DirectOnly marks a decision note for a Codex manager: point the user to dev goto or /manager, never answer or send-keys.
+	DirectOnly bool `json:"direct_only,omitempty"`
+	// OnPage marks a decision the user can answer on the /manager page (hookEvent.OnPage): no one relays it as a question
+	// for PageWait, then Watch has it asked (pageFirst).
+	OnPage bool `json:"on_page,omitempty"`
 	// At is when it was queued (unix seconds; 0, as for a note queued before notes had one: due at once).
 	At int64 `json:"at,omitempty"`
 	// Quiet marks a note that wakes no coordinator (quiet): it goes with the next batch or prompt.
@@ -136,6 +148,8 @@ type Note struct {
 	Gone bool `json:"gone,omitempty"`
 	// HandoffID carries the no-card handoff ID ("H<n>") through queued inbox delivery to the boss's active turn.
 	HandoffID string `json:"handoff_id,omitempty"`
+	// ApprovalID carries the hand-on card approval ID through queued inbox delivery so revoked cards are never delivered.
+	ApprovalID string `json:"approval_id,omitempty"`
 	// TransferID uniquely identifies a note placed in or carried through the pending queue
 	// without mutating Key (so semantic parsers such as doingKey still match).
 	TransferID string `json:"transfer_id,omitempty"`
@@ -144,6 +158,8 @@ type Note struct {
 	// AnswerRev identifies the exact todo.Item answer revision for an Answered note, so delayed reopens only
 	// withdraw the exact revision they reopened and pull/delivery can drop obsolete answers.
 	AnswerRev string `json:"answer_rev,omitempty"`
+	// StartedAt is the start (todo.Started.At) a Start note tells of; 0 from an older dev.
+	StartedAt int64 `json:"started_at,omitempty"`
 	// SkipSession names a closing manager session (<id>-<created>) that must not drain this note
 	// back before tmux kills it; only a replacement session (or an undo on failed kill) claims it.
 	SkipSession string `json:"skip_session,omitempty"`
@@ -157,6 +173,10 @@ const leaveIt = "started by a coordinator outside tmux: leave it to that coordin
 // leaveToManager ends a Handed note's line.
 const leaveToManager = "the manager asks the user: leave it to the manager"
 
+// onPage is what the line of a note the user can answer on the page says after its text, unless it is Outside, Handed
+// or DirectOnly.
+const onPage = "the user can answer it on the /manager page: don't ask it as a question unless a stuck note says it's still not answered there"
+
 // String is the note's line: "<worker> <kind>: <text>", then leaveIt when Outside, leaveToManager when Handed, or
 // for the Manager's copy "<worker> (<boss>'s worker) <kind>: <text>; <what to do>"; a Message's is "message <text>",
 // an Answered's "you answered <text>", a Start's "you were asked to start <text>", a ToDo's "to do <text>", a UserOn's
@@ -169,11 +189,22 @@ func (n Note) String() string {
 		return n.Worker + " " + n.Summary() + "; " + leaveIt
 	case n.Handed:
 		return n.Worker + " " + n.Summary() + "; " + leaveToManager
+	case n.DirectOnly && n.Of != "":
+		return fmt.Sprintf("%s (%s's worker) %s; direct the user to dev goto %s or the already-authorised /manager page (never answer or send-keys yourself; its boss leaves it to you)",
+			n.Worker, n.Of, n.Summary(), n.Worker)
+	case n.DirectOnly:
+		return fmt.Sprintf("%s %s; direct the user to dev goto %s or the already-authorised /manager page (never answer or send-keys yourself)",
+			n.Worker, n.Summary(), n.Worker)
+	case n.Of != "" && n.OnPage:
+		return fmt.Sprintf("%s (%s's worker) %s; %s, and send-keys only a pick they give you to %s yourself (its boss leaves it to you)",
+			n.Worker, n.Of, n.Summary(), onPage, n.Worker)
 	case n.Of != "":
 		return fmt.Sprintf("%s (%s's worker) %s; ask the user, then send-keys only their pick to %s yourself (its boss leaves it to you)",
 			n.Worker, n.Of, n.Summary(), n.Worker)
 	case n.Kind == AskAnswered:
 		return n.Worker + " " + n.Summary() + "; drop its question: don't ask or relay it"
+	case n.OnPage:
+		return n.Worker + " " + n.Summary() + "; " + onPage
 	}
 	return n.Worker + " " + n.Summary()
 }
@@ -209,7 +240,12 @@ type hookEvent struct {
 	ErrorDetails     string          `json:"error_details"`
 	Tool             string          `json:"tool_name"`
 	ToolInput        json.RawMessage `json:"tool_input"`
+	// OnPage is "1" in the input dev makes for a prompt the user can answer on the /manager page (OnPageField)
+	OnPage string `json:"dev_on_page"`
 }
+
+// OnPageField is the hook input field dev sets to "1" for a permission prompt the user can answer on the /manager page.
+const OnPageField = "dev_on_page"
 
 // Forget clears worker's last note key, so its next turn's note isn't taken for a repeat of the last one,
 // and the question its last turn ended on: its new prompt answers it.
@@ -249,13 +285,13 @@ func FromHook(worker string, input []byte) (Note, bool) {
 		}
 		n = Note{Kind: Failed, Text: clean(text)}
 	case e.Name == "Notification" && (e.NotificationType == "permission_prompt" || e.NotificationType == "elicitation_dialog"):
-		n = Note{Kind: Decision, Text: clean(e.Message)}
+		n = Note{Kind: Decision, Text: clean(e.Message), OnPage: e.OnPage == "1"}
 	case e.Name == "PermissionRequest": // Codex's; Claude's hooks report permissions as a Notification
 		var in struct {
 			Description string `json:"description"`
 		}
 		_ = json.Unmarshal(e.ToolInput, &in) // tool_input may be a string (a patch) without a description
-		n = Note{Kind: Decision, Text: cmp.Or(clean(in.Description), strings.TrimSpace("permission request "+e.Tool))}
+		n = Note{Kind: Decision, Text: cmp.Or(clean(in.Description), strings.TrimSpace("permission request "+e.Tool)), OnPage: e.OnPage == "1"}
 	default:
 		return Note{}, false
 	}
@@ -602,6 +638,9 @@ func (bt Batch) String() string {
 	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Channel }) {
 		b.WriteString("\n" + channelHint)
 	}
+	if slices.ContainsFunc(bt.Notes, func(n Note) bool { return n.Kind == Routine }) {
+		b.WriteString("\n" + routineHint)
+	}
 	return b.String()
 }
 
@@ -659,6 +698,9 @@ type state struct {
 	Relayed []string `json:"relayed,omitempty"`
 	// Delivered tracks DeliveryIDs already accepted into this inbox so concurrent retries never duplicate a note.
 	Delivered []string `json:"delivered,omitempty"`
+	// Watched is when Watch last went over the workers (unix seconds), Watcher the process it ran in
+	Watched int64 `json:"watched,omitempty"`
+	Watcher int   `json:"watcher,omitempty"`
 	// dropped is the notes add dropped in this update, which writes them to DroppedIn
 	dropped []Note
 }
@@ -745,8 +787,9 @@ type flight struct {
 	Text   string `json:"text,omitempty"`
 	Sends  int    `json:"sends,omitempty"`
 	Resend bool   `json:"resend,omitempty"`
-	// PID is the process of the hook that holds it (state.Held)
-	PID int `json:"pid,omitempty"`
+	// PID is the process of the hook that holds it (state.Held); Token is that process's nonce.
+	PID   int    `json:"pid,omitempty"`
+	Token string `json:"token,omitempty"`
 }
 
 func (f *flight) batch() Batch {
@@ -767,6 +810,7 @@ type health struct {
 	Full      bool   `json:"full,omitempty"`       // a high context note went out, until its use drops back
 	WaitEnd   int64  `json:"wait_end,omitempty"`   // when a planned wait it still worked through ended: its stuck clock starts there
 	Handed    string `json:"handed,omitempty"`     // the wait (@agent_since) whose decision went to the Manager (handOver)
+	Page      string `json:"page,omitempty"`       // the wait whose note said the user can answer it on the page (pageFirst)
 }
 
 // Box is one boss's inbox file; session is its tmux session key (<id>-<created>) when known.
@@ -794,7 +838,12 @@ func Open(socket, session string) (Box, error) {
 func (b Box) Session() string { return b.session }
 
 // Base returns the basename of b's inbox file on disk.
-func (b Box) Base() string { return filepath.Base(b.path) }
+func (b Box) Base() string {
+	if b.path == "" {
+		return ""
+	}
+	return filepath.Base(b.path)
+}
 
 // HasDelivery reports whether deliveryID was already accepted into b (recorded in Delivered, Notes, or InFlight).
 func (b Box) HasDelivery(deliveryID string) (bool, error) {
@@ -859,6 +908,17 @@ func (b Box) lock() (*os.File, error) { return lockPath(b.path) }
 // lockPath takes the exclusive lock of the file at path; close the file to release it.
 func lockPath(path string) (*os.File, error) {
 	return openbot.LockSnapshot(path)
+}
+
+// Hold runs fn with b locked: no note comes into or leaves this inbox meanwhile; the pending queue, kept by boss name,
+// has a lock of its own. fn may read b (RestNotes), not change it.
+func (b Box) Hold(fn func() error) error {
+	lock, err := b.lock()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+	return fn()
 }
 
 // read loads the inbox file; a missing one is empty. Call it under lock.
@@ -988,6 +1048,334 @@ func (b Box) HasPendingNote(key string) (bool, error) {
 	}), nil
 }
 
+func noteMatchesHandoff(q Note, key, handoffID string) bool {
+	if handoffID != "" && q.HandoffID != "" && strings.EqualFold(q.HandoffID, handoffID) {
+		return true
+	}
+	return key != "" && (q.Key == key || (q.HandoffID != "" && strings.EqualFold(q.HandoffID, key)))
+}
+
+// hasTakenHandoff reports whether a non-Gone note matching key or handoffID is currently in s.Held or s.InFlight.
+func (b Box) hasTakenHandoff(key, handoffID string) (bool, error) {
+	if strings.TrimSpace(key) == "" && strings.TrimSpace(handoffID) == "" {
+		return false, nil
+	}
+	if _, err := os.Stat(b.path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	lock, err := b.lock()
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = lock.Close() }()
+	s, err := b.read()
+	if err != nil {
+		return false, err
+	}
+	for _, f := range []*flight{s.Held, s.InFlight} {
+		if f == nil {
+			continue
+		}
+		if slices.ContainsFunc(f.Notes, func(q Note) bool {
+			return !q.Gone && noteMatchesHandoff(q, key, handoffID)
+		}) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *state) markTakenGone(match func(Note) bool) bool {
+	taken := false
+	for _, f := range []*flight{s.Held, s.InFlight} {
+		if f == nil {
+			continue
+		}
+		for i := range f.Notes {
+			if match(f.Notes[i]) {
+				f.Notes[i].Gone = true
+				taken = true
+			}
+		}
+	}
+	if taken {
+		s.withdrawFlight(match)
+	}
+	return taken
+}
+
+// markHandoffGone marks any matching note in s.Held or s.InFlight as Gone so expire/restore/unhold never redelivers it,
+// and updates any pending Codex resend batch.
+func (b Box) markHandoffGone(key, handoffID string) (taken bool, err error) {
+	if strings.TrimSpace(key) == "" && strings.TrimSpace(handoffID) == "" {
+		return false, nil
+	}
+	if _, err := os.Stat(b.path); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	err = b.update(func(s *state) error {
+		taken = s.markTakenGone(func(q Note) bool { return noteMatchesHandoff(q, key, handoffID) })
+		return nil
+	})
+	return taken, err
+}
+
+// WithdrawApprovalNote removes a queued note carrying approvalID from s.Notes (removed=true), or marks a
+// matching note in s.Held / s.InFlight as Gone so it cannot be redelivered (taken=true).
+func (b Box) WithdrawApprovalNote(approvalID string) (removed, taken bool, err error) {
+	approvalID = strings.TrimSpace(approvalID)
+	if approvalID == "" {
+		return false, false, nil
+	}
+	if _, err := os.Stat(b.path); errors.Is(err, fs.ErrNotExist) {
+		return false, false, nil
+	}
+	err = b.update(func(s *state) error {
+		match := func(q Note) bool { return q.ApprovalID == approvalID }
+		n := len(s.Notes)
+		s.Notes = slices.DeleteFunc(s.Notes, match)
+		removed = len(s.Notes) < n
+		taken = s.markTakenGone(match)
+		return nil
+	})
+	return removed, taken, err
+}
+
+// dropBatchNotes removes notes matching drop from the active Held or InFlight batch (identified by batchID when non-empty)
+// before delivery so Arrived/Restore see only the notes actually delivered.
+func (b Box) dropBatchNotes(batchID string, drop func(Note) bool) error {
+	return b.update(func(s *state) error {
+		clean := func(slot **flight) {
+			f := *slot
+			if f == nil || (batchID != "" && f.ID != batchID) {
+				return
+			}
+			f.Notes = slices.DeleteFunc(f.Notes, drop)
+			if len(f.Notes) == 0 {
+				*slot = nil
+			}
+		}
+		clean(&s.Held)
+		clean(&s.InFlight)
+		return nil
+	})
+}
+
+// BatchApprovalIDs returns all unique non-empty ApprovalIDs carried by bt's notes.
+func BatchApprovalIDs(bt Batch) []string {
+	var out []string
+	for _, n := range bt.Notes {
+		if id := strings.TrimSpace(n.ApprovalID); id != "" && !slices.Contains(out, id) {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func splitWithdrawnNotes(notes []Note, stoppedHandoffs, revokedApprovals map[string]bool) (kept []Note, droppedHandoffs, droppedKeys []string, droppedAny bool) {
+	for _, n := range notes {
+		hid := NormalizeHandoffID(n.HandoffID)
+		aid := strings.TrimSpace(n.ApprovalID)
+		if (hid != "" && stoppedHandoffs[hid]) || (aid != "" && revokedApprovals[aid]) {
+			droppedAny = true
+			if hid != "" && stoppedHandoffs[hid] && !slices.Contains(droppedHandoffs, hid) {
+				droppedHandoffs = append(droppedHandoffs, hid)
+			}
+			if n.Key != "" {
+				droppedKeys = append(droppedKeys, n.Key)
+			}
+			continue
+		}
+		kept = append(kept, n)
+	}
+	return kept, droppedHandoffs, droppedKeys, droppedAny
+}
+
+// filterStoppedBatch removes notes whose HandoffID has been marked FalseStart or whose ApprovalID has been revoked
+// from bt, its Held/InFlight batch slot, and pending.json before delivery.
+func (b Boss) filterStoppedBatch(bt Batch) (filtered Batch, droppedHandoffs []string, droppedAny bool, err error) {
+	if len(bt.Notes) == 0 || b.socket == "" {
+		return bt, nil, false, nil
+	}
+	hids := BatchHandoffIDs(bt)
+	aids := BatchApprovalIDs(bt)
+	if len(hids) == 0 && len(aids) == 0 {
+		return bt, nil, false, nil
+	}
+	store, err := OpenHandoffs(b.socket)
+	if err != nil {
+		return bt, nil, false, err
+	}
+	stopped, err := store.stoppedSet(hids)
+	if err != nil {
+		return bt, nil, false, err
+	}
+	revoked, err := store.revokedApprovalSet(aids)
+	if err != nil {
+		return bt, nil, false, err
+	}
+	if len(stopped) == 0 && len(revoked) == 0 {
+		return bt, nil, false, nil
+	}
+	kept, droppedHandoffs, droppedKeys, droppedAny := splitWithdrawnNotes(bt.Notes, stopped, revoked)
+	if !droppedAny {
+		return bt, nil, false, nil
+	}
+	bt.Notes = kept
+	dropMatch := func(n Note) bool {
+		hid := NormalizeHandoffID(n.HandoffID)
+		aid := strings.TrimSpace(n.ApprovalID)
+		return (hid != "" && stopped[hid]) || (aid != "" && revoked[aid])
+	}
+	err = errors.Join(b.dropPendingKeys(droppedKeys), b.Box.dropBatchNotes(bt.id, dropMatch))
+	return bt, droppedHandoffs, true, err
+}
+
+func confirmStoppedHandoffs(socket string, ids []string) {
+	if socket == "" || len(ids) == 0 {
+		return
+	}
+	if store, err := OpenHandoffs(socket); err == nil {
+		_ = store.ConfirmStoppedBeforeDelivery(ids...)
+	}
+}
+
+// approvalTmuxTimeout bounds tmux subprocess calls made while holding approvals.json.lock.
+const approvalTmuxTimeout = 5 * time.Second
+
+// ManagerAgent returns the agent kind running the manager session (e.g. agent.Codex, agent.Claude, agent.Agy), or "".
+func ManagerAgent(c *tmux.Client) string {
+	return coordinatorKind(c, tmux.SessionTarget(Manager))
+}
+
+func (b Boss) dropBlockedApprovals(bt Batch, blocked map[string]ApprovalBlockReason) (Batch, []Note, error) {
+	if len(blocked) == 0 {
+		return bt, nil, nil
+	}
+	dropIDs := make(map[string]bool, len(blocked))
+	for id := range blocked {
+		dropIDs[id] = true
+	}
+	var unconfirmed []Note
+	for _, n := range bt.Notes {
+		if aid := strings.TrimSpace(n.ApprovalID); aid != "" && blocked[aid] == BlockAlreadySent {
+			unconfirmed = append(unconfirmed, n)
+		}
+	}
+	kept, _, droppedKeys, droppedAny := splitWithdrawnNotes(bt.Notes, nil, dropIDs)
+	if !droppedAny {
+		return bt, nil, nil
+	}
+	bt.Notes = kept
+	dropMatch := func(n Note) bool {
+		aid := strings.TrimSpace(n.ApprovalID)
+		return aid != "" && dropIDs[aid]
+	}
+	return bt, unconfirmed, errors.Join(b.dropPendingKeys(droppedKeys), b.Box.dropBatchNotes(bt.id, dropMatch))
+}
+
+func (b Boss) withBatchApprovals(bt Batch, now func() time.Time, fn func() (sent bool, err error)) (map[string]ApprovalBlockReason, error) {
+	aids := BatchApprovalIDs(bt)
+	if len(aids) == 0 || b.socket == "" {
+		_, err := fn()
+		return nil, err
+	}
+	store, err := OpenHandoffs(b.socket)
+	if err != nil {
+		return nil, err
+	}
+	return store.WithBatchApprovalLock(b.Name, aids, now, fn)
+}
+
+// reportUnconfirmedApprovals queues a single non-approval-gated note to the manager (and sender, if distinct)
+// for each dropped approved order whose delivery could not be confirmed, surviving a closed manager via pending.json.
+// Callers must invoke this outside inbox, pending, and approvals locks.
+func (b Boss) reportUnconfirmedApprovals(c *tmux.Client, clk control.Clock, notes []Note) error {
+	if b.socket == "" || len(notes) == 0 {
+		return nil
+	}
+	store, err := OpenHandoffs(b.socket)
+	if err != nil {
+		return err
+	}
+	now := clk.Now()
+	var errs []error
+	seen := make(map[string]bool, len(notes))
+	for _, n := range notes {
+		aid := strings.TrimSpace(n.ApprovalID)
+		if aid == "" || seen[aid] {
+			continue
+		}
+		seen[aid] = true
+		a, claimed, cerr := store.ClaimApprovalReport(aid, now)
+		if cerr != nil {
+			errs = append(errs, cerr)
+			continue
+		}
+		if !claimed {
+			continue
+		}
+		label := "order " + aid
+		if a.AskID > 0 {
+			label = fmt.Sprintf("order #%d (%s)", a.AskID, aid)
+		}
+		report := Note{
+			Key:    pendingKey("unconfirmed:" + aid + ":" + b.Name),
+			Kind:   Message,
+			Worker: b.Name,
+			Text:   fmt.Sprintf("%s to %s: delivery not confirmed, not sent again — check %s", label, b.Name, b.Name),
+			At:     now.Unix(),
+		}
+		targets := []string{Manager}
+		if sender := strings.TrimSpace(n.Worker); sender != "" && sender != Manager && sender != b.Name {
+			targets = append(targets, sender)
+		}
+		deliveredAny := false
+		for _, target := range targets {
+			if rerr := deliverReportNote(c, clk, b.socket, target, report); rerr != nil {
+				errs = append(errs, rerr)
+			} else {
+				deliveredAny = true
+			}
+		}
+		if !deliveredAny {
+			if uerr := store.UnclaimApprovalReport(aid); uerr != nil {
+				errs = append(errs, uerr)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func deliverReportNote(c *tmux.Client, clk control.Clock, socket, target string, report Note) error {
+	if c != nil {
+		if tb, err := Recipient(c, target); err == nil {
+			f, perr := tb.Place(c, clk, report)
+			if f.Queued {
+				return nil
+			}
+			// Fall through to pending.json if target closed mid-Place, otherwise return the error.
+			if perr != nil && !tb.gone(c) {
+				return perr
+			}
+		}
+	}
+	return AddPendingNote(socket, target, report)
+}
+
+func (b Boss) finishEmptyOrQuiet(bt Batch, requireAwake bool) (empty bool, err error) {
+	if len(bt.Notes) == 0 {
+		if bt.id != "" {
+			return true, b.Box.got(bt.id)
+		}
+		return true, nil
+	}
+	if requireAwake && !slices.ContainsFunc(bt.Notes, func(n Note) bool { return !n.quiet() }) {
+		return true, b.Box.Restore(bt)
+	}
+	return false, nil
+}
+
 // health is worker's entry, added when missing.
 func (s *state) health(worker string) *health {
 	h, ok := s.Workers[worker]
@@ -1018,10 +1406,22 @@ func (s *state) add(n Note, now time.Time) bool {
 	// A message's sender, an answer's, a start's or a doing's user and a to do item are no worker of this boss: their
 	// key would spoil that worker's dedupe; nor would a clear, close or work-done note's (keyed by stretch or deliveryID)
 	if !workerless(n.Kind) && n.Kind != ClearIt && n.Kind != CloseIt && n.Kind != WorkDone && n.Kind != IdleRefusal {
-		if s.Last[n.Worker] == n.Key {
+		// The same note with other news of the page isn't a repeat: two hooks of one prompt may each queue theirs
+		last := n.Key
+		if n.OnPage {
+			last += "\x00on the page"
+		}
+		if s.Last[n.Worker] == last {
 			return false
 		}
-		s.Last[n.Worker] = n.Key
+		s.Last[n.Worker] = last
+	}
+	// A decision that now waits on the page, or no longer does: only the latest still queued counts
+	if i := slices.IndexFunc(s.Notes, func(q Note) bool {
+		return n.Kind == Decision && q.Kind == Decision && q.Worker == n.Worker && q.Of == n.Of && q.Text == n.Text && q.OnPage != n.OnPage
+	}); i >= 0 {
+		s.Notes[i] = n
+		return true
 	}
 	// What the user does now: only the latest still queued counts
 	if i := slices.IndexFunc(s.Notes, func(q Note) bool { return n.Kind == UserOn && q.Kind == UserOn && q.Key == n.Key }); i >= 0 {
@@ -1147,10 +1547,21 @@ func (s *state) take() Batch {
 	return bt
 }
 
-// TakeAwake is Take on a coordinator's Stop: nothing when only quiet notes wait, so they don't keep it going.
+func (s state) codexInFlight() bool { return s.InFlight != nil && s.InFlight.Text != "" }
+
+func (s state) hasUrgent(manager bool) bool {
+	return slices.ContainsFunc(s.Notes, func(n Note) bool { return !n.quiet() && n.urgentFor(manager) })
+}
+
+// TakeAwake is Take on a coordinator's Stop: nothing when only quiet notes wait, so they don't keep it going,
+// or while a Codex batch is already in flight unless a new urgent note waits in Notes (non-urgent notes wait for
+// the in-flight batch's UserPromptSubmit so they go in the same turn).
 func (b Box) TakeAwake() (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
+		if s.codexInFlight() && !s.hasUrgent(b.manager) {
+			return nil
+		}
 		if s.awake() {
 			bt = s.hold(time.Now())
 		}
@@ -1164,10 +1575,10 @@ func (s state) awake() bool {
 	return slices.ContainsFunc(s.Notes, func(n Note) bool { return !n.quiet() })
 }
 
-// collectWindow is how long a resting coordinator's notes that aren't urgent wait for more, so notes close together
-// go as one batch; Watch's rounds (the previews pane) deliver them, unless the coordinator's hooks or an urgent note
-// take them first. DEV_INBOX_COLLECT (a duration) overrides it, for tests: ParseCollect.
-var collectWindow = time.Minute
+// collectWindow is how long non-urgent notes wait for more, so notes close together go as one batch; Watch's
+// rounds (the previews pane) deliver them, unless the coordinator's hooks or an urgent note take them first.
+// DEV_INBOX_COLLECT (a duration) overrides it, for tests: ParseCollect.
+var collectWindow = 2 * time.Minute
 
 // managerCollectWindow is collectWindow for the manager's inbox: non-urgent notes (WorkDone, ClearIt, CloseIt,
 // non-urgent WaitsOnYou) batch over 10m while urgent notes go at once. DEV_MANAGER_COLLECT overrides it.
@@ -1197,33 +1608,41 @@ func ParseCollect() error {
 	return nil
 }
 
-// urgentFor reports whether note n wakes a resting coordinator immediately: every urgent kind, plus on the manager's
-// inbox non-quiet messages (e.g. a boss's answer to a question probe) and ask-card WaitsOnYou notes.
+// urgentFor reports whether note n wakes a coordinator immediately: every urgent kind, approval-gated orders,
+// plus on the manager's inbox non-quiet messages (e.g. a boss's answer to a question probe) and ask-card WaitsOnYou notes.
 func (n Note) urgentFor(manager bool) bool {
-	if urgent(n.Kind) {
+	if urgent(n.Kind) || strings.TrimSpace(n.ApprovalID) != "" {
 		return true
 	}
 	return manager && (n.Kind == Message || n.ofAsk())
 }
 
-// Due reports notes to deliver now: any that isn't quiet, and while hold (the coordinator rests) an urgent one or
-// one queued at least the box's collect window ago, or a full inbox; or a batch in flight ExpireCodex marked for a resend.
-func (b Box) Due(now time.Time, hold bool) (bool, error) {
+// Due reports notes to deliver now: any that isn't quiet when urgent or queued at least the box's collect window ago,
+// or a full inbox; or a batch in flight ExpireCodex marked for a resend.
+func (b Box) Due(now time.Time, _ bool) (bool, error) {
 	s, err := b.locked()
-	return s.InFlight != nil && s.InFlight.Resend || s.due(now, hold, b.manager), err
+	return s.InFlight != nil && s.InFlight.Resend || s.due(now, b.manager), err
 }
 
-func (s *state) due(now time.Time, hold, manager bool) bool {
-	if hold && len(s.Notes) >= maxNotes && s.awake() {
+func collectWindowFor(manager bool) time.Duration {
+	if manager {
+		return managerCollectWindow
+	}
+	return collectWindow
+}
+
+func (b Box) collectWindow() time.Duration {
+	return collectWindowFor(b.manager)
+}
+
+func (s *state) due(now time.Time, manager bool) bool {
+	if len(s.Notes) >= maxNotes && s.awake() {
 		// A full inbox goes before the cap drops any
 		return true
 	}
-	window := collectWindow
-	if manager {
-		window = managerCollectWindow
-	}
+	window := collectWindowFor(manager)
 	return slices.ContainsFunc(s.Notes, func(n Note) bool {
-		return !n.quiet() && (!hold || n.urgentFor(manager) || now.Sub(time.Unix(n.At, 0)) >= window)
+		return !n.quiet() && (n.urgentFor(manager) || now.Sub(time.Unix(n.At, 0)) >= window)
 	})
 }
 
@@ -1231,13 +1650,13 @@ func (s *state) due(now time.Time, hold, manager bool) bool {
 // the rest when it next stops (unless only quiet ones wait) or the user types.
 const pasteGap = 10 * time.Second
 
-// TakeForPaste is Take, but at most once per pasteGap and only when due (Due with hold); it records now as the last
-// paste. Put the batch back with Restore if the paste fails. One with a pending note is in flight until got, and waits
-// while another is.
-func (b Box) TakeForPaste(now time.Time, hold bool) (Batch, error) {
+// TakeForPaste is Take, but at most once per pasteGap and only when due (Due); it records now as the last
+// paste. Put the batch back with Restore if the paste fails. While a Codex batch is in flight it waits unless
+// a new urgent note waits in Notes; one with a pending note is in flight until got, and waits while another is.
+func (b Box) TakeForPaste(now time.Time, _ bool) (Batch, error) {
 	var bt Batch
 	err := b.update(func(s *state) error {
-		if s.Held != nil || !s.due(now, hold, b.manager) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
+		if s.Held != nil || (s.codexInFlight() && !s.hasUrgent(b.manager)) || !s.due(now, b.manager) || now.Sub(time.Unix(s.LastPaste, 0)) < pasteGap {
 			return nil
 		}
 		pending := slices.ContainsFunc(s.Notes, sure)
@@ -1287,11 +1706,11 @@ func (s *state) restore(bt Batch) {
 const flightTimeout = 5 * time.Minute
 
 // TakeForSend takes the pending batch to send over Claude's messaging socket and records it in flight. It takes
-// nothing while a batch is in flight or none is due (Due with hold); paste reports pending notes left to the paste after
+// nothing while a batch is in flight or none is due (Due); paste reports pending notes left to the paste after
 // a lost batch (PasteNext).
-func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err error) {
+func (b Box) TakeForSend(now time.Time, _ bool) (bt Batch, paste bool, err error) {
 	err = b.update(func(s *state) error {
-		if s.InFlight != nil || s.Held != nil || !s.due(now, hold, b.manager) {
+		if s.InFlight != nil || s.Held != nil || !s.due(now, b.manager) {
 			return nil
 		}
 		if s.PasteNext {
@@ -1299,7 +1718,8 @@ func (b Box) TakeForSend(now time.Time, hold bool) (bt Batch, paste bool, err er
 			return nil
 		}
 		bt = s.take()
-		s.InFlight = &flight{Notes: bt.Notes, Dropped: bt.Dropped, DroppedIn: bt.DroppedIn, At: now.Unix()}
+		bt.id = batchID("s")
+		s.InFlight = bt.flight(now)
 		return nil
 	})
 	return bt, paste, err
@@ -1542,11 +1962,11 @@ func (b Box) UnclaimGo(g Go) error {
 // unhand drops worker's hand-over mark (handOver), writing only when it has one.
 func (b Box) unhand(worker string) error {
 	s, err := b.locked()
-	if h := s.Workers[worker]; err != nil || h == nil || h.Handed == "" {
+	if h := s.Workers[worker]; err != nil || h == nil || h.Handed == "" || (h.Page != "" && h.Handed == h.Page) {
 		return err
 	}
 	return b.update(func(s *state) error {
-		if h := s.Workers[worker]; h != nil {
+		if h := s.Workers[worker]; h != nil && !(h.Page != "" && h.Handed == h.Page) {
 			h.Handed = ""
 		}
 		return nil
@@ -1604,18 +2024,97 @@ func (b Box) locked() (state, error) {
 	return b.read()
 }
 
+func stripApprovalNotes(notes []Note) (keep, dropped []Note) {
+	for _, n := range notes {
+		if strings.TrimSpace(n.ApprovalID) != "" {
+			if !n.Gone {
+				dropped = append(dropped, n)
+			}
+			continue
+		}
+		keep = append(keep, n)
+	}
+	return keep, dropped
+}
+
+func noteKeys(notes []Note) []string {
+	var keys []string
+	for _, n := range notes {
+		if n.Key != "" {
+			keys = append(keys, n.Key)
+		}
+	}
+	return keys
+}
+
+// restoreBatchWithoutApprovals drops approval-gated notes from bt (and its InFlight slot) after an
+// unknown-outcome delivery failure so they are never retried, restoring any remaining non-approval notes.
+func (b Box) restoreBatchWithoutApprovals(bt Batch) (dropped []Note, keptNonApproval bool, err error) {
+	err = b.update(func(s *state) error {
+		src := bt
+		if bt.id != "" {
+			if f := s.release(bt.id); f != nil {
+				src = f.batch()
+				src.lost = bt.lost
+			} else {
+				return nil
+			}
+		}
+		src.Notes, dropped = stripApprovalNotes(src.Notes)
+		if len(src.Notes) > 0 || src.Dropped > 0 {
+			s.restore(src)
+			s.LastPaste = 0
+			keptNonApproval = true
+		}
+		return nil
+	})
+	return dropped, keptNonApproval, err
+}
+
+// unsendWithoutApprovals drops approval-gated notes from InFlight (matching match when non-nil) after an
+// unknown-outcome delivery failure, restoring only non-approval notes.
+func (b Box) unsendWithoutApprovals(match func(*flight) bool) (dropped []Note, keptNonApproval bool, err error) {
+	err = b.update(func(s *state) error {
+		f := s.InFlight
+		if f == nil || (match != nil && !match(f)) {
+			return nil
+		}
+		s.abandon(f)
+		src := f.batch()
+		src.Notes, dropped = stripApprovalNotes(src.Notes)
+		if len(src.Notes) > 0 || src.Dropped > 0 {
+			s.restore(src)
+			keptNonApproval = true
+		}
+		s.InFlight = nil
+		return nil
+	})
+	return dropped, keptNonApproval, err
+}
+
 // Expire puts the batch in flight back, for the paste, once it went unshown flightTimeout into the coordinator's
 // rest, which began at rest (zero while it doesn't rest); expired reports it.
+// Notes carrying an ApprovalID are never restored or retried after an unknown delivery outcome.
 func (b Box) Expire(now, rest time.Time) (expired bool, err error) {
+	expired, _, err = b.expireWithDropped(now, rest)
+	return expired, err
+}
+
+func (b Box) expireWithDropped(now, rest time.Time) (expired bool, dropped []Note, err error) {
 	err = b.update(func(s *state) error {
 		if s.InFlight == nil || rest.IsZero() || now.Unix()-max(rest.Unix(), s.InFlight.At) < int64(flightTimeout.Seconds()) {
 			return nil
 		}
-		s.restore(s.InFlight.batch())
-		s.InFlight, s.PasteNext, expired = nil, true, true
+		src := s.InFlight.batch()
+		src.Notes, dropped = stripApprovalNotes(src.Notes)
+		if len(src.Notes) > 0 || src.Dropped > 0 {
+			s.restore(src)
+			s.PasteNext = true
+		}
+		s.InFlight, expired = nil, true
 		return nil
 	})
-	return expired, err
+	return expired, dropped, err
 }
 
 // workers is each worker's health, read under the lock.
