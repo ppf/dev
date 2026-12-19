@@ -543,6 +543,7 @@ func serveTestConfig(c *tmux.Client, stderr io.Writer) serve.Config {
 			return pageManagerSetPolicyWith(c, time.Now, requireCards, device)
 		},
 		ManagerLimits: testPageLimits(time.Now),
+		ManagerRules:  managerRules,
 		ManagerClear:  func() error { return errTestNoAgent },
 		ClearCheck: func() (serve.ClearCheck, error) {
 			return serve.ClearCheck{Reasons: []string{"test server runs no real agent"}}, nil
