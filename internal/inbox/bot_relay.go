@@ -43,7 +43,7 @@ func (b Boss) DeliverRelays(list todo.Store, now time.Time) error {
 	}, func(id string, r todo.RelayNote) error {
 		n := AnswerBot(r.Item, r.Text, r.Answer, r.Quote)
 		if r.Auto != "" {
-			n = AnswerAutoSettled(r.Item, r.Text, r.Answer, r.Auto)
+			n = AnswerAutoSettled(r.Item, r.Text, r.Answer, r.Auto, r.Commit)
 		}
 		n.Key = relayKey(id)
 		return b.Box.update(func(s *state) error {

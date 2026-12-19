@@ -19,6 +19,8 @@ type AutoDecision struct {
 	DecidedBy string
 	// RequestID finds the decision again on a repeat.
 	RequestID string
+	// Commit is the one whose checks were read, for a merge or a release: the only one the boss may use.
+	Commit    string
 	CheckItem func(Item) error
 }
 
@@ -197,6 +199,7 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 			By:        DecidedBot,
 			DecidedBy: decidedBy,
 			Request:   in.RequestID,
+			Commit:    in.Commit,
 			Pick:      pickedRaw,
 			Over:      over,
 			Why:       reason,
@@ -209,7 +212,7 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 			f.note(s, *p, TallyBotDone, "", ts)
 		}
 		f.requireJournal = true
-		f.relay = &RelayNote{Item: p.ID, Text: p.Text, Answer: recAnswer, Auto: decidedBy}
+		f.relay = &RelayNote{Item: p.ID, Text: p.Text, Answer: recAnswer, Auto: decidedBy, Commit: in.Commit}
 		f.Updated = ts.Unix()
 		f.journalTime = ts
 		if err := s.write(f); err != nil {

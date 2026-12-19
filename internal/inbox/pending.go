@@ -201,6 +201,7 @@ func noteMatchesItem(noteText string, it todo.Item) bool {
 		return ans == it.Answer
 	case strings.HasPrefix(rest, " settled by Auto Mode with your recommended option: "):
 		ans := rest[len(" settled by Auto Mode with your recommended option: "):]
+		ans, _, _ = strings.Cut(ans, autoSettledCommit)
 		ans = autoSettledBotSuffixRe.ReplaceAllString(ans, "")
 		return ans == it.Answer
 	case strings.HasPrefix(rest, " via "+Manager+" ("):

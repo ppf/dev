@@ -283,7 +283,7 @@ path = "/tmp/restricted-proj"
 	if err != nil || len(bt.Notes) != 1 {
 		t.Fatalf("boss notes = %+v, %v, want one", bt.Notes, err)
 	}
-	if got := bt.Notes[0].Text; got != `#1 "Merge green PR #5?" settled by Auto Mode with your recommended option: Merge (bot: bot-1)` {
+	if got := bt.Notes[0].Text; got != `#1 "Merge green PR #5?" settled by Auto Mode with your recommended option: Merge (bot: bot-1) · only for this commit (gh pr merge --match-head-commit): `+strings.Repeat("a", 40) {
 		t.Fatalf("boss note = %q", got)
 	}
 
@@ -311,6 +311,9 @@ path = "/tmp/restricted-proj"
 	recs, err := alphaStore.ReadDecisions(todo.DecisionReadOptions{}, time.Now())
 	if err != nil {
 		t.Fatalf("ReadDecisions: %v", err)
+	}
+	if fresh, ok, err := alphaStore.AnsweredItem(idNormal, "Merge green PR #5?", time.Now()); err != nil || !ok || fresh.Decided == nil || fresh.Decided.Commit != strings.Repeat("a", 40) {
+		t.Fatalf("decided card = %+v, %v, %v, want the checked commit", fresh.Decided, ok, err)
 	}
 	if len(recs) != 1 || recs[0].Via != todo.ViaAuto || recs[0].Who != "bot" || recs[0].DecidedBy != "bot-1" || recs[0].Why != "CI green" {
 		t.Fatalf("DecisionRecords = %+v", recs)

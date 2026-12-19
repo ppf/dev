@@ -1038,7 +1038,7 @@ func TestWithdrawSettled(t *testing.T) {
 	}
 
 	// Auto Mode settled note uses its own wording, matches pending withdrawal, and overrules clearly.
-	an := AnswerAutoSettled(9, "Run checks?", "Run", "bot-1")
+	an := AnswerAutoSettled(9, "Run checks?", "Run", "bot-1", "")
 	if want := `#9 "Run checks?" settled by Auto Mode with your recommended option: Run (bot: bot-1)`; an.Text != want {
 		t.Errorf("AnswerAutoSettled = %q, want %q", an.Text, want)
 	}
@@ -1046,7 +1046,11 @@ func TestWithdrawSettled(t *testing.T) {
 	if !noteMatchesItem(an.Text, itAuto) {
 		t.Errorf("noteMatchesItem(%q) = false, want true", an.Text)
 	}
-	if !noteMatchesItem(AnswerAutoSettled(9, "Run checks?", "Run", "").Text, itAuto) {
+	pinned := AnswerAutoSettled(9, "Run checks?", "Run", "bot-1", "abc123")
+	if want := `#9 "Run checks?" settled by Auto Mode with your recommended option: Run (bot: bot-1) · only for this commit (gh pr merge --match-head-commit): abc123`; pinned.Text != want || !noteMatchesItem(pinned.Text, itAuto) {
+		t.Errorf("AnswerAutoSettled with a commit = %q, want %q and the item's own", pinned.Text, want)
+	}
+	if !noteMatchesItem(AnswerAutoSettled(9, "Run checks?", "Run", "", "").Text, itAuto) {
 		t.Errorf("noteMatchesItem without botID = false, want true")
 	}
 	ab := testBox(t)

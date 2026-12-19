@@ -345,6 +345,7 @@ func runBotAutoDecide(cmd *cobra.Command, c *tmux.Client, project string, req au
 			Reason:    req.Reason,
 			DecidedBy: decider,
 			RequestID: req.RequestID,
+			Commit:    req.GitHub.Commit(),
 			CheckItem: checkItem,
 		}, time.Time{})
 	}, time.Time{})

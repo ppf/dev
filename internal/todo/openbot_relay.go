@@ -42,6 +42,7 @@ type RelayNote struct {
 	Answer string `json:"answer"`
 	Quote  string `json:"quote"`
 	Auto   string `json:"auto,omitempty"`
+	Commit string `json:"commit,omitempty"` // with Auto: AutoDecision.Commit
 	Box    string `json:"box,omitempty"`
 }
 

@@ -766,7 +766,7 @@ dev serve auto-mode on <device>     # lets a paired phone turn it on from /manag
 
 - **Always yours**, whatever the project lists: cards of type `money`, `access_secrets`, `irreversible`, `new_scope`, `people`, `taste`, `permission` or a custom kind, confirming or sending a draft, hand-on and clear cards, and any option but the recommended one.
 - **Words only stop a card.** One that reads like a mail, a merge, a release or sending, but names another action, waits for you, also when it says "I won't send it".
-- **GitHub** is asked when the card is decided. No answer or an unclear one: the card waits. dev sees only what GitHub enforces: a review your project's rules want, but GitHub doesn't require, it can't check. The audit has the commit that was green; a push after the decision is not covered, so let the boss merge with `--match-head-commit`.
+- **GitHub** is asked when the card is decided. No answer or an unclear one: the card waits. dev sees only what GitHub enforces: a review your project's rules want, but GitHub doesn't require, it can't check. The decision, the audit and the boss's note name the commit that was green, and the note says to merge only that one (`--match-head-commit`): a push after it is not covered.
 - **The boss** is told that Auto Mode settled the card. Every decision, also one with an unknown outcome, is in `$XDG_STATE_HOME/dev/auto-mode-audit.jsonl` with its action, and on `/manager` (the "Auto audyt" filter of the decisions); you overrule one like the manager's. A card you reopen waits for you until its boss names the action again.
 - **A change of `[project.auto_mode]`** while Auto Mode is on stops that project's decisions until you turn it on again.
 

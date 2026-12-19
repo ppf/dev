@@ -815,15 +815,22 @@ func AnswerSettledByRule(id int, text, answer string, ruleID int) Note {
 	return n
 }
 
-// AnswerAutoSettled is Answer settled by Auto Mode with the boss's recommended option.
-func AnswerAutoSettled(id int, text, answer, botID string) Note {
+// AnswerAutoSettled is Answer settled by Auto Mode with the boss's recommended option; commit, if any, is the only one it
+// holds for.
+func AnswerAutoSettled(id int, text, answer, botID, commit string) Note {
 	n := Answer(id, text, answer)
 	n.Text = autoSettledPrefix(id, text) + answer
 	if botID = strings.TrimSpace(botID); botID != "" {
 		n.Text += fmt.Sprintf(" (bot: %s)", botID)
 	}
+	if commit != "" {
+		n.Text += autoSettledCommit + commit
+	}
 	return n
 }
+
+// autoSettledCommit goes before the commit AnswerAutoSettled holds for: its checks were green.
+const autoSettledCommit = " · only for this commit (gh pr merge --match-head-commit): "
 
 // settledPrefix starts AnswerSettled's text for item id, text.
 func settledPrefix(id int, text string) string {
