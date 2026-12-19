@@ -227,6 +227,10 @@ func TestOpenCodeCardUnseen(t *testing.T) {
 	if d.Body != "ls [U+202E] a[U+00A0]b" || d.Head != "In /w[U+200B][U+00A0]x" {
 		t.Errorf("card = %q, %q", d.Body, d.Head)
 	}
+	d = newOpenCodePane(t, shellAsk, toolMessage("shell", map[string]string{"command": "echo \\ \ntouch marker"})).shown(t)
+	if d.Body != "echo \\[U+0020]\ntouch marker" {
+		t.Errorf("a space after a backslash = %q", d.Body)
+	}
 	d = newOpenCodePane(t, strings.Replace(folderAsk, "external_directory", `web\u202efetch`, 1), "").shown(t)
 	if d.Title != "Allow web[U+202E]fetch?" {
 		t.Errorf("title = %q", d.Title)

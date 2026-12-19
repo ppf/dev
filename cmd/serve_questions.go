@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -33,6 +34,8 @@ type pageQuestions struct {
 	dir, log string
 	broker   pageask.Broker
 	ours     atomic.Bool // this dev serve holds them, not another one on dir
+	// sessions is the names of the sessions pane of the tmux server of socket is in now; none once it is gone
+	sessions func(socket, pane string) ([]string, error)
 }
 
 // newPageQuestions holds questions while allowed says a device may answer them, approvals while allowedApprovals does.
@@ -45,6 +48,18 @@ func newPageQuestions(c *tmux.Client, dir, log string, allowed, allowedApprovals
 		}](c, pane)
 		return err == nil && row.Pane == pane && row.Socket == socket
 	}}
+	p.sessions = func(socket, pane string) (names []string, err error) {
+		rows, err := tmux.Query[dialogPane](c, "list-panes", "-a")
+		for _, r := range rows {
+			if r.Pane == pane && r.Socket == socket {
+				names = append(names, r.Session)
+			}
+		}
+		if tmux.IsNoServer(err) {
+			err = nil
+		}
+		return names, err
+	}
 	return p
 }
 
@@ -86,9 +101,14 @@ func heldElsewhere() ([]pageask.Held, error) {
 	return pageask.List(dir)
 }
 
-// flip turns the questions on the page on or off; off opens those held in the terminal.
-func (p *pageQuestions) flip(on bool) error {
-	err := pageask.Switch(p.dir, on)
+// flip turns the questions on the page on or off, with approvals the Codex approvals too; off opens those held in the
+// terminal.
+func (p *pageQuestions) flip(on, approvals bool) error {
+	turn := pageask.SwitchQuestions
+	if approvals {
+		turn = pageask.Switch
+	}
+	err := turn(p.dir, on)
 	p.broker.Recheck()
 	return err
 }
@@ -105,7 +125,7 @@ func heldDialog(h pageask.Held, r dialogPane) serve.LiveDialog {
 		sum := sha256.Sum256([]byte(a.Command))
 		body, _ := clip(a.Command, maxOpenCodeBody)
 		d.Agent, d.Tool, d.Held, d.CommandSHA256 = "Codex", a.Tool, true, hex.EncodeToString(sum[:])
-		d.Head, d.Body, d.Cwd = markUnseen(a.Reason), markUnseen(body), markUnseen(a.Cwd)
+		d.Head, d.Body, d.Cwd = markUnseen(a.Reason), markCommand(body), markCommand(a.Cwd)
 		d.Unseen = d.Head != a.Reason || d.Body != body || d.Cwd != a.Cwd
 		// Buttons only for what the hook itself would ask the page
 		d.ReadOnly = d.ReadOnly || !approvalOnPage(*a)
@@ -184,7 +204,7 @@ func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, m
 		return res, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: this dev serve doesn't hold the questions: it is just starting (try again in a moment), or another one on this Mac does (answer on its page)")}
 	case !may():
 		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer questions")}
-	case p.approval(req.Nonce) != nil:
+	case p.approval(req.Nonce).Approval != nil:
 		// Its own right, which this route never checks: not to the terminal either
 		return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("nothing was sent: an approval is answered with the right to answer permission prompts")}
 	case req.Terminal:
@@ -198,33 +218,45 @@ func (p *pageQuestions) reply(req serve.QuestionReply, device *openbot.Device, m
 	return res, nil
 }
 
-// approval is the approval held as call id, by this dev serve or another on dir; nil for a question, or none.
-func (p *pageQuestions) approval(id string) *pageask.Approval {
+// approval is the call held as id, by this dev serve or another on dir, if it is an approval; else its Approval is nil.
+func (p *pageQuestions) approval(id string) pageask.Held {
 	held, _ := p.list() // not read: none this dev serve can answer
 	for _, h := range held {
-		if h.ID == id {
-			return h.Approval
+		if h.ID == id && h.Approval != nil {
+			return h
 		}
 	}
-	return nil
+	return pageask.Held{}
 }
 
 // replyApproval answers the held approval req names with its option, 1 to allow and 2 to deny, or opens its dialog in
 // the terminal; ok=false when req names none, and nothing was done. dialogs.reply calls it with the log open: entry is
-// the reply's line there, may the device's right to answer permission prompts, the only one that counts here. Only a
-// reply that names the command shown, by its hash, to a card that had buttons allows or denies.
+// the reply's line there, may the device's right to answer permission prompts, the only one that counts here. It does
+// nothing unless req names the session whose pane holds the approval now, and only a reply that names the command shown,
+// by its hash, to a card that had buttons allows or denies.
 func (p *pageQuestions) replyApproval(req serve.DialogReply, entry *answerEntry, may func() bool) (res serve.DialogReplyResult, ok bool, err error) {
-	a := p.approval(req.Nonce)
+	h := p.approval(req.Nonce)
+	a := h.Approval
 	if a == nil {
 		return res, false, nil
 	}
 	entry.Tool = a.Tool
+	in, err := p.sessions(h.Socket, h.Pane)
+	if err != nil {
+		return res, true, nothingSent("can't read the panes", err)
+	}
+	here := slices.Contains(in, req.Session)
+	if !here { // the log names the session that asks, or none
+		entry.Session = strings.Join(in, ", ")
+	}
 	sum := sha256.Sum256([]byte(a.Command))
 	switch {
 	case !p.ours.Load():
 		return res, true, serve.Refused{Code: http.StatusConflict, Err: errors.New("nothing was sent: another dev serve on this Mac holds the approval: answer on its page")}
 	case !may():
 		return res, true, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer permission prompts")}
+	case !here:
+		res.Result = serve.ReplyChanged
 	case req.Terminal:
 		entry.Answer = "terminal"
 		res.Result, err = p.broker.ToTerminal(req.Nonce, req.Key)
@@ -259,7 +291,8 @@ dev can't tell you from an agent in the same browser. The refusal of a Mac by de
 name alone, which the browser picks: a guard against a slip, not against a program that sets out to act as you.
 
 switch off opens every question in the terminal, as before, and every Codex approval a hook (dev question --codex) would
-ask there; switch on brings them back (the page has the same switch).
+ask there; switch on brings them back. The page has the same switch; from a device without dev serve answers it leaves the
+Codex approvals as they are.
 All but the list is refused in an agent's session and outside a terminal: only the user does it. Every answer is logged in
 $XDG_STATE_HOME/dev/serve/answers.log, without the texts.`,
 		Args: cobra.NoArgs,
@@ -328,7 +361,16 @@ func listQuestions(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if _, err := fmt.Fprintln(out, "switch: "+map[bool]string{true: "off", false: "on"}[off]); err != nil {
+	approvalsOff, err := pageask.OffApprovals(dir)
+	if err != nil {
+		return err
+	}
+	state := map[bool]string{true: "off", false: "on"}
+	line := "switch: " + state[off]
+	if approvalsOff != off {
+		line += ", for Codex approvals " + state[approvalsOff]
+	}
+	if _, err := fmt.Fprintln(out, line); err != nil {
 		return err
 	}
 	devices, err := serve.Devices(dir)

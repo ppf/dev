@@ -37,6 +37,8 @@ type Question struct {
 	URL         string `json:"url,omitempty"`
 	Description string `json:"description,omitempty"`
 	Questions   []Ask  `json:"questions,omitempty"`
+	// Taken is another call of the pane, which the user took to the terminal while this one waits on the manager page
+	Taken string `json:"taken,omitempty"`
 }
 
 // Ask is one of AskUserQuestion's questions.

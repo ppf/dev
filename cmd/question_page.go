@@ -69,9 +69,13 @@ func askOnPage(cmd *cobra.Command) {
 		warn(err)
 		return
 	}
-	holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: toolInput}, "question", func() error {
+	end := holdOnPage(cmd, c, pageask.Waiting{Dir: dir, Pane: pane, ID: id, Input: toolInput}, "question", func() error {
 		return waitOnPage(c, pane, id, input)
 	})
+	// No boss relays what the user took to the terminal; any other goes the way it did before the page had it
+	if end.let == pageask.LetTerminal {
+		warn(agent.SetUserAnswers(c, pane, id, agent.InTerminal))
+	}
 }
 
 // Tests replace them.
@@ -137,12 +141,11 @@ func approveOnPage(cmd *cobra.Command) {
 		h.Event, h.NotificationType = "Notification", agent.PermissionPrompt
 		// Each on its own: the approval waits on the page whatever fails here. The mark first: a hook of Codex's own
 		// (dev state --codex) that looks after it sends no note, and one that sent its note before has it replaced
-		return errors.Join(agent.HoldOnPage(c, pane, approval.Tool, id, os.Getpid()), agent.Record(c, pane, agent.Waiting, agent.Session{}, h),
+		return errors.Join(agent.MarkApproval(c, pane, approval.Tool, id, strconv.Itoa(os.Getpid()), ""), agent.Record(c, pane, agent.Waiting, agent.Session{}, h),
 			pageNote(c, pane, input, true), notify.OnPage(c, pane, "approval", os.Getenv("__CFBundleIdentifier")))
 	})
-	// The user's own pick of the terminal keeps the mark holdOnPage wrote: no one relays the dialog there
-	if end.held && end.let != pageask.LetTerminal {
-		warn(leavePage(c, dir, pane, id, input, !end.answered && !end.stopped))
+	if end.held {
+		warn(leavePage(c, dir, pane, approval.Tool, id, input, end))
 	}
 }
 
@@ -167,35 +170,46 @@ func pageNote(c *tmux.Client, pane string, input []byte, onPage bool) error {
 	return pageHook(c, control.RealClock, pane, input)
 }
 
-// leavePage ends what approveOnPage's hold of the approval id wrote on pane. The mark (agent.HoldOnPage), if it is still
-// this approval's, goes over to another approval of the pane the page holds, two commands of one answer are held at
-// once, or goes away. With opens, Codex's own dialog opens in the terminal now, unanswered: the coordinators get the
-// plain note again, unless another approval's mark says the user answers there.
-func leavePage(c *tmux.Client, dir, pane, id string, input []byte, opens bool) error {
+// leavePage ends what approveOnPage's hold of tool's approval id, over as end says, wrote on pane. The mark
+// (agent.MarkApproval) goes over to another approval of the pane the page holds, two commands of one answer are held at
+// once, else to the one the user took to the terminal, else away. When Codex's own dialog opens in the terminal without
+// the user having picked that, the coordinators get the plain note again, unless another approval's mark says the user
+// answers there.
+func leavePage(c *tmux.Client, dir, pane, tool, id string, input []byte, end pageHold) error {
 	row, err := tmux.Display[struct {
-		Answers string `tmux:"@dev_user_answers"`
-		Socket  string `tmux:"socket_path"`
+		Answers  string `tmux:"@dev_user_answers"`
+		Question string `tmux:"@agent_question"`
+		Socket   string `tmux:"socket_path"`
 	}](c, pane)
 	if err != nil {
 		return err
 	}
 	mine := strings.HasPrefix(row.Answers, id+" ")
-	if mine {
-		err = agent.OffPage(c, pane)
-	}
-	if opens {
+	q, _ := agent.ParseQuestion(row.Question)
+	taken := q.Taken
+	switch {
+	case end.let == pageask.LetTerminal:
+		taken = id
+	case !end.answered && !end.stopped:
+		if mine { // the mark would keep the note back
+			err = agent.UnmarkApproval(c, pane)
+		}
 		err = errors.Join(err, pageNote(c, pane, input, false))
 	}
-	if !mine {
+	if !mine && taken != id {
 		return err
 	}
 	held, lerr := pageask.List(dir)
+	err = errors.Join(err, lerr)
 	for _, h := range held {
 		if h.Approval != nil && h.ID != id && h.Pane == pane && h.Socket == row.Socket && h.Pid > 0 {
-			return errors.Join(err, lerr, agent.HoldOnPage(c, pane, h.Approval.Tool, h.ID, h.Pid))
+			return errors.Join(err, agent.MarkApproval(c, pane, h.Approval.Tool, h.ID, strconv.Itoa(h.Pid), taken))
 		}
 	}
-	return errors.Join(err, lerr)
+	if taken != "" {
+		return errors.Join(err, agent.MarkApproval(c, pane, tool, taken, agent.InTerminal, ""))
+	}
+	return errors.Join(err, agent.UnmarkApproval(c, pane))
 }
 
 // hookCwd is the folder a hook's input names under the exact key, "" for none: a struct would take "CWD" for it too.
@@ -210,11 +224,10 @@ func hookCwd(input []byte) string {
 
 // approvalOnPage is whether the page may be asked a, which a card must show whole and as it runs: never with a character
 // a reader can't see (herd.MarkUnseen) in the command, the reason or the folder, an emoji's selector there even on its
-// emoji, a no-break space in the command or the folder, which isn't the space it looks like there, or a command longer
-// than a card takes.
+// emoji, what markCommand marks in the command or the folder, or a command longer than a card takes.
 func approvalOnPage(a pageask.Approval) bool {
 	_, reason := herd.MarkUnseen(a.Reason)
-	return len(a.Command) <= maxOpenCodeBody && markUnseen(a.Command) == a.Command && !reason && markUnseen(a.Cwd) == a.Cwd &&
+	return len(a.Command) <= maxOpenCodeBody && markCommand(a.Command) == a.Command && !reason && markCommand(a.Cwd) == a.Cwd &&
 		!strings.ContainsRune(a.Command+a.Reason+a.Cwd, '\ufe0f')
 }
 
@@ -254,10 +267,6 @@ func holdOnPage(cmd *cobra.Command, c *tmux.Client, w pageask.Waiting, what stri
 			warn(fmt.Errorf("the %s opens in the terminal: %w", what, err))
 		}
 		return end
-	}
-	// No boss relays what the user took to the terminal; any other goes the way it did before the page had it
-	if end.let == pageask.LetTerminal {
-		warn(agent.SetUserAnswers(c, w.Pane, w.ID, agent.InTerminal))
 	}
 	warn(err)
 	return end

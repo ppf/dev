@@ -23,6 +23,8 @@ const (
 	socketFile = "questions.sock"
 	lockFile   = "questions.lock"
 	offFile    = "questions.off"
+	// approvalsOffFile is offFile for the approvals: a device with the right to questions alone turns only those off.
+	approvalsOffFile = "approvals.off"
 	// maxLine caps a message: a longer question opens in the terminal.
 	maxLine = 1 << 20
 	// keepEnded is how long a call that ended is remembered, by its id alone, for an answer that comes too late.
@@ -241,11 +243,11 @@ func (b *Broker) Recheck() {
 // refusal is why no question, or no approval, is held now; "" when they are. An approval never looks at Allowed: a
 // device with the questions right alone must not get one.
 func (b *Broker) refusal(approval bool) string {
-	what, allowed := "questions", b.Allowed
+	what, allowed, switchedOff := "questions", b.Allowed, Off
 	if approval {
-		what, allowed = "approvals", b.AllowedApprovals
+		what, allowed, switchedOff = "approvals", b.AllowedApprovals, OffApprovals
 	}
-	off, err := Off(b.Dir)
+	off, err := switchedOff(b.Dir)
 	if err != nil {
 		log.Printf("dev serve: %s open in the terminal: the switch: %v", what, err)
 	}
@@ -510,17 +512,30 @@ func (b *Broker) ToTerminal(id, digest string) (string, error) {
 }
 
 // Off is whether the user turned the questions on the page off.
-func Off(dir string) (bool, error) {
-	_, err := os.Stat(filepath.Join(dir, offFile))
+func Off(dir string) (bool, error) { return isOff(dir, offFile) }
+
+// OffApprovals is whether the user turned the Codex approvals on the page off.
+func OffApprovals(dir string) (bool, error) { return isOff(dir, approvalsOffFile) }
+
+func isOff(dir, file string) (bool, error) {
+	_, err := os.Stat(filepath.Join(dir, file))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
 	}
 	return err == nil, err
 }
 
-// Switch turns the questions on the page on or off; a running dev serve lets those it holds go within recheck.
+// Switch turns the questions and the approvals on the page on or off; a running dev serve lets those it holds go within
+// recheck.
 func Switch(dir string, on bool) error {
-	path := filepath.Join(dir, offFile)
+	return errors.Join(flip(dir, approvalsOffFile, on), SwitchQuestions(dir, on))
+}
+
+// SwitchQuestions is Switch for the questions alone.
+func SwitchQuestions(dir string, on bool) error { return flip(dir, offFile, on) }
+
+func flip(dir, file string, on bool) error {
+	path := filepath.Join(dir, file)
 	if !on {
 		if err := os.MkdirAll(dir, 0o700); err != nil {
 			return err

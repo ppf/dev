@@ -102,6 +102,12 @@ type LiveQuestionOption struct {
 	Recommended bool   `json:"recommended,omitempty"`
 }
 
+// waits is all a device without the right to answer d, a Held prompt, learns of it: who waits, and since when.
+func (d LiveDialog) waits() LiveDialog {
+	return LiveDialog{Session: d.Session, Project: d.Project, Boss: d.Boss, Agent: d.Agent, Tool: d.Tool, OpenedAt: d.OpenedAt, GotoCmd: d.GotoCmd,
+		Held: true, Answered: d.Answered, ReadOnly: true, NoRight: true}
+}
+
 // scrub puts all d shows of the prompt through f.
 func (d *LiveDialog) scrub(f func(string) string) {
 	d.Options = slices.Clone(d.Options)

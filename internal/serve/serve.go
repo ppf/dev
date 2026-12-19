@@ -13,6 +13,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -105,9 +106,10 @@ type Config struct {
 	MayAnswerQuestions func(*http.Request) bool
 	// QuestionReply answers the questions held on the page, as ManagerDialogReply does a prompt.
 	QuestionReply func(QuestionReply, *openbot.Device, func() bool) (DialogReplyResult, error)
-	// QuestionsOff is whether the user turned the questions on the page off; QuestionsSwitch does it.
+	// QuestionsOff is whether the user turned the questions on the page off; QuestionsSwitch does it, with approvals for
+	// the Codex approvals held there too.
 	QuestionsOff    func() (bool, error)
-	QuestionsSwitch func(on bool) error
+	QuestionsSwitch func(on, approvals bool) error
 	// QuestionsRun holds the questions until ctx ends.
 	QuestionsRun func(ctx context.Context)
 	// PushGuard wraps /v1/manager/push and the routes below it; nil refuses them all.
@@ -649,25 +651,30 @@ func (cfg Config) managerDialogs(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "could not read live dialogs")
 		return
 	}
-	if dialogs == nil {
-		dialogs = []LiveDialog{}
-	}
 	prompts, questions := cfg.mayAnswer(r), cfg.mayAnswerQuestions(r)
-	for i := range dialogs {
+	shown := []LiveDialog{}
+	for _, d := range dialogs {
 		may := prompts
-		if len(dialogs[i].Questions) > 0 {
+		if len(d.Questions) > 0 {
 			may = questions
 		}
-		if may {
-			continue
+		switch {
+		case may:
+		case d.Held: // once a session: two of them look the same
+			if slices.ContainsFunc(shown, func(s LiveDialog) bool { return s.Held && s.Session == d.Session }) {
+				continue
+			}
+			d = d.waits()
+		default:
+			d.NoRight, d.ReadOnly = !d.ReadOnly, true
+			if cfg.ScrubHome != nil {
+				d.scrub(cfg.ScrubHome)
+			}
 		}
-		dialogs[i].NoRight, dialogs[i].ReadOnly = !dialogs[i].ReadOnly, true
-		if cfg.ScrubHome != nil {
-			dialogs[i].scrub(cfg.ScrubHome)
-		}
+		shown = append(shown, d)
 	}
 	w.Header().Set("Cache-Control", "no-cache")
-	writeJSON(w, http.StatusOK, dialogs)
+	writeJSON(w, http.StatusOK, shown)
 }
 
 func (cfg Config) mayAnswer(r *http.Request) bool {
@@ -713,7 +720,7 @@ func (cfg Config) questionsSwitch(w http.ResponseWriter, r *http.Request) {
 	}) {
 		return
 	}
-	act(w, cfg.QuestionsSwitch(*req.On))
+	act(w, cfg.QuestionsSwitch(*req.On, cfg.mayAnswer(r))) // without that right a switch lets no approval go
 }
 
 func (cfg Config) mayRate(r *http.Request) bool {

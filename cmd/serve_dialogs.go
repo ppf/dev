@@ -180,6 +180,12 @@ func (d *dialogs) list() ([]serve.LiveDialog, error) {
 		}
 		for _, h := range held {
 			if i := slices.IndexFunc(rows, func(r dialogPane) bool { return r.Pane == h.Pane && r.Socket == h.Socket }); i >= 0 {
+				// A dialog open in that pane meanwhile is another call's, though the pane's mark names h
+				for k := range out {
+					if out[k].Nonce == h.ID && out[k].Session == rows[i].Session && !out[k].Held {
+						out[k].Nonce = ""
+					}
+				}
 				dlg := heldDialog(h, rows[i])
 				dlg.Boss = startedBy(rows, rows[i].StartedBy)
 				out = append(out, dlg)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/serve"
+	"github.com/ppf/dev/internal/tmux"
 )
 
 func sha(s string) string {
@@ -63,6 +65,10 @@ func TestHeldApprovalCard(t *testing.T) {
 		"an unseen reason":             {with(func(a *pageask.Approval) { a.Reason = "Why\u202e" }), "Why[U+202E]"},
 		"an unseen folder":             {with(func(a *pageask.Approval) { a.Cwd = "/w\u202e" }), "/w[U+202E]"},
 		"a no-break space in a folder": {with(func(a *pageask.Approval) { a.Cwd = "/w\u00a0x" }), "/w[U+00A0]x"},
+		"a space after a backslash":    {with(func(a *pageask.Approval) { a.Command = "echo \\ \ntouch marker" }), "echo \\[U+0020]\ntouch marker"},
+		"a tab at the end of a line":   {with(func(a *pageask.Approval) { a.Command = "cat <<EOF\nEOF\t\nls" }), "EOF[U+0009]\nls"},
+		"a space at the end":           {with(func(a *pageask.Approval) { a.Command = "rm x\\ " }), "rm x\\[U+0020]"},
+		"a folder that ends in one":    {with(func(a *pageask.Approval) { a.Cwd = "/w/x " }), "/w/x[U+0020]"},
 	} {
 		d := card(tt.a, false)
 		if !d.ReadOnly || !d.Unseen || d.Answered || !strings.Contains(d.Head+"\n"+d.Body+"\n"+d.Cwd, tt.shown) || d.CommandSHA256 != sha(tt.a.Command) {
@@ -71,6 +77,9 @@ func TestHeldApprovalCard(t *testing.T) {
 		if approvalOnPage(tt.a) {
 			t.Errorf("%s: the hook would hold what the card can't answer", name)
 		}
+	}
+	if goesOn := with(func(a *pageask.Approval) { a.Command = "echo \\\n  a  b\tc" }); card(goesOn, false).ReadOnly || !approvalOnPage(goesOn) {
+		t.Error("a command that goes on over a line, with nothing after the backslash, has no buttons")
 	}
 	if d := card(with(func(a *pageask.Approval) { a.Command = "echo \u2714\ufe0f" }), false); !d.ReadOnly {
 		t.Errorf("an emoji's selector, which the hook doesn't hold: %+v", d)
@@ -115,13 +124,13 @@ func approvalReply(h pageask.Held, rest string) string {
 }
 
 // An approval is held only for a device that answers permission prompts, and answered only by one: the right to
-// questions shows its card without buttons and can't even send it to the terminal.
+// questions shows only that something waits, and can't even send it to the terminal.
 func TestApprovalsRight(t *testing.T) {
 	setupRulesEnv(t)
 	withTerminal(t, true)
 	srv, p, dir := questionsServer(t, serve.Loopback)
 	at := " (" + strings.TrimPrefix(srv.URL, "http://") + ")"
-	mac, phone := pairDevice(t, srv, dir, "Chrome on Mac", "all"), pairDevice(t, srv, dir, "iPhone", "all")
+	mac, phone, pad := pairDevice(t, srv, dir, "Chrome on Mac", "all"), pairDevice(t, srv, dir, "iPhone", "all"), pairDevice(t, srv, dir, "iPad", "all")
 	set := func(right, to, device string) error {
 		_, _, err := execute(t, "", "serve", right, to, device+at)
 		return err
@@ -167,9 +176,23 @@ func TestApprovalsRight(t *testing.T) {
 
 	held, out := holdApproval(t, p, command)
 	allow := approvalReply(held, `"option":1`)
-	if got := list(mac); !strings.Contains(got, `"no_right": true`) || !strings.Contains(got, `"read_only": true`) || !strings.Contains(got, `"held": true`) {
-		t.Errorf("a Mac with the right to questions sees %s", got)
+	second, secondOut := holdApproval(t, p, command+" two")
+	for name, c := range map[string]*http.Cookie{"a Mac with the right to questions": mac, "a device with no right": pad} {
+		_, got := call(t, srv, http.MethodGet, "/v1/manager/dialogs", "", withCookie(c))
+		for _, secret := range []string{"secret-cmd", "Why this", `"/w"`, "sandbox", "Allow once", held.ID, held.Digest, sha(command)} {
+			if strings.Contains(got, secret) {
+				t.Errorf("%s gets %q: %s", name, secret, got)
+			}
+		}
+		if got := list(c); !strings.Contains(got, `"no_right": true`) || !strings.Contains(got, `"read_only": true`) || !strings.Contains(got, `"held": true`) ||
+			!strings.Contains(got, `"agent": "Codex"`) || strings.Contains(got, `"asker"`) { // one card for both
+			t.Errorf("%s sees %s", name, got)
+		}
 	}
+	if code, got := answer(approvalReply(second, `"terminal":true`), phone); code != http.StatusOK {
+		t.Fatalf("the second one to the terminal: %d %s", code, got)
+	}
+	<-secondOut
 	got := list(phone)
 	for _, want := range []string{`"read_only": false`, `"agent": "Codex"`, `"tool": "Bash"`, `"head": "Why this"`, `"body": "echo secret-cmd"`, `"cwd": "/w"`, `"held": true`,
 		`"note": "Runs outside the sandbox"`, `"label": "Allow once"`, `"label": "Deny"`, `"command_sha256": "` + sha(command) + `"`} {
@@ -195,9 +218,27 @@ func TestApprovalsRight(t *testing.T) {
 	}
 	stillHeld("after the replies of no right")
 
+	// The pane went to another session, or is gone: a reply to the card of before does nothing
+	sessions := p.sessions
+	for _, in := range [][]string{{"mover"}, nil} {
+		p.sessions = func(_, _ string) ([]string, error) { return in, nil }
+		for _, body := range []string{allow, approvalReply(held, `"terminal":true`)} {
+			if code, got := answer(body, phone); code != http.StatusConflict || !strings.Contains(got, `"changed"`) {
+				t.Errorf("the pane in %q, %s: %d %s", in, body, code, got)
+			}
+		}
+	}
+	p.sessions = func(_, _ string) ([]string, error) { return nil, errors.New("no tmux") }
+	if code, got := answer(allow, phone); code != http.StatusConflict || !strings.Contains(got, "nothing was sent") {
+		t.Errorf("the panes not read: %d %s", code, got)
+	}
+	p.sessions = sessions
+	stillHeld("after the replies of another session")
+
 	other := held
 	other.Digest = "0000"
 	for name, body := range map[string]string{
+		"another session":        strings.Replace(allow, `"asker"`, `"mover"`, 1),
 		"another command's hash": strings.Replace(allow, sha(command), sha("echo other"), 1),
 		"no hash":                strings.Replace(allow, sha(command), "", 1),
 		"another key":            approvalReply(other, `"option":1`),
@@ -273,5 +314,102 @@ func TestApprovalsRight(t *testing.T) {
 		if !strings.Contains(string(log), want) {
 			t.Errorf("the log lacks %s: %s", want, log)
 		}
+	}
+}
+
+// The page's switch, turned by a device with the right to questions alone, leaves a held approval where it is; by one
+// that answers permission prompts it lets that go too.
+func TestApprovalsSwitch(t *testing.T) {
+	setupRulesEnv(t)
+	withTerminal(t, true)
+	srv, p, dir := questionsServer(t, serve.Loopback)
+	at := " (" + strings.TrimPrefix(srv.URL, "http://") + ")"
+	mac, phone := pairDevice(t, srv, dir, "Chrome on Mac", "all"), pairDevice(t, srv, dir, "iPhone", "all")
+	if err := errors.Join(serve.SetQuestions(dir, "Chrome on Mac"+at, true), serve.SetAnswers(dir, "iPhone"+at, true)); err != nil {
+		t.Fatal(err)
+	}
+	turn := func(c *http.Cookie, on bool) {
+		t.Helper()
+		if code, got := call(t, srv, http.MethodPost, "/v1/manager/questions/switch", fmt.Sprintf(`{"on":%v}`, on), withCookie(c)); code >= 300 {
+			t.Fatalf("switch: %d %s", code, got)
+		}
+	}
+	listed := func() string {
+		t.Helper()
+		out, _, err := execute(t, "", "serve", "questions")
+		if err != nil {
+			t.Fatal(err)
+		}
+		line, _, _ := strings.Cut(out, "\n")
+		return line
+	}
+	_, approval := holdApproval(t, p, "ls")
+	question := holdQuestion(t, p, "toolu_1")
+
+	turn(mac, false)
+	if got := <-question; got != "" {
+		t.Errorf("switched off the question's hook prints %s", got)
+	}
+	if held := p.broker.List(); len(held) != 1 || held[0].Approval == nil {
+		t.Fatalf("switched off by a device with questions alone: held %+v", held)
+	}
+	if got := listed(); got != "switch: off, for Codex approvals on" {
+		t.Errorf("listed: %s", got)
+	}
+
+	turn(phone, false)
+	if got := <-approval; got != "" || len(p.broker.List()) != 0 {
+		t.Errorf("switched off by the phone the approval's hook prints %s, held %+v", got, p.broker.List())
+	}
+	if got := listed(); got != "switch: off" {
+		t.Errorf("listed: %s", got)
+	}
+
+	turn(mac, true)
+	if got := listed(); got != "switch: on, for Codex approvals off" {
+		t.Errorf("on by a device with questions alone, listed: %s", got)
+	}
+	turn(phone, true)
+	if got := listed(); got != "switch: on" {
+		t.Errorf("listed: %s", got)
+	}
+}
+
+// The sessions of a held approval's pane are read from its own tmux server, by the pane's id.
+func TestApprovalSessions(t *testing.T) {
+	rows := [][3]string{{"one", "%1", "/s"}, {"linked", "%1", "/s"}, {"two", "%2", "/s"}}
+	var fails error
+	p := newPageQuestions(tmux.NewFake(func(args []string) (string, error) {
+		var out string
+		for _, r := range rows {
+			fields := strings.Split(strings.TrimSuffix(args[len(args)-1], tmux.Sep), tmux.Sep)
+			for i, f := range fields {
+				fields[i] = map[string]string{"#{session_name}": r[0], "#{pane_id}": r[1], "#{socket_path}": r[2], "#{pane_in_mode}": "0"}[f]
+			}
+			out += tmux.FormatRow(fields...)
+		}
+		return out, fails
+	}), "", "", nil, nil)
+	for _, tt := range []struct{ socket, pane, want string }{{"/s", "%1", "one linked"}, {"/s", "%2", "two"}, {"/s", "%3", ""}, {"/other", "%1", ""}} {
+		if got, err := p.sessions(tt.socket, tt.pane); strings.Join(got, " ") != tt.want || err != nil {
+			t.Errorf("%s on %s: %q, %v, want %q", tt.pane, tt.socket, got, err, tt.want)
+		}
+	}
+	fails = errors.New("no answer")
+	if _, err := p.sessions("/s", "%1"); err == nil {
+		t.Error("a failed read is no error")
+	}
+}
+
+// With one approval of a pane held, a dialog open there is another call's: its card doesn't take the held one's id.
+func TestHeldBesideOpenDialog(t *testing.T) {
+	p := newPromptPane(t, "claude-permission-read-dir", readDir())
+	open := p.shown(t)
+	p.d.held = func() ([]pageask.Held, error) {
+		return []pageask.Held{{ID: open.Nonce, Digest: "dig", Socket: "/tmp/s", Pane: "%9", Approval: &pageask.Approval{Tool: "Bash", Command: "ls"}}}, nil
+	}
+	got, err := p.d.list()
+	if err != nil || len(got) != 2 || got[0].Held || got[0].Nonce != "" || got[0].Key != open.Key || !got[1].Held || got[1].Nonce != open.Nonce {
+		t.Errorf("list: %+v, %v", got, err)
 	}
 }

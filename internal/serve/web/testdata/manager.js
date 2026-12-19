@@ -2413,7 +2413,7 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     optBtns().length === 0 && textOf(dlgBox).includes('niewidoczne znaki') && textOf(dlgBox).includes('Pełna treść') && !!btn('Odpowiem w terminalu') && !textOf(dlgBox).includes('dev goto'));
   await showPrompt([{ ...approval, read_only: true, answered: true }]);
   check('sent, not yet taken: no buttons at all', optBtns().length === 0 && !btn('Odpowiem w terminalu') && textOf(dlgBox).includes('Codex jeszcze nie potwierdził'));
-  await showPrompt([{ ...approval, read_only: true, no_right: true }]);
+  await showPrompt([{ session: 'w-codex', agent: 'Codex', tool: 'Bash', held: true, read_only: true, no_right: true, goto_cmd: 'dev goto w-codex' }]); // all such a device gets
   check('a device without the right: no buttons, and the command that gives it', optBtns().length === 0 && !btn('Odpowiem w terminalu') && textOf(dlgBox).includes('dev serve answers') && !textOf(dlgBox).includes('dev goto'));
   run('setInboxBanner("")');
   ctx.answersPrompts = false;

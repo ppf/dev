@@ -25,13 +25,17 @@ const (
 // neither: another call's, or its hook is gone.
 func UserAnswers(v, question string) string {
 	id, where, _ := strings.Cut(v, " ")
-	if q, ok := ParseQuestion(question); !ok || id == "" || q.Nonce != id {
+	q, ok := ParseQuestion(question)
+	if !ok || id == "" || q.Nonce != id {
 		return ""
 	}
 	if where == InTerminal {
 		return InTerminal
 	}
 	if pid, err := strconv.Atoi(where); err != nil || pid <= 0 || errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) {
+		if q.Taken != "" {
+			return InTerminal
+		}
 		return ""
 	}
 	return OnPage
@@ -52,20 +56,21 @@ func SetUserAnswers(c *tmux.Client, pane, id, where string) error {
 	return err
 }
 
-// HoldOnPage records on pane, in one tmux call, that the user answers the call id of tool on the manager page while the
-// hook pid holds it there: for a pane whose agent records no question of its own (Codex). The question the mark is told
-// by says only the tool, so no command stays behind on the pane.
-func HoldOnPage(c *tmux.Client, pane, tool, id string, pid int) error {
-	q, err := json.Marshal(Question{Tool: tool, Nonce: id})
+// MarkApproval records on pane, in one tmux call, that the user answers the call id of tool themselves, where as for
+// SetUserAnswers: for a pane whose agent records no question of its own (Codex). taken is another call of the pane they
+// took to the terminal, "" for none. The question the mark is told by says only the tool, so no command stays behind on
+// the pane.
+func MarkApproval(c *tmux.Client, pane, tool, id, where, taken string) error {
+	q, err := json.Marshal(Question{Tool: tool, Nonce: id, Taken: taken})
 	if err != nil {
 		return err
 	}
-	_, err = c.Run("set-option", "-p", "-t", pane, OptQuestion, string(q), ";", "set-option", "-p", "-t", pane, OptUserAnswers, id+" "+strconv.Itoa(pid))
+	_, err = c.Run("set-option", "-p", "-t", pane, OptQuestion, string(q), ";", "set-option", "-p", "-t", pane, OptUserAnswers, id+" "+where)
 	return err
 }
 
-// OffPage takes HoldOnPage's question and mark from pane.
-func OffPage(c *tmux.Client, pane string) error {
+// UnmarkApproval takes MarkApproval's question and mark from pane.
+func UnmarkApproval(c *tmux.Client, pane string) error {
 	_, err := c.Run("set-option", "-pu", "-t", pane, OptQuestion, ";", "set-option", "-pu", "-t", pane, OptUserAnswers)
 	return err
 }
