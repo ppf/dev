@@ -106,7 +106,7 @@ func TestOpenCodePaneError(t *testing.T) {
 	setupRulesEnv(t)
 	fail := ""
 	fx := &openCodeEffects{pane: "%9", session: "ses_root", c: tmux.NewFake(func(args []string) (string, error) {
-		if fail != "" && args[0] == "set-option" && slices.Contains(args[:5], fail) {
+		if fail != "" && args[0] == "set-option" && slices.Contains(args, fail) {
 			return "", errors.New("no server")
 		}
 		if args[0] == "display-message" && args[len(args)-1] == "#{pane_current_command}" {
@@ -123,6 +123,9 @@ func TestOpenCodePaneError(t *testing.T) {
 		{"a form", opencode.OptForm, func() error { return fx.AskedForm(form) }},
 		{"a form with no question", agent.OptQuestion, func() error { return fx.AskedForm(form) }},
 		{"an answer", "-pu", fx.Answered},
+		{"a turn's end", opencode.OptForm, func() error { return fx.Finished("bye") }},
+		{"an error", opencode.OptAsk, func() error { return fx.Failed("429", "") }},
+		{"an interrupt's state", "@agent_state", fx.Interrupted},
 	} {
 		fail = tt.option
 		if err := tt.write(); !errors.As(err, new(opencode.PaneError)) {

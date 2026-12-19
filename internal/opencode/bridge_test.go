@@ -36,9 +36,9 @@ func (f *fakeFx) Started() error                { f.got = append(f.got, "started
 func (f *fakeFx) Asked(p Permission) error      { return f.pane("asked " + p.ID + " " + p.Action) }
 func (f *fakeFx) AskedForm(form Form) error     { return f.pane("form " + form.ID) }
 func (f *fakeFx) Answered() error               { return f.pane("answered") }
-func (f *fakeFx) Finished(last string) error    { f.got = append(f.got, "finished "+last); return nil }
-func (f *fakeFx) Failed(why, last string) error { f.got = append(f.got, "failed "+why); return nil }
-func (f *fakeFx) Interrupted() error            { f.got = append(f.got, "interrupted"); return nil }
+func (f *fakeFx) Finished(last string) error    { return f.pane("finished " + last) }
+func (f *fakeFx) Failed(why, last string) error { return f.pane("failed " + why) }
+func (f *fakeFx) Interrupted() error            { return f.pane("interrupted") }
 
 func ev(typ string, data map[string]any) Event {
 	raw, err := json.Marshal(data)
@@ -223,7 +223,7 @@ func TestBridgeResync(t *testing.T) {
 	}
 	for i, st := range steps {
 		fx.got = nil
-		if err := b.Resync(nil, st.running, st.pending, nil); err != nil {
+		if err := b.Resync(nil, st.running, st.pending, nil, t0); err != nil {
 			t.Fatal(err)
 		}
 		if !slices.Equal(fx.got, st.want) {
@@ -342,7 +342,7 @@ func TestBridgeResyncGap(t *testing.T) {
 	// A subagent started while the stream was down, and asks too: the one shown stays first
 	fx.got = nil
 	if err := b.Resync([]string{"ses_kid"}, map[string]bool{"ses_root": true, "ses_kid": true},
-		[]Permission{{ID: "per_k", SessionID: "ses_kid"}, {ID: "per_r", SessionID: "ses_root"}}, nil); err != nil {
+		[]Permission{{ID: "per_k", SessionID: "ses_kid"}, {ID: "per_r", SessionID: "ses_root"}}, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	if fx.got != nil || b.Pending()[0].ID != "per_r" || len(b.Pending()) != 2 {
@@ -353,7 +353,7 @@ func TestBridgeResyncGap(t *testing.T) {
 		ev("permission.replied", map[string]any{"sessionID": "ses_root", "requestID": "per_r"}),
 		ev("session.execution.succeeded", sid("ses_root")),
 	)
-	if err := b.Resync(nil, map[string]bool{"ses_kid": true}, nil, nil); err != nil {
+	if err := b.Resync(nil, map[string]bool{"ses_kid": true}, nil, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.succeeded", sid("ses_kid")))
@@ -366,7 +366,7 @@ func TestBridgeResyncGap(t *testing.T) {
 	}
 	// A turn a resync started isn't started again by its event
 	fx.got = nil
-	if err := b.Resync(nil, map[string]bool{"ses_root": true}, nil, nil); err != nil {
+	if err := b.Resync(nil, map[string]bool{"ses_root": true}, nil, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.started", sid("ses_root")))
@@ -379,14 +379,14 @@ func TestBridgeResyncGap(t *testing.T) {
 func TestBridgeReplayAfterResync(t *testing.T) {
 	fx := &fakeFx{}
 	b := NewBridge("ses_root", fx)
-	if err := b.Resync(nil, map[string]bool{"ses_root": true}, []Permission{{ID: "per_1", SessionID: "ses_root", Action: "edit"}}, nil); err != nil {
+	if err := b.Resync(nil, map[string]bool{"ses_root": true}, []Permission{{ID: "per_1", SessionID: "ses_root", Action: "edit"}}, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b,
 		ev("session.execution.started", sid("ses_root")),
 		ev("permission.asked", map[string]any{"id": "per_1", "sessionID": "ses_root", "action": "edit"}),
 	)
-	if err := b.Resync(nil, nil, nil, nil); err != nil {
+	if err := b.Resync(nil, nil, nil, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.succeeded", sid("ses_root")))
@@ -401,7 +401,7 @@ func TestBridgeResyncOnlySubagent(t *testing.T) {
 	fx := &fakeFx{}
 	b := NewBridge("ses_root", fx)
 	run(t, b, ev("session.execution.started", sid("ses_root")))
-	if err := b.Resync([]string{"ses_kid"}, map[string]bool{"ses_kid": true}, nil, nil); err != nil {
+	if err := b.Resync([]string{"ses_kid"}, map[string]bool{"ses_kid": true}, nil, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.succeeded", sid("ses_kid")))
@@ -413,7 +413,7 @@ func TestBridgeResyncOnlySubagent(t *testing.T) {
 	}
 	// Idle, nothing running: it stays idle
 	fx.got = nil
-	if err := b.Resync(nil, nil, nil, nil); err != nil {
+	if err := b.Resync(nil, nil, nil, nil, t0); err != nil {
 		t.Fatal(err)
 	}
 	run(t, b, ev("session.execution.started", sid("ses_root")))
@@ -743,7 +743,7 @@ func TestBridgeResyncForms(t *testing.T) {
 	running := map[string]bool{"ses_root": true}
 	forms := []Form{{ID: "frm_1", SessionID: "ses_root"}, {ID: "frm_9", SessionID: "ses_other"}}
 	for _, step := range [][]Form{forms, forms, nil} {
-		if err := b.Resync(nil, running, nil, step); err != nil {
+		if err := b.Resync(nil, running, nil, step, t0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -762,7 +762,7 @@ func TestBridgeResyncForms(t *testing.T) {
 		{nil, []Form{two, one}},
 		{nil, []Form{two}},
 	} {
-		if err := b.Resync(nil, running, st.pending, st.forms); err != nil {
+		if err := b.Resync(nil, running, st.pending, st.forms, t0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -783,7 +783,7 @@ func TestBridgeRetriesPaneWrite(t *testing.T) {
 		want  string
 	}{
 		{"a permission before a form, on a tick", per, func(b *Bridge) error { return b.Tick(t0) }, "asked per_1 shell"},
-		{"a permission before a form, on a resync", per, func(b *Bridge) error { return b.Resync(nil, running, pending, forms) }, "asked per_1 shell"},
+		{"a permission before a form, on a resync", per, func(b *Bridge) error { return b.Resync(nil, running, pending, forms, t0) }, "asked per_1 shell"},
 		{"the form again", ev("permission.replied", map[string]any{"sessionID": "ses_root", "requestID": "per_1"}),
 			func(b *Bridge) error { return b.Tick(t0) }, "form frm_1"},
 		{"the last form answered", ev("form.replied", map[string]any{"id": "frm_1", "sessionID": "ses_root"}),
@@ -834,34 +834,120 @@ func TestBridgeRetriesPaneWrite(t *testing.T) {
 	// A write that failed may have gone through in part: made again though the pane is to show what it had
 	fx.fail = 1
 	_ = b.Handle(formEv("frm_1", "ses_root"), t0) // nothing to show
-	_ = b.Resync(nil, running, nil, forms)        // fails
-	if err := b.Resync(nil, running, pending, forms); err != nil || !slices.Equal(fx.got, []string{"started", "asked per_1 shell", "asked per_1 shell"}) {
+	_ = b.Resync(nil, running, nil, forms, t0)    // fails
+	if err := b.Resync(nil, running, pending, forms, t0); err != nil || !slices.Equal(fx.got, []string{"started", "asked per_1 shell", "asked per_1 shell"}) {
 		t.Errorf("after a write failed in part: got %q, %v", fx.got, err)
 	}
 }
 
-// The grace runs from the last subagent's end to the worker's next turn, or to its end.
-func TestBridgeInGrace(t *testing.T) {
-	b := NewBridge("ses_root", &fakeFx{})
-	steps := []struct {
-		e    Event
-		want bool
-	}{
-		{ev("session.execution.started", sid("ses_root")), false},
-		{ev("session.created", map[string]any{"sessionID": "ses_a", "parentID": "ses_root"}), false},
-		{ev("session.execution.started", sid("ses_a")), false},
-		{ev("session.execution.succeeded", sid("ses_root")), false},
-		{ev("session.execution.succeeded", sid("ses_a")), true},
-		{ev("session.execution.started", sid("ses_root")), false},
+// A resync in the grace leaves the turn to it, and so does one that missed the last subagent's end; a stream that is
+// down can't tell the server's next turn, so the grace doesn't end the worker's meanwhile.
+func TestBridgeResyncInGrace(t *testing.T) {
+	kid := []Event{
+		ev("session.execution.started", sid("ses_root")),
+		ev("session.created", map[string]any{"sessionID": "ses_kid", "parentID": "ses_root"}),
+		ev("session.execution.started", sid("ses_kid")),
 	}
-	for i, s := range steps {
-		run(t, b, s.e)
-		if b.InGrace() != s.want {
-			t.Errorf("after step %d: in grace %v, want %v", i, b.InGrace(), s.want)
+	rootEnds, kidEnds := ev("session.execution.succeeded", sid("ses_root")), ev("session.execution.succeeded", sid("ses_kid"))
+	root := map[string]bool{"ses_root": true}
+	at := func(s int) time.Time { return t0.Add(time.Duration(s) * time.Second) }
+	resync := func(s int, running map[string]bool) func(*Bridge) error {
+		return func(b *Bridge) error { return b.Resync(nil, running, nil, nil, at(s)) }
+	}
+	tick := func(s int) func(*Bridge) error { return func(b *Bridge) error { return b.Tick(at(s)) } }
+	lost := func(b *Bridge) error { b.Lost(); return nil }
+	restart := func(b *Bridge) error { return b.Handle(kid[0], at(4)) }
+	for _, tt := range []struct {
+		name   string
+		events []Event
+		steps  []func(*Bridge) error
+		want   []string
+	}{
+		{"the server starts the next turn after it", []Event{rootEnds, kidEnds},
+			[]func(*Bridge) error{lost, resync(3, nil), tick(3), restart, tick(60)}, []string{"started"}},
+		{"the next turn runs already", []Event{rootEnds, kidEnds},
+			[]func(*Bridge) error{lost, resync(3, root), tick(60)}, []string{"started"}},
+		{"no next turn: the deadline stays", []Event{rootEnds, kidEnds},
+			[]func(*Bridge) error{lost, resync(3, nil), tick(4), tick(5), tick(6)}, []string{"started", "finished "}},
+		{"a resync after the deadline", []Event{rootEnds, kidEnds},
+			[]func(*Bridge) error{lost, resync(5, nil), tick(6)}, []string{"started", "finished "}},
+		{"the deadline passes with the stream down", []Event{rootEnds, kidEnds},
+			[]func(*Bridge) error{lost, tick(5), tick(6), resync(6, root), tick(60)}, []string{"started"}},
+		{"the subagent's end missed", []Event{rootEnds},
+			[]func(*Bridge) error{lost, resync(3, nil), restart, tick(60)}, []string{"started"}},
+		{"both ends missed", nil,
+			[]func(*Bridge) error{lost, resync(3, nil), tick(7), tick(8)}, []string{"started", "finished "}},
+	} {
+		fx := &fakeFx{}
+		b := NewBridge("ses_root", fx)
+		run(t, b, kid...)
+		run(t, b, tt.events...)
+		for i, step := range tt.steps {
+			if err := step(b); err != nil {
+				t.Errorf("%s: step %d: %v", tt.name, i, err)
+			}
+		}
+		if !slices.Equal(fx.got, tt.want) {
+			t.Errorf("%s: got %q, want %q", tt.name, fx.got, tt.want)
 		}
 	}
-	run(t, b, steps[2].e, steps[3].e, steps[4].e)
-	if err := b.Tick(t0.Add(subagentGrace)); err != nil || b.InGrace() {
-		t.Errorf("after the grace: in grace %v, %v", b.InGrace(), err)
+}
+
+// A turn's end the pane didn't get is written again until it is, or until the next turn starts: the prompt the pane
+// may still show is cleared then.
+func TestBridgeRetriesTurnEnd(t *testing.T) {
+	root := map[string]bool{"ses_root": true}
+	for _, tt := range []struct {
+		name, want string
+		end        func(b *Bridge) error
+	}{
+		{"interrupted", "interrupted", func(b *Bridge) error { return b.Handle(ev("session.execution.interrupted", sid("ses_root")), t0) }},
+		{"failed", "failed 429 x", func(b *Bridge) error {
+			return b.Handle(ev("session.execution.failed", map[string]any{"sessionID": "ses_root", "error": map[string]any{"type": "x", "status": 429}}), t0)
+		}},
+		{"succeeded", "finished bye", func(b *Bridge) error { return b.Handle(ev("session.execution.succeeded", sid("ses_root")), t0) }},
+		{"ended in a gap", "finished bye", func(b *Bridge) error { return b.Resync(nil, nil, nil, nil, t0) }},
+	} {
+		for next, start := range map[string]func(b *Bridge) error{
+			"":         nil,
+			"event":    func(b *Bridge) error { return b.Handle(ev("session.execution.started", sid("ses_root")), t0) },
+			"resync":   func(b *Bridge) error { return b.Resync(nil, root, nil, nil, t0) },
+			"told not": nil,
+		} {
+			fx := &fakeFx{}
+			b := NewBridge("ses_root", fx)
+			run(t, b,
+				ev("session.execution.started", sid("ses_root")),
+				ev("session.text.ended", map[string]any{"sessionID": "ses_root", "text": "bye"}),
+				ev("permission.asked", map[string]any{"id": "per_1", "sessionID": "ses_root", "action": "shell"}),
+			)
+			fx.got, fx.fail, fx.told = nil, 2, false
+			want := []string{tt.want}
+			if next == "told not" {
+				fx.fail, fx.told = 0, true
+			}
+			if err := tt.end(b); err == nil {
+				t.Errorf("%s: a failed write or note is no error", tt.name)
+			}
+			if fx.fail == 1 {
+				if err := b.Tick(t0); err == nil {
+					t.Errorf("%s: a second failed write is no error", tt.name)
+				}
+			}
+			if start != nil {
+				want = []string{"started", "answered"}
+				if err := start(b); err != nil {
+					t.Error(err)
+				}
+			}
+			for range 3 {
+				if err := b.Tick(t0); err != nil {
+					t.Errorf("%s: %v", tt.name, err)
+				}
+			}
+			if !slices.Equal(fx.got, want) {
+				t.Errorf("%s, next %q: got %q, want %q", tt.name, next, fx.got, want)
+			}
+		}
 	}
 }
