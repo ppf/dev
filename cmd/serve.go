@@ -188,7 +188,7 @@ refused as well.`, serve.DefaultPort),
 	cmd.MarkFlagsMutuallyExclusive("uninstall", "awake")
 	cmd.MarkFlagsMutuallyExclusive("test", "install")
 	cmd.MarkFlagsMutuallyExclusive("test", "uninstall")
-	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeQuestionsCmd(), newServePushCmd(), newServeRatesCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
+	cmd.AddCommand(newServePairCmd(), newServeUnpairCmd(), newServeAnswersCmd(), newServeQuestionsCmd(), newServeApprovalsCmd(), newServePushCmd(), newServeRatesCmd(), newServeDevicesCmd(), newServeOldFilesCmd(time.Now))
 	return cmd
 }
 

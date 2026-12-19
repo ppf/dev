@@ -109,6 +109,19 @@ func TestAgentCommand(t *testing.T) {
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "", agent.Start{Model: "gpt-6-luna", Effort: "high"}); got != codex+" '-m' 'gpt-6-luna' '-c' 'model_reasoning_effort=high'"+workerMemory {
 		t.Errorf("codex with a model and effort = %q", got)
 	}
+	approvalFlag := " " + tmux.ShellJoin(agent.CodexApprovalHook(exe)...)
+	workerOpts := Options{Agent: "codex", Name: "dev", Mark: func(string) error { return nil }, CodexApprovalHook: true}
+	if got, err := workerOpts.agentCommand("dev-x", plain, ""); err != nil || got != codex+workerMemory+approvalFlag {
+		t.Errorf("codex worker with approval hook = %q, %v; want %q", got, err, codex+workerMemory+approvalFlag)
+	}
+	workerNoHook := Options{Agent: "codex", Name: "dev", Mark: func(string) error { return nil }}
+	if got, err := workerNoHook.agentCommand("dev-x", plain, ""); err != nil || got != codex+workerMemory {
+		t.Errorf("codex worker without approval hook = %q, %v; want %q", got, err, codex+workerMemory)
+	}
+	nonWorkerHook := Options{Agent: "codex", Name: "dev", CodexApprovalHook: true}
+	if got, err := nonWorkerHook.agentCommand("dev-x", plain, ""); err != nil || got != codex+memory {
+		t.Errorf("codex non-worker with CodexApprovalHook set = %q, %v; want %q", got, err, codex+memory)
+	}
 	if got, _ := agentCommand("codex", "dev", "dev-x", plain, true, "/state/rules.toml", agent.Start{}); !strings.Contains(got, codex+workerMemory+` -c "developer_instructions=$_dev_codex_rules"`) {
 		t.Errorf("codex worker with rules = %q", got)
 	}
