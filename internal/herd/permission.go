@@ -313,6 +313,48 @@ func OptionKey(capture string, num int) (string, error) {
 	return keys[0].key, nil
 }
 
+// optShown has, while IfShown's script runs, a 1 for each row that is as it was.
+const optShown = "@dev_shown"
+
+// IfShown is a tmux script, for source-file, that runs then, commands a line each, only while pane shows capture's dialog:
+// every row from its top rule to the screen's end, but for the time left on a countdown. Copy mode gives the rows, as
+// #{C:...} finds only the first of two alike. tmux runs all of it in one step, so nothing changes or shows in between.
+func IfShown(pane, capture string, then ...string) (string, error) {
+	d, ok := parseDialog(capture)
+	if !ok {
+		return "", errors.New("no dialog on screen")
+	}
+	asks, ok := asked(capture, d)
+	if !ok {
+		return "", errors.New("the dialog isn't whole on screen")
+	}
+	still := steady(asks, screenWidth(capture))
+	top := d.titleAt - len(asks)
+	script := []string{
+		tmux.ShellJoin("set-option", "-p", "-t", pane, optShown, ""),
+		tmux.ShellJoin("copy-mode", "-t", pane),
+		tmux.ShellJoin("send-keys", "-X", "-t", pane, "top-line"),
+	}
+	if top > 1 { // -N 0 is an error
+		script = append(script, tmux.ShellJoin("send-keys", "-X", "-N", strconv.Itoa(top-1), "-t", pane, "cursor-down"))
+	}
+	down := tmux.ShellJoin("send-keys", "-X", "-t", pane, "cursor-down")
+	// Blank ones at the end too: what comes below the prompt may take the key
+	rows := strings.Split(strings.TrimSuffix(osc.ReplaceAllString(capture, ""), "\n"), "\n")[top-1:]
+	for i, l := range rows {
+		row := regexp.QuoteMeta(strings.TrimRight(ansi.Strip(l), " "))
+		if i > 0 && i <= len(asks) && asks[i-1] != still[i-1] {
+			row = clockTime.ReplaceAllString(row, "[0-9]+:[0-9][0-9]")
+		}
+		script = append(script, tmux.ShellJoin("set-option", "-p", "-F", "-t", pane, optShown,
+			"#{"+optShown+"}#{m/r:"+tmux.FormatText("^"+row+" *$")+",#{copy_cursor_line}}"), down)
+	}
+	script = append(script, tmux.ShellJoin("send-keys", "-X", "-t", pane, "cancel"),
+		tmux.ShellJoin("if-shell", "-F", "-t", pane, "#{==:#{"+optShown+"},"+strings.Repeat("1", len(rows))+"}")+" {")
+	script = append(append(script, then...), "}", tmux.ShellJoin("set-option", "-pu", "-t", pane, optShown))
+	return strings.Join(script, "\n"), nil
+}
+
 // AwaitAnswer waits for capture's dialog to leave pane once its OptionKey was sent; ErrStillOpen when it stays.
 func AwaitAnswer(c *tmux.Client, clk control.Clock, pane, capture string) error {
 	d, _ := parseDialog(capture)

@@ -79,6 +79,12 @@ func Format[T any]() string {
 	return b.String()
 }
 
+// FormatText is s, a regular expression, as it stands inside a format's #{m/r:...}. Other text goes through
+// regexp.QuoteMeta first: tmux keeps the second # of ##[, and not of ##\[.
+func FormatText(s string) string {
+	return strings.NewReplacer("#", "##", ",", "#,", "}", "#}").Replace(s)
+}
+
 // FormatRow encodes values as one row of Query output, for fake tmux output in tests.
 func FormatRow(values ...string) string {
 	return strings.Join(values, Sep) + rowEnd

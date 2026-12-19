@@ -976,3 +976,76 @@ func TestRecordClaudeLimitsEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestRecordClaudeLimitsManualReset(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	fiveReset, weekReset := now.Add(2*time.Hour), now.Add(80*time.Hour)
+	type report struct {
+		id         string
+		cost       float64 // < 0: none
+		five, week float64 // < 0: no limits
+	}
+	for _, tt := range []struct {
+		name       string
+		reports    []report // a minute apart
+		five, week float64  // left
+	}{
+		{"new session's second reading", []report{{"a", 1, 80, 70}, {"b", 0.1, 10, 20}, {"b", 0.2, 11, 21}}, 89, 79},
+		{"one window's change proves the other's figure", []report{{"a", 1, 80, 70}, {"b", 0.1, 10, 20}, {"b", 0.2, 11, 20}}, 89, 80},
+		{"the same without a cost", []report{{"a", 1, 80, 70}, {"b", -1, 10, 20}, {"b", -1, 11, 20}}, 89, 80},
+		{"new session seen before its first answer", []report{{"a", 1, 80, 70}, {"b", 0, -1, -1}, {"b", 0.1, 10, 20}}, 90, 80},
+		{"new session's one reading", []report{{"a", 1, 80, 70}, {"b", 0.1, 10, 20}, {"b", 0.1, 10, 20}}, 20, 30},
+		{"cost alone", []report{{"a", 1, 80, 70}, {"b", 0.1, 10, 20}, {"b", 0.2, 10, 20}, {"b", 0.3, 10, 20}}, 20, 30},
+		{"a reading that may be older than the account's", []report{{"b", 0.1, 10, 20}, {"a", 1, 79, 69}, {"a", 2, 80, 70}, {"b", 0.2, 11, 21}}, 20, 30},
+		{"the one after it", []report{{"b", 0.1, 10, 20}, {"a", 1, 79, 69}, {"a", 2, 80, 70}, {"b", 0.2, 11, 21}, {"b", 0.3, 12, 22}}, 88, 78},
+		{"idle session without its cost once", []report{{"a", 1, 80, 70}, {"b", 1, 80, 70}, {"b", 2, 10, 20}, {"a", -1, 80, 70}, {"a", 1, 80, 70}}, 90, 80},
+		{"idle session whose cost comes late", []report{{"b", 1, 80, 70}, {"a", -1, 80, 70}, {"b", 2, 10, 20}, {"a", 1, 80, 70}}, 90, 80},
+		{"idle session whose limits come late", []report{{"b", 1, 80, 70}, {"a", 1, -1, -1}, {"b", 2, 10, 20}, {"a", 1, 80, 70}}, 90, 80},
+		{"idle session's limits below, come late", []report{{"b", 1, 80, 70}, {"a", 1, -1, -1}, {"a", 1, 10, 20}}, 20, 30},
+		{"cost goes on after a gap", []report{{"a", 1, 10, 20}, {"b", 1, 30, 40}, {"b", -1, 30, 40}, {"b", 2, 35, 45}}, 65, 55},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for i, r := range tt.reports {
+				st := agent.Status{}
+				if r.five >= 0 {
+					st = claudeStatus(r.five, fiveReset, r.week, weekReset)
+				}
+				st.SessionID = r.id
+				if r.cost >= 0 {
+					st.Cost, st.CostOK = r.cost, true
+				}
+				if err := RecordClaudeLimits(dir, st, now.Add(time.Duration(i)*time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			l := cachedLimits(t, dir, now.Add(time.Hour))["claude"]
+			if *l.FiveHour.RemainingPct != tt.five || *l.Week.RemainingPct != tt.week {
+				t.Errorf("left %v%% and %v%%, want %v%% and %v%%", *l.FiveHour.RemainingPct, *l.Week.RemainingPct, tt.five, tt.week)
+			}
+		})
+	}
+}
+
+// A five-hour figure whose reset has passed is no sign that the week's beside it is new, nor is the one it had before.
+func TestRecordClaudeLimitsPastWindow(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	dir := t.TempDir()
+	now := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
+	weekReset := now.Add(80 * time.Hour)
+	for i, r := range []struct {
+		id    string
+		five  float64
+		reset time.Time
+		week  float64
+	}{{"a", 50, now.Add(time.Hour), 80}, {"b", 10, now.Add(time.Hour), 20}, {"b", 11, now.Add(-time.Hour), 20}, {"b", 10, now.Add(time.Hour), 20}} {
+		st := claudeStatus(r.five, r.reset, r.week, weekReset)
+		st.SessionID = r.id
+		if err := RecordClaudeLimits(dir, st, now.Add(time.Duration(i)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wantLimit(t, "week", cachedLimits(t, dir, now.Add(10*time.Minute))["claude"].Week, LimitOK, 20, now)
+	wantLimit(t, "5h", cachedLimits(t, dir, now.Add(10*time.Minute))["claude"].FiveHour, LimitOK, 50, now)
+}

@@ -10,6 +10,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -399,9 +400,10 @@ func nothingSent(what string, err error) error {
 }
 
 // reply answers the prompt req was shown with the option picked there. The prompt on screen (an OpenCode worker's: on
-// its server) is read again right before the key: any difference (nonce, dialog or command) sends nothing. Every reply that comes here is logged, a refused one
-// too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it; may
-// checks the device's right again after that wait.
+// its server) is read again, and tmux sends the key only while the pane still shows it: any difference (nonce, dialog or
+// command) sends nothing. Every reply that comes here is logged, a refused one too; without a log to write to nothing is
+// sent. The log's lock makes it one at a time, for every dev serve on it; may checks the device's right again after that
+// wait.
 func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
 	file, err := os.OpenFile(d.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -474,6 +476,21 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 	return res, nil
 }
 
+// source runs a tmux script from a file: as arguments a full screen's text is too long for tmux, and an error would
+// quote it into the server's output.
+func (d *dialogs) source(script string) (string, error) {
+	f, err := os.CreateTemp("", "dev-answer-*.tmux")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	_, err = f.WriteString(script + "\n")
+	if err := errors.Join(err, f.Close()); err != nil {
+		return "", err
+	}
+	return d.c.Run("source-file", f.Name())
+}
+
 // press sends req's option to v, the dialog req was shown, just read.
 func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry) (serve.DialogReplyResult, error) {
 	var res serve.DialogReplyResult
@@ -513,11 +530,27 @@ func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry)
 	if err != nil {
 		return res, nothingSent("the option has no key", err)
 	}
-	if _, err := d.c.Run("set-option", "-p", "-t", pane, optAnswered, dlg.Nonce, ";", "send-keys", "-t", pane, "-l", key); err != nil {
+	send, err := herd.IfShown(pane, v.capture, tmux.ShellJoin("set-option", "-p", "-t", pane, optAnswered, dlg.Nonce),
+		tmux.ShellJoin("send-keys", "-t", pane, "-l", key), "display-message -p sent")
+	if err != nil {
+		return res, nothingSent("dev can't tell whether the prompt stays", err)
+	}
+	// tmux checks and sends in one step: the prompt may have changed since it was read
+	is := func(name, value string) string {
+		return "#{m/r:" + tmux.FormatText("^"+regexp.QuoteMeta(value)+"$") + ",#{" + name + "}}"
+	}
+	same := "#{==:#{pane_in_mode}#{pane_synchronized}" + is("pane_current_command", v.pane.Command) + is(agent.OptQuestion, v.pane.Question) +
+		is(optAnswered, v.pane.Answered) + ",00111}"
+	out, err := d.source(tmux.ShellJoin("if-shell", "-F", "-t", pane, same) + " {\n" + send + "\n}")
+	if err != nil {
 		if _, uerr := d.c.Run("set-option", "-pu", "-t", pane, optAnswered); uerr != nil {
 			err = errors.Join(err, uerr)
 		}
 		return res, nothingSent("the key didn't reach the pane", err)
+	}
+	if strings.TrimSpace(out) != "sent" {
+		res.Result = serve.ReplyChanged
+		return res, nil
 	}
 	res.Result = serve.ReplySent
 	err = herd.AwaitAnswer(d.c, d.clk, pane, v.capture)

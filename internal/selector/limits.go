@@ -95,9 +95,11 @@ type sessionStatus struct {
 
 type windowSignal struct {
 	known   bool // st.SessionID != ""
-	seen    bool // session was already in w.Sessions
 	active  bool // costUp || windowChanged
 	dropped bool // same ResetsAt and UsedPct < prev
+	// since is when the session's record last changed before it took the figures of a new answer, zero without one: they are
+	// newer than any read before since
+	since time.Time
 }
 
 // accountWindows is one account's windows: each the newest, by its reset, any of its sessions gave.
@@ -109,7 +111,7 @@ type accountWindows struct {
 
 // RecordClaudeLimits keeps the account's limits of a status line's st in stateDir. Every session gives its own last
 // figures, idle ones old ones: of the same reset the highest use counts unless an active session reports a drop in its
-// own use or refreshes the timestamp, and a later reset replaces it.
+// own use, or figures surely newer than the account's, and a later reset replaces it.
 func RecordClaudeLimits(stateDir string, st agent.Status, now time.Time) error {
 	account, path := ClaudeAccount(), filepath.Join(stateDir, claudeLimitsFile)
 	merge := func() (map[string]accountWindows, bool, error) {
@@ -159,24 +161,33 @@ func recordSession(w *accountWindows, st agent.Status, now time.Time) (fiveSig, 
 	if st.SessionID == "" || (!st.CostOK && st.FiveHour.ResetsAt == 0 && st.SevenDay.ResetsAt == 0) {
 		return windowSignal{}, windowSignal{}, false
 	}
+	// A reading of no current reset is none: kept, it would make the session's next one look new
+	if !current(w.FiveHour, st.FiveHour, fiveHours, now) {
+		st.FiveHour = agent.RateLimit{}
+	}
+	if !current(w.Week, st.SevenDay, week, now) {
+		st.SevenDay = agent.RateLimit{}
+	}
 	prev, seen := w.Sessions[st.SessionID]
-	costUp := seen && st.CostOK && (!prev.CostOK || st.Cost > prev.Cost)
-	fiveChanged := seen && st.FiveHour.ResetsAt > 0 && (prev.FiveUsed == nil || st.FiveHour.UsedPct != *prev.FiveUsed || st.FiveHour.ResetsAt != prev.FiveResetsAt)
-	weekChanged := seen && st.SevenDay.ResetsAt > 0 && (prev.WeekUsed == nil || st.SevenDay.UsedPct != *prev.WeekUsed || st.SevenDay.ResetsAt != prev.WeekResetsAt)
-	fiveDropped := seen && st.FiveHour.ResetsAt > 0 && prev.FiveUsed != nil && st.FiveHour.ResetsAt == prev.FiveResetsAt && st.FiveHour.UsedPct < *prev.FiveUsed
-	weekDropped := seen && st.SevenDay.ResetsAt > 0 && prev.WeekUsed != nil && st.SevenDay.ResetsAt == prev.WeekResetsAt && st.SevenDay.UsedPct < *prev.WeekUsed
+	costUp := st.CostOK && prev.CostOK && st.Cost > prev.Cost
+	// moved is never an idle session's: its first figures may come late, with a line that lacked them before
+	moved := func(l agent.RateLimit, used *float64, resetsAt int64) bool {
+		return l.ResetsAt > 0 && used != nil && (l.UsedPct != *used || l.ResetsAt != resetsAt)
+	}
+	fiveChanged := moved(st.FiveHour, prev.FiveUsed, prev.FiveResetsAt)
+	weekChanged := moved(st.SevenDay, prev.WeekUsed, prev.WeekResetsAt)
+	fiveSig = windowSignal{known: true, active: costUp || fiveChanged, dropped: fiveChanged && st.FiveHour.ResetsAt == prev.FiveResetsAt && st.FiveHour.UsedPct < *prev.FiveUsed}
+	weekSig = windowSignal{known: true, active: costUp || weekChanged, dropped: weekChanged && st.SevenDay.ResetsAt == prev.WeekResetsAt && st.SevenDay.UsedPct < *prev.WeekUsed}
+	// An answer brings both windows, so one that changed vouches for the other
+	firstAnswer := costUp && prev.FiveUsed == nil && prev.WeekUsed == nil
+	if firstAnswer || fiveChanged || weekChanged {
+		fiveSig.since, weekSig.since = prev.At, prev.At
+	}
 
-	fiveSig = windowSignal{known: true, seen: seen, active: costUp || fiveChanged, dropped: fiveDropped}
-	weekSig = windowSignal{known: true, seen: seen, active: costUp || weekChanged, dropped: weekDropped}
-
-	cur := sessionStatus{
-		Cost:         st.Cost,
-		CostOK:       st.CostOK,
-		FiveUsed:     prev.FiveUsed,
-		FiveResetsAt: prev.FiveResetsAt,
-		WeekUsed:     prev.WeekUsed,
-		WeekResetsAt: prev.WeekResetsAt,
-		At:           now,
+	cur := prev
+	cur.At = now
+	if st.CostOK {
+		cur.Cost, cur.CostOK = st.Cost, true
 	}
 	if st.FiveHour.ResetsAt > 0 {
 		v := st.FiveHour.UsedPct
@@ -217,27 +228,31 @@ func sameFloatPtr(a, b *float64) bool {
 	return *a == *b
 }
 
+// current is whether l, of a window this long, is of w's reset or a later one. A reset past, or too far ahead to be true
+// (it would never be replaced), says nothing.
+func current(w *Window, l agent.RateLimit, length time.Duration, now time.Time) bool {
+	reset := time.Unix(l.ResetsAt, 0)
+	return l.ResetsAt != 0 && reset.After(now) && !reset.After(now.Add(length+time.Hour)) &&
+		(w == nil || w.ResetAt == nil || !reset.Before(*w.ResetAt))
+}
+
 // newerLimit puts l, of a window this long, in *w when it says more, and reports that it did.
 func newerLimit(w **Window, l agent.RateLimit, length time.Duration, now time.Time, sig windowSignal) bool {
-	reset := time.Unix(l.ResetsAt, 0)
-	// One past, or too far ahead to be true (it would never be replaced), says nothing
-	if l.ResetsAt == 0 || !reset.After(now) || reset.After(now.Add(length+time.Hour)) {
+	if !current(*w, l, length, now) {
 		return false
 	}
+	reset := time.Unix(l.ResetsAt, 0)
 	left := 100 - l.UsedPct
 	var changedAt time.Time
 	if old := *w; old != nil && old.ResetAt != nil {
-		if reset.Before(*old.ResetAt) {
-			return false
-		}
 		if reset.Equal(*old.ResetAt) {
-			if sig.known && (!sig.seen || !sig.active) {
+			if sig.known && !sig.active && !sig.since.After(old.At) {
 				return false
 			}
 			switch {
 			case left < old.RemainingPct:
 			case left > old.RemainingPct:
-				if !sig.dropped {
+				if !sig.dropped && !sig.since.After(old.At) {
 					return false
 				}
 			default:
