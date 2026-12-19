@@ -79,6 +79,7 @@ func (d *dialogs) readOpenCode(r dialogPane, capture string) (v dialogView, ok b
 		Cut:           !card.whole,
 		Answered:      answered,
 		ReadOnly:      answered || !card.whole,
+		Unseen:        card.unseen,
 		GotoCmd:       "dev goto " + r.Session,
 	}}
 	for i, label := range control.OpenCodeOptions {
@@ -95,10 +96,12 @@ func openCodePrompt(api *opencode.Client, p opencode.Permission) (openCodeText, 
 	c := openCodeCard(p, call, found && err == nil)
 	body, cut := clip(c.body, maxOpenCodeBody)
 	c.whole = c.whole && !cut
+	rawTitle, rawHead, rawBody, rawNote := c.title, c.head, body, c.note
 	if p.Action == "shell" { // an edit's patch has a blank at the end of each empty line
 		body, c.head = markCommand(body), markCommand(c.head)
 	}
 	c.title, c.head, c.body, c.note = markUnseen(c.title), markUnseen(c.head), markUnseen(body), markUnseen(c.note)
+	c.unseen = c.title != rawTitle || c.head != rawHead || c.body != rawBody || c.note != rawNote
 	return c, err
 }
 
@@ -132,6 +135,7 @@ func clip(s string, limit int) (clipped string, cut bool) {
 type openCodeText struct {
 	title, head, body, note string
 	whole                   bool
+	unseen                  bool
 }
 
 // openCodeCard is the card of request p, asked by tool call (found: the server named it). A shell request shows the

@@ -48,7 +48,7 @@ type dialogs struct {
 	// held is the questions waiting on the page; nil: none
 	held func() ([]pageask.Held, error)
 	// approvals answers a held approval (pageQuestions.replyApproval); nil: none is
-	approvals func(serve.DialogReply, *answerEntry, func() bool) (serve.DialogReplyResult, bool, error)
+	approvals func(serve.DialogReply, *answerEntry, func() bool, func(serve.LiveDialog, *serve.DialogReply) error) (serve.DialogReplyResult, bool, error)
 	// counts is, by pane, the prompt that counts down there and when Claude denies it
 	mu     sync.Mutex
 	counts map[string]countdown
@@ -402,7 +402,11 @@ func nothingSent(what string, err error) error {
 // its server) is read again right before the key: any difference (nonce, dialog or command) sends nothing. Every reply that comes here is logged, a refused one
 // too; without a log to write to nothing is sent. The log's lock makes it one at a time, for every dev serve on it; may
 // checks the device's right again after that wait.
-func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func() bool) (res serve.DialogReplyResult, err error) {
+func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func() bool) (serve.DialogReplyResult, error) {
+	return d.replyChecked(req, device, may, nil)
+}
+
+func (d *dialogs) replyChecked(req serve.DialogReply, device *openbot.Device, may func() bool, check func(serve.LiveDialog, *serve.DialogReply) error) (res serve.DialogReplyResult, err error) {
 	file, err := os.OpenFile(d.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		return res, nothingSent("can't write the log of answers", err)
@@ -428,7 +432,7 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 	}()
 
 	if d.approvals != nil {
-		if res, ok, err := d.approvals(req, &entry, may); ok {
+		if res, ok, err := d.approvals(req, &entry, may, check); ok {
 			return res, err
 		}
 	}
@@ -465,6 +469,12 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 			continue
 		}
 		entry.Tool = v.dlg.Tool
+		if check != nil {
+			if cerr := check(v.dlg, &req); cerr != nil {
+				return res, cerr
+			}
+			entry.Option = req.Option
+		}
 		if !may() {
 			return res, serve.Refused{Code: http.StatusForbidden, Err: errors.New("this device no longer has the right to answer permission prompts")}
 		}

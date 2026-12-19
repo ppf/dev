@@ -116,6 +116,8 @@ type Config struct {
 	QuestionsSwitch func(on, approvals bool) error
 	// QuestionsRun holds the questions until ctx ends.
 	QuestionsRun func(ctx context.Context)
+	// AutoModeRun serves local Auto Mode permission execution over a private unix socket until ctx ends.
+	AutoModeRun func(ctx context.Context, actions *atomic.Int64)
 	// PushGuard wraps /v1/manager/push and the routes below it; nil refuses them all.
 	PushGuard func(http.Handler) http.Handler
 	// PushDir keeps the notifications' switch, key and subscriptions; without it the routes refuse too.

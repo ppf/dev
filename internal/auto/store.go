@@ -32,19 +32,41 @@ type Escalation struct {
 	At      time.Time `json:"at"`
 }
 
+// DialogEscalation pins a bot-escalated permission/question dialog at (Project, Session, Nonce, Key).
+type DialogEscalation struct {
+	Project       string    `json:"project"`
+	Session       string    `json:"session"`
+	Nonce         string    `json:"nonce"`
+	Key           string    `json:"key"`
+	CommandSHA256 string    `json:"command_sha256,omitempty"`
+	Tool          string    `json:"tool,omitempty"`
+	Kind          string    `json:"kind,omitempty"`
+	BotID         string    `json:"bot_id,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	At            time.Time `json:"at"`
+}
+
 // Receipt is the durable idempotency record for one committed Auto Mode decision.
 type Receipt struct {
 	RequestID    string    `json:"request_id"`
 	Fingerprint  string    `json:"fingerprint"`
+	Kind         string    `json:"kind,omitempty"`
 	Project      string    `json:"project"`
-	ItemID       int       `json:"item_id"`
+	ItemID       int       `json:"item_id,omitempty"`
 	AskKey       string    `json:"ask_key,omitempty"`
-	Rev          uint64    `json:"rev"`
+	Rev          uint64    `json:"rev,omitempty"`
+	Session      string    `json:"session,omitempty"`
+	Nonce        string    `json:"nonce,omitempty"`
+	Key          string    `json:"key,omitempty"`
+	Tool         string    `json:"tool,omitempty"`
+	Option       int       `json:"option,omitempty"`
 	Pick         string    `json:"pick"`
 	Reason       string    `json:"reason"`
 	BotID        string    `json:"bot_id"`
 	Action       string    `json:"action"`
-	DecisionSeq  uint64    `json:"decision_seq"`
+	DecisionSeq  uint64    `json:"decision_seq,omitempty"`
+	Result       string    `json:"result,omitempty"`
+	Error        string    `json:"error,omitempty"`
 	At           time.Time `json:"at"`
 	AuditPending bool      `json:"audit_pending,omitempty"`
 	// Open: the decision was started, its outcome not recorded yet.
@@ -55,16 +77,17 @@ type Receipt struct {
 
 // State is stored in $XDG_STATE_HOME/dev/auto-mode.json under auto-mode.lock.
 type State struct {
-	Enabled     bool               `json:"enabled"`
-	Until       time.Time          `json:"until,omitempty"`
-	BotID       string             `json:"bot_id,omitempty"`
-	EnabledBy   string             `json:"enabled_by,omitempty"`
-	UpdatedAt   time.Time          `json:"updated_at"`
-	Consecutive int                `json:"consecutive"`
-	Escalations []Escalation       `json:"escalations,omitempty"`
-	Requests    map[string]Receipt `json:"requests,omitempty"`
-	// Epoch changes with each reset of Consecutive.
-	Epoch uint64 `json:"epoch,omitempty"`
+	Enabled           bool               `json:"enabled"`
+	Until             time.Time          `json:"until,omitempty"`
+	BotID             string             `json:"bot_id,omitempty"`
+	EnabledBy         string             `json:"enabled_by,omitempty"`
+	UpdatedAt         time.Time          `json:"updated_at"`
+	Consecutive       int                `json:"consecutive"`
+	Epoch             uint64             `json:"epoch,omitempty"`
+	ActivationEpoch   uint64             `json:"activation_epoch,omitempty"`
+	Escalations       []Escalation       `json:"escalations,omitempty"`
+	DialogEscalations []DialogEscalation `json:"dialog_escalations,omitempty"`
+	Requests          map[string]Receipt `json:"requests,omitempty"`
 	// Limits is the hash of each project's [project.auto_mode] when Auto Mode was turned on.
 	Limits map[string]string `json:"limits,omitempty"`
 }
@@ -84,6 +107,16 @@ func (st State) IsEscalated(project string, itemID int, askKey string, rev uint6
 			continue
 		}
 		return true
+	}
+	return false
+}
+
+// IsDialogEscalated reports whether (project, nonce, key) is on the persistent dialog escalation list.
+func (st State) IsDialogEscalated(project, nonce, key string) bool {
+	for _, e := range st.DialogEscalations {
+		if e.Project == project && e.Nonce == nonce && e.Key == key {
+			return true
+		}
 	}
 	return false
 }
@@ -131,9 +164,30 @@ type EscalateRequest struct {
 
 // Store manages $XDG_STATE_HOME/dev/auto-mode.json and auto-mode-audit.jsonl under flock.
 type Store struct {
-	dir string
+	dir         string
+	now         func() time.Time
+	loadProject func(string) (config.Project, error)
 	// loadProjects reads projects.toml to pin each project's limits; nil (OpenDir): limits aren't pinned.
 	loadProjects func() ([]config.Project, error)
+}
+
+// WithClock returns a copy of s that uses now for live time checks (defaults to time.Now when nil).
+func (s Store) WithClock(now func() time.Time) Store {
+	s.now = now
+	return s
+}
+
+// WithProjectLoader returns a copy of s that reloads project config via fn during in-flight permission checks.
+func (s Store) WithProjectLoader(fn func(string) (config.Project, error)) Store {
+	s.loadProject = fn
+	return s
+}
+
+func (s Store) currentTime() time.Time {
+	if s.now != nil {
+		return s.now()
+	}
+	return time.Now()
 }
 
 // Open returns the Store rooted at $XDG_STATE_HOME/dev.
@@ -245,7 +299,7 @@ func (s Store) Status(now time.Time) (Status, error) {
 		EnabledBy:      st.EnabledBy,
 		UpdatedAt:      st.UpdatedAt,
 		Consecutive:    st.Consecutive,
-		EscalatedCount: len(st.Escalations),
+		EscalatedCount: len(st.Escalations) + len(st.DialogEscalations),
 	}, nil
 }
 
@@ -301,6 +355,7 @@ func (s Store) enable(duration time.Duration, botID string, keepExistingBot bool
 		cur.UpdatedAt = ts.UTC()
 		cur.Consecutive = 0
 		cur.Epoch++
+		cur.ActivationEpoch++
 		if err := s.writeLocked(cur); err != nil {
 			return err
 		}
@@ -326,6 +381,7 @@ func (s Store) Disable(by string, now time.Time) (State, error) {
 		cur.Until = time.Time{}
 		cur.Consecutive = 0
 		cur.Epoch++
+		cur.ActivationEpoch++
 		cur.UpdatedAt = ts.UTC()
 		if err := s.writeLocked(cur); err != nil {
 			return err
@@ -367,6 +423,43 @@ func (s Store) RecordUserIntervention(project string, itemID int, now time.Time)
 			return nil
 		}
 		cur.UpdatedAt = ts.UTC()
+		return s.writeLocked(cur)
+	})
+}
+
+// RecordUserDialogIntervention resets the shared consecutive fuse counter and clears dialog escalations for (session, nonce).
+// It is a no-op if auto-mode.json does not exist yet.
+func (s Store) RecordUserDialogIntervention(session, nonce string, now time.Time) error {
+	if _, err := os.Stat(s.StatePath()); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	return s.locked(func() error {
+		cur, err := s.readLocked()
+		if err != nil {
+			return err
+		}
+		changed := cur.Consecutive != 0
+		cur.Consecutive = 0
+		if (session != "" || nonce != "") && len(cur.DialogEscalations) > 0 {
+			before := len(cur.DialogEscalations)
+			cur.DialogEscalations = slices.DeleteFunc(cur.DialogEscalations, func(e DialogEscalation) bool {
+				if nonce != "" {
+					return e.Nonce == nonce
+				}
+				return session != "" && e.Session == session
+			})
+			if len(cur.DialogEscalations) != before {
+				changed = true
+			}
+		}
+		if !changed {
+			return nil
+		}
+		cur.Epoch++
+		cur.UpdatedAt = now.UTC()
 		return s.writeLocked(cur)
 	})
 }

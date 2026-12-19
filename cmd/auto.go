@@ -155,3 +155,13 @@ func reportAutoResetErr(warn io.Writer, err error) {
 	}
 	fmt.Fprintf(warn, "⚠ dev auto: fuse reset failed: %v\n", err)
 }
+
+// resetAutoModeOnUserDialogIntervention resets the shared consecutive fuse and clears dialog escalations on manual reply.
+// Always called after answers.log flock is released.
+func resetAutoModeOnUserDialogIntervention(session, nonce string) {
+	store, err := auto.Open()
+	if err != nil {
+		return
+	}
+	_ = store.RecordUserDialogIntervention(session, nonce, time.Now())
+}

@@ -12,7 +12,6 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
-	"unicode"
 
 	"github.com/spf13/cobra"
 
@@ -296,11 +295,8 @@ func relaysPermission(toolInput json.RawMessage) bool {
 	if json.Unmarshal(toolInput, &in) != nil {
 		return false // refused as a form dev doesn't know (pageask.Parse)
 	}
-	prefix := strings.ToLower(strings.TrimSpace(inbox.PermissionRelay))
-	noLetter := func(r rune) bool { return !unicode.IsLetter(r) }
 	return slices.ContainsFunc(in.Questions, func(a agent.Ask) bool {
-		return strings.HasPrefix(strings.ToLower(strings.TrimLeftFunc(a.Question, noLetter)), prefix) ||
-			slices.Index(strings.FieldsFunc(strings.ToLower(a.Header), noLetter), strings.TrimSuffix(prefix, ":")) == 0
+		return inbox.RelaysPermission(a.Question, a.Header)
 	})
 }
 

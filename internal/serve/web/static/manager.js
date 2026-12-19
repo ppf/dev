@@ -2802,7 +2802,7 @@ function renderAutoAuditRow(entry) {
     ? el('span', { class: entry.outcome === 'decided' ? 'tag ok' : 'tag wait' }, entry.outcome === 'decided' ? 'Podjęta' : 'Niepotwierdzona')
     : el('span', { class: escalated ? 'tag wait' : 'tag hot' }, escalated ? 'Eskalowana' : 'Zatrzymana');
   const botBadge = entry.bot_id ? `AUTO (${entry.bot_id})` : 'AUTO';
-  const target = [entry.project, entry.item_id ? `#${entry.item_id}` : '', entry.rev ? `rev ${entry.rev}` : ''].filter(Boolean).join(' ');
+  const target = [entry.project, entry.item_id ? `#${entry.item_id}` : '', entry.rev ? `rev ${entry.rev}` : '', entry.session, entry.tool].filter(Boolean).join(' ');
   const detail = decided
     ? [entry.action, entry.pick ? `Wybrano: ${entry.pick}` : '', entry.reason, entry.error].filter(Boolean).join(' · ')
     : [entry.gate_code, entry.reason].filter(Boolean).join(' · ');

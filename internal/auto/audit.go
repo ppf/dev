@@ -16,33 +16,42 @@ import (
 
 // Audit outcome values written to $XDG_STATE_HOME/dev/auto-mode-audit.jsonl.
 const (
-	AuditOutcomeDecided   = "decided"
-	AuditOutcomeStopped   = "stopped"
-	AuditOutcomeEscalated = "escalated"
+	AuditOutcomeDecided              = "decided"
+	AuditOutcomeDeliveredUnconfirmed = "delivered_unconfirmed"
+	AuditOutcomeStopped              = "stopped"
+	AuditOutcomeEscalated            = "escalated"
 	// AuditOutcomeStarted is written before a decision is sent or committed, AuditOutcomeUnconfirmed when an error after
-	// that leaves its outcome open. ReadAudit shows a started one only while no later record of its request closed it.
+	// that leaves its outcome open, AuditOutcomeNotSent when nothing left dev. ReadAudit shows a started one only while
+	// no later record of its request closed it.
 	AuditOutcomeStarted     = "started"
 	AuditOutcomeUnconfirmed = "unconfirmed"
+	AuditOutcomeNotSent     = "not_sent"
 )
 
 // AuditEntry is one JSONL record in $XDG_STATE_HOME/dev/auto-mode-audit.jsonl.
-// Stopped entries never contain card content so restricted project text cannot leak.
+// Stopped entries never contain card or dialog content so restricted project text cannot leak.
 type AuditEntry struct {
-	At          time.Time `json:"at"`
-	Outcome     string    `json:"outcome"`
-	Project     string    `json:"project"`
-	ItemID      int       `json:"item_id,omitempty"`
-	AskKey      string    `json:"ask_key,omitempty"`
-	Rev         uint64    `json:"rev,omitempty"`
-	BotID       string    `json:"bot_id,omitempty"`
-	Action      string    `json:"action,omitempty"`
-	GateCode    string    `json:"gate_code,omitempty"`
-	Reason      string    `json:"reason,omitempty"`
-	Pick        string    `json:"pick,omitempty"`
-	DecisionSeq uint64    `json:"decision_seq,omitempty"`
-	RequestID   string    `json:"request_id,omitempty"`
-	Source      string    `json:"source,omitempty"`
-	Error       string    `json:"error,omitempty"`
+	At            time.Time `json:"at"`
+	Outcome       string    `json:"outcome"`
+	Kind          string    `json:"kind,omitempty"`
+	Project       string    `json:"project"`
+	ItemID        int       `json:"item_id,omitempty"`
+	AskKey        string    `json:"ask_key,omitempty"`
+	Rev           uint64    `json:"rev,omitempty"`
+	Session       string    `json:"session,omitempty"`
+	Nonce         string    `json:"nonce,omitempty"`
+	Key           string    `json:"key,omitempty"`
+	Tool          string    `json:"tool,omitempty"`
+	CommandSHA256 string    `json:"command_sha256,omitempty"`
+	BotID         string    `json:"bot_id,omitempty"`
+	Action        string    `json:"action,omitempty"`
+	GateCode      string    `json:"gate_code,omitempty"`
+	Reason        string    `json:"reason,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	Pick          string    `json:"pick,omitempty"`
+	DecisionSeq   uint64    `json:"decision_seq,omitempty"`
+	RequestID     string    `json:"request_id,omitempty"`
+	Source        string    `json:"source,omitempty"`
 }
 
 // AuditPath returns $XDG_STATE_HOME/dev/auto-mode-audit.jsonl.
@@ -123,6 +132,18 @@ func sanitizeStoppedEntry(e AuditEntry) AuditEntry {
 	}
 	if CheckInvisible(e.Action) != nil {
 		e.Action = ""
+	}
+	if CheckInvisible(e.Session) != nil {
+		e.Session = ""
+	}
+	if CheckInvisible(e.Tool) != nil {
+		e.Tool = ""
+	}
+	if CheckInvisible(e.Nonce) != nil {
+		e.Nonce = ""
+	}
+	if CheckInvisible(e.Key) != nil {
+		e.Key = ""
 	}
 	if e.Reason != "" {
 		if _, found := secrets.Check(e.Reason); found || CheckInvisible(e.Reason) != nil {
@@ -220,7 +241,8 @@ func matchesAuditFilter(outcome, filter string) bool {
 	case "", "all":
 		return true
 	case "decided":
-		return outcome == AuditOutcomeDecided || outcome == AuditOutcomeStarted || outcome == AuditOutcomeUnconfirmed
+		return outcome == AuditOutcomeDecided || outcome == AuditOutcomeDeliveredUnconfirmed ||
+			outcome == AuditOutcomeStarted || outcome == AuditOutcomeUnconfirmed
 	case "stopped":
 		return outcome == AuditOutcomeStopped || outcome == AuditOutcomeEscalated
 	case "escalated":
