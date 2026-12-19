@@ -10,6 +10,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/openbot"
 )
@@ -93,6 +94,7 @@ func TestManagerWithdrawRuleEndpoint(t *testing.T) {
 	}
 	var calls []call
 	var answer error
+	at := time.Date(2026, 12, 18, 19, 40, 5, 0, time.UTC)
 	rated, read := 0, 0
 	count := func(n *int) func(http.Handler) http.Handler {
 		return func(next http.Handler) http.Handler {
@@ -108,9 +110,9 @@ func TestManagerWithdrawRuleEndpoint(t *testing.T) {
 		ManagerRateGuard: count(&rated),
 		Pair:             http.NotFoundHandler(),
 		ManagerRules:     func(string) (ManagerRulesResponse, error) { return ManagerRulesResponse{}, nil },
-		ManagerWithdrawRule: func(scope, number, sha string, device *openbot.Device) error {
+		ManagerWithdrawRule: func(scope, number, sha string, device *openbot.Device) (time.Time, error) {
 			calls = append(calls, call{scope, number, sha, device})
-			return answer
+			return at, answer
 		},
 	}
 	h := Handler(cfg)
@@ -128,6 +130,9 @@ func TestManagerWithdrawRuleEndpoint(t *testing.T) {
 	rec := send(h, http.MethodPost, path, body, "X-Dev-Page", "1")
 	if rec.Code != http.StatusOK || len(calls) != 1 || calls[0].scope != "shop" || calls[0].number != "12" || calls[0].sha != "abc" || calls[0].device == nil {
 		t.Fatalf("a withdrawal: %d %s, calls %+v", rec.Code, rec.Body, calls)
+	}
+	if !strings.Contains(rec.Body.String(), `"withdrawn_at": "2026-12-18T19:40:05Z"`) {
+		t.Fatalf("a withdrawal answers %s, want the record's own time", rec.Body)
 	}
 	if rated != 1 || read != 0 {
 		t.Fatalf("the rates guard ran %d times and the reading guard %d, want 1 and 0", rated, read)
@@ -195,7 +200,7 @@ func TestNoRouteApprovesARule(t *testing.T) {
 	h := Handler(Config{
 		Guard: TestGuard, ManagerGuard: TestGuard, ManagerRateGuard: TestGuard, Pair: http.NotFoundHandler(),
 		ManagerRules:        func(string) (ManagerRulesResponse, error) { return ManagerRulesResponse{}, nil },
-		ManagerWithdrawRule: func(string, string, string, *openbot.Device) error { return nil },
+		ManagerWithdrawRule: func(string, string, string, *openbot.Device) (time.Time, error) { return time.Time{}, nil },
 	})
 	for _, path := range []string{"/v1/manager/rules", "/v1/manager/rules/approve", "/v1/manager/rules/12/approve", "/v1/manager/rules/propose", "/v1/rules/approve"} {
 		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:8417"+path, strings.NewReader(`{"scope":"shop","number":"12","approved_sha256":"abc","sha256":"abc"}`))

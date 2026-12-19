@@ -20,6 +20,11 @@ func (req *withdrawRuleReq) check() string {
 	return ""
 }
 
+// withdrawRuleRes confirms a withdrawal to the page with the record's own time.
+type withdrawRuleRes struct {
+	WithdrawnAt time.Time `json:"withdrawn_at"`
+}
+
 // ManagerRule is one decision rule as the page shows it: what dev rules show prints, less the paused decision and the
 // proposal's text.
 type ManagerRule struct {
@@ -94,5 +99,10 @@ func (cfg Config) managerWithdrawRule(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req, req.check) {
 		return
 	}
-	act(w, cfg.ManagerWithdrawRule(req.Scope, req.Number, req.ApprovedSHA256, pairedDevice(r)))
+	at, err := cfg.ManagerWithdrawRule(req.Scope, req.Number, req.ApprovedSHA256, pairedDevice(r))
+	if err != nil {
+		act(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, withdrawRuleRes{WithdrawnAt: at})
 }

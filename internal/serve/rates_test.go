@@ -81,7 +81,7 @@ func TestSetRatesAndBrowserGuard(t *testing.T) {
 		Overrule: func(boss string, id int, text, option, reason string, device *openbot.Device) error {
 			return nil
 		},
-		ManagerWithdrawRule: func(scope, number, sha string, device *openbot.Device) error { return nil },
+		ManagerWithdrawRule: func(scope, number, sha string, device *openbot.Device) (time.Time, error) { return time.Time{}, nil },
 	})
 
 	post := func(path, body string, c *http.Cookie, bearer string) *httptest.ResponseRecorder {

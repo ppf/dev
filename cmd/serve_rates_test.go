@@ -37,9 +37,9 @@ func ratesServer(t *testing.T, kind serve.Kind) (srv *httptest.Server, dir strin
 		*actions = append(*actions, "overrule:"+d.Label)
 		return nil
 	}
-	cfg.ManagerWithdrawRule = func(scope, number, sha string, d *openbot.Device) error {
+	cfg.ManagerWithdrawRule = func(scope, number, sha string, d *openbot.Device) (time.Time, error) {
 		*actions = append(*actions, "withdraw:"+d.Label)
-		return nil
+		return time.Time{}, nil
 	}
 	srv = httptest.NewServer(serve.Handler(cfg))
 	t.Cleanup(srv.Close)

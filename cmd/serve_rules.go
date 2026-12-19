@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/openbot"
@@ -124,41 +125,27 @@ var errRuleMoved = serve.Refused{Code: http.StatusConflict, Err: errors.New("the
 var errRuleInvalid = serve.Refused{Code: http.StatusBadRequest, Err: errors.New("invalid rule")}
 
 // managerWithdrawRule is dev rules withdraw --scope from the page, but only of the active rule with the digest the page
-// showed; the route's guard checks the rates right.
-func managerWithdrawRule(scope, number, approvedSHA256 string, device *openbot.Device) error {
+// showed; the route's guard checks the rates right. It returns the record's time.
+func managerWithdrawRule(scope, digits, approvedSHA256 string, device *openbot.Device) (time.Time, error) {
+	if device == nil || (strings.TrimSpace(device.ID) == "" && strings.TrimSpace(device.Label) == "") {
+		return time.Time{}, serve.Refused{Code: http.StatusForbidden, Err: errors.New("only the user withdraws a rule")}
+	}
 	store, err := rules.DefaultStore()
 	if err != nil {
-		return err
-	}
-	return managerWithdrawRuleFrom(store, scope, number, approvedSHA256, device)
-}
-
-func managerWithdrawRuleFrom(store *rules.Store, scope, digits, approvedSHA256 string, device *openbot.Device) error {
-	if device == nil || (strings.TrimSpace(device.ID) == "" && strings.TrimSpace(device.Label) == "") {
-		return serve.Refused{Code: http.StatusForbidden, Err: errors.New("only the user withdraws a rule")}
+		return time.Time{}, err
 	}
 	number, err := rules.ParseNumberString(digits)
-	// An empty digest would withdraw whatever is approved now
-	if err != nil || rules.ValidateScope(scope) != nil || approvedSHA256 == "" {
-		return errRuleInvalid
-	}
-	found, err := store.Find(number)
 	if err != nil {
-		return err
+		return time.Time{}, errRuleInvalid
 	}
-	// Only the rule the page showed: a rule changed, deleted, paused or withdrawn since is left as it is
-	shown := slices.ContainsFunc(found, func(r rules.Rule) bool {
-		return r.Scope == scope && r.State == rules.StateActive && r.ApprovedSHA256 == approvedSHA256
-	})
-	if !shown {
-		return errRuleMoved
-	}
-	_, err = store.Withdraw(scope, number, approvedSHA256, "web")
+	rec, err := store.WithdrawActive(scope, number, approvedSHA256, "web")
 	switch {
 	case errors.Is(err, rules.ErrChanged), errors.Is(err, rules.ErrNotApproved):
-		return errRuleMoved
+		return time.Time{}, errRuleMoved
 	case errors.Is(err, rules.ErrInvalid):
-		return errRuleInvalid
+		return time.Time{}, errRuleInvalid
+	case err != nil:
+		return time.Time{}, err
 	}
-	return err
+	return rec.At, nil
 }

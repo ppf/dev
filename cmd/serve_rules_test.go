@@ -11,7 +11,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/rules"
@@ -242,7 +244,7 @@ func TestManagerWithdrawRule(t *testing.T) {
 		{"a number with more than digits", "shop", "12 ", sha, user, http.StatusBadRequest},
 		{"the number a JS number would round 9007199254740993 to", "shop", "9007199254740992", big, user, http.StatusConflict},
 		{"another text's digest", "shop", "12", changed, user, http.StatusConflict},
-		{"a digest that is none", "shop", "12", "abc", user, http.StatusConflict},
+		{"a digest that is none", "shop", "12", "abc", user, http.StatusBadRequest},
 		{"the digest of another project's rule", "shop", "12", other, user, http.StatusConflict},
 		{"another project than the rule's", "blog", "12", sha, user, http.StatusConflict},
 		{"another project's rule under this project's name", "shop", "16", other, user, http.StatusConflict},
@@ -253,7 +255,7 @@ func TestManagerWithdrawRule(t *testing.T) {
 		{"a scope as the page writes a character nobody sees", "sh[U+200B]op", "17", hidden, user, http.StatusConflict},
 	} {
 		var ref serve.Refused
-		if err := managerWithdrawRule(tc.scope, tc.number, tc.sha, tc.device); !errors.As(err, &ref) || ref.Code != tc.code {
+		if _, err := managerWithdrawRule(tc.scope, tc.number, tc.sha, tc.device); !errors.As(err, &ref) || ref.Code != tc.code {
 			t.Errorf("%s: %v, want a %d", tc.why, err, tc.code)
 		}
 	}
@@ -264,11 +266,15 @@ func TestManagerWithdrawRule(t *testing.T) {
 		t.Fatalf("refused withdrawals changed the rules: %s, %s", a.State, b.State)
 	}
 
-	if err := managerWithdrawRule("shop", "12", sha, user); err != nil {
+	at, err := managerWithdrawRule("shop", "12", sha, user)
+	if err != nil {
 		t.Fatal(err)
 	}
 	recs := journal()
 	last := recs[len(recs)-1]
+	if !at.Equal(last.At) {
+		t.Errorf("the withdrawal answers %s, want the record's own time %s", at, last.At)
+	}
 	if len(recs) != before+1 || last.Action != rules.ActionWithdraw || last.Scope != "shop" || last.Number != 12 || last.SHA256 != sha || last.Via != "web" {
 		t.Fatalf("the withdrawal's record: %d new, last %+v", len(recs)-before, last)
 	}
@@ -295,20 +301,20 @@ func TestManagerWithdrawRule(t *testing.T) {
 	}
 
 	// A number past 2^53 is withdrawn by its own digits
-	if err := managerWithdrawRule("shop", "9007199254740993", big, user); err != nil || state("shop", 9007199254740993).State != rules.StateWithdrawn {
+	if _, err := managerWithdrawRule("shop", "9007199254740993", big, user); err != nil || state("shop", 9007199254740993).State != rules.StateWithdrawn {
 		t.Errorf("a rule with a number past 2^53: %v, state %s", err, state("shop", 9007199254740993).State)
 	}
 	before++
 
 	// A rule of all projects is withdrawn under their scope
-	if err := managerWithdrawRule(rules.AllScope, "7", every, user); err != nil || state(rules.AllScope, 7).State != rules.StateWithdrawn {
+	if _, err := managerWithdrawRule(rules.AllScope, "7", every, user); err != nil || state(rules.AllScope, 7).State != rules.StateWithdrawn {
 		t.Errorf("a rule of all projects: %v, state %s", err, state(rules.AllScope, 7).State)
 	}
 	before++
 
 	// A second tap, or the same request sent again, writes nothing
 	var ref serve.Refused
-	if err := managerWithdrawRule("shop", "12", sha, user); !errors.As(err, &ref) || ref.Code != http.StatusConflict || len(journal()) != before+1 {
+	if _, err := managerWithdrawRule("shop", "12", sha, user); !errors.As(err, &ref) || ref.Code != http.StatusConflict || len(journal()) != before+1 {
 		t.Errorf("a second withdrawal: %v and %d records, want a 409 and no record", err, len(journal())-before-1)
 	}
 
@@ -325,6 +331,91 @@ func TestManagerWithdrawRule(t *testing.T) {
 		if rec.Action != rules.ActionWithdraw {
 			t.Errorf("the page wrote a record that is no withdrawal: %+v", rec)
 		}
+	}
+}
+
+// A rule whose file changes or goes while the withdrawal waits for the lock is left as it is.
+func TestManagerWithdrawRuleChangedInTheQueue(t *testing.T) {
+	for why, change := range map[string]func(path string) error{
+		"changed": func(path string) error {
+			return os.WriteFile(path, []byte(sampleRule("work_order", "Literówki", "Inne zdanie.", "")), 0o600)
+		},
+		"gone": os.Remove,
+	} {
+		t.Run(why, func(t *testing.T) {
+			rulesDir, stateDir := setupRulesEnv(t)
+			store, err := rules.DefaultStore()
+			if err != nil {
+				t.Fatal(err)
+			}
+			sha := approvedRule(t, store, rulesDir, "shop", 12, "Literówki")
+			path := filepath.Join(rulesDir, "shop", "12.md")
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A reader's lock: reading goes on beside it, the write waits
+			lock, err := os.Open(filepath.Join(stateDir, "rules", "approvals.lock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = lock.Close() }()
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_SH); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := managerWithdrawRule("shop", "12", sha, &openbot.Device{ID: "d1"})
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				t.Fatalf("the withdrawal did not wait for the lock: %v", err)
+			case <-time.After(300 * time.Millisecond):
+			}
+			if err := change(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+				t.Fatal(err)
+			}
+			var ref serve.Refused
+			if err := <-done; !errors.As(err, &ref) || ref.Code != http.StatusConflict {
+				t.Errorf("the withdrawal: %v, want a 409", err)
+			}
+			if err := os.WriteFile(path, original, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			found, err := store.Find(12)
+			if err != nil || len(found) != 1 {
+				t.Fatalf("find: %v %v", found, err)
+			}
+			if found[0].State != rules.StateActive {
+				t.Errorf("with the approved text put back the rule is %s, want it still active", found[0].State)
+			}
+		})
+	}
+}
+
+// Damaged kinds leave a rule of a built-in type active, so it can still be withdrawn.
+func TestManagerWithdrawRuleBesideDamagedKinds(t *testing.T) {
+	rulesDir, stateDir := setupRulesEnv(t)
+	store, err := rules.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sha := approvedRule(t, store, rulesDir, "shop", 12, "Literówki")
+	writeTestRule(t, rulesDir, "shop", "13.md", sampleRule("deploy", "Własny rodzaj", "Zdanie.", ""))
+	writeTestKind(t, rulesDir, "deploy.md", sampleKindDoc("deploy", "shop", "Wdrożenie", ""))
+	if err := os.WriteFile(store.KindApprovalsPath(), []byte("damaged\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := managerWithdrawRule("shop", "12", sha, &openbot.Device{ID: "d1"}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Join(stateDir, "rules", "approvals.jsonl"))
+	if err != nil || strings.Count(string(raw), `"withdraw"`) != 1 {
+		t.Errorf("the journal: %s, %v; want one withdrawal", raw, err)
 	}
 }
 
