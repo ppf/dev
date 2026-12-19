@@ -161,6 +161,13 @@ func recordSession(w *accountWindows, st agent.Status, now time.Time) (fiveSig, 
 	if st.SessionID == "" || (!st.CostOK && st.FiveHour.ResetsAt == 0 && st.SevenDay.ResetsAt == 0) {
 		return windowSignal{}, windowSignal{}, false
 	}
+	// A reading of no current reset is none: kept, it would make the session's next one look new
+	if !current(w.FiveHour, st.FiveHour, fiveHours, now) {
+		st.FiveHour = agent.RateLimit{}
+	}
+	if !current(w.Week, st.SevenDay, week, now) {
+		st.SevenDay = agent.RateLimit{}
+	}
 	prev, seen := w.Sessions[st.SessionID]
 	costUp := st.CostOK && prev.CostOK && st.Cost > prev.Cost
 	// moved is never an idle session's: its first figures may come late, with a line that lacked them before
@@ -173,7 +180,7 @@ func recordSession(w *accountWindows, st agent.Status, now time.Time) (fiveSig, 
 	weekSig = windowSignal{known: true, active: costUp || weekChanged, dropped: weekChanged && st.SevenDay.ResetsAt == prev.WeekResetsAt && st.SevenDay.UsedPct < *prev.WeekUsed}
 	// An answer brings both windows, so one that changed vouches for the other
 	firstAnswer := costUp && prev.FiveUsed == nil && prev.WeekUsed == nil
-	if firstAnswer || fiveChanged && current(w.FiveHour, st.FiveHour, fiveHours, now) || weekChanged && current(w.Week, st.SevenDay, week, now) {
+	if firstAnswer || fiveChanged || weekChanged {
 		fiveSig.since, weekSig.since = prev.At, prev.At
 	}
 

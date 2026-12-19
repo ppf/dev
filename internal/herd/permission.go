@@ -339,7 +339,8 @@ func IfShown(pane, capture string, then ...string) (string, error) {
 		script = append(script, tmux.ShellJoin("send-keys", "-X", "-N", strconv.Itoa(top-1), "-t", pane, "cursor-down"))
 	}
 	down := tmux.ShellJoin("send-keys", "-X", "-t", pane, "cursor-down")
-	rows := screenLines(capture)[top-1:]
+	// Blank ones at the end too: what comes below the prompt may take the key
+	rows := strings.Split(strings.TrimSuffix(osc.ReplaceAllString(capture, ""), "\n"), "\n")[top-1:]
 	for i, l := range rows {
 		row := regexp.QuoteMeta(strings.TrimRight(ansi.Strip(l), " "))
 		if i > 0 && i <= len(asks) && asks[i-1] != still[i-1] {

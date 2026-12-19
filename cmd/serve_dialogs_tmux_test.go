@@ -88,6 +88,7 @@ func TestDialogReplyTmux(t *testing.T) {
 				}
 				draw(pane, fmt.Sprintf("\x1b[%d;3H+", row))
 			},
+			"below": func(pane string, _ dialogView) { draw(pane, "\x1b[118;1Henter confirm") },
 			"the question": func(pane string, _ dialogView) {
 				run("set-option", "-p", "-t", pane, agent.OptQuestion, `{"nonce":"n2"}`)
 			},

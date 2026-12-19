@@ -1028,7 +1028,7 @@ func TestRecordClaudeLimitsManualReset(t *testing.T) {
 	}
 }
 
-// A five-hour figure whose reset has passed is no sign that the week's beside it is new.
+// A five-hour figure whose reset has passed is no sign that the week's beside it is new, nor is the one it had before.
 func TestRecordClaudeLimitsPastWindow(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	dir := t.TempDir()
@@ -1039,12 +1039,13 @@ func TestRecordClaudeLimitsPastWindow(t *testing.T) {
 		five  float64
 		reset time.Time
 		week  float64
-	}{{"a", 50, now.Add(time.Hour), 80}, {"b", 10, now.Add(time.Hour), 20}, {"b", 11, now.Add(-time.Hour), 20}} {
+	}{{"a", 50, now.Add(time.Hour), 80}, {"b", 10, now.Add(time.Hour), 20}, {"b", 11, now.Add(-time.Hour), 20}, {"b", 10, now.Add(time.Hour), 20}} {
 		st := claudeStatus(r.five, r.reset, r.week, weekReset)
 		st.SessionID = r.id
 		if err := RecordClaudeLimits(dir, st, now.Add(time.Duration(i)*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	wantLimit(t, "week", cachedLimits(t, dir, now.Add(time.Hour))["claude"].Week, LimitOK, 20, now)
+	wantLimit(t, "week", cachedLimits(t, dir, now.Add(10*time.Minute))["claude"].Week, LimitOK, 20, now)
+	wantLimit(t, "5h", cachedLimits(t, dir, now.Add(10*time.Minute))["claude"].FiveHour, LimitOK, 50, now)
 }
