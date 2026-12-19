@@ -20,6 +20,7 @@ import (
 
 	"github.com/charmbracelet/x/ansi"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/opencode"
 	"github.com/ppf/dev/internal/spent"
 	"github.com/ppf/dev/internal/tmux"
@@ -711,7 +712,78 @@ func TestPromptWaitClearSlowHook(t *testing.T) {
 			if !errors.Is(err, tt.err) || tt.err == nil && st.Session != "s1" || tt.err == errClearing && errors.Is(err, ErrStalled) {
 				t.Errorf("session %q, err %v; want %v", st.Session, err, tt.err)
 			}
+			// Only the pane /clear left without a state is registered again
+			if got := strings.Contains(strings.Join(r.cmds, "\n"), "if-shell -F -t %1 #{&&:#{==:#{@agent_state},},#{==:#{pane_current_command},claude}} set-option -p -t %1 @agent_state waiting ; set-option -p -t %1 @agent_waiting_for not_ready"); got != (tt.err == errClearing) {
+				t.Errorf("pane registered = %v on %v: %q", got, tt.err, r.cmds)
+			}
 		})
+	}
+}
+
+func TestPromptCleared(t *testing.T) {
+	const rule = "────────────────────"
+	box := func(row string) string { return rule + "\n" + row + "\n" + rule + "\n" }
+	const dialog = "  Pick one\n  ❯ 1. Yes\n    2. No\n"
+	notReady, idle, hooked := waitingFor(agent.NotReady, "1"), waitingFor(agent.NotReady, "1"), waitingFor(agent.NotReady, "1")
+	idle.State, hooked.State, hooked.Session = agent.Idle, agent.Idle, "s1"
+	for _, tt := range []struct {
+		name     string
+		statuses []Status
+		screens  []string
+		settled  bool
+		err      error
+	}{
+		{"dialog", []Status{notReady}, []string{dialog}, false, errNotReady},
+		{"draft", []Status{notReady}, []string{box("❯ a draft")}, false, errNotReady},
+		{"working", []Status{notReady}, []string{"❯ hi\n✻ Hashing… (3s)\n" + box("❯ ")}, false, errNotReady},
+		{"empty box", []Status{notReady, idle}, []string{box("❯ ")}, true, nil},
+		{"dialog after it was seen ready", []Status{notReady, idle}, []string{box("❯ "), dialog}, true, errNotReady},
+		{"recorded idle earlier, a dialog since", []Status{idle}, []string{dialog}, false, errNotReady},
+		{"its hook came", []Status{hooked}, []string{dialog}, false, nil},
+	} {
+		for name, send := range map[string]func(*tmux.Client) error{
+			"Prompt":               func(c *tmux.Client) error { _, err := Prompt(c, fakeClock(), "%1", "go"); return err },
+			"CheckPromptWaitReady": func(c *tmux.Client) error { return CheckPromptWaitReady(c, "%1") },
+			"PromptWait": func(c *tmux.Client) error {
+				_, err := PromptWait(c, fakeClock(), "%1", "go", time.Second, time.Minute)
+				if errors.Is(err, ErrStalled) {
+					return nil // sent: the rig records no turn
+				}
+				return err
+			},
+		} {
+			t.Run(tt.name+" "+name, func(t *testing.T) {
+				r := &promptRig{statuses: slices.Clone(tt.statuses), screens: slices.Clone(tt.screens)}
+				if err := send(r.client()); !errors.Is(err, tt.err) {
+					t.Fatalf("err %v, want %v", err, tt.err)
+				}
+				if sent := r.pasted != ""; sent != (tt.err == nil && name != "CheckPromptWaitReady") {
+					t.Errorf("pasted %q on %v", r.pasted, tt.err)
+				}
+				if settled := strings.Contains(strings.Join(r.cmds, "\n"), "#{==:#{@agent_waiting_for},not_ready}} set-option -p -t %1 @agent_state idle"); settled != tt.settled {
+					t.Errorf("recorded idle = %v, want %v: %q", settled, tt.settled, r.cmds)
+				}
+			})
+		}
+	}
+}
+
+func TestPromptWaitClearTimeoutBeforeStall(t *testing.T) {
+	before := status("idle", "1")
+	before.Session = "s0"
+	r := &promptRig{statuses: []Status{before, {Command: "claude"}}}
+	_, err := PromptWait(r.client(), fakeClock(), "%1", "/clear", 10*time.Second, 5*time.Second)
+	if !errors.Is(err, ErrTimeout) || !strings.Contains(strings.Join(r.cmds, "\n"), "@agent_waiting_for not_ready") {
+		t.Errorf("err %v, want ErrTimeout and the pane registered: %q", err, r.cmds)
+	}
+}
+
+// A pane Claude left not ready, now running Codex: the leftover reason isn't Codex's.
+func TestCheckClearedBoxOtherAgent(t *testing.T) {
+	r := &promptRig{}
+	st := Status{Command: "codex", State: agent.Idle, StateCmd: "codex", WaitingFor: agent.NotReady}
+	if err := checkClearedBox(r.client(), "%1", st); err != nil {
+		t.Error(err)
 	}
 }
 

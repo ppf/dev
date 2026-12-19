@@ -26,6 +26,11 @@ import (
 // ErrShown wraps failures Run already printed (and paused on); the caller exits 1 without printing again.
 var ErrShown = errors.New("open failed")
 
+// errTaken is a start that saw no session and finds one by now: another start made it meanwhile.
+func errTaken(session string) error {
+	return fmt.Errorf("session %s was opened by someone else during the start: run it again to use that one", session)
+}
+
 // Options select the session to open.
 type Options struct {
 	Path     string // project directory, ~ already expanded
@@ -36,7 +41,12 @@ type Options struct {
 	// Mark marks a session Run made, before its layout, as a coordinator's worker (dev agent start from a tmux pane or
 	// with --boss), whose claude starts without Remote Control; a session that exists by then is refused. nil for the
 	// user's own and a reused one.
-	Mark             func(session string) error
+	Mark func(session string) error
+	// New: the caller saw no session and starts one (dev agent start, also outside tmux, where Mark is nil): one that
+	// exists by then is refused, as with Mark.
+	New bool
+	// Created, when set, is true once Run made the session itself, also when a later step fails.
+	Created          *bool
 	WorkerGoTrimpath bool
 	// CodexRules returns a new session's TOML instructions file, or "" to keep Codex's own settings.
 	CodexRules     func(dir string) (file string, err error)
@@ -106,9 +116,9 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if found && opts.Mark != nil {
+	if found && (opts.Mark != nil || opts.New) {
 		// The caller saw none: neither its worker nor checked for its agent
-		return fmt.Errorf("session %s was opened by someone else during the start: run it again to use that one", session)
+		return errTaken(session)
 	}
 	rules := ""
 	if opts.Agent == agent.Codex && !found {
@@ -428,7 +438,13 @@ func (opts Options) createLayout(c *tmux.Client, session, path, agentCmd string,
 	// From home: with no server yet, this starts it
 	if _, err := c.RunFromHome("new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height),
 		"-s", session, "-c", path, "-n", "Agent"); err != nil {
+		if tmux.IsDuplicateSession(err) {
+			err = errTaken(session)
+		}
 		return errors.Join(err, remove())
+	}
+	if opts.Created != nil {
+		*opts.Created = true
 	}
 	if opts.Mark != nil {
 		if err := opts.Mark(session); err != nil {
