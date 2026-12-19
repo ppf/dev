@@ -3,18 +3,27 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/pageask"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/tmux"
 )
+
+// approvalsAllowed is what the broker's check of the approvals right says (Broker.AllowedApprovals).
+var approvalsAllowed atomic.Bool
 
 const heldInput = `{"questions":[{"question":"Which secret color?","header":"Color","multiSelect":false,"options":[{"label":"Teal","description":"t"},{"label":"Plum","description":"p"}]}]}`
 
@@ -33,6 +42,8 @@ func questionsServer(t *testing.T, kind serve.Kind) (*httptest.Server, *pageQues
 	auth := serve.Auth{Dir: dir, BindKind: kind}
 	p := newPageQuestions(nil, dir, filepath.Join(dir, "answers.log"), auth.AnyMayAnswerQuestions)
 	p.broker.Known = func(_, pane string) bool { return pane == "%1" }
+	approvalsAllowed.Store(false)
+	p.broker.AllowedApprovals = func() (bool, error) { return approvalsAllowed.Load(), nil }
 	running := make(chan struct{})
 	p.broker.OnRun = func() { p.ours.Store(true); close(running) }
 	cfg.QuestionReply, cfg.QuestionsSwitch = p.reply, p.flip
@@ -391,5 +402,333 @@ func TestHeldQuestionsListed(t *testing.T) {
 		if q := g.Questions[0]; q.Question != want.text || !q.Multi || len(q.Options) != 2 || q.Options[0].Label != "A" || !q.Options[0].Recommended || q.Options[1].Recommended {
 			t.Errorf("%d: question %+v", i, q)
 		}
+	}
+}
+
+// codexHookInput is a Codex PermissionRequest hook's input for a shell command that runs in cwd.
+func codexHookInput(t *testing.T, cwd, command, reason string) string {
+	t.Helper()
+	in, err := json.Marshal(map[string]any{
+		"session_id": "01a2", "turn_id": "01a3", "transcript_path": "/x.jsonl", "cwd": cwd, "hook_event_name": "PermissionRequest",
+		"model": "gpt-5.4", "permission_mode": "default", "tool_name": "Bash",
+		"tool_input": map[string]string{"command": command, "description": reason, "sandbox_permissions": "require_escalated"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(in)
+}
+
+// hookTmux is the tmux a Codex hook asks, with what it was asked.
+type hookTmux struct {
+	mu    sync.Mutex
+	asked []string
+	cwds  []string                            // the folders the pane check got
+	reply func(args []string) (string, error) // nil: none of its own
+}
+
+func (h *hookTmux) folders() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return strings.Join(h.cwds, " ")
+}
+
+func (h *hookTmux) run(args []string) (string, error) {
+	h.mu.Lock()
+	h.asked = append(h.asked, strings.Join(args, " "))
+	h.mu.Unlock()
+	switch {
+	case args[0] == "display": // notify.OnPage: a pane with @dev_notify off
+		return tmux.FormatRow("off", "", "0", "w", "$1", "", "", "", "0", "0", "0", "/tmp/tmux", "1", "", ""), nil
+	case args[len(args)-1] == "#{socket_path}":
+		return "/tmp/tmux\n", nil
+	case h.reply != nil:
+		return h.reply(args)
+	}
+	return "", nil
+}
+
+func (h *hookTmux) all() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return strings.Join(h.asked, "\n")
+}
+
+// codexHookTmux gives dev question --codex a tmux of its own; own is whether pane %1's codex runs the hook, nil for what
+// the tmux itself says.
+func codexHookTmux(t *testing.T, own *bool) *hookTmux {
+	t.Helper()
+	h := &hookTmux{}
+	oldTmux, oldPane := questionTmux, codexHookPane
+	t.Cleanup(func() { questionTmux, codexHookPane = oldTmux, oldPane })
+	questionTmux = func() *tmux.Client { return tmux.NewFake(h.run) }
+	if own != nil {
+		codexHookPane = func(_ *tmux.Client, cwd, pane string) (bool, error) {
+			h.mu.Lock()
+			h.cwds = append(h.cwds, cwd)
+			h.mu.Unlock()
+			return *own && pane == "%1", nil
+		}
+	}
+	return h
+}
+
+type hookEnd struct {
+	out, errOut string
+	err         error
+}
+
+// codexHook runs dev question --codex on input in pane; its end comes once the hook is over.
+func codexHook(t *testing.T, pane, input string) <-chan hookEnd {
+	t.Helper()
+	t.Setenv("TMUX_PANE", pane)
+	done := make(chan hookEnd, 1)
+	go func() {
+		out, errOut, err := execute(t, input, "question", "--codex")
+		done <- hookEnd{out, errOut, err}
+	}()
+	return done
+}
+
+// over is how the hook behind done ended; a hook still holding its call fails the test.
+func over(t *testing.T, done <-chan hookEnd) hookEnd {
+	t.Helper()
+	select {
+	case end := <-done:
+		return end
+	case <-time.After(10 * time.Second):
+		t.Fatal("the hook is still running")
+		return hookEnd{}
+	}
+}
+
+// heldApproval is the approval the hook behind done holds, once its pane says so.
+func heldApproval(t *testing.T, p *pageQuestions, h *hookTmux, done <-chan hookEnd) pageask.Held {
+	t.Helper()
+	for range 500 {
+		select {
+		case end := <-done:
+			t.Fatalf("not held: %+v", end)
+		default:
+		}
+		if held := p.broker.List(); len(held) == 1 && strings.Contains(h.all(), agent.OptUserAnswers) {
+			return held[0]
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("not held in 5 s")
+	return pageask.Held{}
+}
+
+const (
+	codexAllow = `{"hookSpecificOutput":{"decision":{"behavior":"allow"},"hookEventName":"PermissionRequest"}}` + "\n"
+	codexDeny  = `{"hookSpecificOutput":{"decision":{"behavior":"deny","message":"Denied by the user on the manager page"},"hookEventName":"PermissionRequest"}}` + "\n"
+)
+
+// The Codex hook prints exactly the user's decision, and only an approval's answer gives one: picks never allow a command.
+func TestCodexApprovalOnPage(t *testing.T) {
+	_, p, _ := questionsServer(t, serve.Loopback)
+	approvalsAllowed.Store(true)
+	own := true
+	for _, tt := range []struct {
+		name  string
+		allow bool
+		want  string
+	}{{"allow", true, codexAllow}, {"deny", false, codexDeny}} {
+		h := codexHookTmux(t, &own)
+		done := codexHook(t, "%1", codexHookInput(t, "/w", "ls -la", "Why"))
+		held := heldApproval(t, p, h, done)
+		if a := held.Approval; a == nil || a.Command != "ls -la" || a.Reason != "Why" || a.Cwd != "/w" || held.Pane != "%1" || held.Socket != "/tmp/tmux" {
+			t.Fatalf("%s: held %+v %+v", tt.name, held, held.Approval)
+		}
+		if got := h.folders(); got != "/w" {
+			t.Errorf("%s: the pane was checked for the folder %q", tt.name, got)
+		}
+		if got, err := p.broker.Answer(held.ID, held.Digest, []pageask.Pick{{Options: []int{0}}}); got != "" || err == nil {
+			t.Errorf("%s: picks on an approval: %q %v", tt.name, got, err)
+		}
+		select {
+		case end := <-done:
+			t.Fatalf("%s: picks ended the hook: %+v", tt.name, end)
+		case <-time.After(50 * time.Millisecond):
+		}
+		if got, err := p.broker.AnswerApproval(held.ID, held.Digest, tt.allow); got != pageask.Sent || err != nil {
+			t.Fatalf("%s: %q %v", tt.name, got, err)
+		}
+		if end := over(t, done); end.out != tt.want || end.errOut != "" || end.err != nil {
+			t.Errorf("%s: the hook ends with %+v", tt.name, end)
+		}
+		// Read once the hook is over: it records the pane after the mark heldApproval waits for
+		asked := h.all()
+		if !strings.Contains(asked, "set-option -p -t %1 "+agent.OptUserAnswers+" "+held.ID+" "+strconv.Itoa(os.Getpid())) ||
+			!strings.Contains(asked, "@agent_state waiting") || !strings.Contains(asked, "@agent_waiting_for permission_prompt") {
+			t.Errorf("%s: the pane while held:\n%s", tt.name, asked)
+		}
+		// Never working by this hook: another approval of the pane may still wait
+		if strings.Contains(asked, agent.InTerminal) || strings.Contains(asked, "@agent_state working") {
+			t.Errorf("%s: the pane after the answer:\n%s", tt.name, asked)
+		}
+	}
+}
+
+// What the page can't answer stays silent, so Codex's own dialog opens: stdout empty, exit 0.
+func TestCodexApprovalLetGo(t *testing.T) {
+	_, p, dir := questionsServer(t, serve.Loopback)
+	approvalsAllowed.Store(true)
+	own := true
+	h := codexHookTmux(t, &own)
+	ask := codexHookInput(t, "/w", "ls", "Why")
+	silent := func(name string, end hookEnd) {
+		t.Helper()
+		if end.out != "" || end.errOut != "" || end.err != nil {
+			t.Errorf("%s: the hook ends with %+v", name, end)
+		}
+		if held := p.broker.List(); len(held) != 0 {
+			t.Errorf("%s: held %+v", name, held)
+		}
+	}
+
+	done := codexHook(t, "%1", ask)
+	held := heldApproval(t, p, h, done)
+	if got, err := p.broker.ToTerminal(held.ID, held.Digest); got != pageask.Terminal || err != nil {
+		t.Fatalf("to the terminal: %q %v", got, err)
+	}
+	silent("to the terminal", over(t, done))
+	if asked := h.all(); !strings.HasSuffix(asked, "set-option -p -t %1 "+agent.OptUserAnswers+" "+held.ID+" "+agent.InTerminal) {
+		t.Errorf("the pane after a let-go to the terminal:\n%s", asked)
+	}
+
+	h = codexHookTmux(t, &own)
+	approvalsAllowed.Store(false)
+	silent("no answers device", over(t, codexHook(t, "%1", ask)))
+	approvalsAllowed.Store(true)
+	if err := pageask.Switch(dir, false); err != nil {
+		t.Fatal(err)
+	}
+	silent("switch off", over(t, codexHook(t, "%1", ask)))
+	if err := pageask.Switch(dir, true); err != nil {
+		t.Fatal(err)
+	}
+	if asked := h.all(); !strings.Contains(asked, "#{socket_path}") || strings.Contains(asked, "set-option") {
+		t.Errorf("a hook let go at once wrote to its pane:\n%s", asked)
+	}
+
+	// Refused before tmux or the page hears of it
+	h = codexHookTmux(t, &own)
+	edit := func(key string, value any) string {
+		var in map[string]any
+		if err := json.Unmarshal([]byte(ask), &in); err != nil {
+			t.Fatal(err)
+		}
+		in[key] = value
+		out, _ := json.Marshal(in)
+		return string(out)
+	}
+	for name, input := range map[string]string{
+		"another event":            edit("hook_event_name", "PreToolUse"),
+		"apply_patch":              edit("tool_name", "apply_patch"),
+		"a patch as text":          edit("tool_input", "*** Begin Patch"),
+		"a field dev doesn't know": edit("tool_input", map[string]string{"command": "ls", "workdir": "/"}),
+		"not JSON":                 "not json",
+		"a NUL in the command":     codexHookInput(t, "/w", "ls\x00; rm -rf ~", "Why"),
+		"a line drawn over":        codexHookInput(t, "/w", "rm -rf ~\r\x1b[2Kls", "Why"),
+		"a bidi mark":              codexHookInput(t, "/w", "ls \u202e", "Why"),
+		"a zero-width space":       codexHookInput(t, "/w", "ls\u200b", "Why"),
+		"an unseen reason":         codexHookInput(t, "/w", "ls", "Why\u202e"),
+		"an unseen folder":         codexHookInput(t, "/w\u202e", "ls", "Why"),
+		"a command too long":       codexHookInput(t, "/w", strings.Repeat("a", maxOpenCodeBody+1), "Why"),
+		// It shows as "cat x" and runs a program of that name
+		"a no-break space":             codexHookInput(t, "/w", "cat\u00a0x", "Why"),
+		"a no-break space in a folder": codexHookInput(t, "/w\u00a0x", "ls", "Why"),
+	} {
+		silent(name, over(t, codexHook(t, "%1", input)))
+	}
+	if asked := h.all(); asked != "" {
+		t.Errorf("tmux was asked for a call the page never takes:\n%s", asked)
+	}
+
+	// A folder the broker would refuse: said on stderr, nothing held
+	end := over(t, codexHook(t, "%1", edit("cwd", "w")))
+	if end.out != "" || !strings.Contains(end.errOut, "❌ dev question: ") || end.err != nil || len(p.broker.List()) != 0 {
+		t.Errorf("a folder that isn't absolute: %+v", end)
+	}
+
+	// Only the exact key names the folder, for the card as for the pane
+	done = codexHook(t, "%1", strings.TrimSuffix(ask, "}")+`,"CWD":"/other"}`)
+	if held = heldApproval(t, p, h, done); held.Approval == nil || held.Approval.Cwd != "/w" || !strings.HasSuffix(h.folders(), " /w") {
+		t.Errorf("a second folder in other letters: %+v, the pane checked for %q", held.Approval, h.folders())
+	}
+	if _, err := p.broker.ToTerminal(held.ID, held.Digest); err != nil {
+		t.Fatal(err)
+	}
+	silent("a second folder in other letters", over(t, done))
+
+	// The longest command a card takes, and a no-break space where it is only a space
+	done = codexHook(t, "%1", codexHookInput(t, "/w", strings.Repeat("a", maxOpenCodeBody), "Why\u00a0?"))
+	if held = heldApproval(t, p, h, done); held.Approval == nil || len(held.Approval.Command) != maxOpenCodeBody {
+		t.Errorf("the longest command: %d bytes held", len(held.Approval.Command))
+	}
+	if _, err := p.broker.ToTerminal(held.ID, held.Digest); err != nil {
+		t.Fatal(err)
+	}
+	silent("the longest command", over(t, done))
+}
+
+// An approval is asked only for the pane whose own codex runs the hook: never for the one Codex pane in its directory.
+func TestCodexApprovalOwnPane(t *testing.T) {
+	_, p, _ := questionsServer(t, serve.Loopback)
+	approvalsAllowed.Store(true)
+	cwd, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ask := codexHookInput(t, cwd, "ls", "Why")
+	h := codexHookTmux(t, nil)
+	h.reply = func(args []string) (string, error) {
+		switch args[0] {
+		case "display-message":
+			return "", &tmux.Error{Stderr: "can't find pane: %9", Err: errors.New("exit status 1")}
+		case "list-panes": // the match by directory would take it
+			return tmux.FormatRow("%1", "codex", cwd, ""), nil
+		}
+		return "", nil
+	}
+	for name, pane := range map[string]string{"no TMUX_PANE": "", "a pane that is gone": "%9"} {
+		end := over(t, codexHook(t, pane, ask))
+		if end.out != "" || end.errOut != "" || end.err != nil || len(p.broker.List()) != 0 {
+			t.Errorf("%s: %+v, held %+v", name, end, p.broker.List())
+		}
+	}
+	if asked := h.all(); strings.Contains(asked, "list-panes") || strings.Contains(asked, "#{socket_path}") {
+		t.Errorf("the hook looked for a pane by its directory, or went on:\n%s", asked)
+	}
+
+	// Another session's hook, run where pane %1's codex doesn't run it
+	own := false
+	h = codexHookTmux(t, &own)
+	if end := over(t, codexHook(t, "%1", ask)); end.out != "" || end.errOut != "" || end.err != nil || len(p.broker.List()) != 0 || strings.Contains(h.all(), "#{socket_path}") {
+		t.Errorf("not its own pane: %+v", end)
+	}
+	codexHookPane = func(*tmux.Client, string, string) (bool, error) { return true, errors.New("no ps") }
+	if end := over(t, codexHook(t, "%1", ask)); end.out != "" || !strings.Contains(end.errOut, "no ps") || end.err != nil || len(p.broker.List()) != 0 || strings.Contains(h.all(), "#{socket_path}") {
+		t.Errorf("a pane check that fails: %+v", end)
+	}
+
+	// A call's pane: its own, and still kept from the page
+	own = true
+	h = codexHookTmux(t, &own)
+	h.reply = func(args []string) (string, error) {
+		if args[len(args)-1] == "#{@dev_call}" {
+			return "1\n", nil
+		}
+		return "", nil
+	}
+	if end := over(t, codexHook(t, "%1", ask)); end.out != "" || end.errOut != "" || end.err != nil || len(p.broker.List()) != 0 || !strings.Contains(h.all(), "#{@dev_call}") || strings.Contains(h.all(), "#{socket_path}") {
+		t.Errorf("a call's pane: %+v\n%s", end, h.all())
+	}
+
+	codexHookPane = func(*tmux.Client, string, string) (bool, error) { panic("boom") }
+	if end := over(t, codexHook(t, "%1", ask)); end.out != "" || !strings.Contains(end.errOut, "boom") || end.err != nil {
+		t.Errorf("a panic, which would exit 2 and deny: %+v", end)
 	}
 }

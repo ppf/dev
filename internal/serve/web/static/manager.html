@@ -13,6 +13,7 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="stylesheet" href="manager.css">
+<link rel="stylesheet" href="rules.css">
 </head>
 <body>
 <div id="shell" class="app-shell inbox-drawer">
@@ -34,6 +35,7 @@
         <div class="sb-views">
           <button id="nav-view-chat" class="sb-view-btn is-active" type="button">Manager Chat</button>
           <button id="nav-view-board" class="sb-view-btn" type="button">Tablica</button>
+          <button id="nav-view-rules" class="sb-view-btn" type="button">Reguły</button>
         </div>
       </div>
 
@@ -105,7 +107,7 @@
     <header class="crumb-bar">
       <div class="crumb-left">
         <button id="sidebar-open" class="sb-toggle" type="button" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="false">☰</button>
-        <span class="crumb-path"><span class="crumb-root">dev / </span><strong>Manager</strong></span>
+        <span class="crumb-path"><span class="crumb-root">dev / </span><strong>Manager</strong><span id="crumb-rules" hidden>/ Reguły</span></span>
       </div>
       <div class="crumb-right">
         <button id="decisions-inbox-chip" class="crumb-chip decisions-chip" type="button" hidden>Do oceny</button>
@@ -129,6 +131,8 @@
     <section id="board-pane" class="board-pane" hidden aria-label="Tablica">
       <iframe id="board-frame" class="board-frame" title="Tablica"></iframe>
     </section>
+
+    <section id="rules-pane" class="rules-pane" hidden aria-label="Reguły"></section>
 
     <main id="scroll-lane" class="scroll-lane">
       <div class="center-lane">
@@ -299,5 +303,6 @@
 <script src="model.js"></script>
 <script src="push.js"></script>
 <script src="manager.js"></script>
+<script src="rules.js"></script>
 </body>
 </html>
