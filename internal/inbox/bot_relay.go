@@ -26,7 +26,8 @@ func AnswerBot(id int, text, answer, quote string) Note {
 // CheckBotText refuses text OpenBot passes on as CheckText does, and text that isn't UTF-8.
 func CheckBotText(text string) error { return checkBotText(text) }
 
-// DeliverRelays puts the user's answers through OpenBot that b's list still holds (todo.Store.RelayBot) in b's inbox,
+// DeliverRelays puts the user's answers through OpenBot (todo.Store.RelayBot) and the Auto Mode decisions
+// (todo.Store.AutoDecide) that b's list still holds in b's inbox,
 // each once, also with the project's bot off since.
 func (b Boss) DeliverRelays(list todo.Store, now time.Time) error {
 	dir := filepath.Dir(b.Box.path)
@@ -41,6 +42,9 @@ func (b Boss) DeliverRelays(list todo.Store, now time.Time) error {
 		return true, openbot.SyncDir(dir)
 	}, func(id string, r todo.RelayNote) error {
 		n := AnswerBot(r.Item, r.Text, r.Answer, r.Quote)
+		if r.Auto != "" {
+			n = AnswerAutoSettled(r.Item, r.Text, r.Answer, r.Auto)
+		}
 		n.Key = relayKey(id)
 		return b.Box.update(func(s *state) error {
 			if !s.hasRelay(id) {

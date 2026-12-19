@@ -1624,6 +1624,8 @@ func matchesTallyOf(of string, d decisionData, boss string) bool {
 		return d.Kind == "settle" && d.Snapshot.Obvious != ""
 	case TallyManagerUnmarked:
 		return (d.Kind == "settle" && d.Snapshot.Obvious == "") || (d.Kind == "decide" && boss == sidebar.Manager)
+	case TallyAuto:
+		return d.Kind == "settle" && d.DecidedBy != ""
 	}
 	return true
 }

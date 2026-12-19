@@ -82,6 +82,9 @@ func parseDialog(capture string) (dialog, bool) {
 	for i, l := range lines {
 		plain[i] = strings.TrimRight(ansi.Strip(l), " ")
 	}
+	if d, _, ok := parseAgyShellDialog(capture, plain); ok {
+		return d, true
+	}
 	last := -1
 	for i := len(plain) - 1; i >= 0 && i >= len(plain)-maxDialogTail; i-- {
 		if optionLine.MatchString(plain[i]) {

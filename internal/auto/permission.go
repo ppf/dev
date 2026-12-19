@@ -418,7 +418,11 @@ func (s Store) FilterPendingPermissions(p config.Project, botID string, dialogs 
 			if st.IsDialogEscalated(p.Name, d.Nonce, d.Key) {
 				continue
 			}
-			if gerr := CheckPendingPermissionGate(st, p, botID, d, now); gerr != nil {
+			gerr := CheckPendingPermissionGate(st, p, botID, d, now)
+			if gerr == nil {
+				gerr = s.checkLimits(st, p)
+			}
+			if gerr != nil {
 				dk := pendingDialogKey(d)
 				sig := permGateStopSig(gerr)
 				liveStops[dk] = sig
@@ -469,9 +473,6 @@ func (s Store) EscalatePermission(p config.Project, req PermissionEscalateReques
 		st, err := s.readLocked()
 		if err != nil {
 			return err
-		}
-		if req.BotID == "" && st.BotID != "" {
-			req.BotID = st.BotID
 		}
 		if err := CheckStateActive(st, req.BotID, now); err != nil {
 			s.logPermGateStopLocked(p.Name, kind, req.Session, req.Nonce, req.Key, req.Tool, req.CommandSHA256, req.BotID, "", "", "escalate", err, now)
@@ -585,9 +586,6 @@ func (s Store) DecidePermission(
 		if err != nil {
 			return err
 		}
-		if req.BotID == "" && st.BotID != "" {
-			req.BotID = st.BotID
-		}
 		if req.BotID == "" {
 			return errors.New("bot_id is required")
 		}
@@ -601,7 +599,11 @@ func (s Store) DecidePermission(
 			replayRes = PermissionDecideResult{Receipt: prev, Idempotent: true}
 			return nil
 		}
-		if err := CheckPermissionDecisionGate(st, p, req, now); err != nil {
+		err = CheckPermissionDecisionGate(st, p, req, now)
+		if err == nil {
+			err = s.checkLimits(st, p)
+		}
+		if err != nil {
 			s.logPermGateStopLocked(p.Name, req.Kind, req.Session, req.Nonce, req.Key, "", req.CommandSHA256, req.BotID, "", req.RequestID, "decide", err, now)
 			return err
 		}
@@ -644,7 +646,10 @@ func (s Store) DecidePermission(
 				return perr
 			}
 		}
-		return CheckProjectPermission(freshProj)
+		if err := CheckProjectPermission(freshProj); err != nil {
+			return err
+		}
+		return s.checkLimits(st, freshProj)
 	}
 	execRes, execErr := execute(resolvedBotID, checkActive)
 

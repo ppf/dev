@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"time"
 
@@ -51,8 +53,7 @@ func newAutoOnCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			now := time.Now()
-			st, err := store.Enable(dur, botID, "terminal", now)
+			st, err := store.Enable(dur, botID, "terminal", time.Time{})
 			if err != nil {
 				return err
 			}
@@ -82,7 +83,7 @@ func newAutoOffCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if _, err := store.Disable("terminal", time.Now()); err != nil {
+			if _, err := store.Disable("terminal", time.Time{}); err != nil {
 				return err
 			}
 			_, err = fmt.Fprintln(cmd.OutOrStdout(), "Auto Mode OFF")
@@ -110,7 +111,7 @@ func runAutoStatus(cmd *cobra.Command, asJSON bool) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Status(time.Now())
+	st, err := store.Status(time.Time{})
 	if err != nil {
 		return err
 	}
@@ -135,14 +136,24 @@ func runAutoStatus(cmd *cobra.Command, asJSON bool) error {
 }
 
 // resetAutoModeOnUserIntervention resets the consecutive fuse and clears escalations for (project, itemID).
-// Best-effort so a manual user answer is never blocked by auto-mode state.
-func resetAutoModeOnUserIntervention(boss string, itemID int) {
+// Best-effort so a manual user answer is never blocked by auto-mode state, reporting any error to warn.
+func resetAutoModeOnUserIntervention(warn io.Writer, boss string, itemID int) {
 	store, err := auto.Open()
 	if err != nil {
+		reportAutoResetErr(warn, err)
 		return
 	}
 	project := strings.TrimPrefix(boss, "boss-")
-	_ = store.RecordUserIntervention(project, itemID, time.Now())
+	if err := store.RecordUserIntervention(project, itemID, time.Time{}); err != nil {
+		reportAutoResetErr(warn, err)
+	}
+}
+
+func reportAutoResetErr(warn io.Writer, err error) {
+	if warn == nil {
+		warn = os.Stderr
+	}
+	fmt.Fprintf(warn, "⚠ dev auto: fuse reset failed: %v\n", err)
 }
 
 // resetAutoModeOnUserDialogIntervention resets the shared consecutive fuse and clears dialog escalations on manual reply.

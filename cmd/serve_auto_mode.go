@@ -88,7 +88,7 @@ func pageAutoModeStatus() (auto.Status, error) {
 	if err != nil {
 		return auto.Status{}, err
 	}
-	return store.Status(time.Now())
+	return store.Status(time.Time{})
 }
 
 func pageAutoModeAudit(filter string, limit int) (serve.AutoModeAuditResponse, error) {
@@ -115,11 +115,10 @@ func pageAutoModeEnable(duration time.Duration, botID string, device *openbot.De
 	if err != nil {
 		return auto.Status{}, err
 	}
-	now := time.Now()
-	if _, err := store.Enable(duration, botID, "ui:"+device.Label, now); err != nil {
+	if _, err := store.EnableKeepBot(duration, botID, "ui:"+device.Label, time.Time{}); err != nil {
 		return auto.Status{}, serve.Refused{Code: http.StatusBadRequest, Err: err}
 	}
-	return store.Status(now)
+	return store.Status(time.Time{})
 }
 
 func pageAutoModeDisable(device *openbot.Device) (auto.Status, error) {
@@ -131,9 +130,8 @@ func pageAutoModeDisable(device *openbot.Device) (auto.Status, error) {
 	if device != nil && device.Label != "" {
 		by = "ui:" + device.Label
 	}
-	now := time.Now()
-	if _, err := store.Disable(by, now); err != nil {
+	if _, err := store.Disable(by, time.Time{}); err != nil {
 		return auto.Status{}, err
 	}
-	return store.Status(now)
+	return store.Status(time.Time{})
 }

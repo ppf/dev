@@ -814,8 +814,8 @@ allow_actions = ["todo_answer"]
 		t.Fatal(err)
 	}
 	if _, err := alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
-		Text:    "Merge PR #99?",
-		Options: []string{"Merge", "Hold"},
+		Text:    "Run lint?",
+		Options: []string{"Run (Recommended)", "Skip"},
 		Type:    "local_check",
 	}, time.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
@@ -1196,7 +1196,7 @@ permission = true
 
 	proj := config.Project{
 		Name: "dev", Path: "/tmp/dev",
-		AutoMode: &config.AutoModeConfig{Enabled: true, Permission: true, MaxConsecutive: 5},
+		AutoMode: &config.AutoModeConfig{Enabled: true, Permission: true},
 	}
 	// Burn 1 consecutive slot and add an escalation for n-wrap-1.
 	if _, err := autoStore.DecidePermission(proj, auto.PermissionDecideRequest{

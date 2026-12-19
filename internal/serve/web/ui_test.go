@@ -359,20 +359,28 @@ const formatTime = () => '10:00';
 const ui = {
   paired: true,
   autoModeBusy: false,
+  autoModeTimer: null,
   managerState: {
-    auto_mode: { enabled: true, active: true, until: '2026-12-19T14:30:00Z', bot_id: 'bot-1', consecutive: 2 },
+    auto_mode: { enabled: true, active: true, until: new Date(Date.now() + 3600000).toISOString(), bot_id: 'bot-1', consecutive: 2 },
     may_enable_auto_mode: false,
   },
 };
 ` + fns + `
 const assert = (cond, msg) => { if (!cond) console.error('FAIL:', msg); };
 
-// 1. Active banner shows "Auto Mode (do HH:MM)" + bot id; enable row hidden when active.
+// 1. Active banner shows "Auto Mode (do HH:MM)" + bot id; enable row hidden when active; expiry timer armed.
 renderAutoMode();
 assert(els['auto-mode-banner'].hidden === false, 'active banner should be visible');
 assert(/^Auto Mode \(do \d{2}:\d{2}\)/.test(els['auto-mode-banner-text'].textContent), 'banner text should match Auto Mode (do HH:MM): ' + els['auto-mode-banner-text'].textContent);
 assert(els['auto-mode-banner-text'].textContent.includes('bot-1'), 'banner text should include bot_id');
 assert(els['auto-mode-enable-row'].hidden === true, 'enable row must stay hidden while active');
+assert(ui.autoModeTimer !== null, 'expiry timer should be armed while active');
+
+// 1b. Past until hides active banner even if server snapshot still had active=true.
+ui.managerState.auto_mode = { enabled: true, active: true, until: new Date(Date.now() - 1000).toISOString(), bot_id: 'bot-1', consecutive: 1 };
+renderAutoMode();
+assert(els['auto-mode-banner'].hidden === true, 'expired banner must be hidden immediately');
+assert(ui.autoModeTimer === null, 'expiry timer must be cleared when expired');
 
 // 2. Inactive + may_enable_auto_mode=false (Mac) hides both banner and enable row.
 ui.managerState.auto_mode = { enabled: false, active: false };

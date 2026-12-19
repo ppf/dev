@@ -331,7 +331,7 @@ func TestPermissionDecideIdempotencySharedFuseAndRollback(t *testing.T) {
 
 	// 1st decision is a V1 todo decision -> consecutive = 1.
 	_, err := st.Decide(proj, DecideRequest{
-		ItemID: 1, Rev: 1, Pick: "Merge", Reason: "green", BotID: "bot-1", Action: ActionTodoAnswer, RequestID: "shared-1",
+		ItemID: 1, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "green", BotID: "bot-1", Action: ActionTodoAnswer, RequestID: "shared-1",
 	}, func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
 		it := testItem(1, 1)
 		return todo.AutoDecisionResult{Item: it, Seq: 1, Rev: 1}, check(it)

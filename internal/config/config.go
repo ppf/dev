@@ -26,6 +26,20 @@ const DefaultCheckMinutes = 30
 // DefaultAutoModeMaxConsecutive is the default consecutive Auto Mode decisions cap when max_consecutive is omitted.
 const DefaultAutoModeMaxConsecutive = 5
 
+// Known Auto Mode V1 action identifiers for [project.auto_mode].allow_actions.
+const (
+	AutoModeActionTodoAnswer   = "todo_answer"
+	AutoModeActionMergeGreenPR = "merge_green_pr"
+	AutoModeActionMailSelfOnly = "mail_self_only"
+)
+
+// KnownAutoModeActions lists all valid values for [project.auto_mode].allow_actions.
+var KnownAutoModeActions = []string{
+	AutoModeActionTodoAnswer,
+	AutoModeActionMergeGreenPR,
+	AutoModeActionMailSelfOnly,
+}
+
 // Default Codex concurrency caps when [selector] doesn't override them; 0 disables a cap.
 const (
 	DefaultMaxCodexWorkers = 3
@@ -692,6 +706,9 @@ func validateProjectAutoMode(p Project) error {
 		}
 		if err := checkChannelText(p.Name, "", "auto_mode.allow_actions", a, false); err != nil {
 			return err
+		}
+		if !slices.Contains(KnownAutoModeActions, a) {
+			return fmt.Errorf("project %q auto_mode.allow_actions: unknown action %q, want %s", p.Name, a, strings.Join(KnownAutoModeActions, ", "))
 		}
 	}
 	for _, e := range am.SelfEmails {

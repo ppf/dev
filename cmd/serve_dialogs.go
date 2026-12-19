@@ -23,6 +23,7 @@ import (
 	"github.com/ppf/dev/internal/herd"
 	"github.com/ppf/dev/internal/openbot"
 	"github.com/ppf/dev/internal/pageask"
+	"github.com/ppf/dev/internal/screen"
 	"github.com/ppf/dev/internal/serve"
 	"github.com/ppf/dev/internal/sidebar"
 	"github.com/ppf/dev/internal/tmux"
@@ -39,7 +40,7 @@ const optAnswered = "@dev_answered"
 // a form does not take the form's mark.
 const optAnsweredForm = "@dev_answered_form"
 
-// dialogs reads the prompts open on c's panes for /manager, and answers Claude's and OpenCode's permission prompts there.
+// dialogs reads the prompts open on c's panes for /manager, and answers Claude's, Antigravity's and OpenCode's permission prompts there.
 type dialogs struct {
 	c   *tmux.Client
 	clk control.Clock
@@ -299,7 +300,23 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 		v.dlg.ReadOnly = v.dlg.Answered
 		return v, true, nil
 	}
-	v.dlg.Cut = claude && !whole && strings.HasPrefix(dv.Title, "Do you want")
+	agy := agent.AgyCommand(r.Command) && agent.Trusted(agent.Agy, r.StateCmd, r.Command) != ""
+	agyPrompt, agyWhole, agyCut := herd.ParseAgyPermission(capture)
+	if agy && agyWhole && v.shown && q.Nonce != "" && agyPrompt.Asks(q) {
+		v.dlg.Head, v.dlg.Body = agyPrompt.Head, agyPrompt.Body
+		sum := sha256.Sum256([]byte(agyPrompt.Body))
+		v.dlg.CommandSHA256 = hex.EncodeToString(sum[:])
+		v.dlg.Options = nil
+		for _, o := range agyPrompt.Options {
+			if screen.AgyOnce(o.Label) {
+				v.dlg.Options = append(v.dlg.Options, serve.LiveDialogOption{Num: o.Num, Label: o.Label})
+			}
+		}
+		v.dlg.Answered = r.Answered == q.Nonce
+		v.dlg.ReadOnly = v.dlg.Answered || len(v.dlg.Options) == 0
+		return v, true, nil
+	}
+	v.dlg.Cut = (claude && !whole && strings.HasPrefix(dv.Title, "Do you want")) || (agy && agyCut)
 	scrub := homeScrubber()
 	switch {
 	case claude && whole: // the screen has all of it, and the record may be another call's
@@ -481,10 +498,12 @@ func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry)
 		return refuse(http.StatusConflict, "answered from the page already: check the worker")
 	case dlg.ReadOnly:
 		return refuse(http.StatusConflict, "this prompt can't be answered from the page: answer it in the terminal")
-	case req.Option < 1 || req.Option > len(dlg.Options):
+	}
+	optIdx := slices.IndexFunc(dlg.Options, func(o serve.LiveDialogOption) bool { return o.Num == req.Option })
+	if optIdx < 0 {
 		return refuse(http.StatusBadRequest, "no such option")
 	}
-	opt := dlg.Options[req.Option-1]
+	opt := dlg.Options[optIdx]
 	if entry.Answer = opt.Label; opt.Permanent {
 		entry.Answer = "permanent"
 		if !req.Confirmed {

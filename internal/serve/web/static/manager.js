@@ -110,6 +110,7 @@ const ui = {
   autoAuditSeq: 0,
   autoModeKey: null,
   autoModeBusy: false,
+  autoModeTimer: null,
   decisionsError: '',
   decisions: [],
   decisionsTotal: 0,
@@ -429,9 +430,15 @@ function formatAutoUntilHHMM(iso) {
 }
 
 function renderAutoMode() {
+  if (ui.autoModeTimer) {
+    clearTimeout(ui.autoModeTimer);
+    ui.autoModeTimer = null;
+  }
   const st = ui.managerState;
   const am = st?.auto_mode || null;
-  const active = !!(ui.paired && am && am.active);
+  const untilMs = am?.until ? Date.parse(am.until) : NaN;
+  const expired = Number.isFinite(untilMs) && Date.now() >= untilMs;
+  const active = !!(ui.paired && am && am.active && !expired);
   const banner = byId('auto-mode-banner');
   const bannerText = byId('auto-mode-banner-text');
   const offBtn = byId('auto-mode-off-btn');
@@ -451,6 +458,14 @@ function renderAutoMode() {
   if (enableRow) {
     enableRow.hidden = !(ui.paired && !active && !!st?.may_enable_auto_mode);
     if (onBtn) onBtn.disabled = !!ui.autoModeBusy;
+  }
+  if (active && Number.isFinite(untilMs)) {
+    const delay = Math.min(Math.max(0, untilMs - Date.now()) + 250, 2147483647);
+    ui.autoModeTimer = setTimeout(() => {
+      ui.autoModeTimer = null;
+      renderAutoMode();
+      if (ui.paired && typeof refreshManager === 'function') refreshManager();
+    }, delay);
   }
 }
 
@@ -1426,7 +1441,7 @@ function dialogTerminal(d) {
     : d.no_right ? 'Stąd nie odpowiesz. Zrób to na urządzeniu, które ma to prawo, albo w terminalu:'
     : 'Na to odpowiesz tylko w terminalu:';
   return [
-    d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', null, o.label + (o.desc ? ' · ' + o.desc : '')))),
+    d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', o.num > 0 ? { value: String(o.num) } : null, o.label + (o.desc ? ' · ' + o.desc : '')))),
     el('p', { class: 'ro-line' }, why),
     el('div', { class: 'ro-cmd' },
       el('code', { class: 'goto-code' }, d.goto_cmd),
@@ -1441,7 +1456,7 @@ function heldTerminal(d) {
 
 // heldReadOnly is the end of a card that waits on the page and has no buttons here: the terminal shows no prompt yet.
 function heldReadOnly(d) {
-  const opts = d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', null, o.label)));
+  const opts = d.options?.length && el('ol', { class: 'dialog-ro-opts' }, d.options.map(o => el('li', o.num > 0 ? { value: String(o.num) } : null, o.label)));
   if (d.answered) return [opts, el('p', { class: 'ro-line' }, `Wysłane, ale ${d.agent} jeszcze nie potwierdził. Sprawdź w terminalu.`)];
   if (!d.no_right) return [opts, el('p', { class: 'ro-line' }, 'Na to nie odpowiesz ze strony. Oddaj to do terminala i odpowiedz tam.'), heldTerminal(d)];
   return [opts,
@@ -2780,15 +2795,16 @@ function renderDecisionInboxRow(item) {
 }
 
 function renderAutoAuditRow(entry) {
-  const decided = entry.outcome === 'decided';
+  const stopped = entry.outcome === 'stopped' || entry.outcome === 'escalated';
+  const decided = !stopped;
   const escalated = entry.outcome === 'escalated';
   const outcomeTag = decided
-    ? el('span', { class: 'tag ok' }, 'Podjęta')
+    ? el('span', { class: entry.outcome === 'decided' ? 'tag ok' : 'tag wait' }, entry.outcome === 'decided' ? 'Podjęta' : 'Niepotwierdzona')
     : el('span', { class: escalated ? 'tag wait' : 'tag hot' }, escalated ? 'Eskalowana' : 'Zatrzymana');
   const botBadge = entry.bot_id ? `AUTO (${entry.bot_id})` : 'AUTO';
   const target = [entry.project, entry.item_id ? `#${entry.item_id}` : '', entry.rev ? `rev ${entry.rev}` : '', entry.session, entry.tool].filter(Boolean).join(' ');
   const detail = decided
-    ? [entry.action, entry.pick ? `Wybrano: ${entry.pick}` : '', entry.reason].filter(Boolean).join(' · ')
+    ? [entry.action, entry.pick ? `Wybrano: ${entry.pick}` : '', entry.reason, entry.error].filter(Boolean).join(' · ')
     : [entry.gate_code, entry.reason].filter(Boolean).join(' · ');
   const atUnix = parseDecisionUnix(entry.at);
   return el('article', { class: 'decision-row decision-row-r2', 'data-auto-audit': entry.outcome || '' },
@@ -2889,7 +2905,7 @@ function renderDecisionsInbox() {
   }
   if (isAutoTab) {
     const entries = (ui.autoAudit || []).filter(e => {
-      if (ui.autoAuditFilter === 'decided') return e.outcome === 'decided';
+      if (ui.autoAuditFilter === 'decided') return e.outcome !== 'stopped' && e.outcome !== 'escalated';
       if (ui.autoAuditFilter === 'stopped') return e.outcome === 'stopped' || e.outcome === 'escalated';
       return true;
     });

@@ -26,6 +26,8 @@ type AutoDecisionResult struct {
 	Seq    uint64
 	AskKey string
 	Rev    uint64
+	// Repeat: this bot settled the ask with this pick before; nothing was written now.
+	Repeat bool
 }
 
 // ItemRev returns the card's journal revision when available, else its asked/added timestamp.
@@ -42,6 +44,16 @@ func ItemAskKey(it Item) string {
 		return it.OpenBot.Key
 	}
 	return ""
+}
+
+// BotView is it as a bot reads it: credentials and sensitive URL parameters removed, as in the OpenBot journal.
+func BotView(it Item) Item {
+	context := make([]string, len(it.Context))
+	for i, line := range it.Context {
+		context[i] = sanitizeText(line)
+	}
+	it.Context, it.Details, it.Link = context, sanitizeText(it.Details), sanitizeLink(it.Link)
+	return it
 }
 
 // OpenAskItems returns raw open asks waiting on the user, ensuring journal ask keys/revisions exist first.
@@ -70,13 +82,17 @@ func (s Store) OpenAskItems(now time.Time) ([]Item, error) {
 }
 
 // AutoDecide atomically re-verifies the open ask's revision and gate under the list lock,
-// ticks it as decided by Auto Mode, and commits the decision event to events.jsonl (via: "auto", actor: "bot").
+// ticks it as decided by Auto Mode, and commits the decision event to events.jsonl (via: "auto", actor: "bot") with the
+// note its boss gets (DeliverRelays). CheckItem runs last, right before the write.
 func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, error) {
 	if in.ItemID < 1 {
 		return AutoDecisionResult{}, errors.New("item id must be positive")
 	}
 	if in.Rev == 0 {
 		return AutoDecisionResult{}, errors.New("rev is required")
+	}
+	if in.AskKey == "" {
+		return AutoDecisionResult{}, errors.New("ask key is required")
 	}
 	reason := Clean(in.Reason)
 	if reason == "" {
@@ -90,6 +106,10 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 
 	var res AutoDecisionResult
 	err := s.locked(func() error {
+		ts := now
+		if ts.IsZero() {
+			ts = time.Now()
+		}
 		f, err := s.read()
 		if err != nil {
 			return err
@@ -97,7 +117,17 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 		if err := s.refuseMoved(f); err != nil {
 			return err
 		}
-		f.prune(now, s.boss)
+		finished, err := s.readDone(false)
+		if err != nil {
+			return err
+		}
+		for _, it := range slices.Concat(f.Items, finished) {
+			if in.settled(it, decidedBy) {
+				res = AutoDecisionResult{Item: it, Seq: it.OpenBot.Decision, AskKey: in.AskKey, Rev: in.Rev, Repeat: true}
+				return nil
+			}
+		}
+		f.prune(ts, s.boss)
 		i := slices.IndexFunc(f.Items, func(it Item) bool { return it.ID == in.ItemID })
 		if i < 0 {
 			return Refused{fmt.Errorf("no open item %d", in.ItemID)}
@@ -108,15 +138,20 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 			return Refused{ErrStaleAsk}
 		case p.Quiet || len(p.Options) == 0 || !Own(p.On, p.Session, s.boss):
 			return Refused{fmt.Errorf("item %d is not an open user question", in.ItemID)}
-		case in.AskKey != "" && ItemAskKey(*p) != in.AskKey:
+		case ItemAskKey(*p) != in.AskKey:
 			return Refused{ErrStaleAsk}
 		case ItemRev(*p) != in.Rev:
 			return Refused{ErrStaleAsk}
 		}
-		if in.CheckItem != nil {
-			if err := in.CheckItem(*p); err != nil {
-				return err
-			}
+		switch {
+		case IsBossRestrictedType(p.Type):
+			return Refused{fmt.Errorf("item %d has --type %s: cannot be settled by Auto Mode; leave it to the user", in.ItemID, p.Type)}
+		case p.Type == "":
+			return Refused{fmt.Errorf("item %d has no --type: cannot settle without a technical --type; leave it to the user", in.ItemID)}
+		case recommended(p.Options) != 1:
+			return Refused{fmt.Errorf("item %d has no one recommended option: the user answers it", in.ItemID)}
+		case p.Obvious == "" && len(p.Options) < 2:
+			return Refused{fmt.Errorf("item %d has one option, none to overrule it with: the user answers it", in.ItemID)}
 		}
 		if err := p.droppedPick(in.Pick); err != nil {
 			return Refused{err}
@@ -125,19 +160,36 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 		if err != nil {
 			return Refused{err}
 		}
-		pickedRaw := answer
+		recIdx := slices.IndexFunc(p.Options, func(o string) bool { return Split(o).Recommended })
+		recAnswer := answerOf(p.Options, p.Options[recIdx])
+		matchedIdx := -1
+		for idx, o := range p.Options {
+			if strings.EqualFold(answerOf(p.Options, o), answer) {
+				matchedIdx = idx
+				break
+			}
+		}
+		if matchedIdx < 0 {
+			return Refused{fmt.Errorf("item %d has no option matching %q", in.ItemID, in.Pick)}
+		}
+		if matchedIdx != recIdx {
+			return Refused{fmt.Errorf("item %d's recommended option is %q, not %q", in.ItemID, recAnswer, answer)}
+		}
+		if in.CheckItem != nil {
+			if err := in.CheckItem(*p); err != nil {
+				return err
+			}
+		}
+		pickedRaw := p.Options[recIdx]
 		var over []string
-		matched := false
-		for _, o := range p.Options {
-			if !matched && (strings.EqualFold(Split(o).Label, answer) || answerOf(p.Options, o) == answer) {
-				pickedRaw = o
-				matched = true
-			} else {
+		for idx, o := range p.Options {
+			if idx != recIdx {
 				over = append(over, o)
 			}
 		}
-		p.tick(now.Unix(), DecidedBot)
-		p.Answer = answer
+		marked := p.Obvious != ""
+		p.tick(ts.Unix(), DecidedBot)
+		p.Answer = recAnswer
 		p.Via = ViaAuto
 		p.Earlier = nil
 		p.Obvious = ""
@@ -147,37 +199,51 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 			Pick:      pickedRaw,
 			Over:      over,
 			Why:       reason,
-			At:        now.Unix(),
-			Unmarked:  true,
+			At:        ts.Unix(),
+			Unmarked:  !marked,
 			Agent:     "bot",
 		}
-		f.note(s, *p, TallyAuto, "", now)
+		f.note(s, *p, TallyAuto, "", ts)
 		if p.Origin != nil {
-			f.note(s, *p, TallyBotDone, "", now)
+			f.note(s, *p, TallyBotDone, "", ts)
 		}
 		f.requireJournal = true
-		f.Updated = now.Unix()
-		f.journalTime = now
+		f.relay = &RelayNote{Item: p.ID, Text: p.Text, Answer: recAnswer, Auto: decidedBy}
+		f.Updated = ts.Unix()
+		f.journalTime = ts
 		if err := s.write(f); err != nil {
 			return err
 		}
-		committed, err := s.read()
-		if err != nil {
-			return err
-		}
-		for _, it := range committed.Items {
-			if it.ID == p.ID && it.Done == p.Done && it.Answer == p.Answer {
-				res.Item = it
-				if it.OpenBot != nil {
-					res.Seq = it.OpenBot.Decision
-					res.AskKey = it.OpenBot.Key
-					res.Rev = it.OpenBot.Rev
+		if committed, err := s.read(); err == nil {
+			for _, it := range committed.Items {
+				if it.ID == p.ID && it.Done == p.Done && it.Answer == p.Answer {
+					res.Item = it
+					if it.OpenBot != nil {
+						res.Seq = it.OpenBot.Decision
+						res.AskKey = it.OpenBot.Key
+						res.Rev = it.OpenBot.Rev
+					}
+					return nil
 				}
-				return nil
 			}
 		}
 		res.Item = *p
+		res.AskKey = ItemAskKey(*p)
+		res.Rev = ItemRev(*p)
+		if p.OpenBot != nil {
+			res.Seq = p.OpenBot.Decision
+		}
 		return nil
 	})
 	return res, err
+}
+
+// settled reports it as the ask in names, settled by the same bot with the same pick before.
+func (in AutoDecision) settled(it Item, decidedBy string) bool {
+	if it.Done == 0 || it.ID != in.ItemID || it.OpenBot == nil || it.OpenBot.Key != in.AskKey || it.OpenBot.Rev != in.Rev ||
+		it.Decided == nil || it.Decided.By != DecidedBot || it.Decided.DecidedBy != decidedBy {
+		return false
+	}
+	answer, err := Pick(it.Options, in.Pick)
+	return err == nil && strings.EqualFold(answer, it.Answer)
 }

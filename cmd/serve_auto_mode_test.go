@@ -66,6 +66,18 @@ allow_actions = ["todo_answer"]
 		t.Fatalf("mac POST off = %d %s", code, body)
 	}
 
+	// Phone re-enabling without bot_id (as /manager UI does) must preserve existing bot_id pin ("bot-1").
+	code, body = call(t, srv, http.MethodPost, "/v1/manager/auto-mode/on", `{"duration":"30m"}`, func(r *http.Request) {
+		r.AddCookie(phoneCookie)
+	})
+	var reOnSt auto.Status
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &reOnSt) != nil || !reOnSt.Active || reOnSt.BotID != "bot-1" {
+		t.Fatalf("phone POST on without bot_id = %d %s, want active with preserved bot_id=bot-1", code, body)
+	}
+	call(t, srv, http.MethodPost, "/v1/manager/auto-mode/off", `{}`, func(r *http.Request) {
+		r.AddCookie(macCookie)
+	})
+
 	// Audit endpoint filters stopped vs decided.
 	st, err := auto.Open()
 	if err != nil {

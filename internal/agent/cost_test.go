@@ -32,6 +32,8 @@ func TestParseStatus(t *testing.T) {
 		{`{"cost":{"total_cost_usd":1},"rate_limits":{"five_hour":{"used_percentage":5},"seven_day":{"resets_at":1796925600}}}`, Status{Cost: 1, CostOK: true}},
 		{`{"cost":{"total_cost_usd":1},"rate_limits":null}`, Status{Cost: 1, CostOK: true}},
 		{`{"cost":{"total_cost_usd":1},"rate_limits":[]}`, Status{Cost: 1, CostOK: true}},
+		{`{"session_id":"s1","cost":{"total_cost_usd":1.5}}`, Status{SessionID: "s1", Cost: 1.5, CostOK: true}},
+		{`{"session_id":123}`, Status{}},
 		{`{`, Status{}},
 		{``, Status{}},
 	}
