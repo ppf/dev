@@ -1397,3 +1397,18 @@ func TestReadActivity(t *testing.T) {
 		}
 	}
 }
+
+// A worker that asks a question has no permission request to answer: the error says where the answer goes.
+func TestAnswerOpenCodeForm(t *testing.T) {
+	c := tmux.NewFake(func(args []string) (string, error) {
+		if strings.Contains(args[len(args)-1], opencode.OptForm) {
+			return "ses_root frm_1\n", nil
+		}
+		return "\n", nil
+	})
+	for _, n := range []int{1, 3} { // an option of the question's own too
+		if err := AnswerOpenCode(c, "%1", n); err == nil || !strings.Contains(err.Error(), "asks a question") {
+			t.Errorf("option %d: err = %v", n, err)
+		}
+	}
+}

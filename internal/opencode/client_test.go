@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -205,5 +207,39 @@ func TestPendingRequestAndAsking(t *testing.T) {
 	// A 404 that doesn't name the request is no answered request: the route is missing
 	if _, ok, err := c.PendingRequest("ses_2", "per_1"); ok || err == nil || Status(err) != http.StatusNotFound || !Unsent(err) {
 		t.Errorf("a missing route = %v, %v", ok, err)
+	}
+}
+
+func TestForms(t *testing.T) {
+	const form = `{"id":"frm_1","sessionID":"ses_1","title":"Questions","metadata":{"kind":"question"},"fields":[{"key":"q0","title":"Style",
+		"description":"Which style?","type":"multiselect","options":[{"value":"d","label":"Diff","description":"Show diff"}],"custom":true}]}`
+	c := fakeServer(t, "pw", func(w http.ResponseWriter, r *http.Request, _ []byte) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /api/session/ses_1/form":
+			_, _ = w.Write([]byte(`{"data":[` + form + `]}`))
+		case "GET /api/session/ses_2/form":
+			_, _ = w.Write([]byte(`{"data":[]}`))
+		default:
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	f, ok, err := c.PendingForm("ses_1", "frm_1")
+	want := FormField{Key: "q0", Title: "Style", Description: "Which style?", Type: "multiselect", Custom: true,
+		Options: []FormOption{{Value: "d", Label: "Diff", Description: "Show diff"}}}
+	if err != nil || !ok || f.SessionID != "ses_1" || len(f.Fields) != 1 || !reflect.DeepEqual(f.Fields[0], want) || string(f.Raw) != form {
+		t.Fatalf("form = %+v, %v, %v", f, ok, err)
+	}
+	if _, ok, err := c.PendingForm("ses_1", "frm_2"); ok || err != nil {
+		t.Errorf("an answered form = %v, %v", ok, err)
+	}
+	if all, failed, err := c.FormsOf([]string{"ses_2", "ses_1"}); err != nil || len(failed) != 0 || len(all) != 1 || all[0].ID != "frm_1" {
+		t.Errorf("forms of both = %+v, %v, %v", all, failed, err)
+	}
+	// One session's failed read keeps the others' forms
+	if all, failed, err := c.FormsOf([]string{"ses_3", "ses_1"}); err == nil || !maps.Equal(failed, map[string]bool{"ses_3": true}) || len(all) != 1 || all[0].ID != "frm_1" {
+		t.Errorf("forms with a failed read = %+v, %v, %v", all, failed, err)
+	}
+	if _, _, err := c.PendingForm("ses_3", "frm_1"); err == nil {
+		t.Error("a server's error is no error")
 	}
 }

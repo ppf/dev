@@ -21,6 +21,9 @@ const OptQuestion = "@agent_question"
 // AskUserQuestion is Claude's question tool.
 const AskUserQuestion = "AskUserQuestion"
 
+// OpenCodeAsk is OpenCode's question tool: a Question of it has the Questions its form asks.
+const OpenCodeAsk = "question"
+
 // maxDetail bounds each text kept (a command, a question, an option's description): the option is read on
 // every boss refresh, and tmux caps a command's size.
 const maxDetail = 300
@@ -164,10 +167,10 @@ func HookPick(input []byte) []Pick {
 	return picks
 }
 
-// Ask is what q asks in one line: AskUserQuestion's first question with its options' labels and how many
-// follow it, or the tool a permission is for with its command, file or URL.
+// Ask is what q asks in one line: the first question of AskUserQuestion, or of an OpenCode form, with its options'
+// labels and how many follow it, or the tool a permission is for with its command, file or URL.
 func (q Question) Ask() string {
-	if q.Tool == AskUserQuestion && len(q.Questions) > 0 {
+	if (q.Tool == AskUserQuestion || q.Tool == OpenCodeAsk) && len(q.Questions) > 0 {
 		a := q.Questions[0]
 		s := a.Question
 		if len(a.Options) > 0 {
@@ -500,6 +503,19 @@ func ParseQuestion(v string) (Question, bool) {
 		return Question{}, false
 	}
 	return q, true
+}
+
+// OpenCodeForm is the question of an OpenCode form asking asks, each text cut to what the pane option takes.
+func OpenCodeForm(asks []Ask) Question {
+	q := Question{Tool: OpenCodeAsk}
+	for _, a := range asks {
+		a.Question, a.Header, a.Options = cut(a.Question), cut(a.Header), slices.Clone(a.Options)
+		for i, o := range a.Options {
+			a.Options[i] = Choice{Label: cut(o.Label), Description: cut(o.Description)}
+		}
+		q.Questions = append(q.Questions, a)
+	}
+	return q
 }
 
 // OpenCodeQuestion is the permission question of an OpenCode request: what it asks to do (action: edit, shell,

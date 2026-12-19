@@ -3902,7 +3902,9 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     check('to the terminal: its text', /^Oddane do terminala.*Pytanie otworzyło się w terminalu na Macu\. Tu już na nie nie odpowiesz\./.test(textOf(box)) && walk(box, n => n.attrs?.['data-dialog-btn']).length === 0);
 
     // A device without the right sees the question and can't answer
-    for (const [name, d, text] of [['no right', { ...ask, read_only: true, no_right: true }, 'dev serve questions'], ['sent, not yet taken', { ...ask, read_only: true }, 'Wysłane, ale Claude jeszcze nie potwierdził']]) {
+    for (const [name, d, text] of [['no right', { ...ask, read_only: true, no_right: true }, 'dev serve questions'], ['sent, not yet taken', { ...ask, read_only: true, answered: true }, 'Wysłane, ale Claude jeszcze nie potwierdził'],
+      ['an OpenCode form', { ...ask, agent: 'OpenCode', tool: 'question', read_only: true, goto_cmd: 'dev goto w-oc' }, 'Na to odpowiesz tylko w terminalu:dev goto w-oc'],
+      ['an OpenCode form not wholly seen', { ...ask, agent: 'OpenCode', tool: 'question', read_only: true, cut: true, goto_cmd: 'dev goto w-oc' }, 'dev nie widzi całego pytania, odpowiedz w terminalu:dev goto w-oc']]) {
       await show(d);
       check(name + ': the questions are read, nothing to answer with', walk(box, n => n.tag === 'input' || n.attrs?.['data-dialog-btn'] && n.tag === 'button').length === 0 && ['Which repos?', 'core only', 'Which name?'].every(t => textOf(box).includes(t)) && textOf(box).includes(text));
     }
