@@ -132,12 +132,13 @@ type sight struct {
 	trusted   string // agent.Trusted
 	screen    string // a hash of its screen.Snapshot, while it works
 	parked    bool   // working with Claude's input box back: its turn waits on background tasks
-	dialog    bool   // working by its record, with a dialog of Claude's on its screen
-	waiting   bool   // its planned wait holds: no stuck note while it rests or waits on background tasks, no asks repeat
-	waitEnd   int64  // its planned wait ended this round while it worked: its stuck clock starts there
-	managed   bool   // its boss runs under the live Manager, which a decision of its may be handed to
-	activeCmd bool   // an active gh run watch, gh pr checks, or go test child runs under the pane
-	stuckFrom int64  // set by observe: its last progress, when it works and is stuck
+	page      string // a wait the page had first (health.Page) its state no longer tells of; prompt: no input box on its screen
+	prompt    bool
+	waiting   bool  // its planned wait holds: no stuck note while it rests or waits on background tasks, no asks repeat
+	waitEnd   int64 // its planned wait ended this round while it worked: its stuck clock starts there
+	managed   bool  // its boss runs under the live Manager, which a decision of its may be handed to
+	activeCmd bool  // an active gh run watch, gh pr checks, or go test child runs under the pane
+	stuckFrom int64 // set by observe: its last progress, when it works and is stuck
 }
 
 // paneProcesses lists every process as "pid ppid stat args" lines; tests replace it.
@@ -277,9 +278,9 @@ func (s *state) observe(now time.Time, live map[string]bool, sights []sight) []N
 		if w.waitEnd != 0 {
 			h.WaitEnd = w.waitEnd
 		}
-		if w.trusted == agent.Working && h.pageOver(h.Page, now) {
-			if w.dialog {
-				// A tool run alongside ended, which records the worker at work: the prompt the page had is still open
+		if w.page != "" && w.page == h.Page {
+			if w.prompt {
+				// A tool run alongside ended, which records the worker at work, its prompt still open
 				w.trusted, w.WaitingFor, w.Since = agent.Waiting, agent.PermissionPrompt, h.Page
 			} else {
 				h.Page = ""
@@ -547,6 +548,17 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 				w.waitEnd = wt.Until.Unix()
 			}
 		}
+		if h := known[r.Session]; h != nil && h.Page != "" && agent.ClaudeCommand(r.Command) && !agent.Deciding(w.trusted, r.WaitingFor) {
+			// After known: the prompt of a wait read there was drawn before this look
+			shot, err := c.Run("capture-pane", "-p", "-t", r.Pane)
+			if err != nil && strings.Contains(err.Error(), "can't find pane") {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			w.page, w.prompt = h.Page, screen.ClaudeState(shot) == ""
+		}
 		held := now.Sub(time.Unix(unix(r.Since), 0))
 		switch {
 		case w.trusted == agent.Working:
@@ -594,7 +606,6 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 			}
 			w.screen = fmt.Sprintf("%x", sha256.Sum256([]byte(screen.Snapshot(shot))))
 			w.parked = agent.ClaudeCommand(r.Command) && screen.ClaudeState(shot) == agent.Idle
-			w.dialog = agent.ClaudeCommand(r.Command) && screen.ClaudeDialog(shot) != ""
 			if r.PID != "" {
 				w.activeCmd = hasActiveLongCommand(procs(), r.PID)
 			}

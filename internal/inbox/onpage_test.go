@@ -88,6 +88,7 @@ func (r *pageRig) want(what string, got []string, want ...string) {
 }
 
 const (
+	boxBack       = "────────────────────\n❯ \n────────────────────\n" // Claude's input box
 	pageFirstNote = "app-w (boss-app's worker) needs a decision: Claude needs your permission; " + onPage +
 		", and send-keys only a pick they give you to app-w yourself (its boss leaves it to you)"
 	pageAskNote = "app-w (boss-app's worker) stuck: still not answered on the /manager page after 30s; ask the user, " +
@@ -141,10 +142,12 @@ func TestOnPageAnswered(t *testing.T) {
 	r.watch("%2", 0)
 	r.asks("%3", time.Second)
 	r.took("%1")
+	r.captures["%3"] = boxBack
 	r.byID["%3"]["@agent_state"] = agent.Working
 	r.watch("%2", time.Second+PageWait)
 	r.want("answered", r.took("%1"))
 	// The next prompt, one the page doesn't have, waits its 3 minutes as any other
+	r.captures["%3"] = ""
 	r.took("%2")
 	p := r.byID["%3"]
 	p["@agent_state"], p["@agent_since"] = agent.Waiting, r.ts(40*time.Second)
@@ -155,7 +158,7 @@ func TestOnPageAnswered(t *testing.T) {
 	r.watch("%2", 0)
 	r.asks("%3", time.Second)
 	r.took("%1")
-	r.captures["%3"] = "────────────────────\n❯ \n────────────────────\n" // Claude's empty input box
+	r.captures["%3"] = boxBack
 	r.watch("%2", time.Second+PageWait)
 	r.want("Esc in the terminal", r.took("%1"))
 }
@@ -182,30 +185,45 @@ func TestOnPageBossOwnPrompt(t *testing.T) {
 	r.want("after PageWait", r.took("%1"), "boss-app stuck: still not answered on the /manager page after 30s: ask the user now")
 }
 
-// A tool run alongside the prompt ends, which records the worker at work, its prompt still open: it is asked all the same.
-// Once its screen shows no prompt, the wait is over.
-func TestOnPageParallelTool(t *testing.T) {
-	dialog := strings.Repeat("─", 40) + "\n Bash command\n\n   make clean\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
-	r := newPageRig(t, true)
-	r.watch("%2", 0)
-	r.asks("%3", time.Second)
-	r.took("%1")
-	p := r.byID["%3"]
-	p["@agent_state"], p["@agent_waiting_for"], p["@agent_since"] = agent.Working, "", r.ts(10*time.Second)
-	// A round that saw the worker before its prompt was drawn doesn't end the wait
-	r.captures["%3"] = ""
-	r.watch("%2", 11*time.Second)
-	r.captures["%3"] = dialog
-	r.watch("%2", time.Second+PageWait)
-	r.want("the prompt still open", r.took("%1"), pageAskNote)
+// A tool run alongside the prompt ends, or the turn with a background one's prompt open: recorded at work or idle, the
+// prompt is asked about all the same, until Claude's input box is back.
+func TestOnPageStateMovedOn(t *testing.T) {
+	const dialog = "────────────────────────────────────────\n Bash command\n\n   make clean\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n"
+	for _, tt := range []struct {
+		name, state string
+		at          time.Duration // when the state moved on
+	}{
+		{"at work", agent.Working, 10 * time.Second},
+		{"at work, in the second the prompt was recorded", agent.Working, time.Second},
+		{"idle", agent.Idle, 10 * time.Second},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newPageRig(t, true)
+			moveOn := func(at time.Duration) {
+				p := r.byID["%3"]
+				p["@agent_state"], p["@agent_waiting_for"], p["@agent_since"] = tt.state, "", r.ts(at)
+			}
+			r.watch("%2", 0)
+			r.asks("%3", time.Second)
+			r.took("%1")
+			moveOn(tt.at)
+			r.captures["%3"] = dialog
+			r.watch("%2", 15*time.Second)
+			r.captures["%3"] = "" // a screen half drawn
+			r.watch("%2", time.Second+PageWait)
+			r.want("the prompt still open", r.took("%1"), pageAskNote)
 
-	r.captures["%3"] = ""
-	r.watch("%2", time.Second+2*PageWait)
-	r.captures["%3"] = dialog
-	r.watch("%2", time.Second+3*PageWait)
-	r.want("another prompt, not yet recorded", r.took("%1"))
-	if s, err := r.box("%2").locked(); err != nil || s.Workers["app-w"].Page != "" {
-		t.Errorf("the answered wait is kept: %v", err)
+			// Answered before PageWait: the next prompt, drawn but not recorded yet, isn't the one the page had
+			r.captures["%3"] = boxBack
+			r.watch("%2", 60*time.Second)
+			r.asks("%3", 61*time.Second)
+			r.took("%1")
+			moveOn(65 * time.Second)
+			r.watch("%2", 75*time.Second)
+			r.captures["%3"] = dialog
+			r.watch("%2", 61*time.Second+PageWait)
+			r.want("the next prompt", r.took("%1"))
+		})
 	}
 }
 
