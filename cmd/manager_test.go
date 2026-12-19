@@ -188,7 +188,7 @@ func TestPageManagerSendOfflinePersistsAndDeliversAfterBlockedWake(t *testing.T)
 		t.Fatalf("ManagerPending = (%+v, %v), want Total=1 Urgent=1", sum, err)
 	}
 
-	// 2. First wake is blocked by low quota: message remains durably queued without any client retry.
+	// 2. First wake is blocked by a used-up quota: message remains durably queued without any client retry.
 	started := false
 	w := &managerwake.Waker{
 		Dir:       filepath.Join(t.TempDir(), "mgr-wake"),
@@ -206,7 +206,7 @@ func TestPageManagerSendOfflinePersistsAndDeliversAfterBlockedWake(t *testing.T)
 			return &selector.QuotaSnapshot{
 				FetchedAt: now,
 				Pools: map[string]selector.PoolQuota{
-					"claude": {Known: true, RemainingPct: 2, FiveHour: &selector.Window{RemainingPct: 2, ResetAt: &reset, At: now}},
+					"claude": {Known: true, RemainingPct: 0, FiveHour: &selector.Window{RemainingPct: 0, ResetAt: &reset, At: now}},
 				},
 			}, nil
 		},

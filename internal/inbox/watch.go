@@ -819,7 +819,7 @@ func nextFallbackForProject(project, exhaustedPool string, now time.Time) string
 	if err := errors.Join(aerr, err); err != nil {
 		return "unknown (" + err.Error() + ")"
 	}
-	models, minPct := config.MergeModels(cfg.Models, p.Models), cfg.QuotaThreshold()
+	models := config.MergeModels(cfg.Models, p.Models)
 	stateDir, _ := config.StateDir()
 	// Don't re-probe the pool that just hit its limit
 	var probeAllowed []string
@@ -834,14 +834,13 @@ func nextFallbackForProject(project, exhaustedPool string, now time.Time) string
 		ctx, cancel := context.WithTimeout(context.Background(), fallbackTimeout)
 		defer cancel()
 		snap, _ = selector.ReadQuota(ctx, selector.QuotaReader{
-			StateDir:        stateDir,
-			Allowed:         probeAllowed,
-			MinRemainingPct: minPct,
-			Now:             now,
+			StateDir: stateDir,
+			Allowed:  probeAllowed,
+			Now:      now,
 		})
 	}
 	snap.Pools[exhaustedPool] = selector.PoolQuota{RemainingPct: 0, Known: true}
-	return selector.NextFallback(exhaustedPool, allowed, models, snap, minPct, now)
+	return selector.NextFallback(exhaustedPool, allowed, models, snap, now)
 }
 
 // listLookups caps the PR lookups of to do items one watch makes: gh takes up to a second each.

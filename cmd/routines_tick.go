@@ -114,8 +114,8 @@ func (h *routineHost) Hold(ctx context.Context, d routines.Definition) string {
 			kind, model = deciderMeta(h.c, pane)
 		}
 	}
-	if weekLow(ctx, kind, model) {
-		return fmt.Sprintf("waits: %s's weekly limit is below %d%%", kind, int(channelQuotaFloor))
+	if poolOut(ctx, kind, model) {
+		return fmt.Sprintf("waits: %s's limit is out", kind)
 	}
 	return ""
 }

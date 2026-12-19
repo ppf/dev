@@ -269,7 +269,7 @@ func readStatus(ctx context.Context, c *tmux.Client, now time.Time) statusData {
 		r.Windows = true
 		// Each pool's Error says what failed
 		snap, _ := selector.ReadQuota(ctx, r)
-		return snap.Limits(r.MinRemainingPct, now), nil
+		return snap.Limits(now), nil
 	})
 
 	var d statusData

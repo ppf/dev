@@ -575,7 +575,7 @@ func testPageLimits(now func() time.Time) func() ([]selector.PoolLimits, error) 
 		if err != nil {
 			return nil, err
 		}
-		return snap.Limits(r.MinRemainingPct, r.Now), nil
+		return snap.Limits(r.Now), nil
 	}
 }
 

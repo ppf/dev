@@ -138,7 +138,7 @@ func TestStatuslineLimitsFailureStillRenders(t *testing.T) {
 	}
 }
 
-// The command reads again over a cache without windows, and goes by the configured threshold.
+// The command reads again over a cache without windows, and marks 10% or less low.
 func TestLimitsCommandWiring(t *testing.T) {
 	state, bin := t.TempDir(), t.TempDir()
 	t.Setenv("XDG_STATE_HOME", state)
@@ -147,7 +147,7 @@ func TestLimitsCommandWiring(t *testing.T) {
 	reset := time.Now().Add(48 * time.Hour).UTC().Format(time.RFC3339)
 	var usage strings.Builder
 	for _, pool := range []string{"Gemini Models", "Claude and GPT models"} {
-		fmt.Fprintf(&usage, "%s\tWeekly Limit Remaining\t30%%\t%s\n%s\tFive Hour Limit Remaining\t60%%\t%s\n", pool, reset, pool, reset)
+		fmt.Fprintf(&usage, "%s\tWeekly Limit Remaining\t8%%\t%s\n%s\tFive Hour Limit Remaining\t60%%\t%s\n", pool, reset, pool, reset)
 	}
 	if err := os.WriteFile(filepath.Join(bin, "agy"), []byte("#!/bin/sh\n/bin/cat <<'EOF'\n"+usage.String()+"EOF\n"), 0o755); err != nil {
 		t.Fatal(err)
@@ -159,10 +159,10 @@ func TestLimitsCommandWiring(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(state, "dev", "quota-cache.json"), []byte(cached), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	withConfig(t, "[selector]\nmin_remaining_pct = 50\n")
+	withConfig(t, "")
 	out, errOut, err := execute(t, "", "limits")
-	if err != nil || strings.Count(out, "30% left (low)") != 1 || strings.Count(out, "60% left,") != 1 || strings.Contains(out, "Claude/GPT (agy)") {
-		t.Errorf("limits = %q, %q, %v; want Gemini (agy) read, the week low at 30%%, and Claude/GPT (agy) hidden", out, errOut, err)
+	if err != nil || strings.Count(out, "8% left (low)") != 1 || strings.Count(out, "60% left,") != 1 || strings.Contains(out, "Claude/GPT (agy)") {
+		t.Errorf("limits = %q, %q, %v; want Gemini (agy) read, the week low at 8%%, and Claude/GPT (agy) hidden", out, errOut, err)
 	}
 }
 

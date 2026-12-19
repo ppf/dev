@@ -46,7 +46,7 @@ func (p *pageLimits) limits() ([]selector.PoolLimits, error) {
 			}
 		}
 	}
-	return snap.Limits(r.MinRemainingPct, r.Now), nil
+	return snap.Limits(r.Now), nil
 }
 
 // refresh asks Codex and agy in the background, unless that is under way or was done, failed or not, a short while ago.

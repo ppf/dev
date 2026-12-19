@@ -18,20 +18,24 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// A low pool lowers the pick's effort, so the skipped option and the pick differ: the round must still not start.
-func TestOversightPickRespectsTheFloor(t *testing.T) {
+// A used-up pool starts no round, its week's figure at hand or not (that lowers the pick's effort, so it differs from
+// the skipped option); a low one does.
+func TestOversightPickNeedsQuota(t *testing.T) {
 	now := time.Now()
 	quota := func(pct float64) *selector.QuotaSnapshot {
 		return &selector.QuotaSnapshot{FetchedAt: now, Pools: map[string]selector.PoolQuota{
 			"claude": {Known: true, RemainingPct: pct, At: now, Week: &selector.Window{RemainingPct: pct, At: now}}}}
 	}
-	if pick, err := oversightPick(selectorContext{quota: quota(3), minPct: 10}); err == nil || !strings.Contains(err.Error(), "limit is too low") {
-		t.Errorf("at 3%%: %v, %v; want a refusal", pick, err)
+	if pick, err := oversightPick(selectorContext{quota: quota(0)}); err == nil || !strings.Contains(err.Error(), "limit is used up") {
+		t.Errorf("at 0%%: %v, %v; want a refusal", pick, err)
 	}
-	if _, err := oversightPick(selectorContext{quota: quota(80), minPct: 10, projectsPath: "/private/projects.toml", models: map[string][]string{"claude": {"opus"}, "codex": {"x"}, "agy": {"x"}}}); err == nil || strings.Contains(err.Error(), "/private") {
+	if pick, err := oversightPick(selectorContext{quota: quota(3)}); err != nil || pick.Model != "sonnet" {
+		t.Errorf("at 3%%: %v, %v; want Claude Sonnet", pick, err)
+	}
+	if _, err := oversightPick(selectorContext{quota: quota(80), projectsPath: "/private/projects.toml", models: map[string][]string{"claude": {"opus"}, "codex": {"x"}, "agy": {"x"}}}); err == nil || strings.Contains(err.Error(), "/private") {
 		t.Errorf("no model allowed: %v; want a refusal without the path", err)
 	}
-	pick, err := oversightPick(selectorContext{quota: quota(80), minPct: 10})
+	pick, err := oversightPick(selectorContext{quota: quota(80)})
 	if err != nil || pick.Agent != "claude" || pick.Model != "sonnet" {
 		t.Errorf("at 80%%: %v, %v; want Claude Sonnet", pick, err)
 	}

@@ -309,7 +309,7 @@ func TestHandleCodexRateLimit(t *testing.T) {
 			name:      "with dialog and gemini out falls back to claude",
 			screen:    withDialog,
 			projects:  "[[project]]\nname = \"dev\"\npath = \"/dev\"\nagents = [\"codex\", \"agy\"]\n",
-			agyCache:  `{"fetched_at":"2026-12-06T20:49:00Z","pools":{"agy-gemini":{"remaining_pct":3,"known":true},"agy-claude":{"remaining_pct":90,"known":true}}}`,
+			agyCache:  `{"fetched_at":"2026-12-06T20:49:00Z","pools":{"agy-gemini":{"remaining_pct":0,"known":true},"agy-claude":{"remaining_pct":90,"known":true}}}`,
 			wantNext:  "next: claude",
 			wantReset: true,
 		},

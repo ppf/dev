@@ -24,11 +24,11 @@ func newAgentPickCmd() *cobra.Command {
 		Use:   "pick <project> (--kind <kind> [--reason \"<why>\"] | --review-of <author>) [--change <level>] [--area <area>]",
 		Short: "Show the agent, model and effort a worker or cross-model reviewer starts with; starts nothing",
 		Long: `Show what dev agent start <project> --kind <kind> starts, or with --review-of <claude|codex|gemini|agent:model> the best
-allowed cross-model reviewer with quota above the minimum pool floor (unless --no-quota), honoring [selector.models]
+allowed cross-model reviewer whose pool has quota left (unless --no-quota), honoring [selector.models]
 (and per-project [project.models]) and the Codex worker cap. Among healthy options sufficient for the
 requested difficulty, dev balances fresh pools by pace headroom (remaining % vs time to reset); stale or unknown meters
 keep table order and the pick reason says why. For --review-of, the author's own model family is always excluded (for
-agy authors, pass agy:<model>); when no cross-model pool has enough quota, dev refuses and reports when the first pool
+agy authors, pass agy:<model>); when every cross-model pool is out, dev refuses and reports when the first pool
 resets. --change says how hard the task or reviewed change is (simple, normal, hard); --area marks sensitive areas
 (` + strings.Join(selector.SensitiveAreas, ", ") + `) that never downgrade to simple. ` + kindEffortHelp + ` Kinds: ` + kindList() + `.`,
 		Args:              cobra.ExactArgs(1),
@@ -121,7 +121,6 @@ type selectorContext struct {
 	cfg          config.SelectorConfig
 	table        []selector.Row
 	models       map[string][]string
-	minPct       float64
 	quota        *selector.QuotaSnapshot
 	fable        *selector.Fable
 }
@@ -209,15 +208,14 @@ func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (sel
 	if err != nil {
 		return selectorContext{}, err
 	}
-	minPct := cfg.QuotaThreshold()
 	allowed, err := selector.Allowed(p.Agents)
 	if err != nil {
 		return selectorContext{}, fmt.Errorf("%s: %w", project, err)
 	}
 	var quota *selector.QuotaSnapshot
-	if useQuota && minPct >= 0 {
+	if useQuota {
 		stateDir, _ := config.StateDir()
-		quota, err = selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: stateDir, Allowed: allowed, MinRemainingPct: minPct})
+		quota, err = selector.ReadQuota(cmd.Context(), selector.QuotaReader{StateDir: stateDir, Allowed: allowed})
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "⚠ agy quota not fully read: %v\n", err)
 		}
@@ -233,13 +231,15 @@ func loadSelectorContext(cmd *cobra.Command, project string, useQuota bool) (sel
 		cfg:          cfg,
 		table:        table,
 		models:       models,
-		minPct:       minPct,
 		quota:        quota,
 	}, nil
 }
 
 // tableAndModels is the table with cfg's order (nil: the default one) and p's allowed models, warning of unknown ones.
 func tableAndModels(cmd *cobra.Command, path string, cfg config.SelectorConfig, p config.Project) (table []selector.Row, models map[string][]string, err error) {
+	if cfg.MinRemainingPct != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "⚠ %s: min_remaining_pct no longer does anything, remove it\n", path)
+	}
 	if len(cfg.Order) > 0 {
 		if table, err = selector.ApplyOverrides(selector.Table, cfg.Order); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", path, err)
@@ -280,7 +280,6 @@ func resolveKind(cmd *cobra.Command, project string, r selector.Request, useQuot
 			return selector.Result{}, err
 		}
 	}
-	r.MinRemainingPct = ctx.minPct
 	r.Quota = ctx.quota
 	r.Fable = ctx.fable
 	r.Agents = ctx.project.Agents
@@ -303,7 +302,7 @@ func resolveReviewer(cmd *cobra.Command, project string, r selector.ReviewReques
 		}
 	}
 	r.Agents, r.Models, r.ModelsSource = ctx.project.Agents, ctx.models, ctx.projectsPath
-	r.MinRemainingPct, r.Quota, r.Fable = ctx.minPct, ctx.quota, ctx.fable
+	r.Quota, r.Fable = ctx.quota, ctx.fable
 	res, err := selector.ResolveReviewer(r)
 	if err != nil {
 		return selector.Result{}, fmt.Errorf("%s: %w", project, err)

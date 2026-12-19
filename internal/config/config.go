@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,26 +29,16 @@ const (
 	DefaultMaxCodexHigh    = 1
 )
 
-// SelectorConfig holds optional [selector] overrides, allowed model lists, caps and quota thresholds from projects.toml.
+// SelectorConfig holds optional [selector] overrides, allowed model lists and caps from projects.toml.
 type SelectorConfig struct {
-	MinRemainingPct *float64            `toml:"min_remaining_pct"`
 	Order           map[string][]string `toml:"order"`
 	Models          map[string][]string `toml:"models"`
 	MaxCodexWorkers *int                `toml:"max_codex_workers"`
 	MaxCodexHigh    *int                `toml:"max_codex_high"`
 	// ClaudeOnFable makes every Claude option dev starts run Fable while Fable's own weekly meter is below 100%.
 	ClaudeOnFable bool `toml:"claude_on_fable"`
-}
-
-// QuotaThreshold is min_remaining_pct as the selector package takes it: 0 when unset (its default), -1 for a set 0 (off).
-func (s SelectorConfig) QuotaThreshold() float64 {
-	switch {
-	case s.MinRemainingPct == nil:
-		return 0
-	case *s.MinRemainingPct == 0:
-		return -1
-	}
-	return *s.MinRemainingPct
+	// MinRemainingPct does nothing: read so a file that still has it isn't refused as an unknown key.
+	MinRemainingPct any `toml:"min_remaining_pct"`
 }
 
 // EffectiveCodexCaps returns the active total and high-effort Codex worker caps (0 disables a cap).
@@ -467,9 +456,6 @@ func Selector(path string) (SelectorConfig, error) {
 	}
 	if f.Selector == nil {
 		return SelectorConfig{}, nil
-	}
-	if p := f.Selector.MinRemainingPct; p != nil && (*p < 0 || *p > 100 || math.IsNaN(*p)) {
-		return SelectorConfig{}, fmt.Errorf("config: %s: selector.min_remaining_pct %.2f must be between 0 and 100", path, *p)
 	}
 	if n := f.Selector.MaxCodexWorkers; n != nil && *n < 0 {
 		return SelectorConfig{}, fmt.Errorf("config: %s: selector.max_codex_workers %d cannot be negative", path, *n)

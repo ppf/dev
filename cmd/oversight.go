@@ -51,7 +51,7 @@ hit by the privacy filter are dropped and counted. Nothing is filed, closed or c
 Text that names a --restricted project, looks like a secret or matches a line of --deny (regular expressions, in any case)
 reaches neither a model nor the report: the whole row, paragraph, memory file or finding is left out. --dry-run prints how
 much and why. Rule and memory files go by a kind and a stable id, not by name: search for the quote to find one. The model
-comes from the dev agent pick table (kind notes, Claude only, Sonnet at most); with Claude's pool below the floor the round doesn't start. A failed role fails the round: no partial report.
+comes from the dev agent pick table (kind notes, Claude only, Sonnet at most); with Claude's limit used up the round doesn't start. A failed role fails the round: no partial report.
 --out takes a new .md file under dev's design folder (~/.local/state/dev/design); without it the report is printed.`,
 		Args:              cobra.ExactArgs(1),
 		ValidArgsFunction: completeArgs,
@@ -165,10 +165,10 @@ func oversightRound(cmd *cobra.Command, w io.Writer, project string, p config.Pr
 		Notes: notes, Changed: oversight.Changed(before, after), Compared: slices.Sorted(maps.Keys(before)), Unknown: stateErr != nil}, answers, oversight.Merge(answers, open, f), f)
 }
 
-// oversightPick is the round's model from dev agent pick's table: Claude only, Sonnet at most, and none below the pool floor.
+// oversightPick is the round's model from dev agent pick's table: Claude only, Sonnet at most, and none when Claude's pool is out.
 func oversightPick(sel selectorContext) (selector.Option, error) {
 	res, err := selector.Resolve(selector.Request{Kind: selector.Notes, Table: sel.table, Models: sel.models,
-		Quota: sel.quota, MinRemainingPct: sel.minPct})
+		Quota: sel.quota})
 	if err != nil {
 		return selector.Option{}, err
 	}
@@ -176,7 +176,7 @@ func oversightPick(sel selectorContext) (selector.Option, error) {
 	if i := slices.IndexFunc(res.Skipped, func(s selector.SkippedOption) bool {
 		return s.Option.Agent == res.Start.Agent && s.Option.Model == res.Start.Model
 	}); i >= 0 {
-		return selector.Option{}, fmt.Errorf("not started, Claude's limit is too low: %s", res.Skipped[i].Reason)
+		return selector.Option{}, fmt.Errorf("not started, Claude's limit is used up: %s", res.Skipped[i].Reason)
 	}
 	if res.Start.Agent != agent.Claude || res.Start.Model != "sonnet" && res.Start.Model != "haiku" {
 		return selector.Option{}, fmt.Errorf("not started: the pick is %s, a round runs on Claude Sonnet at most", res.Start)

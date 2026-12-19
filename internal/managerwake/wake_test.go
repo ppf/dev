@@ -89,14 +89,14 @@ func TestWakeConcurrentRaceSpawnsOnce(t *testing.T) {
 	}
 }
 
-func TestWakeQuotaFallbackAndBothLow(t *testing.T) {
+func TestWakeQuotaFallbackAndBothOut(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
 
 	var startedAgents []string
 	var warnings []string
 
-	// 1. Claude low (5% week) -> falls back to healthy agy
+	// 1. Claude out (0% week) -> falls back to healthy agy
 	w := &Waker{
 		Dir:       dir,
 		ServerKey: "srv-quota",
@@ -107,7 +107,7 @@ func TestWakeQuotaFallbackAndBothLow(t *testing.T) {
 		Pending:   func(time.Time) (PendingStatus, error) { return PendingStatus{Total: 2, Urgent: 1}, nil },
 		ReadQuota: func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
 			return testSnapshot(now, map[string]selector.PoolQuota{
-				"claude":     {Known: true, RemainingPct: 5, FiveHour: win(40, now), Week: win(5, now)},
+				"claude":     {Known: true, RemainingPct: 0, FiveHour: win(40, now), Week: win(0, now)},
 				"agy-gemini": {Known: true, RemainingPct: 75, FiveHour: win(75, now), Week: win(80, now)},
 				"agy-claude": {Known: true, RemainingPct: 60, FiveHour: win(60, now), Week: win(70, now)},
 			}), nil
@@ -127,7 +127,7 @@ func TestWakeQuotaFallbackAndBothLow(t *testing.T) {
 
 	res, err := w.Wake(context.Background(), false)
 	if err != nil || res.Outcome != OutcomeStarted || res.Agent != agent.Agy || res.Model != "gemini-4-neon-medium" {
-		t.Fatalf("claude low fallback = (%+v, %v), want started/agy/gemini-4-neon-medium", res, err)
+		t.Fatalf("claude out fallback = (%+v, %v), want started/agy/gemini-4-neon-medium", res, err)
 	}
 	if len(startedAgents) != 1 || startedAgents[0] != agent.Agy {
 		t.Fatalf("startedAgents = %v, want [agy]", startedAgents)
@@ -137,26 +137,38 @@ func TestWakeQuotaFallbackAndBothLow(t *testing.T) {
 	w.ReadQuota = func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
 		return testSnapshot(now, map[string]selector.PoolQuota{
 			"claude":     {Known: true, RemainingPct: 0, FiveHour: win(0, now), Week: win(8, now)},
-			"agy-gemini": {Known: true, RemainingPct: 4, FiveHour: win(4, now), Week: win(50, now)},
+			"agy-gemini": {Known: true, RemainingPct: 0, FiveHour: win(0, now), Week: win(50, now)},
 			"agy-claude": {Known: true, RemainingPct: 9, FiveHour: win(30, now), Week: win(9, now)},
 		}), nil
 	}
 	res, err = w.Wake(context.Background(), false)
 	if err != nil || res.Outcome != OutcomeQuotaLow {
-		t.Fatalf("both low #1 = (%+v, %v), want quota_low", res, err)
+		t.Fatalf("both out #1 = (%+v, %v), want quota_low", res, err)
 	}
 	res, err = w.Wake(context.Background(), false)
 	if err != nil || res.Outcome != OutcomeQuotaLow {
-		t.Fatalf("both low #2 = (%+v, %v), want quota_low", res, err)
+		t.Fatalf("both out #2 = (%+v, %v), want quota_low", res, err)
 	}
 	if len(startedAgents) != 1 {
-		t.Fatalf("unexpected start when both pools low: %v", startedAgents)
+		t.Fatalf("unexpected start when both pools out: %v", startedAgents)
 	}
-	if len(warnings) != 1 || !strings.Contains(warnings[0], "below quota") {
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "out of quota") {
 		t.Fatalf("warnings = %v, want exactly 1 quota warning per day", warnings)
 	}
 
-	// 3. Unknown quota does not block start.
+	// 3. A low pool still starts, in the configured order.
+	w.ReadQuota = func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
+		return testSnapshot(now, map[string]selector.PoolQuota{
+			"claude":     {Known: true, RemainingPct: 1, FiveHour: win(4, now), Week: win(1, now)},
+			"agy-gemini": {Known: true, RemainingPct: 75, FiveHour: win(75, now), Week: win(80, now)},
+		}), nil
+	}
+	res, err = w.Wake(context.Background(), false)
+	if err != nil || res.Outcome != OutcomeStarted || res.Agent != agent.Claude {
+		t.Fatalf("claude at 1%% = (%+v, %v), want started/claude", res, err)
+	}
+
+	// 4. Unknown quota does not block start.
 	w.ReadQuota = func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
 		return testSnapshot(now, map[string]selector.PoolQuota{}), nil
 	}
@@ -387,7 +399,7 @@ func TestWakeAgyGeminiOnlyNoAgyClaudeFallback(t *testing.T) {
 		Pending:   func(time.Time) (PendingStatus, error) { return PendingStatus{Total: 1, Urgent: 1}, nil },
 		ReadQuota: func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
 			return testSnapshot(now, map[string]selector.PoolQuota{
-				"claude":     {Known: true, RemainingPct: 2, FiveHour: win(2, now), Week: win(2, now)},
+				"claude":     {Known: true, RemainingPct: 0, FiveHour: win(0, now), Week: win(0, now)},
 				"agy-claude": {Known: true, RemainingPct: 3, FiveHour: win(3, now), Week: win(50, now)},
 				"agy-gemini": {Known: true, RemainingPct: 80, FiveHour: win(80, now), Week: win(85, now)},
 			}), nil
@@ -436,8 +448,8 @@ func TestWakeAgyGeminiOnlyNoAgyClaudeFallback(t *testing.T) {
 	gotAgent, gotModel = "", ""
 	w.ReadQuota = func(context.Context, []string, time.Time) (*selector.QuotaSnapshot, error) {
 		return testSnapshot(now, map[string]selector.PoolQuota{
-			"claude":     {Known: true, RemainingPct: 2, FiveHour: win(2, now), Week: win(2, now)},
-			"agy-gemini": {Known: true, RemainingPct: 4, FiveHour: win(4, now), Week: win(40, now)},
+			"claude":     {Known: true, RemainingPct: 0, FiveHour: win(0, now), Week: win(0, now)},
+			"agy-gemini": {Known: true, RemainingPct: 0, FiveHour: win(0, now), Week: win(40, now)},
 			"agy-claude": {Known: true, RemainingPct: 75, FiveHour: win(75, now), Week: win(80, now)},
 		}), nil
 	}

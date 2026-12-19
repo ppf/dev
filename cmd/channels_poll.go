@@ -34,9 +34,6 @@ import (
 // bossStartTimeout bounds dev boss <project> --background for a channel's delivery.
 const bossStartTimeout = 2 * time.Minute
 
-// channelQuotaFloor is the Claude weekly limit share (percent) under which no channel starts or wakes a boss.
-const channelQuotaFloor = 10.0
-
 func newChannelsPollCmd() *cobra.Command {
 	var force, asJSON bool
 	cmd := &cobra.Command{
@@ -44,8 +41,8 @@ func newChannelsPollCmd() *cobra.Command {
 		Short: "Check the active channels that are due and hand new messages to their project's boss",
 		Long: `Check every active (approved) channel whose project's check_minutes has passed since its last check
 (all of them with --force), and hand its new message IDs to the project's boss: started in the
-background when closed, at most ` + strconv.Itoa(channels.DailyLimit) + ` deliveries per channel a day, none while Claude's weekly limit
-is under 10%. Messages over a limit wait and go together with the next delivery; nothing is lost.
+background when closed, at most ` + strconv.Itoa(channels.DailyLimit) + ` deliveries per channel a day, none while Claude's limit
+is used up. Messages over a limit wait and go together with the next delivery; nothing is lost.
 Only the channel's name and the IDs' file reach the boss. A channel that stops answering warns once.
 It also starts the routines that are due (dev routines), in a process of their own, and
 removes dev's macOS notifications whose card, decision, failure or session is over.
@@ -108,7 +105,7 @@ The launchd agent (dev channels install) runs this every minute.`,
 					}
 					return inbox.Taken(socket, herd.SessionName(project), deliveryID)
 				},
-				QuotaLow: claudeQuotaLow,
+				QuotaLow: claudeOut,
 				Deliver: func(ctx context.Context, d channels.Delivery) error {
 					return deliverToBoss(c, d, func(project string) error { return startChannelBoss(ctx, project) })
 				},
@@ -235,12 +232,11 @@ func startChannelBoss(ctx context.Context, project string) error {
 	return nil
 }
 
-// claudeQuotaLow is weekLow of Claude.
-func claudeQuotaLow(ctx context.Context) bool { return weekLow(ctx, agent.Claude, "") }
+// claudeOut reports Claude's limit used up; an unknown figure doesn't hold delivery back.
+func claudeOut(ctx context.Context) bool { return poolOut(ctx, agent.Claude, "") }
 
-// weekLow reports the agent's limit for model out, or its weekly one under channelQuotaFloor; an unknown figure doesn't
-// hold delivery back.
-func weekLow(ctx context.Context, kind, model string) bool {
+// poolOut reports the agent's limit for model used up; an unknown figure doesn't hold delivery back.
+func poolOut(ctx context.Context, kind, model string) bool {
 	r, err := limitsReader()
 	if err != nil {
 		return false
@@ -250,9 +246,9 @@ func weekLow(ctx context.Context, kind, model string) bool {
 	if snap == nil {
 		return false
 	}
-	for _, p := range snap.Limits(r.MinRemainingPct, time.Now()) {
+	for _, p := range snap.Limits(time.Now()) {
 		if p.Pool == selector.Pool(kind, model) {
-			return p.Out || p.Week.RemainingPct != nil && *p.Week.RemainingPct < channelQuotaFloor
+			return p.Out
 		}
 	}
 	return false

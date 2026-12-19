@@ -155,7 +155,7 @@ func readClaudeLimits(path string) (map[string]accountWindows, error) {
 
 // readClaudePool is the Claude pool: a recent rate_limit hit in selector.jsonl counts as 0% out;
 // otherwise, active windows from claude-limits.json (written by dev statusline) supply the tightest
-// remaining percentage so picks enforce min_remaining_pct and (when fresh) pace balancing.
+// remaining percentage for picks and (when fresh) pace balancing.
 func readClaudePool(stateDir string, now time.Time) PoolQuota {
 	all, err := readClaudeLimits(filepath.Join(stateDir, claudeLimitsFile))
 	w := all[ClaudeAccount()]
@@ -190,7 +190,7 @@ func tightestActiveWindow(fiveHour, weekly *Window, now time.Time) *Window {
 
 const (
 	LimitOK      = "ok"
-	LimitLow     = "low"     // below min_remaining_pct; picks skip such a pool
+	LimitLow     = "low"     // at most LowPct left; for the eye only
 	LimitOut     = "out"     // nothing left
 	LimitReset   = "reset"   // its reset passed and no source gave a figure since
 	LimitUnknown = "unknown" // no source gave one, or only one of a window not running, too long ago
@@ -229,15 +229,12 @@ var poolNames = []struct{ pool, name string }{
 	{"opencode", "Gemini (OpenCode, Ultra plan)"},
 }
 
-// Limits is every pool's limits at now; low is below minPct (0: DefaultMinRemainingPct; negative: never).
-func (q *QuotaSnapshot) Limits(minPct float64, now time.Time) []PoolLimits {
-	if minPct == 0 {
-		minPct = DefaultMinRemainingPct
-	}
+// Limits is every pool's limits at now.
+func (q *QuotaSnapshot) Limits(now time.Time) []PoolLimits {
 	var all []PoolLimits
 	for _, p := range poolNames {
 		pq := q.Pools[p.pool]
-		l := PoolLimits{Pool: p.pool, Name: p.name, FiveHour: pq.FiveHour.limit(fiveHours, minPct, now), Week: pq.Week.limit(week, minPct, now), Error: pq.Error}
+		l := PoolLimits{Pool: p.pool, Name: p.name, FiveHour: pq.FiveHour.limit(fiveHours, now), Week: pq.Week.limit(week, now), Error: pq.Error}
 		if p.pool == "claude" {
 			l.FiveHour, l.Week = l.FiveHour.besides(l.Week), l.Week.besides(l.FiveHour)
 		}
@@ -275,7 +272,7 @@ func (l Limit) besides(other Limit) Limit {
 	return Limit{State: LimitNotReported}
 }
 
-func (w *Window) limit(length time.Duration, minPct float64, now time.Time) Limit {
+func (w *Window) limit(length time.Duration, now time.Time) Limit {
 	if w == nil {
 		return Limit{State: LimitUnknown}
 	}
@@ -296,7 +293,7 @@ func (w *Window) limit(length time.Duration, minPct float64, now time.Time) Limi
 	switch {
 	case w.RemainingPct <= 0:
 		l.State = LimitOut
-	case w.RemainingPct < minPct:
+	case w.RemainingPct <= LowPct:
 		l.State = LimitLow
 	}
 	return l

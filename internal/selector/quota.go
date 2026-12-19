@@ -20,8 +20,8 @@ import (
 	"time"
 )
 
-// DefaultMinRemainingPct is the default low-quota floor across all tracked pools.
-const DefaultMinRemainingPct = 10
+// LowPct is the remaining % at which a pool is low: picks still use it, one effort step lower when it is the week's.
+const LowPct = 10
 
 const (
 	quotaCacheFile      = "quota-cache.json"
@@ -218,8 +218,6 @@ type QuotaReader struct {
 	StateDir  string
 	CodexHome string
 	Allowed   []string // non-empty restricts probing to pools allowed for the project
-	// MinRemainingPct is the threshold a cached Codex figure must meet to be used without asking Codex; 0 uses DefaultMinRemainingPct
-	MinRemainingPct float64
 	// Windows reads again over a fresh cached figure without windows, which a dev before them wrote
 	Windows bool
 	// CacheOnly asks neither agy nor Codex: the last figures, however old, and the limits hit since
@@ -676,13 +674,12 @@ func readCodexPool(ctx context.Context, r QuotaReader, now time.Time) PoolQuota 
 	var rateQ PoolQuota
 	var cachePath string
 	last := &QuotaSnapshot{}
-	minPct := cmp.Or(r.MinRemainingPct, DefaultMinRemainingPct)
 	if r.StateDir != "" {
 		hitTime, rateQ = latestRateLimit(r.StateDir, "codex", now)
 		cachePath = filepath.Join(r.StateDir, codexQuotaCacheFile)
 		last = readQuotaCache(cachePath)
 		// A low figure is cached for show only, so a user-triggered reset after depletion is picked up immediately
-		if q := last.Pools["codex"]; last.fresh(now, r.Windows, "codex") && !hitTime.After(last.FetchedAt) && q.RemainingPct >= minPct {
+		if q := last.Pools["codex"]; last.fresh(now, r.Windows, "codex") && !hitTime.After(last.FetchedAt) && q.RemainingPct > LowPct {
 			return q
 		}
 	}

@@ -263,11 +263,11 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 		t.Fatalf("modelAgent on overridden table = %v", err)
 	}
 
-	// Quota skips agy-gemini below threshold, leaving codex, while agy-claude remains separate.
+	// Quota skips a used-up agy-gemini, leaving codex, while agy-claude remains separate.
 	q := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
-			"agy-gemini": {RemainingPct: 5, Known: true},
+			"agy-gemini": {RemainingPct: 0, Known: true},
 			"agy-claude": {RemainingPct: 95, Known: true},
 			"codex":      {RemainingPct: 50, Known: true},
 		},
@@ -301,11 +301,11 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 		t.Fatalf("PeopleText backup = %v (note=%q), want %v with QuotaNote", res.Pick, res.QuotaNote, opusMedium)
 	}
 
-	// All allowed options low -> pick highest remaining with QuotaNote.
+	// A low claude is the one pool with anything left.
 	qAllLow := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
-			"agy-gemini": {RemainingPct: 2, Known: true},
+			"agy-gemini": {RemainingPct: 0, Known: true},
 			"agy-claude": {RemainingPct: 1, Known: true},
 			"codex":      {RemainingPct: 0, Known: true},
 			"claude":     {RemainingPct: 7, Known: true},
@@ -315,8 +315,14 @@ func TestResolveWithOverridesAndQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("all low: %v", err)
 	}
-	if res.Pick != sonnetMedium || res.QuotaNote == "" {
-		t.Fatalf("all low pick = %v, note=%q; want %v", res.Pick, res.QuotaNote, sonnetMedium)
+	if res.Pick != sonnetMedium || !strings.Contains(res.FallbackLine(), "agy-gemini 0% left") {
+		t.Fatalf("all low pick = %v, note=%q; want %v", res.Pick, res.FallbackLine(), sonnetMedium)
+	}
+	// Nothing left anywhere: the row's first option with a note.
+	qAllLow.Pools["claude"] = PoolQuota{Known: true}
+	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Quota: qAllLow, Now: now})
+	if err != nil || res.Pick != agyNeonMed || !strings.Contains(res.QuotaNote, "all allowed options skipped") {
+		t.Fatalf("all out pick = %v, note=%q, %v; want %v", res.Pick, res.QuotaNote, err, agyNeonMed)
 	}
 
 	// Explicit --model without --agent falls back when its pool is out, unless --override is passed;
@@ -339,31 +345,30 @@ func TestCodexQuotaEligibility(t *testing.T) {
 	now := time.Now()
 	agents := []string{"codex", "claude"}
 	for _, tt := range []struct {
-		pct, min float64
-		want     Option
+		pct  float64
+		want Option
 	}{
-		{0, 0, sonnetMedium},
-		{0.01, 0, sonnetMedium},
-		{9, 0, sonnetMedium},
-		{10, 0, codexAstra},
-		{12, 30, sonnetMedium},
-		{0, -1, codexAstra},
+		{0, sonnetMedium},
+		{0.01, codexAstra},
+		{9, codexAstra},
+		{10, codexAstra},
+		{12, codexAstra},
 	} {
 		q := &QuotaSnapshot{Pools: map[string]PoolQuota{"codex": {RemainingPct: tt.pct, Known: true}}}
-		res, err := Resolve(Request{Kind: ScopedCode, Agents: agents, Agent: "codex", Quota: q, MinRemainingPct: tt.min, Now: now})
+		res, err := Resolve(Request{Kind: ScopedCode, Agents: agents, Agent: "codex", Quota: q, Now: now})
 		if err != nil || res.Pick != tt.want || res.Start != tt.want {
-			t.Errorf("remaining %g min %g: pick/start = %v/%v, %v; want %v", tt.pct, tt.min, res.Pick, res.Start, err, tt.want)
+			t.Errorf("remaining %g: pick/start = %v/%v, %v; want %v", tt.pct, res.Pick, res.Start, err, tt.want)
 		}
-		review, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: agents, Quota: q, MinRemainingPct: tt.min, Now: now})
+		review, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: agents, Quota: q, Now: now})
 		if tt.want != codexAstra {
 			if !errors.Is(err, ErrNoReviewer) {
 				t.Errorf("exhausted Codex: want reviewer refusal, got %v, %v", review.Start, err)
 			}
 		} else if err != nil || review.Start != codexAstra {
-			t.Errorf("remaining %g min %g: reviewer = %v, %v", tt.pct, tt.min, review.Start, err)
+			t.Errorf("remaining %g: reviewer = %v, %v", tt.pct, review.Start, err)
 		}
-		if got := NextFallback("agy-gemini", agents, nil, q, tt.min, now); got != tt.want.Agent {
-			t.Errorf("remaining %g min %g: fallback = %s, want %s", tt.pct, tt.min, got, tt.want.Agent)
+		if got := NextFallback("agy-gemini", agents, nil, q, now); got != tt.want.Agent {
+			t.Errorf("remaining %g: fallback = %s, want %s", tt.pct, got, tt.want.Agent)
 		}
 	}
 }
@@ -404,7 +409,7 @@ func TestSelectorFallbackOrder(t *testing.T) {
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
 			"codex":      {RemainingPct: 0, ResetAt: &codexReset, Known: true},
-			"agy-gemini": {RemainingPct: 4, ResetAt: &geminiReset, Known: true},
+			"agy-gemini": {RemainingPct: 0, ResetAt: &geminiReset, Known: true},
 			"claude":     {RemainingPct: 90, Known: true},
 			"agy-claude": {RemainingPct: 95, Known: true},
 		},
@@ -431,7 +436,7 @@ func TestSelectorFallbackOrder(t *testing.T) {
 			name:      "codex first table: codex out falls back to gemini before claude",
 			req:       Request{Kind: ScopedCode, Agents: both, Table: codexFirstTbl, Quota: qCodexOut, Now: now},
 			wantStart: agyNeonMed,
-			wantSkip:  "codex 0% < 10%",
+			wantSkip:  "codex 0% left",
 		},
 		{
 			name:      "codex first table: codex and gemini out falls back to claude",
@@ -565,12 +570,12 @@ func TestResolveReviewer(t *testing.T) {
 		t.Fatalf("review-of claude low codex = %+v, %v", res, err)
 	}
 
-	// Codex author with Claude CLI low and agy-gemini low -> refuses (agy-claude removed).
+	// Codex author with Claude CLI and agy-gemini out -> refuses (agy-claude removed).
 	qClaudeLowGeminiLow := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
-			"claude":     {RemainingPct: 2, Known: true},
-			"agy-gemini": {RemainingPct: 9, Known: true},
+			"claude":     {RemainingPct: 0, Known: true},
+			"agy-gemini": {RemainingPct: 0, Known: true},
 			"agy-claude": {RemainingPct: 100, Known: true},
 		},
 	}
@@ -582,10 +587,10 @@ func TestResolveReviewer(t *testing.T) {
 	qClaudeCodexLow := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
-			"claude":     {RemainingPct: 2, Known: true},
+			"claude":     {RemainingPct: 0, Known: true},
 			"codex":      {RemainingPct: 0, Known: true},
 			"agy-claude": {RemainingPct: 100, Known: true},
-			"agy-gemini": {RemainingPct: 9, Known: true},
+			"agy-gemini": {RemainingPct: 0, Known: true},
 		},
 	}
 	if _, err = ResolveReviewer(ReviewRequest{Author: "agy:gemini-4-neon-medium", Agents: both, Quota: qClaudeCodexLow, Now: now}); !errors.Is(err, ErrNoReviewer) {
@@ -617,7 +622,7 @@ func TestResolveReviewer(t *testing.T) {
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
 			"codex":      {RemainingPct: 0, ResetAt: &codexReset, Known: true},
-			"agy-gemini": {RemainingPct: 8, ResetAt: &gemReset, Known: true},
+			"agy-gemini": {RemainingPct: 0, ResetAt: &gemReset, Known: true},
 			"claude":     {RemainingPct: 100, Known: true},
 			"agy-claude": {RemainingPct: 100, Known: true},
 		},
@@ -638,7 +643,7 @@ func TestResolveReviewer(t *testing.T) {
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
 			"codex":      {RemainingPct: 0, ResetAt: &codexReset, Known: true},
-			"agy-gemini": {RemainingPct: 4, ResetAt: &earlyGem, Known: true},
+			"agy-gemini": {RemainingPct: 0, ResetAt: &earlyGem, Known: true},
 			"claude":     {RemainingPct: 100, Known: true},
 		},
 	}
@@ -646,13 +651,13 @@ func TestResolveReviewer(t *testing.T) {
 		t.Fatalf("early gemini reset err = %v, want first reset: agy-gemini at 13:15", err)
 	}
 
-	// All candidate pools low without known reset times reports reset time unknown.
+	// All candidate pools out without known reset times reports reset time unknown.
 	qTieLow := &QuotaSnapshot{
 		FetchedAt: now,
 		Pools: map[string]PoolQuota{
-			"claude":     {RemainingPct: 5, Known: true},
-			"agy-claude": {RemainingPct: 5, Known: true},
-			"agy-gemini": {RemainingPct: 5, Known: true},
+			"claude":     {RemainingPct: 0, Known: true},
+			"agy-claude": {RemainingPct: 0, Known: true},
+			"agy-gemini": {RemainingPct: 0, Known: true},
 		},
 	}
 	if _, err := ResolveReviewer(ReviewRequest{Author: "codex", Agents: both, Quota: qTieLow, Now: now}); err == nil || !strings.Contains(err.Error(), "reset time unknown") {
@@ -926,7 +931,7 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 		t.Fatalf("codex total cap fallback = %+v, %v; want agy gemini-4-neon-medium naming running workers", res, err)
 	}
 	// Total cap + Gemini out -> falls back to Claude.
-	qGemOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": {RemainingPct: 2, Known: true}}}
+	qGemOut := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": {RemainingPct: 0, Known: true}}}
 	res, err = Resolve(Request{Kind: ScopedCode, Agents: both, Agent: "codex", Models: models, Quota: qGemOut, Now: now, CodexCap: capFull})
 	if err != nil || res.Start != sonnetMedium || !strings.Contains(res.FallbackLine(), "dev-w1, dev-w2, dev-w3") {
 		t.Fatalf("codex total cap + gemini out = %+v, %v; want claude sonnet medium naming running workers", res, err)
@@ -962,11 +967,11 @@ func TestAllowedModelsAndCaps(t *testing.T) {
 		"claude":     {RemainingPct: 0, Known: true},
 		"agy-claude": {RemainingPct: 80, Known: true},
 	}}
-	if got := NextFallback("codex", []string{"claude", "codex", "agy"}, models, qBothOut, 10, now); got != "none (all allowed pools low)" {
-		t.Errorf("NextFallback with agy restricted to gemini = %q, want none (all allowed pools low)", got)
+	if got := NextFallback("codex", []string{"claude", "codex", "agy"}, models, qBothOut, now); got != "none (all allowed pools are out)" {
+		t.Errorf("NextFallback with agy restricted to gemini = %q, want none (all allowed pools are out)", got)
 	}
-	if got := NextFallback("codex", []string{"claude", "codex", "agy"}, nil, qBothOut, 10, now); got != "none (all allowed pools low)" {
-		t.Errorf("NextFallback with open agy models = %q, want none (all allowed pools low)", got)
+	if got := NextFallback("codex", []string{"claude", "codex", "agy"}, nil, qBothOut, now); got != "none (all allowed pools are out)" {
+		t.Errorf("NextFallback with open agy models = %q, want none (all allowed pools are out)", got)
 	}
 }
 
@@ -1099,8 +1104,8 @@ func TestFeatureGeminiMediumDefaultAndHighOverride(t *testing.T) {
 
 func TestNextFallbackOpenCode(t *testing.T) {
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
-	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": {RemainingPct: 2, Known: true}, "claude": {RemainingPct: 3, Known: true}}}
-	if got := NextFallback("opencode", []string{"claude", "codex"}, nil, q, 10, now); got != "codex" {
+	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"agy-gemini": {RemainingPct: 0, Known: true}, "claude": {RemainingPct: 3, Known: true}}}
+	if got := NextFallback("opencode", []string{"claude", "codex"}, nil, q, now); got != "codex" {
 		t.Errorf("NextFallback(opencode) = %q, want codex", got)
 	}
 }
@@ -1147,14 +1152,14 @@ func TestOpenCodeLast(t *testing.T) {
 				res, err := ResolveReviewer(ReviewRequest{Author: author, Agents: agents, Quota: quota, Now: now})
 				checkLast("review of "+author, res, err)
 			}
-			if got := NextFallback(tt.out[0], agents, nil, out(append(tt.out, "claude")...), 10, now); got != tt.next {
+			if got := NextFallback(tt.out[0], agents, nil, out(append(tt.out, "claude")...), now); got != tt.next {
 				t.Errorf("NextFallback(%s) = %q, want %q", tt.out[0], got, tt.next)
 			}
 		})
 	}
 	pools := []string{"claude", "codex", "agy-gemini"}
 	for _, from := range pools {
-		if got := NextFallback(from, agents, nil, out(pools...), 10, now); got != "opencode" {
+		if got := NextFallback(from, agents, nil, out(pools...), now); got != "opencode" {
 			t.Errorf("NextFallback(%s) with every other pool out = %q, want opencode", from, got)
 		}
 		for _, left := range pools {
@@ -1162,7 +1167,7 @@ func TestOpenCodeLast(t *testing.T) {
 				continue
 			}
 			rest := slices.DeleteFunc(slices.Clone(pools), func(p string) bool { return p == left })
-			if got := NextFallback(from, agents, nil, out(rest...), 10, now); got == "opencode" {
+			if got := NextFallback(from, agents, nil, out(rest...), now); got == "opencode" {
 				t.Errorf("NextFallback(%s) with %s left = opencode, want it last", from, left)
 			}
 		}
@@ -1194,10 +1199,10 @@ func TestOpenCodeOptionNoEffort(t *testing.T) {
 	}
 }
 
-// A project allowing OpenCode reviews Claude's code on it when Codex and agy's Gemini are low.
+// A project allowing OpenCode reviews Claude's code on it when Codex and agy's Gemini are out.
 func TestReviewerOpenCode(t *testing.T) {
 	now := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
-	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"codex": {RemainingPct: 0, Known: true}, "agy-gemini": {RemainingPct: 2, Known: true}}}
+	q := &QuotaSnapshot{FetchedAt: now, Pools: map[string]PoolQuota{"codex": {RemainingPct: 0, Known: true}, "agy-gemini": {RemainingPct: 0, Known: true}}}
 	res, err := ResolveReviewer(ReviewRequest{Author: "claude", Agents: []string{"codex", "agy", "opencode"}, Quota: q, Now: now})
 	if err != nil || res.Start.Agent != "opencode" || res.Note == "" {
 		t.Fatalf("reviewer = %+v, %v; want OpenCode with a note", res, err)
@@ -1276,10 +1281,10 @@ func TestNeverPicksAgyClaude(t *testing.T) {
 	}
 
 	for _, from := range []string{"claude", "codex", "agy-gemini"} {
-		if got := NextFallback(from, agents, nil, q, 10, now); got != "none (all allowed pools low)" {
-			t.Errorf("NextFallback(%s) = %q; want none (all allowed pools low)", from, got)
+		if got := NextFallback(from, agents, nil, q, now); got != "none (all allowed pools are out)" {
+			t.Errorf("NextFallback(%s) = %q; want none (all allowed pools are out)", from, got)
 		}
-		if got := NextFallback(from, append(slices.Clone(agents), "opencode"), nil, q, 10, now); got != "opencode" {
+		if got := NextFallback(from, append(slices.Clone(agents), "opencode"), nil, q, now); got != "opencode" {
 			t.Errorf("NextFallback(%s, with opencode) = %q; want opencode", from, got)
 		}
 	}
@@ -1323,18 +1328,18 @@ func TestPoolAllowedByModelsOpenCode(t *testing.T) {
 		"agy-gemini": {RemainingPct: 0, Known: true},
 		"claude":     {RemainingPct: 0, Known: true},
 	}}
-	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, modelsLocalOnly, qOpencodeOut, 10, now); got != "none (all allowed pools low)" {
-		t.Errorf("NextFallback with opencode restricted to local = %q, want none (all allowed pools low)", got)
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, modelsLocalOnly, qOpencodeOut, now); got != "none (all allowed pools are out)" {
+		t.Errorf("NextFallback with opencode restricted to local = %q, want none (all allowed pools are out)", got)
 	}
 
 	// Case 2: one with a Google model in the list still is offered pool "opencode"
 	modelsWithGoogle := map[string][]string{"opencode": {"gemini-helium", "local/any-id"}}
-	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, modelsWithGoogle, qOpencodeOut, 10, now); got != "opencode" {
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, modelsWithGoogle, qOpencodeOut, now); got != "opencode" {
 		t.Errorf("NextFallback with opencode allowed gemini = %q, want opencode", got)
 	}
 
 	// Case 3: one without a models entry still is offered pool "opencode"
-	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, nil, qOpencodeOut, 10, now); got != "opencode" {
+	if got := NextFallback("codex", []string{"claude", "codex", "agy", "opencode"}, nil, qOpencodeOut, now); got != "opencode" {
 		t.Errorf("NextFallback with no models restriction = %q, want opencode", got)
 	}
 }
