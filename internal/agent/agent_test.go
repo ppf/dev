@@ -217,6 +217,55 @@ func TestInterrupted(t *testing.T) {
 	}
 }
 
+func TestCleared(t *testing.T) {
+	now = func() time.Time { return time.Unix(100, 0) }
+	t.Cleanup(func() { now = time.Now })
+	var calls [][]string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		calls = append(calls, args)
+		return "", nil
+	})
+	if err := Cleared(c, "%1", "claude"); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"if-shell", "-F", "-t", "%1", "#{&&:#{==:#{@agent_state},},#{==:#{pane_current_command},claude}}",
+		"set-option -p -t %1 @agent_state waiting ; set-option -p -t %1 @agent_waiting_for not_ready ; set-option -p -t %1 @agent_since 100 ; set-option -p -t %1 @agent_active 100 ; " +
+			"set-option -pF -t %1 @agent_cmd '#{pane_current_command}'"}
+	if len(calls) != 1 || !slices.Equal(calls[0], want) {
+		t.Errorf("calls = %q, want one: %q", calls, want)
+	}
+}
+
+func TestRecordClearStart(t *testing.T) {
+	for _, tt := range []struct {
+		source, session string
+		guarded         bool
+	}{
+		{"clear", "s1", true},
+		{"resume", "s1", false}, // a crash may have left its own session working
+		{"clear", "", false},
+	} {
+		var calls [][]string
+		c := tmux.NewFake(func(args []string) (string, error) {
+			calls = append(calls, args)
+			return "", nil
+		})
+		if err := Record(c, "%1", Idle, Session{tt.session, `/t/a "b" $c.jsonl`}, Hook{Event: "SessionStart", Source: tt.source}); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != 1 {
+			t.Fatalf("%s %q: calls = %q, want one", tt.source, tt.session, calls)
+		}
+		guarded := slices.Equal(calls[0][:min(5, len(calls[0]))], []string{"if-shell", "-F", "-t", "%1", "#{!=:#{@agent_session},s1}"})
+		if guarded != tt.guarded {
+			t.Errorf("%s %q: guarded = %v: %q", tt.source, tt.session, guarded, calls[0])
+		}
+		if want := `"@agent_transcript" "/t/a \"b\" \$c.jsonl"`; guarded && !strings.HasSuffix(calls[0][5], want) {
+			t.Errorf("writes = %s, want them to end in %s", calls[0][5], want)
+		}
+	}
+}
+
 func TestAgyPermission(t *testing.T) {
 	now = func() time.Time { return time.Unix(100, 0) }
 	t.Cleanup(func() { now = time.Now })

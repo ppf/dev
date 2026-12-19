@@ -13,6 +13,9 @@ type Input struct {
 	Suggestion bool   `json:"suggestion"`
 }
 
+// Empty reports a box holding nothing the user typed.
+func (in Input) Empty() bool { return in.Text == "" || in.Suggestion }
+
 // InputBox reads Claude's input box in capture (capture-pane -p -e): the last prompt row between two horizontal
 // rules and the rows under it. Typed text (outside dim runs) is the Text; a box holding only dim text has that as
 // Text, a Suggestion. ok=false with no box, or no prompt row in it (a dialog in its place).
