@@ -1025,7 +1025,7 @@ func TakeBackStart(c *tmux.Client, clk control.Clock, socket string, was todo.St
 		}
 		return nil
 	}
-	dropped, left := dropPending(socket, Manager, is)
+	dropped, left := dropPending(socket, Manager, is, nil)
 	if was.To != Manager {
 		// The manager may still hold the one it got before the boss opened and took the start over
 		dropped, left = false, errors.Join(left, dropManagerQueued(c, is))
@@ -1162,7 +1162,7 @@ func isTick(boss, text string) func(Note) bool {
 
 // DropTick drops the user's tick of item text on boss's list still pending for the manager.
 func DropTick(socket, boss, text string) (dropped bool, err error) {
-	return dropPending(socket, Manager, isTick(boss, text))
+	return dropPending(socket, Manager, isTick(boss, text), nil)
 }
 
 func tickedKey(boss, text string) string { return "ticked " + boss + "\x00" + text }

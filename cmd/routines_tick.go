@@ -10,7 +10,6 @@ import (
 	"math"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -55,12 +54,7 @@ func spawnRoutineTick() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(store.StateDir, 0o700); err != nil {
-		return err
-	}
-	logPath := filepath.Join(store.StateDir, "tick.log")
-	_ = trimServeLog(logPath)
-	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	logFile, err := store.OpenLog()
 	if err != nil {
 		return err
 	}
@@ -278,7 +272,11 @@ func (h *routineHost) OverCap(r routines.Run) error {
 }
 
 func (h *routineHost) Unsend(r routines.Run) (bool, error) {
-	return inbox.DropPendingDelivery(r.Socket, r.Target, r.DeliveryID())
+	box, _, err := inbox.BossBox(h.c, r.Target)
+	if err != nil && !tmux.IsNoServer(err) {
+		return false, err
+	}
+	return inbox.DropPendingDelivery(r.Socket, r.Target, r.DeliveryID(), box.Base())
 }
 
 func (h *routineHost) Taken(r routines.Run) (bool, error) {

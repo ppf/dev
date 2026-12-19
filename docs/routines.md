@@ -4,7 +4,7 @@ Use one `[[routine]]` table per task in `~/.config/dev/routines.toml` (under
 `$XDG_CONFIG_HOME/dev` when set). See the [Thursday example](../internal/routines/testdata/thursday.toml).
 Thursday at 09:00 and USD 5 per run are examples only. Nothing runs until you approve a routine.
 
-- Give each routine a unique `id` (duplicates differing only in case are rejected).
+- Give each routine a unique `id` of at most 64 characters (duplicates differing only in case are rejected).
   Set `schedule` to `daily` or a three-letter
   weekday (`Mon` through `Sun`), a space and local 24-hour `HH:MM`.
   Local means the Mac's time zone at run time.
@@ -61,7 +61,7 @@ The mail check and the routines can't stop or delay each other. dev never runs l
 
 - **When:** a run is due once per routine and local date, when the Mac's clock reaches its
   time. The hour the spring change skips is due right after it, the one the autumn change
-  repeats counts once. An approval or `dev routines on` at or after today's time waits
+  repeats counts once, at the first. An approval or `dev routines on` at or after today's time waits
   for the next one.
 - **Missed runs:** a run missed because the Mac slept, was off or a limit held it starts late
   the same day, once. After that day only its latest missed run is recorded as missed, and none is made up for,
@@ -98,4 +98,6 @@ starts a new history. `tick.log` there holds warnings and errors.
 `dev routines off` stops all routines at once, also for an agent. `dev routines on` needs your own
 terminal. `withdraw` works while a run is due or starting. Both take back a task its closed boss or manager
 hasn't read, within a minute, also from the inbox of a session opened by hand just as dev takes it back; one
-already on its way to the agent is not sent again, and its run is followed from then on. Neither takes back one an open session has, read or not: stop it there.
+already on its way to the agent stays, and its run is followed from then on. Neither takes back one an open session has, read or not: stop it there.
+A `switch.json` that doesn't say clearly whether and when routines were switched counts as off. While that file or
+another one there belongs to another user, nothing starts.

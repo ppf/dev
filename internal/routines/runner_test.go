@@ -361,6 +361,55 @@ func TestClockChanges(t *testing.T) {
 	if len(w.inbox) != 1 || len(w.runsNow()) != 1 {
 		t.Fatalf("%d runs", len(w.runsNow()))
 	}
+	// Approved at the second 02:10, or switched on then: the day's 02:30 was the first one, already over
+	for name, again := range map[string]func(w *world){
+		"approved":    func(w *world) { w.approve("night") },
+		"switched on": func(w *world) { _ = w.store.TurnOn() },
+	} {
+		w = newWorld(t)
+		w.define(routineBody("night", "daily 02:30"))
+		if name == "switched on" {
+			w.now = warsaw(t, "2027-10-30 12:00")
+			w.approve("night")
+		}
+		w.now = time.Date(2027, 10, 31, 1, 10, 0, 0, time.UTC).In(w.now.Location())
+		again(w)
+		for range 3 {
+			w.mustTick()
+			w.now = w.now.Add(20 * time.Minute)
+		}
+		if len(w.inbox) != 0 {
+			t.Fatalf("%s after the first 02:30: ran at the second", name)
+		}
+	}
+}
+
+// The Mac moves to another time zone while a run waits for its next try: what came before the run was due, or after it,
+// still did.
+func TestZoneChangeKeepsTheOrder(t *testing.T) {
+	for zone, offOn := range map[string]bool{"Asia/Tokyo": false, "America/New_York": true} {
+		w := newWorld(t)
+		w.now = warsaw(t, "2026-12-18 08:30")
+		_ = w.store.Withdraw("morning")
+		w.approve("morning")
+		w.now = warsaw(t, "2026-12-18 09:00")
+		w.startErr = errors.New("no start")
+		_, _ = w.tick()
+		w.now = w.now.Add(3 * time.Minute)
+		if offOn {
+			_ = w.store.TurnOff()
+			_ = w.store.TurnOn()
+		}
+		loc, err := time.LoadLocation(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.now, w.startErr = w.now.Add(retryAfter).In(loc), nil
+		w.mustTick()
+		if r := w.runsNow()[0]; (r.Failed != nil) != offOn || (r.Deliver != nil) == offOn {
+			t.Errorf("%s, off and on %v: %+v", zone, offOn, r)
+		}
+	}
 }
 
 // What isn't approved now never runs, and is said once.
@@ -882,15 +931,20 @@ func TestDailyLimit(t *testing.T) {
 }
 
 func TestDamagedFilesStopRoutines(t *testing.T) {
-	for _, name := range []string{runsFile, switchFile} {
+	for _, tc := range []struct{ name, data string }{
+		{runsFile, "{"}, {runsFile, "null"},
+		{switchFile, "{"}, {switchFile, ""}, {switchFile, "null"}, {switchFile, "{}"}, {switchFile, `{"off":null}`},
+		{switchFile, `{"off":false}`}, {switchFile, `{"off":false,"at":null}`},
+		{switchFile, `{"off":false,"at":"0001-01-01T00:00:00Z"}`}, {switchFile, `{"at":"2026-12-17T10:00:00Z"}`},
+	} {
 		w := newWorld(t)
-		if err := os.WriteFile(filepath.Join(w.store.StateDir, name), []byte("{"), 0600); err != nil {
+		if err := os.WriteFile(filepath.Join(w.store.StateDir, tc.name), []byte(tc.data), 0600); err != nil {
 			t.Fatal(err)
 		}
 		w.now = warsaw(t, "2026-12-18 09:00")
 		_, _ = w.tick()
 		if err, _ := w.tick(); err == nil || len(w.inbox) != 0 || len(w.warned) != 1 {
-			t.Fatalf("%s: %v %q", name, err, w.warned)
+			t.Errorf("%s %q: %v, %d delivered, warned %q", tc.name, tc.data, err, len(w.inbox), w.warned)
 		}
 	}
 }
@@ -925,6 +979,17 @@ func TestNext(t *testing.T) {
 		"2026-12-18 12:00": "2026-12-24 09:00",
 	} {
 		if got := d.Next(warsaw(t, at)); got != want {
+			t.Errorf("%s: %s, want %s", at, got, want)
+		}
+	}
+	// 31 October 2027 has 02:00 to 03:00 twice in Warsaw
+	d = Definition{Schedule: "daily 02:30"}
+	for at, want := range map[time.Time]string{
+		time.Date(2027, 10, 31, 0, 29, 0, 0, time.UTC): "2027-10-31 02:30",
+		time.Date(2027, 10, 31, 0, 30, 0, 0, time.UTC): "2027-11-01 02:30",
+		time.Date(2027, 10, 31, 1, 10, 0, 0, time.UTC): "2027-11-01 02:30",
+	} {
+		if got := d.Next(at.In(warsaw(t, "2027-10-31 12:00").Location())); got != want {
 			t.Errorf("%s: %s, want %s", at, got, want)
 		}
 	}

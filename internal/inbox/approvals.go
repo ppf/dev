@@ -1056,9 +1056,21 @@ func HasPendingDelivery(socket, boss, deliveryID string) (bool, error) {
 }
 
 // DropPendingDelivery takes the note with deliveryID back from boss's pending notes and, under the same lock, from the
-// inbox of a session that pulled it. gone is false when the coordinator got it, or it is held or in flight to it: that copy doesn't go again.
-func DropPendingDelivery(socket, boss, deliveryID string) (gone bool, err error) {
-	return dropPending(socket, boss, func(n Note) bool { return n.DeliveryID == deliveryID })
+// inbox of a session that pulled it. gone is false when the coordinator got it, or it is on its way there: a live hook
+// holds it, or it is in flight in openBox, the Base of boss's open session's inbox ("": none open). That one stays
+// pending too, to come again if it gets lost.
+func DropPendingDelivery(socket, boss, deliveryID, openBox string) (gone bool, err error) {
+	now := time.Now().Unix()
+	return dropPending(socket, boss, func(n Note) bool { return n.DeliveryID == deliveryID }, func(s *state, n Note) bool {
+		if f := s.Held; f != nil && (!alive(f.PID) || now-f.At >= int64(flightTimeout.Seconds())) {
+			s.restore(f.batch())
+			s.Held = nil
+		}
+		has := func(f *flight) bool {
+			return f != nil && slices.ContainsFunc(f.Notes, func(q Note) bool { return !q.Gone && q.Key == n.Key })
+		}
+		return has(s.Held) || n.Box == openBox && has(s.InFlight)
+	})
 }
 
 // Taken reports the note with deliveryID taken for boss: recorded delivered by DeliverOnce, or among its pending notes.

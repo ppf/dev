@@ -50,7 +50,12 @@ func newRoutinesCmd() *cobra.Command {
 		&cobra.Command{Use: "off", Short: "Stop all routines at once: nothing more starts or is delivered", Args: cobra.NoArgs,
 			RunE: turnRoutines(routines.Store.TurnOff, "All routines are off. A task already delivered goes on: stop it in its session.")},
 		&cobra.Command{Use: "on", Short: "Let approved routines run again, from their next time (user only)", Args: cobra.NoArgs,
-			RunE: turnRoutines(routines.Store.TurnOn, "Routines are on. Each starts at its next time.")},
+			RunE: func(cmd *cobra.Command, args []string) error {
+				if !hasTerminal() {
+					return errors.New("switch routines on in a plain terminal outside an agent session")
+				}
+				return turnRoutines(routines.Store.TurnOn, "Routines are on. Each starts at its next time.")(cmd, args)
+			}},
 		newRoutinesTickCmd(),
 	)
 	return root

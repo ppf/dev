@@ -82,22 +82,14 @@ func (s Store) unavailable(err error) error {
 }
 
 func readJournal(dir int) (journal, error) {
-	fd, err := unix.Openat(dir, approvals, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	file, err := openOwn(dir, approvals, unix.O_RDONLY)
 	if errors.Is(err, unix.ENOENT) {
 		return journal{}, nil
 	}
 	if err != nil {
 		return journal{}, err
 	}
-	file := os.NewFile(uintptr(fd), approvals)
 	defer func() { _ = file.Close() }()
-	info, err := file.Stat()
-	if err != nil {
-		return journal{}, err
-	}
-	if !info.Mode().IsRegular() {
-		return journal{}, errors.New("routine approvals must be a regular file")
-	}
 	data, err := io.ReadAll(file)
 	if err != nil {
 		return journal{}, err
@@ -162,7 +154,7 @@ func (s Store) List() ([]Entry, error) {
 		return nil, err
 	}
 	var j journal
-	dir, err := unix.Open(s.StateDir, dirFlags, 0)
+	dir, err := s.openDir()
 	if err == nil {
 		defer func() { _ = unix.Close(dir) }()
 		j, err = readJournal(dir)
@@ -233,7 +225,7 @@ func (s Store) update(change func(journal) (record, error)) error {
 	if err := os.MkdirAll(s.StateDir, 0700); err != nil {
 		return s.unavailable(err)
 	}
-	dir, err := unix.Open(s.StateDir, dirFlags, 0)
+	dir, err := s.openDir()
 	if err != nil {
 		return s.unavailable(err)
 	}

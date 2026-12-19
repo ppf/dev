@@ -26,45 +26,57 @@ func noon(t time.Time, days int) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day()+days, 12, 0, 0, 0, t.Location())
 }
 
-// before reports that since, in now's zone, came before the schedule's time on date.
-func (d Definition) before(since time.Time, date string, now time.Time) bool {
+// on is the instant of the schedule's time on day's local date: the first one when the clock change repeats it, the first
+// valid minute after it when the change skips it.
+func (d Definition) on(day time.Time) time.Time {
 	_, at := d.clock()
-	return wallBefore(since, date+" "+at, now)
-}
-
-// wallBefore reports that since, in now's zone, came before due, a local date and time.
-func wallBefore(since time.Time, due string, now time.Time) bool {
-	return since.In(now.Location()).Format(dateLayout+" "+timeLayout) < due
-}
-
-// DueOn reports whether the time of now's local date has come. It compares wall clocks, so an hour the clock change
-// skips is due right after it, and a repeated one stays the same date's. since is the latest approval or switching on:
-// one at or after the time waits for the next.
-func (d Definition) DueOn(now, since time.Time) (date string, due bool) {
-	date = now.Format(dateLayout)
-	_, at := d.clock()
-	return date, d.runsOn(now) && now.Format(timeLayout) >= at && d.before(since, date, now)
-}
-
-// previous is the latest scheduled local date before now's, "" when since came after it.
-func (d Definition) previous(now, since time.Time) string {
-	for back := 1; back <= 7; back++ {
-		if t := noon(now, -back); d.runsOn(t) {
-			if date := t.Format(dateLayout); d.before(since, date, now) {
-				return date
-			}
-			return ""
+	hm, _ := time.Parse(timeLayout, at)
+	wall := time.Date(day.Year(), day.Month(), day.Day(), hm.Hour(), hm.Minute(), 0, 0, time.UTC)
+	offset := func(t time.Time) time.Duration {
+		_, sec := t.In(day.Location()).Zone()
+		return time.Duration(sec) * time.Second
+	}
+	// The zone's offsets on both sides of a change near wall; the greater one gives the earlier instant
+	a, b := offset(wall.Add(-24*time.Hour)), offset(wall.Add(24*time.Hour))
+	for _, o := range []time.Duration{max(a, b), min(a, b)} {
+		if t := wall.Add(-o); offset(t) == o {
+			return t.In(day.Location())
 		}
 	}
-	return ""
+	// Skipped: read with the greater offset it falls before the change
+	_, change := wall.Add(-max(a, b)).In(day.Location()).ZoneBounds()
+	return change
+}
+
+// DueOn is when the schedule's time of now's local date is, and whether it has come. since is the latest approval or
+// switching on: one at or after the time waits for the next.
+func (d Definition) DueOn(now, since time.Time) (at time.Time, due bool) {
+	at = d.on(now)
+	return at, d.runsOn(now) && !now.Before(at) && since.Before(at)
+}
+
+// previous is the latest scheduled time before now's local date; ok is false when since came at or after it.
+func (d Definition) previous(now, since time.Time) (at time.Time, ok bool) {
+	for back := 1; back <= 7; back++ {
+		if t := noon(now, -back); d.runsOn(t) {
+			at = d.on(t)
+			return at, since.Before(at)
+		}
+	}
+	return at, false
 }
 
 // Next is the next scheduled local date and time after now; today's only while its time is still ahead.
 func (d Definition) Next(now time.Time) string {
-	_, at := d.clock()
 	for ahead := 0; ; ahead++ {
-		if t := noon(now, ahead); d.runsOn(t) && (ahead > 0 || now.Format(timeLayout) < at) {
-			return t.Format(dateLayout) + " " + at
+		if t := noon(now, ahead); d.runsOn(t) && now.Before(d.on(t)) {
+			return d.due(t)
 		}
 	}
+}
+
+// due is the schedule's time on day's local date, for people.
+func (d Definition) due(day time.Time) string {
+	_, at := d.clock()
+	return day.Format(dateLayout) + " " + at
 }

@@ -30,8 +30,11 @@ type Definition struct {
 	Effort          string `toml:"effort" json:"Effort,omitempty"`
 }
 
-// maxText keeps a delivered task under the 10 KB past which agents show a hook's text only in part.
-const maxText = 6000
+// maxText and maxID keep a delivered task under the 10 KB past which agents show a hook's text only in part.
+const (
+	maxText = 6000
+	maxID   = 64
+)
 
 var (
 	keyPattern      = regexp.MustCompile(`^[a-z_]+$`)
@@ -43,6 +46,8 @@ func (d Definition) validate() error {
 	switch {
 	case !namePattern.MatchString(d.ID):
 		return fmt.Errorf("invalid id")
+	case len(d.ID) > maxID:
+		return fmt.Errorf("id takes more than %d characters", maxID)
 	case !schedulePattern.MatchString(d.Schedule):
 		return fmt.Errorf("expected schedule like Thu 09:00 or daily 08:15")
 	case d.Target == "manager" && d.Project != "":

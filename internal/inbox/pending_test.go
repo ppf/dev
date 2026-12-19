@@ -1638,8 +1638,7 @@ func TestPlaceIfWaitsWhenHeldOrInFlight(t *testing.T) {
 	}
 }
 
-// A routine's task taken back is gone from the inbox of a session that pulled it meanwhile too, under the same lock. One
-// a hook took already is on its way: not reported gone, so its run stays followed.
+// A routine's task taken back is gone from the inbox of a session that pulled it meanwhile too, under the same lock.
 func TestDropPendingDeliveryReachesTheInbox(t *testing.T) {
 	id := "routine morning 2026-12-18"
 	pend := func(r *sureRig) {
@@ -1652,33 +1651,78 @@ func TestDropPendingDeliveryReachesTheInbox(t *testing.T) {
 			r.t.Fatalf("the new session's inbox: %+v", r.state().Notes)
 		}
 	}
+	take := func(r *sureRig, open string) (bool, error) {
+		return DropPendingDelivery(r.boss.socket, r.boss.Name, id, open)
+	}
 	r := newSureRig(t, agent.Claude)
 	pend(r)
 	// An inbox that can't be changed keeps the note pending: the next try takes both
 	box, err := os.ReadFile(r.boss.Box.path)
 	r.must(err)
 	r.must(os.WriteFile(r.boss.Box.path, []byte("{"), 0o600))
-	gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id)
+	gone, err := take(r, r.boss.Box.Base())
 	if waits, _ := HasPendingDelivery(r.boss.socket, r.boss.Name, id); gone || err == nil || !waits {
 		t.Fatalf("a damaged inbox: gone %v, %v, pending %v", gone, err, waits)
 	}
 	r.must(os.WriteFile(r.boss.Box.path, box, 0o600))
-	if gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id); !gone || err != nil {
+	if gone, err := take(r, ""); !gone || err != nil {
 		t.Fatal(gone, err)
 	}
 	if out := r.hook("Stop"); len(r.state().Notes) != 0 || strings.Contains(out, "the approved task") {
 		t.Fatalf("taken back, and still given: %s", out)
 	}
 
+	// Nobody can print what a dead hook holds: unread again
 	r = newSureRig(t, agent.Claude)
 	pend(r)
-	if out := r.hook("Stop"); !strings.Contains(out, "the approved task") {
-		t.Fatalf("not given: %s", out)
+	r.hook("Stop")
+	r.kill()
+	if gone, err := take(r, r.boss.Box.Base()); !gone || err != nil || r.state().Held != nil || len(r.state().Notes) != 0 {
+		t.Fatalf("held by a dead hook: gone %v, %v, %+v", gone, err, r.state())
 	}
-	if gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id); gone || err != nil {
-		t.Fatal("on its way to the coordinator, and reported gone", err)
-	}
-	if waits, err := HasPendingDelivery(r.boss.socket, r.boss.Name, id); waits || err != nil {
-		t.Fatalf("still pending: %v, %v", waits, err)
+}
+
+// A task on its way to the coordinator stays, pending too: lost on the way it comes again, and its run stays followed.
+func TestDropPendingDeliveryLeavesWhatIsOnItsWay(t *testing.T) {
+	id := "routine morning 2026-12-18"
+	for _, name := range []string{"held", "pasted", "socket", "codex"} {
+		for _, open := range []bool{true, false} {
+			t.Run(name+" open "+strconv.FormatBool(open), func(t *testing.T) {
+				r := newSureRig(t, agent.Claude)
+				r.must(AddPendingNote(r.boss.socket, r.boss.Name, Note{Kind: Routine, Key: id, DeliveryID: id, Text: "the approved task"}))
+				r.must(r.boss.pull(r.now))
+				bt, err := onWay[name].take(r.boss.Box, r.now)
+				r.must(err)
+				box := ""
+				if open {
+					box = r.boss.Box.Base()
+				}
+				gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id, box)
+				r.must(err)
+				waits, err := HasPendingDelivery(r.boss.socket, r.boss.Name, id)
+				r.must(err)
+				// What was sent into a closed session gets nowhere; a hook still alive prints
+				if left := open || name == "held"; gone || waits != left {
+					t.Fatalf("gone %v, pending %v", gone, waits)
+				} else if !left {
+					return
+				}
+				if name == "held" {
+					r.kill()
+					r.must(r.boss.pull(r.now))
+					if out := r.hook("Stop"); !strings.Contains(out, "the approved task") {
+						t.Fatalf("lost with its hook: %s", out)
+					}
+					return
+				}
+				r.must(onWay[name].got(r.boss.Box, bt, r.now))
+				if gone, err := DropPendingDelivery(r.boss.socket, r.boss.Name, id, box); gone || err != nil {
+					t.Fatal("received, and reported gone", err)
+				}
+				if waits, err := HasPendingDelivery(r.boss.socket, r.boss.Name, id); waits || err != nil {
+					t.Fatalf("received, still pending: %v, %v", waits, err)
+				}
+			})
+		}
 	}
 }

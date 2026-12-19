@@ -96,19 +96,24 @@ func (r *Runner) Tick(ctx context.Context) error {
 	if err := r.Store.mkdir(); err != nil {
 		return err
 	}
-	lock, err := unix.Open(r.Store.StateDir+"/"+tickLock, unix.O_RDWR|unix.O_CREAT|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0600)
+	dir, err := r.Store.openDir()
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", r.Store.StateDir, err)
 	}
-	defer func() { _ = unix.Close(lock) }()
-	if err := unix.Flock(lock, unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) {
+	defer func() { _ = unix.Close(dir) }()
+	lock, err := openOwn(dir, tickLock, unix.O_RDWR|unix.O_CREAT)
+	if err != nil {
+		return fmt.Errorf("%s: %w", tickLock, err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); errors.Is(err, unix.EWOULDBLOCK) {
 		return ErrTickRunning
 	} else if err != nil {
 		return err
 	}
 	t := &tick{Runner: r}
 	// Damaged, it only lets a warning come again
-	_ = r.Store.read(saidFile, &t.said)
+	_, _ = r.Store.read(saidFile, &t.said)
 	if t.said == nil {
 		t.said = map[string]string{}
 	}
@@ -182,7 +187,14 @@ func (t *tick) hush(key string) {
 
 func (t *tick) save() error { return t.Store.write(runsFile, t.runs) }
 
-func (t *tick) ran(id, date string) bool {
+// newRun is e's run due at at.
+func newRun(e Entry, at, now time.Time) Run {
+	return Run{Routine: e.ID, Date: at.Format(dateLayout), Due: e.due(at), DueAt: at, SHA256: e.SHA256(), Target: e.Target, Started: now,
+		CapCents: e.CostCapUSDCents}
+}
+
+func (t *tick) ran(id string, at time.Time) bool {
+	date := at.Format(dateLayout)
 	return slices.ContainsFunc(t.runs, func(r Run) bool { return strings.EqualFold(r.Routine, id) && r.Date == date })
 }
 
@@ -190,7 +202,7 @@ func (t *tick) ran(id, date string) bool {
 func (t *tick) claim(ctx context.Context, e Entry, sw Switch) {
 	now, key := t.Now(), "hold "+strings.ToLower(e.ID)
 	if !e.Usable() {
-		if date, due := e.DueOn(now, time.Time{}); due && !t.ran(e.ID, date) {
+		if at, due := e.DueOn(now, time.Time{}); due && !t.ran(e.ID, at) {
 			t.say(key, e.ID, fmt.Sprintf("not run: its definition is %s, not approved", e.State))
 		}
 		return
@@ -199,31 +211,30 @@ func (t *tick) claim(ctx context.Context, e Entry, sw Switch) {
 	if sw.At.After(since) {
 		since = sw.At
 	}
-	_, at := e.clock()
-	if date := e.previous(now, since); date != "" && !t.ran(e.ID, date) {
+	if at, ok := e.previous(now, since); ok && !t.ran(e.ID, at) {
 		reason := "missed: the Mac was off or asleep for the rest of that day"
 		if why := t.said[key]; why != "" {
 			reason = "missed: " + why
 		}
-		t.runs = append(t.runs, Run{Routine: e.ID, Date: date, Due: date + " " + at, SHA256: e.SHA256(), Target: e.Target,
-			Started: now, Failed: &now, Reason: reason})
+		missed := newRun(e, at, now)
+		missed.Failed, missed.Reason = &now, reason
+		t.runs = append(t.runs, missed)
 		if err := t.save(); err != nil {
 			t.errs = append(t.errs, err)
 			return
 		}
-		t.Host.Warn(e.ID, "its run of "+date+" "+at+" was missed")
+		t.Host.Warn(e.ID, "its run of "+missed.Due+" was missed")
 	}
-	date, due := e.DueOn(now, since)
-	if !due || t.ran(e.ID, date) {
+	at, due := e.DueOn(now, since)
+	if !due || t.ran(e.ID, at) {
 		return
 	}
-	if why := t.hold(ctx, e.Definition, date); why != "" {
+	if why := t.hold(ctx, e.Definition, at); why != "" {
 		t.say(key, e.ID, why)
 		return
 	}
 	t.hush(key)
-	t.runs = trimRuns(append(t.runs, Run{Routine: e.ID, Date: date, Due: date + " " + at, SHA256: e.SHA256(), Target: e.Target, Started: now,
-		CapCents: e.CostCapUSDCents}))
+	t.runs = trimRuns(append(t.runs, newRun(e, at, now)))
 	run := &t.runs[len(t.runs)-1]
 	if err := t.save(); err != nil {
 		t.fail(run, err)
@@ -233,11 +244,11 @@ func (t *tick) claim(ctx context.Context, e Entry, sw Switch) {
 }
 
 // hold is why d can't start now though it is due; it waits for the rest of the day.
-func (t *tick) hold(ctx context.Context, d Definition, date string) string {
+func (t *tick) hold(ctx context.Context, d Definition, at time.Time) string {
 	if err := t.Host.Check(d); err != nil {
 		return "not run: " + err.Error()
 	}
-	today := 0
+	today, date := 0, at.Format(dateLayout)
 	for _, r := range t.runs {
 		if r.Target == d.Target && r.Date == date && r.Tries > 0 {
 			today++
@@ -281,7 +292,7 @@ func (t *tick) retry(run *Run, err error) error {
 // allowed finds run's definition while the run may go on: all routines on and the definition approved as it was,
 // neither newer than the time the run was due. Else why says what is over. Every start and delivery asks it first.
 func (t *tick) allowed(run *Run) (d Definition, why string, err error) {
-	later := func(at time.Time) bool { return !wallBefore(at, run.Due, t.Now()) }
+	later := func(at time.Time) bool { return !at.Before(run.DueAt) }
 	// The switch first: off counts whatever the definitions' file is like
 	switch sw, err := t.Store.Switch(); {
 	case err != nil:
@@ -553,7 +564,7 @@ func (t *tick) unsend(run *Run, why string) error {
 	case gone:
 		return t.end(run, why)
 	}
-	// Got just now, by whatever session has it: that one is the run's, followed from here for its 24 hours
+	// Got just now or on its way, by whatever session has it: that one is the run's, followed from here for its 24 hours
 	now := t.Now()
 	run.Session, run.Deliver = "", &now
 	return t.save()

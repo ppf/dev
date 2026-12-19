@@ -919,8 +919,8 @@ func withdrawLegacyAnswer(dir, socket, boss string, it todo.Item, match func(Not
 }
 
 // dropPending drops boss's pending notes that is reports, from the inbox they went to too; dropped: there were some, and
-// its coordinator has none of them.
-func dropPending(socket, boss string, is func(Note) bool) (dropped bool, err error) {
+// its coordinator has none of them. One onWay (nil: none) reports on its way to the coordinator stays where it is.
+func dropPending(socket, boss string, is func(Note) bool, onWay func(*state, Note) bool) (dropped bool, err error) {
 	p, err := pendingPath(socket, boss)
 	if err != nil || !havePending(p) {
 		return false, err
@@ -934,13 +934,21 @@ func dropPending(socket, boss string, is func(Note) bool) (dropped bool, err err
 			}
 			if n.Box != "" && boxMatchesSocket(n.Box, socket, "") {
 				// Its inbox first: one that can't be changed keeps the note pending too, for the next try
+				stays := false
 				err := Box{path: filepath.Join(filepath.Dir(p), filepath.Base(n.Box))}.update(func(s *state) error {
+					if stays = onWay != nil && onWay(s, n); stays {
+						return nil
+					}
 					unread = unread && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Key == n.Key })
 					s.drop(n.Key)
 					return nil
 				})
 				if err != nil {
 					boxErr = errors.Join(boxErr, err)
+					return false
+				}
+				if stays {
+					unread = false
 					return false
 				}
 			}

@@ -5,15 +5,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/charmbracelet/x/ansi"
 	"github.com/creack/pty"
 
 	"github.com/ppf/dev/internal/agent"
+	"github.com/ppf/dev/internal/inbox"
 	"github.com/ppf/dev/internal/routines"
 )
 
@@ -423,7 +427,7 @@ func TestRoutineApproveNeedsWidth(t *testing.T) {
 
 func TestRoutineNarrowTerminal(t *testing.T) {
 	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
-	id := strings.Repeat("x", 100)
+	id := strings.Repeat("x", 64)
 	data := fmt.Sprintf(`[[routine]]
 id="%s"
 schedule="Thu 09:00"
@@ -536,6 +540,12 @@ func TestRoutineSwitchAndHistory(t *testing.T) {
 		t.Fatal("an agent switched routines on")
 	}
 	t.Setenv(agent.MarkerEnv, "")
+	withTerminal(t, false)
+	if _, _, err := execute(t, "", "routines", "on"); err == nil || !strings.Contains(run("list"), "all routines off") {
+		t.Fatalf("switched on without a terminal: %v", err)
+	}
+	run("off")
+	withTerminal(t, true)
 	run("on")
 	if out := run("list"); strings.Contains(out, "all routines off") {
 		t.Fatal(out)
@@ -550,5 +560,72 @@ func TestRoutineAccessNeedsEffort(t *testing.T) {
 		if err := checkRoutineAccess(newRoutinesCmd(), d); err == nil {
 			t.Errorf("%+v allowed", d)
 		}
+	}
+}
+
+// The longest task under the longest ID reaches the agent whole: its hook shows at most 10,000 characters.
+func TestLongestRoutineNoteFitsTheHook(t *testing.T) {
+	cfg, _ := setupChannelsEnv(t, "[[project]]\nname='demo'\npath='/demo'\n")
+	id, task, done := strings.Repeat("i", 64), strings.Repeat("t", 3000), strings.Repeat("d", 3000)
+	body := fmt.Sprintf("[[routine]]\nid=%q\nschedule='daily 09:00'\ntarget='manager'\nagent='claude'\nmodel='opus'\neffort='high'\ntask=%q\ndone=%q\ncost_cap_usd_cents=%d\n", id, task, done, int64(math.MaxInt64))
+	if err := os.WriteFile(filepath.Join(filepath.Dir(cfg), "routines.toml"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := routines.DefaultStore()
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := store.Find(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n := routineNote(e.Definition, routines.Run{Routine: id, Date: "2026-12-18", Due: "2026-12-18 09:00"})
+	got := inbox.Batch{Notes: []inbox.Note{n}}.String()
+	if len(got) >= 10_000 || !strings.Contains(got, id) || !strings.Contains(got, task) || !strings.Contains(got, done) {
+		t.Fatalf("%d characters", len(got))
+	}
+}
+
+// What stands at tick.log's place is never followed, waited for or cut unless it is the log itself.
+func TestRoutineTickLog(t *testing.T) {
+	big := strings.Repeat("x", 1<<20+1)
+	for kind, put := range map[string]func(path, other string) error{
+		"link": func(path, other string) error { return os.Symlink(other, path) },
+		"fifo": func(path, _ string) error { return syscall.Mkfifo(path, 0600) },
+		"dir":  func(path, _ string) error { return os.Mkdir(path, 0700) },
+		"log":  func(path, _ string) error { return os.WriteFile(path, []byte(big), 0600) },
+	} {
+		t.Run(kind, func(t *testing.T) {
+			store := routines.Store{StateDir: filepath.Join(t.TempDir(), "routines")}
+			path, other := filepath.Join(store.StateDir, "tick.log"), filepath.Join(t.TempDir(), "other")
+			if err := errors.Join(os.Mkdir(store.StateDir, 0700), os.WriteFile(other, []byte(big), 0600), put(path, other)); err != nil {
+				t.Fatal(err)
+			}
+			opened := make(chan error, 1)
+			go func() {
+				f, err := store.OpenLog()
+				if err == nil {
+					_, err = f.WriteString("tick")
+					err = errors.Join(err, f.Close())
+				}
+				opened <- err
+			}()
+			select {
+			case err := <-opened:
+				if (err == nil) != (kind == "log") {
+					t.Error(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the open blocks")
+			}
+			if data, err := os.ReadFile(other); err != nil || len(data) != len(big) {
+				t.Errorf("the other file: %d bytes, %v", len(data), err)
+			}
+			if kind == "log" {
+				if data, _ := os.ReadFile(path); string(data) != "tick" {
+					t.Errorf("the log keeps %d bytes", len(data))
+				}
+			}
+		})
 	}
 }
