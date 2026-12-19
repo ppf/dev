@@ -22,7 +22,8 @@ type Effects interface {
 	// Answered: no permission request and no form is pending any more, and the turn goes on. As of Asked and AskedForm,
 	// a PaneError is of a pane that doesn't show it: the Bridge calls again, and nobody was told yet.
 	Answered() error
-	// Finished: the turn ended, last being its final text.
+	// Finished: the turn ended, last being its final text. A PaneError of this and the two below is of a pane that
+	// doesn't show the end: the Bridge calls again, unless the next turn starts first, and nobody was told yet.
 	Finished(last string) error
 	// Failed: the turn ended on an error.
 	Failed(why, last string) error
@@ -49,6 +50,10 @@ type Bridge struct {
 	last   string
 	ended  bool
 	endDue time.Time
+	// lost is set while the event stream is down: the server's next turn can't be seen, so endDue ends none
+	lost bool
+	// unwritten tells the pane again of a turn's end it didn't get
+	unwritten func() error
 }
 
 // PaneError is an Effects error of a pane that wasn't written, or not all of it.
@@ -114,7 +119,7 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 		}
 		// Not again for a turn a resync started, or one the server starts again after its subagents
 		if !wasBusy {
-			return b.fx.Started()
+			return b.start()
 		}
 	case "session.text.ended":
 		if root {
@@ -157,17 +162,18 @@ func (b *Bridge) Handle(e Event, now time.Time) error {
 		}
 		switch e.Type {
 		case "session.execution.failed":
-			return b.fx.Failed(failure(d.Error), b.end())
+			why, last := failure(d.Error), b.end()
+			return b.tellEnd(func() error { return b.fx.Failed(why, last) })
 		case "session.execution.interrupted":
 			b.end()
-			return b.fx.Interrupted()
+			return b.tellEnd(b.fx.Interrupted)
 		}
 		if len(b.running) > 0 {
 			// Its subagents run on, and the server starts the worker's next turn once they ended
 			b.ended = true
 			return b.drop(mine)
 		}
-		return b.fx.Finished(b.end())
+		return b.finish()
 	}
 	return nil
 }
@@ -178,16 +184,43 @@ var handled = []string{"session.created", "session.execution.started", "session.
 	"session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"}
 
 // Tick ends, at now, a turn the server didn't start again within subagentGrace after its last subagent ended; before
-// that it tells the pane again of what it waits on, when that failed.
+// that it tells the pane again of what it waits on, or of the turn's end, when that failed.
 func (b *Bridge) Tick(now time.Time) error {
-	if b.endDue.IsZero() || now.Before(b.endDue) {
+	switch {
+	case b.unwritten != nil:
+		return b.tellEnd(b.unwritten)
+	case b.lost || b.endDue.IsZero() || now.Before(b.endDue):
 		return b.show()
 	}
-	return b.fx.Finished(b.end())
+	return b.finish()
 }
 
-// InGrace reports the worker's turn and its last subagent's ended, within subagentGrace of the server starting its next.
-func (b *Bridge) InGrace() bool { return !b.endDue.IsZero() }
+// Lost says the event stream broke: until the next Resync a turn that waits for the server's next one isn't ended.
+func (b *Bridge) Lost() { b.lost = true }
+
+// start tells Effects of a new turn. The pane may still show the prompt of one whose end it didn't get: the next show
+// writes it anew.
+func (b *Bridge) start() error {
+	if b.unwritten != nil {
+		b.unwritten, b.stale = nil, true
+	}
+	return b.fx.Started()
+}
+
+func (b *Bridge) finish() error {
+	last := b.end()
+	return b.tellEnd(func() error { return b.fx.Finished(last) })
+}
+
+// tellEnd tells Effects of a turn's end, and after a PaneError the next Tick does again.
+func (b *Bridge) tellEnd(end func() error) error {
+	err := end()
+	b.unwritten = nil
+	if errors.As(err, new(PaneError)) {
+		b.unwritten = end
+	}
+	return err
+}
 
 // busy reports a turn in the worker's tree running, or ended only for now.
 func (b *Bridge) busy() bool { return len(b.running) > 0 || b.ended }
@@ -196,7 +229,7 @@ func (b *Bridge) busy() bool { return len(b.running) > 0 || b.ended }
 func (b *Bridge) end() string {
 	last := b.last
 	b.ended, b.endDue, b.running, b.pending, b.forms, b.last = false, time.Time{}, map[string]bool{}, nil, nil, ""
-	// The turn's end clears the pane
+	// The turn's end clears the pane (tellEnd)
 	b.onPane, b.stale = "", false
 	return last
 }
@@ -246,9 +279,11 @@ func (b *Bridge) show() error {
 func (b *Bridge) Sessions() []string { return slices.Sorted(maps.Keys(b.tree)) }
 
 // Resync takes the server's word, after the event stream broke or when the worker's TUI comes back to its session:
-// sessions, the worker's session's subagents', running, the sessions that run a turn now, and pending and forms, their
-// permission requests and forms. A turn that ended meanwhile ends, one that started starts.
-func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Permission, forms []Form) error {
+// sessions, the worker's session's subagents', running, the sessions that run a turn at time at, and pending and forms, their
+// permission requests and forms. A turn that ended meanwhile ends, after the subagentGrace if a subagent may have ended
+// last, and one that started starts.
+func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Permission, forms []Form, at time.Time) error {
+	b.lost = false
 	for _, id := range sessions {
 		b.tree[id] = true
 	}
@@ -260,15 +295,24 @@ func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Pe
 		}
 	}
 	if wasBusy && len(now) == 0 {
-		return b.fx.Finished(b.end())
+		delete(b.running, b.Root)
+		if len(b.running) > 0 {
+			// The last subagent's end was missed
+			b.ended, b.endDue = true, at.Add(subagentGrace)
+		}
+		if !at.Before(b.endDue) {
+			return b.finish()
+		}
 	}
 	var err error
 	if !wasBusy && len(now) > 0 {
-		err = b.fx.Started()
+		err = b.start()
 	}
 	b.running = now
-	// Its turn ended, the worker's subagents may run on: the last one's end starts the grace
-	b.endDue, b.ended = time.Time{}, len(now) > 0 && !now[b.Root]
+	if len(now) > 0 {
+		// Its turn ended, the worker's subagents may run on: the last one's end starts the grace
+		b.endDue, b.ended = time.Time{}, !now[b.Root]
+	}
 	known := map[string]int{}
 	for i, p := range b.pending {
 		known[p.ID] = i + 1

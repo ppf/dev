@@ -287,11 +287,18 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			fx := &openCodeEffects{c: c, pane: pane, session: id}
 			b := opencode.NewBridge(id, fx)
 			events := make(chan opencode.Event, 64)
-			connected, gone := make(chan bool, 1), make(chan struct{})
+			// What became of the event stream, in order
+			type link int
+			const (
+				firstUp link = iota
+				up
+				down
+			)
+			stream, gone := make(chan link, 1), make(chan struct{})
 			go func() {
-				first := true
+				next := firstUp
 				for ctx.Err() == nil {
-					err := api.Events(ctx, func() { connected <- first; first = false }, func(e opencode.Event) { events <- e })
+					err := api.Events(ctx, func() { stream <- next; next = up }, func(e opencode.Event) { events <- e })
 					if ctx.Err() != nil {
 						return
 					}
@@ -300,6 +307,9 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 						// Nothing starts it again
 						close(gone)
 						return
+					}
+					if next == up {
+						stream <- down
 					}
 					select {
 					case <-ctx.Done():
@@ -310,20 +320,14 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			tick := time.NewTicker(bridgeTick)
 			defer tick.Stop()
 			// Read once the worker is ready: an event before would be recorded while its TUI doesn't run yet
-			var stream <-chan opencode.Event
+			var follow <-chan opencode.Event
 			var again <-chan time.Time
 			var back resyncBackoff
 			// Those the stream gave so far first, a turn's last text among them; then those missed meanwhile, or a turn
 			// of a session the TUI came back to. Those the stream gives again after change nothing (Bridge.Handle)
-			sync := func(timed bool) {
+			sync := func() {
 				for len(events) > 0 {
 					logf(b.Handle(<-events, time.Now()))
-				}
-				if timed && b.InGrace() {
-					// No session runs, and the server may start the next turn: a read now would end the worker's. Not
-					// so on a new connection, which may have missed that turn's start
-					again = time.After(bridgeTick)
-					return
 				}
 				behind, err := resync(api, b)
 				logf(err)
@@ -331,19 +335,23 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 			}
 			for {
 				select {
-				case first := <-connected:
-					if first {
+				case l := <-stream:
+					if l == down {
+						b.Lost()
+						continue
+					}
+					if l == firstUp {
 						if err := fx.ready(api, parent, logf); err != nil {
 							// No TUI: no state, so dev agent start times out naming this log
 							logf(err)
 							return nil
 						}
 					}
-					sync(false)
-					stream = events
+					sync()
+					follow = events
 				case <-again:
 					// Also with the stream broken: it fails once more, and the next connection reads anyway
-					sync(true)
+					sync()
 				case <-ctx.Done():
 					return nil
 				case <-gone:
@@ -352,7 +360,7 @@ func newOpenCodeBridgeCmd() *cobra.Command {
 					}
 					logf(fx.Failed("OpenCode's server ended: close the worker and start it again", ""))
 					return nil
-				case e := <-stream:
+				case e := <-follow:
 					logf(b.Handle(e, time.Now()))
 				case now := <-tick.C:
 					if os.Getppid() != parent {
@@ -412,7 +420,7 @@ func resync(api *opencode.Client, b *opencode.Bridge) (behind bool, err error) {
 			forms = append(forms, f)
 		}
 	}
-	return err != nil, errors.Join(err, b.Resync(kids, running, pending, forms))
+	return err != nil, errors.Join(err, b.Resync(kids, running, pending, forms, time.Now()))
 }
 
 // ready gives the worker its start text (standing rules, shared memory) as an instruction entry, as OpenCode runs no
@@ -591,10 +599,10 @@ func (fx *openCodeEffects) Interrupted() error {
 
 func (fx *openCodeEffects) ended(fields map[string]string, tell bool) error {
 	if live, err := fx.live(); !live {
-		return err
+		return paneError(err)
 	}
 	if _, err := fx.c.Run("set-option", "-pu", "-t", fx.pane, opencode.OptAsk, ";", "set-option", "-pu", "-t", fx.pane, opencode.OptForm); err != nil {
-		return err
+		return paneError(err)
 	}
 	return fx.record(agent.Idle, fields, tell)
 }

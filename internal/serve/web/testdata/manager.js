@@ -202,6 +202,11 @@ const ctx = {
       if (code === 'all') [dialogsStatus, dialogsBody] = [200, []];
       return res(200, { device: 'x' });
     }
+    if (p === '/v1/manager/rules' || p.startsWith('/v1/manager/rules?')) {
+      ctx.rulesAsked.push(p);
+      if (ctx.rules === 'down') throw new TypeError('Failed to fetch');
+      return typeof ctx.rules === 'number' ? res(ctx.rules, { error: 'x' }) : res(200, ctx.rules);
+    }
     if (p === '/v1/manager/limits') {
       ctx.limitsAsked++;
       if (ctx.limits === 'down') throw new TypeError('Failed to fetch');
@@ -288,6 +293,7 @@ const ctx = {
   },
   streams: [],
   limits: 403, limitsAsked: 0, // what /v1/manager/limits answers: the pools, a status, or 'down'
+  rules: 500, rulesAsked: [], // what /v1/manager/rules answers: its body, a status, or 'down'
 };
 const res = (code, data) => ({ status: code, ok: code >= 200 && code < 300, text: async () => JSON.stringify(data) });
 ctx.globalThis = ctx;
@@ -3939,6 +3945,174 @@ const check = (name, ok) => { if (!ok) console.log(name); };
     [dialogsStatus, dialogsBody, ctx.answersQuestions, ctx.questionsOff, ctx.onAsk, ctx.onSwitch] = was;
     run('ui.dialogResults = []; ui.askDrafts.clear()');
     await run('refreshAll(false)');
+  }
+
+  // The rules' view: the list, a rule opened in it, a changed rule's difference, the empty list, a list that can't be read
+  {
+    const text = '---\ntype: work_order\npick: recommended\n---\n# Typos\nFix them <b>at once</b>.\n\n## Kiedy działa\nDocs only.\nUnder 10 lines.\n';
+    // A rule's number comes as a decimal string, and a rule without one has none
+    const rule = (number, scope, state, more) => ({ number: number ? String(number) : undefined, scope, name: 'Rule ' + number, type: 'work_order', pick: 'recommended', summary: 'Sum ' + number, state, text, ...more });
+    const all = {
+      projects: ['shop'],
+      rules: [
+        rule(7, '_all', 'changed', { approved_at: '2026-12-02T09:15:00Z', approved_via: 'cli', diff: '--- approved\n+++ current\n@@ -1,2 +1,2 @@\n same\n-old <i>\n+new\n' }),
+        rule(12, 'shop', 'active', { approved_at: '2026-12-10T14:02:00Z', approved_via: 'cli' }),
+        rule(15, 'shop', 'waiting', { unseen: true }),
+        rule(18, 'shop', 'paused', { paused_at: '2026-12-05T11:30:00Z', paused_reason: 'wrong pick' }),
+        rule(21, 'shop', 'invalid', { name: '21.md', type: '', pick: '', summary: '', reason: 'rule file has 3100 characters, maximum is 3000', text: 'raw' }),
+        rule(0, 'shop', 'invalid', { name: 'x.md', reason: 'bad name', text: '' }),
+        rule(30, 'shop', 'withdrawn', { approved_at: '2026-12-01T10:00:00Z', approved_via: 'cli', withdrawn_at: '2026-12-03T10:00:00Z', withdrawn_via: 'cli', proposed: 'narrow' }),
+        rule(31, 'a b', 'deleted', { approved_at: '2026-12-01T10:00:00Z', approved_via: 'cli' }),
+        rule(32, 'shop', 'paused', { paused_at: '2026-12-05T11:30:00Z', paused_by_kind: true, paused_reason: 'kind disabled: deploy' }),
+        rule(33, 'shop', 'waiting', { approved_at: '2026-12-01T10:00:00Z', reason: 'custom kind "deploy" is waiting, not active' }),
+        rule(34, 'a b', 'active', { approved_at: '2026-12-01T10:00:00Z', approved_via: 'cli' }),
+      ],
+    };
+    const pane = els['rules-pane'], shell = els.shell.classList;
+    const find = (n, cls) => n?.className === cls ? n : (n?.children || []).reduce((hit, c) => hit || find(c, cls), null);
+    const lane = () => pane.children[0], error = () => find(pane, 'banner err'), select = () => find(pane, 'rl-toolbar').children[1];
+    const list = () => lane().children.at(-1), rows = () => list().children[1].children;
+    const show = async body => { ctx.rules = body; run(`setView('chat')`); els['nav-view-rules'].on.click(); await settle(); };
+    ctx.wideMatch = true;
+    ctx.rulesAsked.length = 0;
+    run(`setView('chat')`);
+    check('the rules are not read before their view opens', ctx.rulesAsked.length === 0 && pane.hidden === true);
+
+    for (const [answer, why] of [[500, 'Nie udało się odczytać reguł. Sprawdź w terminalu: dev rules'], [{ rules: null, projects: [] }, 'Nie udało się'], [{ rules: [] }, 'Nie udało się'], ['down', 'Mac nie odpowiada']]) {
+      await show(answer);
+      check('a first read that fails is an error and no empty list: ' + JSON.stringify(answer), error().hidden === false && error().textContent.startsWith(why) &&
+        !error().textContent.includes('ostatnia') && list().children.length === 0);
+    }
+    run('ui.paired = true');
+    await show(403);
+    check('a device with no right is told so, and to pair', error().textContent.startsWith('To urządzenie nie ma prawa czytać reguł') && run('ui.paired') === false && list().children.length === 0);
+    run('ui.paired = true');
+
+    await show(all);
+    check('the rules take the chat’s place', pane.hidden === false && els['scroll-lane'].hidden === true && els['composer-dock'].hidden === true && els['board-pane'].hidden === true &&
+      els['crumb-rules'].hidden === false && els['nav-view-rules'].classList.contains('is-active') && !els['nav-view-chat'].classList.contains('is-active') && !els['nav-view-board'].classList.contains('is-active'));
+    check('beside the rules the inbox is a drawer', shell.contains('inbox-drawer') && els.inbox.inert);
+    check('the board is still one click away', els['board-toggle'].textContent === 'Tablica' && els['board-toggle'].attrs['aria-pressed'] === 'false');
+    check('every rule is asked for', ctx.rulesAsked.at(-1) === '/v1/manager/rules');
+    check('a row per rule, each state in words', rows().length === 11 && error().hidden === true &&
+      rows().map(li => textOf(find(li, 'rl-state'))).join() === 'Zmieniona po zgodzie,Aktywna,Czeka na zgodę,Wstrzymana,Błędna,Błędna,Wycofana,Usunięta,Wstrzymana,Czeka na zgodę,Aktywna');
+    check('a row says the project and the day of the approval', textOf(find(rows()[0], 'rl-proj')) === 'wszystkie projekty' && textOf(find(rows()[1], 'rl-proj')) === 'shop' &&
+      /^\d\d\.12\.2026 \d\d:\d\d$/.test(textOf(find(rows()[1], 'rl-when'))) && textOf(find(rows()[2], 'rl-when')) === 'brak');
+    check('a broken rule says why, one with no number has none', textOf(find(rows()[4], 'rl-sum')) === 'Błędna: rule file has 3100 characters, maximum is 3000' && textOf(find(rows()[5], 'rl-num')) === '–');
+
+    const open = i => { rows()[i].children[0].on.click(); return rows()[i].children[1]; };
+    check('a rule is closed at first', rows()[1].children[1].hidden === true && rows()[1].children[0].attrs['aria-expanded'] === 'false');
+    let detail = open(1);
+    const body = find(detail, 'rl-text');
+    check('a rule opens in the list', detail.hidden === false && rows()[1].children[0].attrs['aria-expanded'] === 'true' && rows()[1].classList.contains('open'));
+    check('its whole text, without the frontmatter', body.children.map(c => c.tag + ':' + textOf(c)).join('|') === 'p:Typos|p:Fix them <b>at once</b>.|h3:Kiedy działa|p:Docs only.\nUnder 10 lines.');
+    check('its type and approval in words', textOf(detail).includes('zlecenie pracy, wybiera opcję polecaną') && textOf(detail).includes(', w terminalu. dev zapisuje czas') && textOf(detail).includes('Tekst bez zmian.'));
+    check('an active rule gives the command that withdraws it, and no button that does', textOf(find(detail, 'goto-code')) === 'dev rules withdraw 12 --scope shop' && !textOf(detail).includes('Wycofaj zgodę'));
+    await find(detail, 'btn').on.click({ currentTarget: find(detail, 'btn') });
+    check('the command is copied', ctx.navigator.clipboard.copied === 'dev rules withdraw 12 --scope shop');
+
+    detail = open(0);
+    const diff = find(detail, 'rl-diff');
+    check('a changed rule says it is not in use', textOf(find(detail, 'rl-note wait')).includes('Reguła nie działa') && textOf(detail).includes('Dotyczy poprzedniego tekstu.'));
+    check('and shows the difference line by line', diff.children.map(c => (c.className || '') + ':' + textOf(c)).join('|') === 'hd:--- zatwierdzony|hd:+++ obecny|hd:@@ -1,2 +1,2 @@|: same|del:-old <i>|add:+new');
+    check('with the command that approves it', textOf(find(detail, 'goto-code')) === 'dev rules approve 7' && textOf(detail).includes('Obecny tekst'));
+    check('characters that can’t be seen are said', textOf(open(2)).includes('niewidoczne znaki') && !textOf(detail).includes('niewidoczne znaki'));
+    detail = open(3);
+    check('a paused rule says why and has no command', textOf(detail).includes('wrong pick') && !find(detail, 'goto-code'));
+    detail = open(4);
+    check('a broken rule shows its file as it is', textOf(find(detail, 'rl-raw')) === 'raw' && !find(detail, 'rl-text') && !find(detail, 'goto-code'));
+    detail = open(6);
+    check('a withdrawn rule says when, and that a proposal waits which the command approves', textOf(detail).includes('Wycofana') && textOf(detail).includes('Czeka propozycja zmiany tej reguły (zawężenie)') &&
+      textOf(detail).includes('dev rules show 30') && textOf(detail).includes('dev pokaże proponowaną zmianę') && textOf(find(detail, 'goto-code')) === 'dev rules approve 30');
+    detail = open(7);
+    check('a deleted rule shows its last approved text and no command', textOf(detail).includes('Ostatni zatwierdzony tekst') && textOf(detail).includes('zniknął z dysku') && !!find(detail, 'rl-text') && !find(detail, 'goto-code'));
+    check('a rule paused with its kind says so', textOf(open(8)).includes('rodzaj pytań tej reguły jest wyłączony'));
+    detail = open(9);
+    check('a rule that waits on its kind says why, and has no command that would change nothing', textOf(find(detail, 'rl-note wait')) === 'Reguła nie działa: custom kind "deploy" is waiting, not active' && !find(detail, 'goto-code'));
+    check('a scope that is no plain word stays out of the command', textOf(find(open(10), 'goto-code')) === 'dev rules withdraw 34');
+    rows()[1].children[0].on.click();
+    check('a second click closes it', rows()[1].children[1].hidden === true && rows()[1].children[1].children.length === 0);
+
+    select().value = 'shop';
+    select().on.change();
+    await settle();
+    check('the filter asks for one project', ctx.rulesAsked.at(-1) === '/v1/manager/rules?project=shop' && select().value === 'shop' &&
+      select().children.map(o => o.attrs.value).join() === ',shop');
+    check('an opened rule stays open over a read', rows()[0].children[1].hidden === false);
+
+    ctx.rules = 'down';
+    select().value = 'blog';
+    select().on.change();
+    await settle();
+    check('a read that fails keeps the last list, says so, and the filter stays that list’s', error().hidden === false && error().textContent.includes('ostatnia odczytana lista') && rows().length === 11 &&
+      select().value === 'shop');
+
+    // An answer that comes after a later one is dropped
+    {
+      const fetch = ctx.fetch;
+      let late;
+      ctx.fetch = (p, opts) => p === '/v1/manager/rules' ? new Promise(r => { late = () => r(res(200, { rules: [], projects: [] })); }) : fetch(p, opts);
+      ctx.rules = all;
+      select().value = '';
+      select().on.change();
+      await settle();
+      ctx.fetch = fetch;
+      select().value = 'shop';
+      select().on.change();
+      await settle();
+      late();
+      await settle();
+      check('a late answer to an older question changes nothing', rows().length === 11 && select().value === 'shop');
+    }
+
+    els['nav-view-board'].on.click();
+    check('from the rules to the board', pane.hidden === true && els['crumb-rules'].hidden === true && els['board-pane'].hidden === false && els['scroll-lane'].hidden === true &&
+      els['nav-view-board'].classList.contains('is-active') && !els['nav-view-rules'].classList.contains('is-active'));
+
+    run(`setView('chat')`);
+    check('back in the chat', pane.hidden === true && els['scroll-lane'].hidden === false && els['crumb-rules'].hidden === true && !shell.contains('inbox-drawer'));
+    await show({ rules: [], projects: [] });
+    check('no rules at all is said', error().hidden === true && list().children.length === 1 && textOf(list()).includes('Nie ma jeszcze żadnych reguł.'));
+    await show({ rules: [rule(1, '_all', 'invalid', { reason: 'approvals file is unavailable; no rule is active' })], projects: [], damaged: true });
+    check('damaged approvals are an error over the rules, each with its reason', error().hidden === false && error().textContent.startsWith('Zapisu zgód nie da się odczytać') && rows().length === 1 &&
+      textOf(find(rows()[0], 'rl-sum')) === 'Błędna: approvals file is unavailable; no rule is active');
+    await show({ rules: [], projects: [], damaged: true });
+    check('damaged approvals and no rule read: the error, and no word that there are none', error().hidden === false && list().children.length === 0);
+
+    await show({ rules: [rule('9007199254740993', 'shop', 'active', { approved_at: '2026-12-10T14:02:00Z' })], projects: ['shop'] });
+    check('a number past what a JS number holds is shown and copied digit for digit', textOf(find(rows()[0], 'rl-num')) === '9007199254740993' &&
+      textOf(find(open(0), 'goto-code')) === 'dev rules withdraw 9007199254740993 --scope shop');
+
+    await show({ rules: [], projects: [] });
+    ctx.rules = 'down';
+    select().on.change();
+    await settle();
+    check('a failed read after an empty list is an error, and no word that there are no rules', error().hidden === false && error().textContent === 'Mac nie odpowiada, więc nie odczytałem reguł.' &&
+      list().children.length === 0);
+
+    // A device that lost its right keeps nothing it read before, and pairs again from here
+    await show(all);
+    open(1);
+    select().value = 'shop';
+    select().on.change();
+    await settle();
+    await show(403);
+    check('a denied read clears the rules read before, the filter and the opened rules', error().textContent.startsWith('To urządzenie nie ma prawa czytać reguł') && !error().textContent.includes('ostatnia') &&
+      list().children.length === 0 && select().children.length === 0 && !textOf(pane).includes('Rule 12') && !textOf(pane).includes('Fix them'));
+    check('the device is told to pair, and the button for it shows', run('ui.paired') === false && els['pair-toggle'].hidden === false);
+    els['pair-card'].hidden = true;
+    els['pair-toggle'].on.click();
+    check('“Pair device” beside the rules opens the form in the chat, ready for the code', pane.hidden === true && els['scroll-lane'].hidden === false &&
+      els['pair-card'].hidden === false && ctx.document.activeElement === els['pair-code']);
+    els['pair-toggle'].on.click();
+    check('in the chat the same button still closes the form', els['pair-card'].hidden === true);
+    run('ui.paired = true; renderInbox()');
+    await show(all);
+    check('rules read again after a denial start closed, with every project', rows().length === 11 && rows().every(li => li.children[1].hidden === true) && ctx.rulesAsked.at(-1) === '/v1/manager/rules');
+
+    run(`setView('chat')`);
+    ctx.wideMatch = false;
+    run('syncPanels()');
   }
 
   process.exit(0);
