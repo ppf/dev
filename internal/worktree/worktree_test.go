@@ -715,6 +715,27 @@ func TestRemoveClean(t *testing.T) {
 	}
 }
 
+// A worktree git won't remove without force is known before its session is killed.
+func TestHasSubmodules(t *testing.T) {
+	sandbox(t)
+	t.Setenv("GIT_ALLOW_PROTOCOL", "file")
+	root, sub := newRepo(t, "", ""), newRepo(t, "", "")
+	commit(t, sub, "f")
+	git(t, root, "submodule", "--quiet", "add", sub, "sub")
+	git(t, root, "commit", "-qm", "sub")
+	wt := filepath.Join(root, ".claude", "worktrees", "w")
+	git(t, root, "worktree", "add", "-q", "-b", "w", wt)
+	for _, want := range []bool{false, true} {
+		if got, err := HasSubmodules(wt); err != nil || got != want {
+			t.Errorf("HasSubmodules = %v, %v; want %v", got, err, want)
+		}
+		git(t, wt, "submodule", "--quiet", "update", "--init")
+	}
+	if err := RemoveClean(noServer(), root, wt); err == nil || !strings.Contains(err.Error(), "submodules") {
+		t.Errorf("RemoveClean = %v", err)
+	}
+}
+
 // The branch goes only at the commit that was checked, and never while a worktree has it checked out.
 func TestDeleteBranchAt(t *testing.T) {
 	sandbox(t)

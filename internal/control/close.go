@@ -102,9 +102,17 @@ func (r Rest) guard(a Agent) (*sidebar.Guard, error) {
 
 // Unasked is what a close by dev itself needs over one somebody asked for.
 type Unasked struct {
-	Rest Rest // the kill runs only in it
-	// Last runs the kill it is given, or refuses it: the caller's own last look, with what must not change meanwhile held.
-	Last func(kill func() error) error
+	Rest Rest                          // the kill runs only in it
+	Last func(kill func() error) error // the caller's own last look around the kill (sidebar.Guard)
+}
+
+func (u Unasked) guard(a Agent) (*sidebar.Guard, error) {
+	g, err := u.Rest.guard(a)
+	if err != nil {
+		return nil, err
+	}
+	g.Last = u.Last
+	return g, nil
 }
 
 // CloseRested is Close by dev itself for the coordinator in pane, never local or forced. It can lose no work, also when
@@ -217,17 +225,12 @@ func closeWorker(c *tmux.Client, pane string, a Agent, local, force bool, unaske
 	if done.Results != "" {
 		record.Note = "untracked files copied to " + done.Results
 	}
-	kill := func() (err error) {
-		done.Record, done.Killed, err = killWorker(c, a.Session, own, record)
-		return err
-	}
 	remove, deleteBranch := worktree.Remove, worktree.DeleteBranch
 	if unasked != nil {
-		if record.Guard, err = unasked.Rest.guard(a); err != nil {
+		if record.Guard, err = unasked.guard(a); err != nil {
 			return done, err
 		}
 		record.Note = strings.TrimSuffix(restedNote+"; "+record.Note, "; ")
-		err = unasked.Last(kill)
 		remove = func(c *tmux.Client, mainRoot, wt string) error {
 			if err := untouched(wt, branch, head, a.Session, files); err != nil {
 				return err
@@ -238,10 +241,8 @@ func closeWorker(c *tmux.Client, pane string, a Agent, local, force bool, unaske
 			return worktree.RemoveClean(c, mainRoot, wt)
 		}
 		deleteBranch = func(root, name string) error { return worktree.DeleteBranchAt(root, name, head) }
-	} else {
-		err = kill()
 	}
-	if err != nil {
+	if done.Record, done.Killed, err = killWorker(c, a.Session, own, record); err != nil {
 		return done, err
 	}
 	// Only now: panes inside the worktree would block its removal
@@ -269,9 +270,8 @@ func closeWorker(c *tmux.Client, pane string, a Agent, local, force bool, unaske
 	return done, nil
 }
 
-// untouched refuses wt unless it is as session's close last saw it: no tracked change, branch at head, files its
-// untracked ones, no RESULT.md that only an ignored file holds. Git's own check follows (worktree.RemoveClean): this one
-// also sees what git doesn't ask about, and keeps the files in place when the worktree stays.
+// untouched refuses wt unless it is as session's close last saw it. Git's own check follows (worktree.RemoveClean): this
+// one also sees what git doesn't ask about, and keeps the files in place when the worktree stays.
 func untouched(wt, branch, head, session string, files []string) error {
 	if now, err := worktree.Branch(wt); err != nil || now != branch {
 		return cmp.Or(err, fmt.Errorf("%s left its branch after the last check", wt))
@@ -516,16 +516,11 @@ func closeBoss(c *tmux.Client, pane string, a Agent, unasked *Unasked, free func
 	if unasked == nil {
 		return kill(c, a.Session, own, record)
 	}
-	if record.Guard, err = unasked.Rest.guard(a); err != nil {
+	if record.Guard, err = unasked.guard(a); err != nil {
 		return "", err
 	}
 	record.Note, record.NeedsFile = restedNote, true
-	var dir string
-	err = unasked.Last(func() (err error) {
-		dir, err = kill(c, a.Session, own, record)
-		return err
-	})
-	return dir, err
+	return kill(c, a.Session, own, record)
 }
 
 // OptChannelBoss is the session option of a boss dev channels poll made, its ChannelMark: nobody's, it closes itself

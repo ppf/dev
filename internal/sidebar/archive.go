@@ -52,6 +52,9 @@ type Ended struct {
 // one tmux command: nothing changes the session between the check and the kill.
 type Guard struct {
 	Pane, If, Session string
+	// Last, when set, runs the kill it is given or refuses it. What it locks is held for the kill alone: the record and a
+	// boss's last-session file, which take a to-do list's lock, are written before
+	Last func(kill func() error) error
 }
 
 // BossEnding, when set, writes a boss's last-session file before the kill closing it, returning undo for a kill that

@@ -926,20 +926,18 @@ func MarkSent(c *tmux.Client, pane, text string) error { return markSent(c, pane
 
 // markSent is MarkSent, for keys adding text to what went before.
 func markSent(c *tmux.Client, pane, text string, keys bool) error {
-	first, rest := base64.StdEncoding.EncodeToString([]byte(text)), ""
+	sent := base64.StdEncoding.EncodeToString([]byte(text))
 	set := []string{"set-option", "-p", "-t", pane, optSentText}
 	add := []string{"set-option", "-p", "-a", "-t", pane, optSentText}
 	if keys {
-		first, set = " "+first, add
+		sent, set = " "+sent, add
 	}
-	if len(first) > sentChunk {
-		first, rest = first[:sentChunk], first[sentChunk:]
-	}
-	if _, err := c.Run(append(append([]string{"set-option", "-p", "-t", pane, OptSent, strconv.FormatInt(time.Now().UnixNano(), 10), ";"},
-		set...), first)...); err != nil {
+	n := min(len(sent), sentChunk)
+	mark := []string{"set-option", "-p", "-t", pane, OptSent, strconv.FormatInt(time.Now().UnixNano(), 10), ";"}
+	if _, err := c.Run(slices.Concat(mark, set, []string{sent[:n]})...); err != nil {
 		return err
 	}
-	for chunk := range slices.Chunk([]byte(rest), sentChunk) {
+	for chunk := range slices.Chunk([]byte(sent[n:]), sentChunk) {
 		if _, err := c.Run(append(slices.Clone(add), string(chunk))...); err != nil {
 			return err
 		}

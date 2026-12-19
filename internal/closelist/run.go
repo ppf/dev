@@ -232,18 +232,19 @@ var resumes = map[string]string{"Claude": "claude --resume ", "Codex": "codex re
 
 // close closes r, a row that would close, as dev agent close does for its boss (a boss: the manager), never --local
 // or --force. Every refusal is checked again on a fresh read of the server, before and after that close's own wait, the
-// lists, the inboxes and the switch once more right before the kill, its inbox held, and the kill runs only in the rest
+// lists, the inboxes and the switch once more right before the kill, with its inbox held for the kill alone, and the kill runs only in the rest
 // that was checked (control.Rest). What a resume takes, a worker's last note and what dev last sent it are in the log
 // before the kill. A close a check refuses is logged with its reason and is no error; one the kill's guard or the close
 // itself refuses is logged with a fixed reason and returned.
 func (r observation) close(c *tmux.Client, now time.Time, h history, log func(logLine) error) error {
 	a := r.agent
-	// A later send than r.rest's finds the kill refused: this is the last one there was
-	sent, err := control.LastSent(c, a.Pane)
-	if err != nil {
-		return err
+	line := logLine{At: now, Result: r.Result, Agent: a.Label, Conversation: r.conversation, Path: a.Path, Note: a.Note, Review: r.review}
+	// The last one there was: the kill is refused after any later send (r.rest)
+	var err error
+	if line.Sent, err = control.LastSent(c, a.Pane); err != nil {
+		line.Verdict, line.Reason = notClosed, "cannot read what dev last sent it"
+		return errors.Join(err, log(line))
 	}
-	line := logLine{At: now, Result: r.Result, Agent: a.Label, Conversation: r.conversation, Path: a.Path, Note: a.Note, Review: r.review, Sent: sent}
 	line.Verdict = closing
 	if cmd, ok := resumes[a.Label]; ok {
 		line.Resume = cmd + r.conversation

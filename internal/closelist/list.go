@@ -72,10 +72,8 @@ type observation struct {
 	rest         control.Rest
 	conversation string
 	review       string
-	// The inbox a note about its work goes to (a boss: its own), held during the kill, and the last look under it, which
-	// says why it would not close any more, "" for nothing
-	box   inbox.Box
-	again func() string
+	box          inbox.Box     // where a note about its work goes (a boss: its own), held during the kill
+	again        func() string // the last look, with box held: why it would not close any more, "" for nothing
 }
 
 type session struct {
@@ -255,9 +253,9 @@ func (s scan) verdict(v session, r *observation) (string, string) {
 		if err != nil {
 			return failed, "invalid last send time"
 		}
-		// No hook told of it: a paste before its Enter, a queued prompt, keys. In the idle time's own second it can't be
-		// told apart, but is as old as the rest
-		if time.Unix(0, sent).Unix() > r.IdleSince.Unix() {
+		// No hook told of it: a paste before its Enter, a queued prompt, keys. After as long as a rest it is one that starts
+		// no turn (/model, Esc), else the session would stay open for good
+		if at := time.Unix(0, sent); at.Unix() > r.IdleSince.Unix() && s.now.Sub(at) < Interval {
 			r.silent = true
 			return refused, "something sent to it not taken yet"
 		}

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/ppf/dev/internal/sidebar"
@@ -154,9 +156,22 @@ func RestTree(c *tmux.Client, a Agent, wt string) (string, error) {
 		return "", errors.New("cannot check untracked files")
 	}
 	for _, name := range untracked {
-		if name != resultFile {
+		// A link's copy would lose the text it points to
+		info, err := os.Lstat(filepath.Join(wt, name))
+		if err != nil {
+			return "", errors.New("cannot check untracked files")
+		}
+		if name != resultFile || !info.Mode().IsRegular() {
 			return "uncommitted files", nil
 		}
+	}
+	submodules, err := worktree.HasSubmodules(wt)
+	if err != nil {
+		return "", errors.New("cannot check submodules")
+	}
+	if submodules {
+		// Git removes such a worktree only with --force
+		return "worktree with submodules", nil
 	}
 	now, err := worktree.Head(wt)
 	if err != nil {

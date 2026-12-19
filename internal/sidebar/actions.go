@@ -167,7 +167,11 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 		if e.log {
 			logClose(c, client, record)
 		}
-		return killSession(c, target, order, e.Guard)
+		run := func() error { return killSession(c, target, order, e.Guard) }
+		if e.Guard != nil && e.Guard.Last != nil {
+			return e.Guard.Last(run)
+		}
+		return run()
 	}
 	if isLast(order, target) {
 		// No session left: nothing to switch to or select

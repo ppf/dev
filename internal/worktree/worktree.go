@@ -370,6 +370,19 @@ func DeleteBranchAt(root, name, commit string) error {
 	return err
 }
 
+// HasSubmodules reports whether wt has a submodule set up, with which git removes a worktree only by force.
+func HasSubmodules(wt string) (bool, error) {
+	dir, err := gitOutput(wt, "rev-parse", "--path-format=absolute", "--git-path", "modules")
+	if err != nil {
+		return false, err
+	}
+	found, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	return len(found) > 0, err
+}
+
 // Untracked lists wt's untracked files relative to wt, ignored ones left out; a nested repo is one
 // entry ending in /.
 func Untracked(wt string) ([]string, error) {
@@ -450,7 +463,12 @@ func MoveArchived(wt, dir string, paths []string) error {
 		if same, err := sameFile(src, dst); err != nil || !same {
 			return cmp.Or(err, fmt.Errorf("%s changed after it was copied to %s", src, dir))
 		}
-		if err := os.Rename(src, dst); err != nil {
+		err := os.Rename(src, dst)
+		if errors.Is(err, syscall.EXDEV) {
+			// The results are on another volume: the copy just compared is all there is to keep
+			err = os.Remove(src)
+		}
+		if err != nil {
 			return err
 		}
 	}

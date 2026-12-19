@@ -161,6 +161,46 @@ func TestKillNowUndoesBossEnding(t *testing.T) {
 	}
 }
 
+// What a guard's last look locks is held for the kill alone: a boss's file, which takes its list's lock, is written
+// before and undone after, as that lock never goes inside an inbox's.
+func TestGuardLastHoldsOnlyTheKill(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	var steps []string
+	BossEnding = func(*tmux.Client, string, int64) (func() error, error) {
+		steps = append(steps, "file")
+		return func() error { steps = append(steps, "undo"); return nil }, nil
+	}
+	t.Cleanup(func() { BossEnding = nil })
+	w := &actWorld{sessions: []string{"a", "boss-x"}, bosses: []string{"boss-x"}, panes: []map[string]string{{"session_name": "boss-x", "@dev_herd": "1"}}}
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch {
+		case args[0] == "if-shell":
+			steps = append(steps, "kill")
+		case args[0] == "has-session" && args[len(args)-1] == "$1":
+			args = []string{"has-session", "-t", tmux.SessionTarget("boss-x")}
+		}
+		return w.run(args)
+	})
+	no := errors.New("no")
+	for _, tt := range []struct {
+		refuse error
+		want   string
+	}{{no, "file lock unlock undo"}, {nil, "file lock kill unlock undo"}} {
+		steps = nil
+		_, record, err := killNow(c, "", "a", "boss-x", Ended{Guard: &Guard{Pane: "%1", If: "0", Session: "$1", Last: func(kill func() error) error {
+			steps = append(steps, "lock")
+			defer func() { steps = append(steps, "unlock") }()
+			if tt.refuse != nil {
+				return tt.refuse
+			}
+			return kill()
+		}}})
+		if got := strings.Join(steps, " "); got != tt.want || !errors.Is(err, tt.refuse) || record != "" {
+			t.Errorf("refused %v: %s, record %q, %v; want %s", tt.refuse, got, record, err, tt.want)
+		}
+	}
+}
+
 // A boss's start is kept per server and name, also one unsafe in a file name; zero for a boss dev didn't start.
 func TestBossStart(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())

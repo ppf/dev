@@ -256,7 +256,8 @@ func TestWorkerSafety(t *testing.T) {
 		{"foreign PR", "", "", failed, "verify linked PR"},
 		{"prompt in the tick's second", "@agent_prompt_at", "1799999940", report, "prompted after"},
 		{"prompt before the tick", "@agent_prompt_at", "1799999939", would, "finished"},
-		{"sent, not taken", control.OptSent, "1799989001000000000", refused, "not taken yet"},
+		{"sent, not taken", control.OptSent, "1799998201000000000", refused, "not taken yet"},
+		{"sent half an hour ago, no turn", control.OptSent, "1799998200000000000", later, "second check"},
 		{"sent, taken", control.OptSent, "1799988999000000000", later, "second check"},
 		{"damaged send", control.OptSent, "x", failed, "send time"},
 		{"dev's layout", "layout", "0/zsh 1/50/dev/1// 1/42/claude/0// 1/51/lazygit/0/lazygit/ 1/52/zsh/0/shell/ 2/53/nvim/0/nvim/ ", would, "finished"},
@@ -431,6 +432,21 @@ func TestWorkerSafety(t *testing.T) {
 		git(t, wt, "checkout", "-q", "--detach")
 		check(t, c, "w", refused, "detached HEAD")
 		git(t, wt, "checkout", "-q", "test")
+		t.Setenv("HEAD_PRS", fmt.Sprintf(`[{"number":1,"state":"closed","merged_at":"x","head":{"sha":%q},"base":{"ref":"main","repo":{"full_name":"example/project"}}}]`, sha))
+		check(t, c, "w", would, "finished")
+		if err := os.Symlink("elsewhere", filepath.Join(wt, "RESULT.md")); err != nil {
+			t.Fatal(err)
+		}
+		check(t, c, "w", refused, "uncommitted files")
+		if err := os.Remove(filepath.Join(wt, "RESULT.md")); err != nil {
+			t.Fatal(err)
+		}
+		modules := git(t, wt, "rev-parse", "--path-format=absolute", "--git-path", "modules")
+		write(t, filepath.Join(modules, "sub", "HEAD"), "x")
+		check(t, c, "w", refused, "submodules")
+		if err := os.RemoveAll(modules); err != nil {
+			t.Fatal(err)
+		}
 		git(t, wt, "remote", "set-url", "origin", filepath.Join(t.TempDir(), "missing"))
 		check(t, c, "w", failed, "origin")
 		git(t, wt, "remote", "remove", "origin")

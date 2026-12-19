@@ -70,6 +70,8 @@ var closeReasons = map[string]string{
 	"something sent to it not taken yet":                       "nie odebrał jeszcze tego, co do niego wysłano",
 	"its items changed during check":                           "jego pozycje zmieniły się podczas sprawdzania",
 	"detached HEAD":                                            "jego worktree nie jest na żadnym branchu",
+	"worktree with submodules":                                 "jego worktree ma submoduły",
+	"cannot check submodules":                                  "nie sprawdzono submodułów",
 	"a window or pane that isn't dev's own":                    "ma okno lub panel, którego nie otworzył dev",
 	"a job in one of its shells":                               "w jego terminalu coś działa",
 	"opened before: its editor or shells may hold work":        "był już otwierany, w jego edytorze lub terminalu może być praca",
