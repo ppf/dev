@@ -216,15 +216,13 @@ func (b *Bridge) finish() error {
 	return b.tellEnd(func() error { return b.fx.Finished(last) })
 }
 
-// tellEnd tells Effects of a turn's end, and after a PaneError the next Tick does again. What a subagent asked before
-// that is shown anew: the end cleared it.
+// tellEnd tells Effects of a turn's end, and after a PaneError the next Tick does again.
 func (b *Bridge) tellEnd(end func() error) error {
 	err := end()
 	b.unwritten = nil
 	if errors.As(err, new(PaneError)) {
 		b.unwritten = end
 	}
-	b.stale = b.stale || b.shown() != ""
 	return err
 }
 
@@ -260,10 +258,11 @@ func (b *Bridge) shown() string {
 	return ""
 }
 
-// show tells Effects of what is shown now, unless the pane has it. After a PaneError the next show tells it again.
+// show tells Effects of what is shown now, unless the pane has it. After a PaneError the next show tells it again. A
+// turn's end the pane didn't get goes first: written later it would clear what is shown.
 func (b *Bridge) show() error {
 	now := b.shown()
-	if now == b.onPane && !b.stale {
+	if b.unwritten != nil || now == b.onPane && !b.stale {
 		return nil
 	}
 	var err error
@@ -289,8 +288,8 @@ func (b *Bridge) Sessions() []string { return slices.Sorted(maps.Keys(b.tree)) }
 // permission requests and forms. A turn that ended meanwhile ends, after the subagentGrace if a subagent may have ended
 // last, and one that started starts.
 func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Permission, forms []Form, at time.Time) error {
+	wasLost := b.lost
 	b.lost = b.down
-	missed := slices.ContainsFunc(sessions, func(id string) bool { return !b.tree[id] })
 	for _, id := range sessions {
 		b.tree[id] = true
 	}
@@ -303,8 +302,8 @@ func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Pe
 	}
 	if wasBusy && len(now) == 0 {
 		delete(b.running, b.Root)
-		if missed || len(b.running) > 0 {
-			// The last subagent's end was missed, maybe its start too
+		if b.endDue.IsZero() && (wasLost && len(sessions) > 0 || len(b.running) > 0) {
+			// The last subagent's end may have been missed, and its start too
 			b.ended, b.endDue = true, at.Add(subagentGrace)
 		}
 		if !at.Before(b.endDue) {
