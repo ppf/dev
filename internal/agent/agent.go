@@ -1407,6 +1407,30 @@ func CodexPane(c *tmux.Client, input []byte, envPane string) (pane string, ok bo
 	return pane, pane != "", nil
 }
 
+// CodexHookPane reports whether envPane, a hook's TMUX_PANE, is the pane of the Codex session whose hook runs in cwd:
+// only when that pane's own codex runs the hook (CodexBelow) in the pane's directory. Unlike CodexPane it never matches
+// panes by directory, which two sessions can share.
+func CodexHookPane(c *tmux.Client, cwd, envPane string) (bool, error) {
+	if envPane == "" || !filepath.IsAbs(cwd) {
+		return false, nil
+	}
+	below, err := CodexBelow(c, envPane)
+	if err != nil || !below {
+		return false, err
+	}
+	// tmux reports pane paths with symlinks resolved
+	cwd, err = filepath.EvalSymlinks(cwd)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("agent: hook cwd: %w", err)
+	}
+	path, err := c.Run("display-message", "-p", "-t", envPane, "#{pane_current_path}")
+	// Only tmux's own line end comes off: a space or a line end can close a folder's name
+	return err == nil && strings.TrimSuffix(path, "\n") == cwd, err
+}
+
 // Pane is a pane as the sidebar lists it (list-panes -a).
 type Pane struct {
 	Session  string `tmux:"session_name"`

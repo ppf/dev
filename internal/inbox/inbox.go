@@ -901,7 +901,8 @@ func lockPath(path string) (*os.File, error) {
 	return openbot.LockSnapshot(path)
 }
 
-// Hold runs fn with b locked: no note comes in or goes out meanwhile. fn may read b (RestNotes), not change it.
+// Hold runs fn with b locked: no note comes into or leaves this inbox meanwhile; the pending queue, kept by boss name,
+// has a lock of its own. fn may read b (RestNotes), not change it.
 func (b Box) Hold(fn func() error) error {
 	lock, err := b.lock()
 	if err != nil {

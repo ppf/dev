@@ -100,7 +100,18 @@ func attach(t *testing.T, name, session string, c *tmux.Client) (leave func()) {
 }
 
 // rested marks session name's pane an agent at rest for an hour at at, with options over that.
-func rested(run func(args ...string) string, name string, at time.Time, options ...string) {
+func rested(t *testing.T, run func(args ...string) string, name string, at time.Time, options ...string) {
+	t.Helper()
+	// A pane counts as an agent's once its command is the agent's: Tick must not see the shell before its exec
+	ready := func() bool {
+		return run("display-message", "-p", "-t", name, "#{pane_current_command}") == "sleep" &&
+			strings.Contains(run("capture-pane", "-p", "-t", name), "❯")
+	}
+	for deadline := time.Now().Add(10 * time.Second); !ready(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("pane of %s never ran sleep with its prompt on screen", name)
+		}
+	}
 	stamp := func(d time.Duration) string { return strconv.FormatInt(at.Add(d).Unix(), 10) }
 	options = append([]string{"@agent_cmd", "sleep", "@agent_state", "idle", "@agent_since", stamp(-time.Hour), "@agent_prompts", "1",
 		"@agent_prompt_at", stamp(-2 * time.Hour), "@agent_background", "0", "@agent_session", "conversation-" + name}, options...)
@@ -155,7 +166,7 @@ func TestPrivateCloseList(t *testing.T) {
 		if name != "manager" {
 			run("new-session", "-d", "-s", name, "-c", cwd, box(typed))
 		}
-		rested(run, name, at, workers[name]...)
+		rested(t, run, name, at, workers[name]...)
 		switch {
 		case strings.HasPrefix(name, "boss-"):
 			run("set-option", "-t", name, "@dev_started_by", "manager")
@@ -291,7 +302,7 @@ func TestPrivateGuardRefuses(t *testing.T) {
 		if name != "finished" {
 			run("set-option", "-t", name, "@dev_herd", "1")
 		}
-		rested(run, name, at)
+		rested(t, run, name, at)
 	}
 	sessions := func() string { return strings.Join(strings.Fields(run("list-sessions", "-F", "#{session_name}")), " ") }
 	all := sessions()
@@ -460,7 +471,7 @@ func TestPrivateLateArrivals(t *testing.T) {
 		} else {
 			addItem(t, c, "boss-test", name, true, "", at)
 		}
-		rested(run, name, at)
+		rested(t, run, name, at)
 	}
 	write(t, filepath.Join(tree("result"), "RESULT.md"), "first")
 	for _, ts := range []time.Time{at, at.Add(Interval)} {

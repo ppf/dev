@@ -115,9 +115,9 @@ func (u Unasked) guard(a Agent) (*sidebar.Guard, error) {
 	return g, nil
 }
 
-// CloseRested is Close by dev itself for the coordinator in pane, never local or forced. It can lose no work, also when
-// something reaches a between the last look and the kill: the worktree goes only by git's own check, the branch only at
-// the commit that was found delivered, and what keeps them is in the error.
+// CloseRested is Close by dev itself for the coordinator in pane, never local or forced. What reaches a between the last
+// look and the kill costs the session, not work: the worktree goes only by git's own check (files git ignores go with
+// it), the branch only at the commit that was found delivered, and what keeps them is in the error.
 func CloseRested(c *tmux.Client, pane string, a Agent, u Unasked, finished func() error) (Closed, error) {
 	return closeWorker(c, pane, a, false, false, &u, finished)
 }
