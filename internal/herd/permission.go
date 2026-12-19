@@ -235,26 +235,29 @@ func unseen(r rune) bool {
 
 // MarkUnseen is text with each character a reader can't see, or that moves others, written out as [U+202E]; found is
 // whether there was one. An emoji's selector is seen only on its emoji or in a keycap (1, selector, U+20E3), a combining
-// mark only on a character before it.
+// mark only on a letter, a digit, a seen mark or a keycap's selector: on a path's slash it would change the next name.
 func MarkUnseen(text string) (marked string, found bool) {
 	var b strings.Builder
 	rs := []rune(text)
-	based := false // a seen character stands before, for a mark to show on
+	based := false   // a seen character stands before, for a selector to show on
+	carries := false // and it is one a mark shows on
 	for i, r := range rs {
-		hidden := unseen(r)
+		hidden, keycap := unseen(r), false
 		switch {
 		case r == '\ufe0f':
-			keycap := i > 0 && strings.ContainsRune("0123456789#*", rs[i-1]) && i+1 < len(rs) && rs[i+1] == '\u20e3'
+			keycap = i > 0 && strings.ContainsRune("0123456789#*", rs[i-1]) && i+1 < len(rs) && rs[i+1] == '\u20e3'
 			hidden = !based || !keycap && !unicode.Is(textcheck.EmojiBase, rs[i-1])
 		case unicode.IsMark(r):
-			hidden = hidden || !based
+			hidden = hidden || !carries
 		}
 		if hidden {
 			fmt.Fprintf(&b, "[U+%04X]", r)
-			found, based = true, false
+			found, based, carries = true, false, false
 			continue
 		}
 		based = unicode.IsMark(r) || !unicode.IsSpace(r)
+		bare := (r == '#' || r == '*') && i+1 < len(rs) && rs[i+1] == '\u20e3' // a keycap with no selector
+		carries = keycap || bare || r != '\ufe0f' && (unicode.IsLetter(r) || unicode.IsDigit(r) || unicode.IsMark(r))
 		b.WriteRune(r)
 	}
 	return b.String(), found

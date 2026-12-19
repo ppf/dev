@@ -468,6 +468,7 @@ func serveConfig(stderr io.Writer, dir string, kind serve.Kind) serve.Config {
 		ManagerRateDecision:   pageManagerRateDecision,
 		ManagerSetPolicy:      pageManagerSetPolicy,
 		ManagerLimits:         (&pageLimits{read: selector.ReadQuota, now: time.Now}).limits,
+		ManagerRules:          managerRules,
 		ManagerClear:          func() error { return clearing.start(0) },
 		ClearCheck:            clearing.check,
 		ClearPick:             clearing.pick,

@@ -81,15 +81,14 @@ func TestApprovalOnPage(t *testing.T) {
 		{"a combining mark first", "\u0301ls"},
 		{"a combining mark after a space", "ls \u0301x"},
 		{"a combining mark after a line's end", "ls\n\u0301x"},
+		{"a combining mark after a path's slash", "cat /w/\u0301x"},
+		{"a combining slash after a path's slash", "cat /w/\u0338x"},
 	} {
 		for field, a := range map[string]pageask.Approval{
 			"command": {Command: tt.text, Reason: "Why", Cwd: "/w"},
 			"reason":  {Command: "ls", Reason: tt.text, Cwd: "/w"},
 			"folder":  {Command: "ls", Reason: "Why", Cwd: "/w/" + tt.text},
 		} {
-			if tt.name == "a combining mark first" && field == "folder" {
-				a.Cwd = tt.text
-			}
 			if approvalOnPage(a) {
 				t.Errorf("%s in the %s: the page may be asked", tt.name, field)
 			}
