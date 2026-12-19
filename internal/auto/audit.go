@@ -19,6 +19,10 @@ const (
 	AuditOutcomeDecided   = "decided"
 	AuditOutcomeStopped   = "stopped"
 	AuditOutcomeEscalated = "escalated"
+	// AuditOutcomeStarted is written before a decision is sent or committed, AuditOutcomeUnconfirmed when an error after
+	// that leaves its outcome open. ReadAudit shows a started one only while no later record of its request closed it.
+	AuditOutcomeStarted     = "started"
+	AuditOutcomeUnconfirmed = "unconfirmed"
 )
 
 // AuditEntry is one JSONL record in $XDG_STATE_HOME/dev/auto-mode-audit.jsonl.
@@ -38,6 +42,7 @@ type AuditEntry struct {
 	DecisionSeq uint64    `json:"decision_seq,omitempty"`
 	RequestID   string    `json:"request_id,omitempty"`
 	Source      string    `json:"source,omitempty"`
+	Error       string    `json:"error,omitempty"`
 }
 
 // AuditPath returns $XDG_STATE_HOME/dev/auto-mode-audit.jsonl.
@@ -151,7 +156,7 @@ func (s Store) appendAuditLocked(e AuditEntry) error {
 	return errors.Join(err, f.Close())
 }
 
-// ReadAudit reads audit entries filtered by ""/"all", "decided", or "stopped" (stopped + escalated), newest first.
+// ReadAudit reads audit entries filtered by ""/"all", "decided" (also started and unconfirmed), or "stopped" (stopped + escalated), newest first.
 func (s Store) ReadAudit(filter string, limit int) ([]AuditEntry, int, error) {
 	f, err := os.Open(s.AuditPath())
 	if errors.Is(err, fs.ErrNotExist) {
@@ -163,7 +168,7 @@ func (s Store) ReadAudit(filter string, limit int) ([]AuditEntry, int, error) {
 	defer func() { _ = f.Close() }()
 
 	norm := strings.ToLower(strings.TrimSpace(filter))
-	var matched []AuditEntry
+	var all []AuditEntry
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
 	for sc.Scan() {
@@ -175,15 +180,26 @@ func (s Store) ReadAudit(filter string, limit int) ([]AuditEntry, int, error) {
 		if json.Unmarshal([]byte(line), &e) != nil {
 			continue
 		}
-		if !matchesAuditFilter(e.Outcome, norm) {
-			continue
-		}
-		matched = append(matched, e)
+		all = append(all, e)
 	}
 	if err := sc.Err(); err != nil {
 		return nil, 0, err
 	}
-	slices.Reverse(matched)
+	closed := map[string]bool{}
+	var matched []AuditEntry
+	for _, e := range slices.Backward(all) {
+		switch e.Outcome {
+		case AuditOutcomeDecided, AuditOutcomeUnconfirmed:
+			closed[e.RequestID] = true
+		case AuditOutcomeStarted:
+			if closed[e.RequestID] {
+				continue
+			}
+		}
+		if matchesAuditFilter(e.Outcome, norm) {
+			matched = append(matched, e)
+		}
+	}
 	total := len(matched)
 	if limit > 0 && len(matched) > limit {
 		matched = matched[:limit]
@@ -199,7 +215,7 @@ func matchesAuditFilter(outcome, filter string) bool {
 	case "", "all":
 		return true
 	case "decided":
-		return outcome == AuditOutcomeDecided
+		return outcome == AuditOutcomeDecided || outcome == AuditOutcomeStarted || outcome == AuditOutcomeUnconfirmed
 	case "stopped":
 		return outcome == AuditOutcomeStopped || outcome == AuditOutcomeEscalated
 	case "escalated":

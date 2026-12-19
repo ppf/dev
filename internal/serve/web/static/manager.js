@@ -2795,15 +2795,16 @@ function renderDecisionInboxRow(item) {
 }
 
 function renderAutoAuditRow(entry) {
-  const decided = entry.outcome === 'decided';
+  const stopped = entry.outcome === 'stopped' || entry.outcome === 'escalated';
+  const decided = !stopped;
   const escalated = entry.outcome === 'escalated';
   const outcomeTag = decided
-    ? el('span', { class: 'tag ok' }, 'Podjęta')
+    ? el('span', { class: entry.outcome === 'decided' ? 'tag ok' : 'tag wait' }, entry.outcome === 'decided' ? 'Podjęta' : 'Niepotwierdzona')
     : el('span', { class: escalated ? 'tag wait' : 'tag hot' }, escalated ? 'Eskalowana' : 'Zatrzymana');
   const botBadge = entry.bot_id ? `AUTO (${entry.bot_id})` : 'AUTO';
   const target = [entry.project, entry.item_id ? `#${entry.item_id}` : '', entry.rev ? `rev ${entry.rev}` : ''].filter(Boolean).join(' ');
   const detail = decided
-    ? [entry.action, entry.pick ? `Wybrano: ${entry.pick}` : '', entry.reason].filter(Boolean).join(' · ')
+    ? [entry.action, entry.pick ? `Wybrano: ${entry.pick}` : '', entry.reason, entry.error].filter(Boolean).join(' · ')
     : [entry.gate_code, entry.reason].filter(Boolean).join(' · ');
   const atUnix = parseDecisionUnix(entry.at);
   return el('article', { class: 'decision-row decision-row-r2', 'data-auto-audit': entry.outcome || '' },
@@ -2904,7 +2905,7 @@ function renderDecisionsInbox() {
   }
   if (isAutoTab) {
     const entries = (ui.autoAudit || []).filter(e => {
-      if (ui.autoAuditFilter === 'decided') return e.outcome === 'decided';
+      if (ui.autoAuditFilter === 'decided') return e.outcome !== 'stopped' && e.outcome !== 'escalated';
       if (ui.autoAuditFilter === 'stopped') return e.outcome === 'stopped' || e.outcome === 'escalated';
       return true;
     });

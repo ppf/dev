@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -172,12 +173,12 @@ path = "/tmp/restricted-proj"
 	}
 
 	// Escalate without --bot when bot_id pin is set must be refused.
-	if _, _, err := runRootCLI("", "bot", "auto", "escalate", "alpha", "5", "--rev", "1", "--reason", "missing bot"); err == nil {
+	if _, _, err := runRootCLI("", "bot", "auto", "escalate", "alpha", "5", "--ask", escItem.AskKey, "--rev", "1", "--reason", "missing bot"); err == nil {
 		t.Fatal("escalate without --bot when pinned should fail")
 	}
 
 	// Escalate idEsc -> disappears from pending.
-	out, _, err = runRootCLI("", "bot", "auto", "escalate", "alpha", "5", "--rev", "1", "--bot", "bot-1", "--reason", "needs human judgment")
+	out, _, err = runRootCLI("", "bot", "auto", "escalate", "alpha", "5", "--ask", escItem.AskKey, "--rev", "1", "--bot", "bot-1", "--reason", "needs human judgment")
 	if err != nil {
 		t.Fatalf("bot auto escalate: %v (%s)", err, out)
 	}
@@ -195,19 +196,19 @@ path = "/tmp/restricted-proj"
 
 	// Decide on PR merge card with wrong action (todo_answer) must be refused.
 	if _, _, err := runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "wrong-act-1", "--bot", "bot-1", "--action", "todo_answer"); err == nil {
+		"--ask", normItem.AskKey, "--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "wrong-act-1", "--bot", "bot-1", "--action", "todo_answer"); err == nil {
 		t.Fatal("todo_answer on PR merge card should be refused")
 	}
 
 	// Decide on idNormal with invalid request-id -> exit 2.
 	if _, _, err := runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "bad id!", "--bot", "bot-1", "--action", "merge_green_pr"); err == nil {
+		"--ask", normItem.AskKey, "--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "bad id!", "--bot", "bot-1", "--action", "merge_green_pr"); err == nil {
 		t.Fatal("invalid request-id should fail")
 	}
 
 	// Decide on idNormal succeeds with action=merge_green_pr and writes events.jsonl + Auto Mode boss note.
 	out, _, err = runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "auto-req-1", "--bot", "bot-1", "--action", "merge_green_pr")
+		"--ask", normItem.AskKey, "--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "auto-req-1", "--bot", "bot-1", "--action", "merge_green_pr")
 	if err != nil {
 		t.Fatalf("bot auto decide: %v (%s)", err, out)
 	}
@@ -225,25 +226,28 @@ path = "/tmp/restricted-proj"
 		t.Fatalf("decide response = %+v", decResp)
 	}
 
-	// Verify boss pending note uses dedicated Auto Mode wording, NOT manager settle wording.
-	pendPath, err := inbox.PendingPath(socket, "boss-alpha")
+	// The closed boss gets the note at its next start, once, in Auto Mode's words and not the manager's or the user's.
+	box, err := inbox.Open(socket, "$1-1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	pendRaw, err := os.ReadFile(pendPath)
-	if err != nil {
-		t.Fatalf("read boss pending notes: %v", err)
+	boss := inbox.Boss{Name: "boss-alpha", Box: box}
+	for range 2 {
+		if err := boss.DeliverRelays(alphaStore, time.Now()); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if !strings.Contains(string(pendRaw), "settled by Auto Mode with your recommended option: Merge (bot: bot-1)") {
-		t.Fatalf("boss pending note missing Auto Mode wording: %s", string(pendRaw))
+	bt, err := box.Take()
+	if err != nil || len(bt.Notes) != 1 {
+		t.Fatalf("boss notes = %+v, %v, want one", bt.Notes, err)
 	}
-	if strings.Contains(string(pendRaw), "settled by the manager") {
-		t.Fatalf("boss pending note wrongly claimed manager settle: %s", string(pendRaw))
+	if got := bt.Notes[0].Text; got != `#1 "Merge green PR #5?" settled by Auto Mode with your recommended option: Merge (bot: bot-1)` {
+		t.Fatalf("boss note = %q", got)
 	}
 
 	// Idempotent retry returns same decision_seq with idempotent=true.
 	out, _, err = runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "auto-req-1", "--bot", "bot-1", "--action", "merge_green_pr")
+		"--ask", normItem.AskKey, "--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "auto-req-1", "--bot", "bot-1", "--action", "merge_green_pr")
 	if err != nil {
 		t.Fatalf("idempotent decide: %v (%s)", err, out)
 	}
@@ -352,7 +356,6 @@ allow_actions = ["todo_answer"]
 }
 
 func TestBotAutoDecideSurfacesBossDeliveryFailure(t *testing.T) {
-	setFakeClosedBossTmux(t)
 	socket, _ := setupBotDecisionsCLI(t, `
 [[project]]
 name = "alpha"
@@ -380,18 +383,28 @@ allow_actions = ["todo_answer"]
 	if _, err := autoStore.Enable(time.Hour, "bot-1", "terminal", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	// Sabotage boss pending path by placing a directory there so AddPendingNoteIf fails.
-	pendPath, err := inbox.PendingPath(socket, "boss-alpha")
-	if err != nil {
-		t.Fatal(err)
+	items, err := alphaStore.OpenAskItems(time.Now())
+	if err != nil || len(items) != 1 {
+		t.Fatalf("open asks = %+v, %v", items, err)
 	}
-	if err := os.MkdirAll(pendPath, 0o700); err != nil {
+	ask := todo.ItemAskKey(items[0])
+	c := fakeBossTmux(t.TempDir(), socket, "boss-alpha", "$1", "100", "%1", "", true)
+	origTmux := todoTmux
+	todoTmux = func() *tmux.Client { return c }
+	t.Cleanup(func() { todoTmux = origTmux })
+	box, ok, err := inbox.BossBox(c, "boss-alpha")
+	if err != nil || !ok {
+		t.Fatalf("BossBox: %v, %v", ok, err)
+	}
+	// A directory in place of the boss's inbox fails the delivery.
+	boxPath := filepath.Join(filepath.Dir(mustPendingPath(t, socket)), box.Base())
+	if err := os.MkdirAll(boxPath, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
 
 	out, _, err := runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--rev", "1", "--pick", "Run", "--reason", "clean", "--request-id", "deliv-fail-1", "--bot", "bot-1")
+		"--ask", ask, "--rev", "1", "--pick", "Run", "--reason", "clean", "--request-id", "deliv-fail-1", "--bot", "bot-1")
 	if err == nil {
 		t.Fatalf("expected non-zero exit on boss delivery failure, got out=%s", out)
 	}
@@ -406,5 +419,80 @@ allow_actions = ["todo_answer"]
 	}
 	if resp.OK || !resp.Committed || resp.Delivery != "failed" || resp.DeliveryError == "" {
 		t.Fatalf("unexpected delivery failure response: %+v", resp)
+	}
+
+	// The same request again delivers it, once, and decides nothing more.
+	if err := os.Remove(boxPath); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		out, _, err = runRootCLI("", "bot", "auto", "decide", "alpha", "1",
+			"--ask", ask, "--rev", "1", "--pick", "Run", "--reason", "clean", "--request-id", "deliv-fail-1", "--bot", "bot-1")
+		if err != nil || !strings.Contains(out, `"delivery":"queued"`) || !strings.Contains(out, `"idempotent":true`) {
+			t.Fatalf("retry = %s, %v", out, err)
+		}
+	}
+	bt, err := box.Take()
+	if err != nil || len(bt.Notes) != 1 || !strings.Contains(bt.Notes[0].Text, "settled by Auto Mode") {
+		t.Fatalf("boss notes = %+v, %v, want one", bt.Notes, err)
+	}
+}
+
+func mustPendingPath(t *testing.T, socket string) string {
+	t.Helper()
+	p, err := inbox.PendingPath(socket, "boss-alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestBotAutoPendingRedactsAndPinsLimits(t *testing.T) {
+	setFakeClosedBossTmux(t)
+	project := `
+[[project]]
+name = "alpha"
+path = "/tmp/alpha"
+[project.auto_mode]
+enabled = true
+todo = true
+allow_actions = ["todo_answer"]
+`
+	socket, cfgPath := setupBotDecisionsCLI(t, project)
+	store, err := todo.BotStore("alpha", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
+		Text:    "Run lint?",
+		Options: []string{"Run (Recommended)", "Skip"},
+		Link:    "https://example.com/run?token=abc123secretvalue",
+		Type:    "local_check",
+	}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	autoStore, err := auto.Open()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := autoStore.Enable(time.Hour, "bot-1", "terminal", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(agent.OpenBotMarkerEnv, "1")
+	out, _, err := runRootCLI("", "bot", "auto", "pending", "--bot", "bot-1")
+	if err != nil || !strings.Contains(out, "Run lint?") || strings.Contains(out, "abc123secretvalue") {
+		t.Fatalf("pending = %s, %v", out, err)
+	}
+
+	// A bot that raises its own limits stops itself until the user turns Auto Mode on again.
+	if err := os.WriteFile(cfgPath, []byte(project+"max_consecutive = 500\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, _, err = runRootCLI("", "bot", "auto", "pending", "--bot", "bot-1"); err != nil || strings.Contains(out, "Run lint?") {
+		t.Fatalf("pending with changed limits = %s, %v", out, err)
+	}
+	stopped, _, err := autoStore.ReadAudit("stopped", 0)
+	if err != nil || len(stopped) != 1 || stopped[0].GateCode != auto.GateLimitsChanged {
+		t.Fatalf("audit = %+v, %v", stopped, err)
 	}
 }

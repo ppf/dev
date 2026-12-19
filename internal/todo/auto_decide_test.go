@@ -275,3 +275,54 @@ func TestTallyAutoAndImportDecidedBot(t *testing.T) {
 		t.Fatalf("imported data.DecidedBy = %q, want bot-1", data.DecidedBy)
 	}
 }
+
+func TestAutoDecideRepeatAndReplacedCard(t *testing.T) {
+	s, now := setupAutoTodoEnv(t, "alpha")
+	add := func() Item {
+		t.Helper()
+		if _, err := s.WithJournalActor("boss:boss-alpha", "cli").Add(Item{
+			Text: "Run lint?", Options: []string{"Run (Recommended)", "Skip"}, Type: "local_check",
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+		items, err := s.OpenAskItems(now)
+		if err != nil || len(items) != 1 {
+			t.Fatalf("open asks = %+v, %v", items, err)
+		}
+		return items[0]
+	}
+	first := add()
+	in := AutoDecision{ItemID: first.ID, AskKey: ItemAskKey(first), Rev: ItemRev(first), Pick: "Run", Reason: "clean", DecidedBy: "bot-1"}
+	noKey := in
+	noKey.AskKey = ""
+	if _, err := s.AutoDecide(noKey, now); err == nil {
+		t.Fatal("a decision without the ask key must be refused")
+	}
+	res, err := s.AutoDecide(in, now)
+	if err != nil || res.Repeat {
+		t.Fatalf("first = %+v, %v", res, err)
+	}
+	again, err := s.AutoDecide(in, now.Add(time.Second))
+	if err != nil || !again.Repeat || again.Seq != res.Seq {
+		t.Fatalf("repeat = %+v, %v, want seq %d", again, err, res.Seq)
+	}
+	other := in
+	other.DecidedBy = "bot-2"
+	if _, err := s.AutoDecide(other, now.Add(time.Second)); !errors.Is(err, ErrStaleAsk) {
+		t.Fatalf("another bot = %v, want stale", err)
+	}
+
+	// The list emptied and its numbers restarted: the old card's key doesn't settle the new one.
+	if err := s.Clear(now); err != nil {
+		t.Fatal(err)
+	}
+	second := add()
+	if second.ID != first.ID || ItemRev(second) != ItemRev(first) {
+		t.Fatalf("setup: second = %+v", second)
+	}
+	in.Pick = "1"
+	in.DecidedBy = "bot-3"
+	if _, err := s.AutoDecide(in, now.Add(2*time.Second)); !errors.Is(err, ErrStaleAsk) {
+		t.Fatalf("replaced card = %v, want stale", err)
+	}
+}

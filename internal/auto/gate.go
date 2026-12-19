@@ -2,6 +2,9 @@
 package auto
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"regexp"
@@ -40,6 +43,7 @@ const (
 	GateMailCCBCCNotEmpty    = "mail_cc_bcc_not_empty"
 	GateEscalated            = "escalated"
 	GateRevMismatch          = "rev_mismatch"
+	GateLimitsChanged        = "limits_changed"
 )
 
 // ErrRequestIDConflict is returned when a --request-id is reused with different decision parameters.
@@ -74,7 +78,7 @@ var (
 	mailCardRe  = regexp.MustCompile(`(?i)\b(send|reply|forward|compose|wyślij|wysłać|odpisz)\b.{0,40}\b(e-?mail|mail\w*)\b|\b(e-?mail|mail\w*)\b.{0,40}\b(send|reply|forward|to|wyślij|wysłać|do)\b`)
 	mailCCBCCRe = regexp.MustCompile(`(?im)\b(?:cc|bcc)\s*:\s*([^\n,;]+)`)
 	mergeWordRe = regexp.MustCompile(`(?i)\b(merge|squash|scal\w*)\b`)
-	prWordRe    = regexp.MustCompile(`(?i)\b(pr|pull\s+request)\b`)
+	prWordRe    = regexp.MustCompile(`(?i)\b(prs?|pull\s+requests?)\b|#\d+`)
 )
 
 // CheckInvisible fails with GateInvisibleChars if any string contains characters herd.MarkUnseen flags.
@@ -331,6 +335,22 @@ func CheckStateActive(st State, botID string, now time.Time) error {
 		return GateError{Code: GateBotMismatch, Message: fmt.Sprintf("auto mode is pinned to bot %q", st.BotID)}
 	}
 	return nil
+}
+
+// limitsHash identifies a project's [project.auto_mode] settings.
+func limitsHash(am *config.AutoModeConfig) string {
+	raw, _ := json.Marshal(am)
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+// checkLimits refuses a project whose [project.auto_mode] isn't the one read when Auto Mode was turned on: a change
+// takes effect only when the user turns it on again.
+func (s Store) checkLimits(st State, p config.Project) error {
+	if s.loadProjects == nil || p.AutoMode != nil && st.Limits[p.Name] == limitsHash(p.AutoMode) {
+		return nil
+	}
+	return GateError{Code: GateLimitsChanged, Message: fmt.Sprintf("auto_mode settings of project %q changed since Auto Mode was turned on: the user turns it on again to use them", p.Name)}
 }
 
 // CheckProjectTodo verifies per-project [project.auto_mode] flags and non-empty allow_actions.

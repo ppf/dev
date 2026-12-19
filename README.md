@@ -721,6 +721,30 @@ dev serve questions switch off                          # every question back in
 - **Bosses and the manager** leave such a question to you: they get no note of it, `dev agent get --json` has `user_answers` (`page` or `terminal`), and dev refuses their keys and prompts to that session.
 - **The texts** stay in memory, passed over a private socket in `$XDG_STATE_HOME/dev/serve`, and in the pane's `@agent_question` as before. `answers.log` has a line per answer: device, session, call, a hash and the result.
 
+### Auto Mode (`dev auto`)
+
+For a limited time a bot answers to do cards for you. Off by default: it needs the project's settings **and** `dev auto on`.
+
+```toml
+[project.auto_mode]             # below the project's [[project]] entry
+enabled = true
+todo = true                     # to do cards
+allow_actions = ["todo_answer"] # also "merge_green_pr", "mail_self_only"
+self_emails = []                # the only recipients of mail_self_only
+max_consecutive = 5             # decisions in a row, until you answer something yourself
+```
+
+```bash
+dev auto on --for 2h [--bot <id>]   # only you, in a terminal
+dev auto off
+dev auto status
+dev serve auto-mode on <device>     # lets a paired phone turn it on from /manager; turning it off needs no such right
+```
+
+A bot picks only a card's recommended option, never on a hand-on or clear card, nor one of type `draft`, `people` or `taste`. `merge_green_pr` is the right to answer a card about a merge: dev does not check that the PR is green. The boss is told that Auto Mode settled the card. Every decision, also one with an unknown outcome, is in `$XDG_STATE_HOME/dev/auto-mode-audit.jsonl` and on `/manager` (the "Auto audyt" filter of the decisions); you overrule one like the manager's. A change of `[project.auto_mode]` while Auto Mode is on stops that project's decisions until you turn it on again.
+
+`dev auto on` is refused in an agent's or a bot's session and outside a terminal. That stops mistakes, not a program that strips its markers or writes `auto-mode.json` on purpose (below), and a bot's `--bot` name is what it says it is.
+
 ### Test mode (web checks without pairing)
 
 `dev serve --test` runs an isolated test server for checking `/` and `/manager` in a browser without pairing: loopback only (random port by default, never port `8417`), fresh scratch directory for state/config/home, its own private tmux server with stand-in `manager` and `boss-test` sessions (`@dev_notify off`, no real Claude/Codex/`agy`, no notifications, no self-reload, not recorded for `dev serve pair`, the sidebar or `dev boss`). Cross-origin requests stay refused, and the page shows a `TEST SERVER` banner.

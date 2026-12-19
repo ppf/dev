@@ -182,6 +182,7 @@ func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID 
 			continue
 		}
 		for _, it := range passed {
+			view := todo.BotView(it)
 			choices := make([]todo.Choice, 0, len(it.Options))
 			for _, o := range it.Options {
 				choices = append(choices, todo.Split(o))
@@ -194,9 +195,9 @@ func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID 
 				Rev:          todo.ItemRev(it),
 				Question:     it.Text,
 				Options:      choices,
-				Context:      it.Context,
-				Details:      it.Details,
-				Link:         it.Link,
+				Context:      view.Context,
+				Details:      view.Details,
+				Link:         view.Link,
 				Type:         it.Type,
 				Obvious:      it.Obvious,
 				Action:       auto.RequiredCardAction(it),
@@ -222,7 +223,7 @@ func newBotAutoDecideCmd() *cobra.Command {
 	var mailTo string
 	var mailCC, mailBCC []string
 	cmd := &cobra.Command{
-		Use:   "decide [<project> <item-id>] --rev <n> --pick <option> --reason <text> --request-id <id> [--bot <id>] [--action <action>]",
+		Use:   "decide [<project> <item-id>] --ask <key> --rev <n> --pick <option> --reason <text> --request-id <id> [--bot <id>] [--action <action>]",
 		Short: "Commit an Auto Mode decision on a pending todo ask card",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 && len(args) != 2 {
@@ -248,6 +249,9 @@ func newBotAutoDecideCmd() *cobra.Command {
 			}
 			if rev == 0 {
 				return botFailure(cmd, 2, errors.New("--rev is required"))
+			}
+			if strings.TrimSpace(askKey) == "" {
+				return botFailure(cmd, 2, errors.New("--ask is required"))
 			}
 			if strings.TrimSpace(pick) == "" {
 				pick = answer
@@ -281,7 +285,7 @@ func newBotAutoDecideCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error { return botFailure(cmd, 2, err) })
 	cmd.Flags().StringVar(&project, "project", "", "project name")
 	cmd.Flags().IntVar(&itemID, "item", 0, "todo item id")
-	cmd.Flags().StringVar(&askKey, "ask", "", "optional ask key")
+	cmd.Flags().StringVar(&askKey, "ask", "", "card ask key from pending (required)")
 	cmd.Flags().Uint64Var(&rev, "rev", 0, "card revision from pending (required)")
 	cmd.Flags().StringVar(&pick, "pick", "", "chosen option label or number (required)")
 	cmd.Flags().StringVar(&answer, "answer", "", "alias for --pick")
@@ -341,11 +345,7 @@ func runBotAutoDecide(cmd *cobra.Command, c *tmux.Client, project string, req au
 		return botFailure(cmd, 1, err)
 	}
 
-	delivery := "none"
-	var deliveryErr error
-	if !res.Idempotent && res.Item.ID != 0 {
-		delivery, deliveryErr = deliverAutoDecisionToBoss(c, socket, listStore, res.Item, res.Receipt.BotID)
-	}
+	delivery, deliveryErr := deliverAutoDecisionToBoss(c, listStore)
 
 	resp := struct {
 		OK            bool   `json:"ok"`
@@ -397,34 +397,20 @@ func runBotAutoDecide(cmd *cobra.Command, c *tmux.Client, project string, req au
 	return nil
 }
 
-func deliverAutoDecisionToBoss(c *tmux.Client, socket string, listStore todo.Store, it todo.Item, botID string) (string, error) {
-	note := inbox.AnswerAutoSettled(it.ID, it.Text, it.Answer, botID)
-	note.AnswerRev = inbox.AnswerRev(it)
-	check := func() (bool, error) { return listStore.AnswerCurrent(it, time.Now()) }
-	b, closed, err := relayBoss(c, listStore.Boss())
+// deliverAutoDecisionToBoss passes on the decisions the boss wasn't told of yet. A closed boss gets them at its next
+// start, one whose delivery failed at its next turn: its list keeps them until then.
+func deliverAutoDecisionToBoss(c *tmux.Client, list todo.Store) (string, error) {
+	b, closed, err := relayBoss(c, list.Boss())
 	if err != nil {
 		return "failed", err
 	}
-	if !closed {
-		fate, perr := b.PlaceIf(c, control.RealClock, note, check)
-		if !fate.Queued {
-			if perr == nil {
-				perr = errors.New("decision note was not queued to boss")
-			}
-			return "failed", perr
-		}
-		if fate.Waits == inbox.KeptForNext {
-			return "pending", perr
-		}
-		return "queued", perr
+	if closed {
+		return "pending", nil
 	}
-	if socket == "" {
-		return "failed", errors.New("tmux socket unavailable to queue pending boss note")
-	}
-	if err := inbox.AddPendingNoteIf(socket, listStore.Boss(), note, check); err != nil {
+	if err := b.DeliverRelays(list, time.Now()); err != nil {
 		return "failed", err
 	}
-	return "pending", nil
+	return "queued", inbox.Deliver(c, control.RealClock, b)
 }
 
 func newBotAutoEscalateCmd() *cobra.Command {
@@ -432,7 +418,7 @@ func newBotAutoEscalateCmd() *cobra.Command {
 	var itemID int
 	var rev uint64
 	cmd := &cobra.Command{
-		Use:   "escalate [<project> <item-id>] --rev <n> --reason <text> [--bot <id>]",
+		Use:   "escalate [<project> <item-id>] --ask <key> --rev <n> --reason <text> [--bot <id>]",
 		Short: "Escalate a todo ask card so Auto Mode does not return it until rev changes or user intervenes",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 && len(args) != 2 {
@@ -458,6 +444,9 @@ func newBotAutoEscalateCmd() *cobra.Command {
 			}
 			if rev == 0 {
 				return botFailure(cmd, 2, errors.New("--rev is required"))
+			}
+			if strings.TrimSpace(askKey) == "" {
+				return botFailure(cmd, 2, errors.New("--ask is required"))
 			}
 			if strings.TrimSpace(reason) == "" {
 				return botFailure(cmd, 2, errors.New("--reason is required"))
@@ -496,7 +485,7 @@ func newBotAutoEscalateCmd() *cobra.Command {
 	cmd.SetFlagErrorFunc(func(cmd *cobra.Command, err error) error { return botFailure(cmd, 2, err) })
 	cmd.Flags().StringVar(&project, "project", "", "project name")
 	cmd.Flags().IntVar(&itemID, "item", 0, "todo item id")
-	cmd.Flags().StringVar(&askKey, "ask", "", "optional ask key")
+	cmd.Flags().StringVar(&askKey, "ask", "", "card ask key from pending (required)")
 	cmd.Flags().Uint64Var(&rev, "rev", 0, "card revision from pending (required)")
 	cmd.Flags().StringVar(&reason, "reason", "", "why the bot escalated this card (required)")
 	cmd.Flags().StringVar(&botID, "bot", "", "bot identifier")

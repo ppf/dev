@@ -47,6 +47,8 @@ type Receipt struct {
 	DecisionSeq  uint64    `json:"decision_seq"`
 	At           time.Time `json:"at"`
 	AuditPending bool      `json:"audit_pending,omitempty"`
+	// Open: the decision was started, its outcome not recorded yet.
+	Open bool `json:"open,omitempty"`
 }
 
 // State is stored in $XDG_STATE_HOME/dev/auto-mode.json under auto-mode.lock.
@@ -59,6 +61,8 @@ type State struct {
 	Consecutive int                `json:"consecutive"`
 	Escalations []Escalation       `json:"escalations,omitempty"`
 	Requests    map[string]Receipt `json:"requests,omitempty"`
+	// Limits is the hash of each project's [project.auto_mode] when Auto Mode was turned on.
+	Limits map[string]string `json:"limits,omitempty"`
 }
 
 // IsActive reports whether Auto Mode is enabled and unexpired at now (fail-closed).
@@ -124,6 +128,8 @@ type EscalateRequest struct {
 // Store manages $XDG_STATE_HOME/dev/auto-mode.json and auto-mode-audit.jsonl under flock.
 type Store struct {
 	dir string
+	// loadProjects reads projects.toml to pin each project's limits; nil (OpenDir): limits aren't pinned.
+	loadProjects func() ([]config.Project, error)
 }
 
 // Open returns the Store rooted at $XDG_STATE_HOME/dev.
@@ -132,7 +138,7 @@ func Open() (Store, error) {
 	if err != nil {
 		return Store{}, err
 	}
-	return Store{dir: dir}, nil
+	return Store{dir: dir, loadProjects: todo.BotProjects}, nil
 }
 
 // OpenDir returns a Store rooted at dir (for tests).
@@ -259,6 +265,18 @@ func (s Store) enable(duration time.Duration, botID string, keepExistingBot bool
 	if err := CheckInvisible(botID, enabledBy); err != nil {
 		return State{}, err
 	}
+	limits := map[string]string{}
+	if s.loadProjects != nil {
+		projects, err := s.loadProjects()
+		if err != nil {
+			return State{}, err
+		}
+		for _, p := range projects {
+			if p.AutoMode != nil {
+				limits[p.Name] = limitsHash(p.AutoMode)
+			}
+		}
+	}
 	var st State
 	err := s.locked(func() error {
 		ts := now
@@ -269,6 +287,7 @@ func (s Store) enable(duration time.Duration, botID string, keepExistingBot bool
 		if err != nil {
 			return err
 		}
+		cur.Limits = limits
 		cur.Enabled = true
 		cur.Until = ts.Add(duration).UTC()
 		if botID != "" || !keepExistingBot {
@@ -365,7 +384,11 @@ func (s Store) FilterPending(p config.Project, botID string, items []todo.Item, 
 			if st.IsEscalated(p.Name, it.ID, askKey, rev) {
 				continue
 			}
-			if gerr := CheckPendingGate(st, p, botID, it, ts); gerr != nil {
+			gerr := CheckPendingGate(st, p, botID, it, ts)
+			if gerr == nil {
+				gerr = s.checkLimits(st, p)
+			}
+			if gerr != nil {
 				var ge GateError
 				code := ""
 				msg := gerr.Error()
@@ -401,6 +424,9 @@ func (s Store) Escalate(p config.Project, req EscalateRequest, now time.Time) er
 	}
 	if req.Rev == 0 {
 		return errors.New("rev is required")
+	}
+	if req.AskKey == "" {
+		return errors.New("ask key is required")
 	}
 	req.BotID = strings.TrimSpace(req.BotID)
 	req.Reason = todo.Clean(req.Reason)
@@ -459,6 +485,8 @@ func (s Store) Escalate(p config.Project, req EscalateRequest, now time.Time) er
 }
 
 // Decide atomically enforces idempotency, TTL, consecutive fuse, deterministic gate, commit, and audit under auto-mode.lock.
+// The fuse slot, an open receipt and a started audit record are saved before commit writes: checkItem does that, under
+// the list lock, as its last step. The same request again then finds whether an open one was committed (Repeat).
 func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID string, checkItem func(todo.Item) error) (todo.AutoDecisionResult, error), now time.Time) (DecideResult, error) {
 	if err := openbot.CheckRequestID(req.RequestID); err != nil {
 		return DecideResult{}, err
@@ -468,6 +496,9 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 	}
 	if req.Rev == 0 {
 		return DecideResult{}, errors.New("rev is required")
+	}
+	if req.AskKey == "" {
+		return DecideResult{}, errors.New("ask key is required")
 	}
 	if strings.TrimSpace(req.Pick) == "" {
 		return DecideResult{}, errors.New("pick is required")
@@ -491,12 +522,14 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			return err
 		}
 		fp := decideFingerprint(p.Name, req)
-		if prev, ok := st.Requests[req.RequestID]; ok {
-			if prev.Fingerprint != fp {
-				return ErrRequestIDConflict
-			}
+		prev, ok := st.Requests[req.RequestID]
+		if ok && prev.Fingerprint != fp {
+			return ErrRequestIDConflict
+		}
+		retry := ok && prev.Open
+		if ok && !retry {
 			if prev.AuditPending {
-				if err := s.appendAuditLocked(decidedAuditEntry(prev)); err != nil {
+				if err := s.appendAuditLocked(auditEntry(prev, AuditOutcomeDecided)); err != nil {
 					return fmt.Errorf("failed to flush pending audit entry: %w", err)
 				}
 				prev.AuditPending = false
@@ -510,9 +543,17 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			return nil
 		}
 
-		if err := CheckDecisionGate(st, p, req, ts); err != nil {
-			s.logGateStopLocked(p.Name, req.ItemID, req.AskKey, req.Rev, req.BotID, req.Action, req.RequestID, "decide", err, ts)
-			return err
+		gate := func(at time.Time) error {
+			if err := CheckDecisionGate(st, p, req, at); err != nil {
+				return err
+			}
+			return s.checkLimits(st, p)
+		}
+		if !retry {
+			if err := gate(ts); err != nil {
+				s.logGateStopLocked(p.Name, req.ItemID, req.AskKey, req.Rev, req.BotID, req.Action, req.RequestID, "decide", err, ts)
+				return err
+			}
 		}
 		if req.BotID == "" {
 			return errors.New("bot_id is required")
@@ -521,9 +562,55 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			return fmt.Errorf("auto-mode audit log unavailable: %w", err)
 		}
 
+		rec := Receipt{
+			RequestID:   req.RequestID,
+			Fingerprint: fp,
+			Project:     p.Name,
+			ItemID:      req.ItemID,
+			AskKey:      req.AskKey,
+			Rev:         req.Rev,
+			Pick:        req.Pick,
+			Reason:      safeReason(req.Reason),
+			BotID:       req.BotID,
+			Action:      req.Action,
+			At:          ts.UTC(),
+			Open:        true,
+		}
+		if st.Requests == nil {
+			st.Requests = make(map[string]Receipt)
+		}
+		started := false
 		res, err := commit(req.BotID, func(it todo.Item) error {
-			return CheckCardDecision(p, it, req)
+			at := now
+			if at.IsZero() {
+				at = time.Now()
+			}
+			if err := gate(at); err != nil {
+				return err
+			}
+			if err := CheckCardDecision(p, it, req); err != nil {
+				return err
+			}
+			st.Requests[req.RequestID] = rec
+			st.Consecutive++
+			st.UpdatedAt = at.UTC()
+			if err := s.writeLocked(st); err != nil {
+				return fmt.Errorf("auto-mode state unavailable: %w", err)
+			}
+			if err := s.appendAuditLocked(auditEntry(rec, AuditOutcomeStarted)); err != nil {
+				return fmt.Errorf("auto-mode audit log unavailable: %w", err)
+			}
+			started = true
+			return nil
 		})
+		if err == nil && res.Repeat && !retry {
+			err = todo.ErrStaleAsk
+		}
+		if started && err != nil {
+			e := auditEntry(rec, AuditOutcomeUnconfirmed)
+			e.Error = safeReason(err.Error())
+			return errors.Join(err, s.appendAuditLocked(e))
+		}
 		if err != nil {
 			var ge GateError
 			if errors.As(err, &ge) {
@@ -535,34 +622,13 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			return err
 		}
 
-		askKey := req.AskKey
-		if res.AskKey != "" {
-			askKey = res.AskKey
-		}
-		rec := Receipt{
-			RequestID:   req.RequestID,
-			Fingerprint: fp,
-			Project:     p.Name,
-			ItemID:      req.ItemID,
-			AskKey:      askKey,
-			Rev:         req.Rev,
-			Pick:        res.Item.Answer,
-			Reason:      safeReason(req.Reason),
-			BotID:       req.BotID,
-			Action:      req.Action,
-			DecisionSeq: res.Seq,
-			At:          ts.UTC(),
-		}
-		auditErr := s.appendAuditLocked(decidedAuditEntry(rec))
+		rec.Open, rec.Pick, rec.DecisionSeq = false, res.Item.Answer, res.Seq
+		auditErr := s.appendAuditLocked(auditEntry(rec, AuditOutcomeDecided))
 		rec.AuditPending = auditErr != nil
-		if st.Requests == nil {
-			st.Requests = make(map[string]Receipt)
-		}
 		st.Requests[req.RequestID] = rec
-		st.Consecutive++
 		st.UpdatedAt = ts.UTC()
 		stateErr := s.writeLocked(st)
-		out = DecideResult{Receipt: rec, Item: res.Item}
+		out = DecideResult{Receipt: rec, Item: res.Item, Idempotent: res.Repeat}
 		if stateErr != nil || auditErr != nil {
 			var errs []error
 			if stateErr != nil {
@@ -578,10 +644,10 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 	return out, err
 }
 
-func decidedAuditEntry(rec Receipt) AuditEntry {
+func auditEntry(rec Receipt, outcome string) AuditEntry {
 	return AuditEntry{
 		At:          rec.At,
-		Outcome:     AuditOutcomeDecided,
+		Outcome:     outcome,
 		Project:     rec.Project,
 		ItemID:      rec.ItemID,
 		AskKey:      rec.AskKey,
