@@ -251,6 +251,9 @@ const IdlePrompt = "idle_prompt"
 // PermissionPrompt is the Notification type of Claude's permission prompts and questions.
 const PermissionPrompt = "permission_prompt"
 
+// NotReady is why a pane Cleared recorded waits: its screen hasn't shown Claude's empty input box yet.
+const NotReady = "not_ready"
+
 // Deciding reports a trusted state waiting on the user's decision (a permission prompt or question),
 // not just Claude's idle reminder; waitingFor is @agent_waiting_for.
 func Deciding(state, waitingFor string) bool {
@@ -272,6 +275,10 @@ type Hook struct {
 	Socket string `json:"-"`
 	// PID is the Claude process running the hook, from its environment (CLAUDE_PID).
 	PID string `json:"-"`
+	// Codex is a Codex hook, Rollout its turn's rollout file and Turn that turn's id (CodexRollout).
+	Codex   bool   `json:"-"`
+	Rollout string `json:"-"`
+	Turn    string `json:"-"`
 }
 
 // OptSocket and OptMode are the pane options holding Claude's messaging socket (Hook.Socket) and permission
@@ -283,6 +290,13 @@ const (
 
 // OptPID is the pane option holding the pid of the Claude that recorded the pane's state (Hook.PID).
 const OptPID = "@agent_pid"
+
+// OptCodexRollout is the pane option holding a working Codex's rollout file (Hook.Rollout), "" when its last hook named
+// none. Not @agent_transcript: that one's readers expect Claude's or agy's file.
+const OptCodexRollout = "@agent_codex_rollout"
+
+// OptCodexTurn is the pane option holding the id of the turn OptCodexRollout was named for (Hook.Turn), "" with no rollout.
+const OptCodexTurn = "@agent_codex_turn"
 
 // OptEndedSession and OptEndedTranscript are the pane options keeping the last conversation a SessionEnd cleared.
 const (
@@ -360,7 +374,8 @@ func HookSession(input []byte) Session {
 // Codex's PermissionRequest), unsetting @agent_question at a turn's start
 // or end, recording h's socket (OptSocket), pid (OptPID) and permission mode (OptMode), and bumping @dev_pr_gen on a PostToolUse
 // of a gh command that changes a PR; Clear (or no session) unsets the session options; Clear keeps the
-// cleared conversation in OptEndedSession and OptEndedTranscript.
+// cleared conversation in OptEndedSession and OptEndedTranscript. /clear's SessionStart writes nothing on a pane that
+// has s already: a hook of the new conversation came first, and its state is newer.
 func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 	unset := func(option string) []string { return []string{"set-option", "-pu", "-t", pane, option} }
 	set := func(option, value string) []string { return []string{"set-option", "-p", "-t", pane, option, value} }
@@ -399,6 +414,9 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 				cmds = append(cmds, []string{"if-shell", "-F", "-t", pane, "#{==:#{" + wait.OptPrompts + "},#{e|-:#{@agent_prompts},1}}",
 					"set-option -pF -t " + pane + " " + wait.OptPrompts + " '#{@agent_prompts}'"})
 			}
+		}
+		if h.Codex && state == Working {
+			cmds = append(cmds, set(OptCodexRollout, h.Rollout), set(OptCodexTurn, h.Turn))
 		}
 		if state == Waiting {
 			// dev agent prompt refuses a waiting agent unless it's only idle: a paste would answer a permission dialog
@@ -445,8 +463,19 @@ func Record(c *tmux.Client, pane, state string, s Session, h Hook) error {
 		}
 		args = append(args, cmd...)
 	}
+	clearStart := h.Event == "SessionStart" && h.Source == "clear" && s.ID != ""
+	if clearStart {
+		for i, arg := range args {
+			if arg != ";" {
+				args[i] = tmuxQuote(arg)
+			}
+		}
+		// One tmux command, so no hook lands between the check and the writes
+		args = []string{"if-shell", "-F", "-t", pane, "#{!=:#{@agent_session}," + s.ID + "}", strings.Join(args, " ")}
+	}
 	_, err := c.Run(args...)
-	if state == Clear || slices.Contains(TurnBounds, h.Event) {
+	// Not at /clear's start: its SessionEnd did, and a question since is the new conversation's
+	if state == Clear || slices.Contains(TurnBounds, h.Event) && !clearStart {
 		if sock := TmuxSocketFromEnv(); sock != "" {
 			if dir, derr := QuestionDetailDir(); derr == nil {
 				_ = RemoveQuestionDetail(dir, sock, pane)
@@ -602,6 +631,28 @@ func Interrupted(c *tmux.Client, pane, since, prompts string) error {
 	return settle(c, pane, cond, Idle)
 }
 
+// Cleared records Waiting on NotReady, with no session, on a pane /clear left without a state, when the next
+// conversation's start hook is late: no dev agent command finds a pane without one. A pane a hook recorded meanwhile,
+// or that command (the agent's) no longer runs in, is left alone: the check and the writes run as one tmux command.
+func Cleared(c *tmux.Client, pane, command string) error {
+	stamp := strconv.FormatInt(now().Unix(), 10)
+	cond := "#{&&:#{==:#{@agent_state},},#{==:#{pane_current_command}," + strings.NewReplacer(",", "#,", "}", "#}").Replace(command) + "}}"
+	set := strings.Join([]string{
+		"set-option -p -t " + pane + " @agent_state " + Waiting,
+		"set-option -p -t " + pane + " @agent_waiting_for " + NotReady,
+		"set-option -p -t " + pane + " @agent_since " + stamp,
+		"set-option -p -t " + pane + " " + OptActive + " " + stamp,
+		"set-option -pF -t " + pane + " @agent_cmd '#{pane_current_command}'",
+	}, " ; ")
+	_, err := c.Run("if-shell", "-F", "-t", pane, cond, set)
+	return err
+}
+
+// ClearedReady records Idle on a pane still as Cleared left it, its screen now showing an empty input box.
+func ClearedReady(c *tmux.Client, pane string) error {
+	return settle(c, pane, "#{&&:#{==:#{@agent_state},"+Waiting+"},#{==:#{@agent_waiting_for},"+NotReady+"}}", Idle)
+}
+
 // AgyLastReply is the last reply of the turn agy's transcript (transcript_full.jsonl, path) ends on: its last model
 // response with text after the last user input; "" when it has none. Only the transcript's last agyTail bytes are read.
 func AgyLastReply(path string) (string, error) {
@@ -714,6 +765,67 @@ func CodexLastModel(path string) string {
 		}
 	}
 	return ""
+}
+
+// CodexRollout is the rollout file and the turn id a Codex hook's input names, both "" unless it names both and the
+// codex in front in pane ran the hook (CodexBelow) for its own thread: a subagent's or a nested codex exec's turn ends
+// while the pane's still runs.
+func CodexRollout(c *tmux.Client, pane string, input []byte) (rollout, turn string, err error) {
+	var in struct {
+		Agent string `json:"agent_id"`
+		Turn  string `json:"turn_id"`
+	}
+	s := HookSession(input)
+	if s.ID == "" || json.Unmarshal(input, &in) != nil || in.Agent != "" || !safeID.MatchString(in.Turn) || !strings.HasSuffix(s.Transcript, "-"+s.ID+".jsonl") {
+		return "", "", nil
+	}
+	own, err := CodexBelow(c, pane)
+	if err != nil || !own {
+		return "", "", err
+	}
+	return s.Transcript, in.Turn, nil
+}
+
+// CodexTurnEnded reports that a Codex rollout (path, OptCodexRollout) holds the end of the pane's own turn (turn,
+// OptCodexTurn), written since the pane's last hook (active, OptActive), and no later turn still runs. Another pane
+// resuming the same thread writes to the same file: its turns' ends say nothing of this one's. Codex writes an end for
+// every turn, also a refused, failed or interrupted one, which runs no Stop hook, and writes a prompt's turn start
+// before its hook. Whatever can't be read proves nothing: false.
+func CodexTurnEnded(path, turn, active string) bool {
+	since, err := strconv.ParseInt(active, 10, 64)
+	if err != nil || turn == "" {
+		return false
+	}
+	ended := map[string]bool{}
+	lines := tailJSONLLines(path, agyTail)
+	for i := len(lines) - 1; i >= 0; i-- {
+		var entry struct {
+			Timestamp time.Time `json:"timestamp"`
+			Type      string    `json:"type"`
+			Payload   struct {
+				Type string `json:"type"`
+				Turn string `json:"turn_id"`
+			} `json:"payload"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &entry) != nil {
+			return false // half written: it may be the next turn's start
+		}
+		if entry.Type != "event_msg" {
+			continue
+		}
+		switch entry.Payload.Type {
+		case "task_started":
+			if entry.Payload.Turn == "" || !ended[entry.Payload.Turn] {
+				return false
+			}
+		case "task_complete", "turn_aborted":
+			if entry.Payload.Turn == turn {
+				return !entry.Timestamp.Before(time.Unix(since, 0))
+			}
+			ended[entry.Payload.Turn] = true
+		}
+	}
+	return false
 }
 
 // validModelName trims raw and skips empty or synthetic placeholder tags (such as Claude's "<synthetic>").

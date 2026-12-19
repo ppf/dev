@@ -157,16 +157,18 @@ func ReadFable(ctx context.Context, stateDir string, now time.Time, refresh bool
 	m, warn := readFableMeters(path)[account], ""
 	if refresh && due(m) {
 		// One pick asks at a time, and the next reads what it kept: a failed ask never replaces a newer figure
-		unlock, err := lockFable(path)
-		if err != nil {
-			warn = "; " + claudeFableFile + ".lock can't be taken (" + err.Error() + "), so a pick at the same time may keep an older figure"
+		unlock, lockErr := lockFable(ctx, path)
+		if lockErr != nil && ctx.Err() == nil {
+			warn = "; " + claudeFableFile + ".lock can't be taken (" + lockErr.Error() + "), so the figure asked now isn't kept"
 		}
 		defer unlock()
 		all := readFableMeters(path)
 		m = all[account]
-		if !due(m) {
+		// A cancelled pick keeps no "just asked": the next one asks
+		if !due(m) || ctx.Err() != nil {
 			return fableAt(m, hit, now, warn)
 		}
+		kept := m
 		m.Asked, m.Error = now, ""
 		text, err := fableUsage(ctx)
 		used, resets, ok := parseFableUsage(text)
@@ -177,6 +179,13 @@ func ReadFable(ctx context.Context, stateDir string, now time.Time, refresh bool
 			m.Error = "claude /usage names no Fable week"
 		default:
 			m.UsedPct, m.Resets, m.At = used, resets, now
+		}
+		if ctx.Err() != nil {
+			return fableAt(kept, hit, now, warn)
+		}
+		if lockErr != nil {
+			// all may be older than what the lock's holder saves: writing it would put back another account's figure
+			return fableAt(m, hit, now, warn)
 		}
 		if all == nil {
 			all = map[string]FableMeter{}
@@ -190,8 +199,8 @@ func ReadFable(ctx context.Context, stateDir string, now time.Time, refresh bool
 }
 
 // lockFable takes the lock of the meters file at path until unlock is called, waiting for a pick that asks claude at
-// most fableLockWait. One that can't be taken is an error and locks nothing: the pick still goes on.
-func lockFable(path string) (unlock func(), err error) {
+// most fableLockWait or until ctx is done. One that can't be taken is an error and locks nothing: the pick still goes on.
+func lockFable(ctx context.Context, path string) (unlock func(), err error) {
 	unlock = func() {}
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return unlock, err
@@ -206,6 +215,9 @@ func lockFable(path string) (unlock func(), err error) {
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) || time.Since(began) > fableLockWait {
 			return unlock, errors.Join(err, lock.Close())
+		}
+		if ctx.Err() != nil {
+			return unlock, errors.Join(ctx.Err(), lock.Close())
 		}
 	}
 }

@@ -35,6 +35,10 @@ const answersLog = "answers.log"
 // a reply to its server): never a second one, from another dev serve or after a restart neither.
 const optAnswered = "@dev_answered"
 
+// optAnsweredForm is optAnswered of an OpenCode worker's forms: a permission request it shows and gets answered before
+// a form does not take the form's mark.
+const optAnsweredForm = "@dev_answered_form"
+
 // dialogs reads the prompts open on c's panes for /manager, and answers Claude's and OpenCode's permission prompts there.
 type dialogs struct {
 	c   *tmux.Client
@@ -124,11 +128,14 @@ type dialogPane struct {
 	StateCmd  string `tmux:"@agent_cmd"`
 	StatePID  string `tmux:"@agent_pid"`
 	Answered  string `tmux:"@dev_answered"`
-	InMode    int    `tmux:"pane_in_mode"`
-	Synced    bool   `tmux:"pane_synchronized"`
-	// The last ones: an OpenCode worker's session and the request it waits on
+	// AnsweredForm is the last form's ID, as Answered
+	AnsweredForm string `tmux:"@dev_answered_form"`
+	InMode       int    `tmux:"pane_in_mode"`
+	Synced       bool   `tmux:"pane_synchronized"`
+	// The last ones: an OpenCode worker's session and the request, or the form, it waits on
 	OpenCode string `tmux:"@opencode_session"`
 	Ask      string `tmux:"@opencode_ask"`
+	Form     string `tmux:"@opencode_form"`
 }
 
 // list is every open dialog, with an error too for the panes it couldn't read; read-only where /manager can't answer it; full commands of closed ones are dropped.
@@ -216,6 +223,8 @@ type dialogView struct {
 	shown   bool // the pane's question is the one on screen
 	// ask is set for an OpenCode worker's request: answered through its server, not with a key
 	ask *openCodeAsk
+	// form is set for an OpenCode worker's form: answered through its server too
+	form *openCodeForm
 }
 
 // look is pane and its screen, read in one tmux command: nothing can change between the two.
@@ -235,8 +244,11 @@ func (d *dialogs) read(pane, detailDir string) (v dialogView, ok bool, err error
 			d.uncounted(pane, v.dlg.Nonce)
 		}
 	}()
-	if r.Ask != "" && agent.OpenCodeCommand(r.Command) && agent.Trusted(agent.OpenCode, r.StateCmd, r.Command) != "" {
-		return d.readOpenCode(r, capture)
+	if (r.Ask != "" || r.Form != "") && agent.OpenCodeCommand(r.Command) && agent.Trusted(agent.OpenCode, r.StateCmd, r.Command) != "" {
+		if r.Ask != "" {
+			return d.readOpenCode(r, capture)
+		}
+		return d.readOpenCodeForm(r, capture)
 	}
 	q, ok := agent.ParseQuestion(r.Question)
 	if !ok {
@@ -453,6 +465,8 @@ func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry)
 	}
 	dlg, pane := v.dlg, v.pane.Pane
 	switch {
+	case v.form != nil:
+		return refuse(http.StatusConflict, "this is a question, not a permission prompt: answer it with its own form")
 	case dlg.Answered:
 		return refuse(http.StatusConflict, "answered from the page already: check the worker")
 	case dlg.ReadOnly:

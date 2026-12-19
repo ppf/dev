@@ -512,7 +512,10 @@ func openDetached(c *tmux.Client, session, project, dir, kind string, start agen
 func openDetachedWithCodexHome(c *tmux.Client, session, project, dir, kind string, codexHome *string, start agent.Start, fresh *agent.Start) (created bool, ident SessionIdentity, err error) {
 	if _, err := c.Run("has-session", "-t", tmux.SessionTarget(session)); err != nil {
 		_, ident, err = createWithCodexHome(c, session, project, dir, kind, codexHome, fresh)
-		return err == nil, ident, err
+		// Another start (a manager wake beside a manual one) made it between the check and here: it exists
+		if !tmux.IsDuplicateSession(err) {
+			return err == nil, ident, err
+		}
 	}
 	return false, SessionIdentity{}, checkExisting(c, session, kind, start)
 }
@@ -611,6 +614,11 @@ func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, cod
 	if kind != "" && kind != agent.Claude {
 		launch = append(launch, ";", "set-option", "-t", target, OptAgent, kind)
 	}
+	// Model and effort too: a start that loses a race for the name compares against them at once
+	if set := start.SetOptions(target); set != nil {
+		launch = append(launch, ";")
+		launch = append(launch, set...)
+	}
 	if agyPrompt != "" {
 		launch = append(launch, ";", "set-option", "-p", "-t", target, inbox.OptAgyPrompt, agyPrompt)
 	}
@@ -629,9 +637,6 @@ func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, cod
 	}
 	claude, ident := parseLaunchOutput(out)
 	err = sidebar.MarkBossStart(c, session)
-	if set := start.SetOptions(target); set != nil {
-		run(set...)
-	}
 	previews := run("split-window", "-t", claude, "-h", "-l", strconv.Itoa(previewsPct)+"%", "-c", dir, "-PF", "#{pane_id}", previewsCommand(dir, exe))
 	if err == nil {
 		err = bind(c, target, exe, claude, previews)

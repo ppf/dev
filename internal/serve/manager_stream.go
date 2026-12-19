@@ -93,6 +93,8 @@ type LiveQuestion struct {
 	Header   string               `json:"header,omitempty"`
 	Multi    bool                 `json:"multi,omitempty"`
 	Options  []LiveQuestionOption `json:"options,omitempty"`
+	// NoText: it takes its options only, no answer in the user's own words
+	NoText bool `json:"no_text,omitempty"`
 }
 
 type LiveQuestionOption struct {

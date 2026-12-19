@@ -791,6 +791,15 @@ func WorkerHook(c *tmux.Client, clk control.Clock, pane string, input []byte) er
 			n.Text, n.Key = text, Decision+"\x00"+text
 		}
 	}
+	if n.OnPage {
+		n.OnPage = false
+		// Watch passes a teammate over; a worker of a coordinator outside tmux is that one's to ask about
+		if ok && !mate && w.Outside == "" {
+			var err error
+			n.OnPage, err = b.Box.pageFirst(w.Session, w.Since, clk.Now())
+			askErr = errors.Join(askErr, err)
+		}
+	}
 	if mate {
 		n.Worker += " (" + pane + ")"
 		return errors.Join(askErr, deliverNote(c, clk, b, w, n, e.Name))
@@ -1059,10 +1068,21 @@ func handOver(c *tmux.Client, clk control.Clock, b Boss, w workerView, n Note) (
 		return false, err
 	}
 	return true, errors.Join(b.Box.update(func(s *state) error {
-		h := s.health(w.Session)
-		h.Handed, h.OnPage = w.Since, n.OnPage
+		s.health(w.Session).Handed = w.Since
 		return nil
 	}), Deliver(c, clk, m))
+}
+
+// pageFirst leaves worker's wait since to the /manager page: Watch has it asked once PageWait old (observe). ok reports
+// that it will: Watch went over the workers within watchedWithin, in a process still there. Else it is asked at once.
+func (b Box) pageFirst(worker, since string, now time.Time) (ok bool, err error) {
+	err = b.update(func(s *state) error {
+		if ok = unix(since) != 0 && now.Sub(time.Unix(s.Watched, 0)) <= watchedWithin && alive(s.Watcher); ok {
+			s.health(worker).Page = since
+		}
+		return nil
+	})
+	return ok && err == nil, err
 }
 
 // HandedToManager reports the decision worker pane shows, in trusted state, as one handOver gave the live Manager:

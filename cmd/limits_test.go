@@ -13,6 +13,18 @@ import (
 	"github.com/ppf/dev/internal/selector"
 )
 
+// limitsPool is the named pool of dev limits --json, wherever it stands in the list.
+func limitsPool(t *testing.T, pools []selector.PoolLimits, name string) selector.PoolLimits {
+	t.Helper()
+	for _, p := range pools {
+		if p.Pool == name {
+			return p
+		}
+	}
+	t.Fatalf("no pool %q in %+v", name, pools)
+	return selector.PoolLimits{}
+}
+
 func TestPrintLimits(t *testing.T) {
 	now := time.Date(2026, 12, 7, 9, 17, 0, 0, time.Local)
 	ago := func(d time.Duration) *time.Time { at := now.Add(-d); return &at }
@@ -76,13 +88,15 @@ func TestLimitsCommand(t *testing.T) {
 	}
 	out, _, err = execute(t, "", "limits", "--json")
 	var pools []selector.PoolLimits
-	if err != nil || json.Unmarshal([]byte(out), &pools) != nil || len(pools) != 5 || pools[3].Pool != "agy-claude" || pools[4].Pool != "opencode" {
+	if err != nil || json.Unmarshal([]byte(out), &pools) != nil || len(pools) != 5 {
 		t.Fatalf("limits --json = %q, %v", out, err)
 	}
-	if c := pools[0]; c.Pool != "claude" || c.FiveHour.State != selector.LimitNotReported || c.Week.State != selector.LimitOK || *c.Week.RemainingPct != 46 || c.Week.At == nil {
+	limitsPool(t, pools, "agy-claude")
+	limitsPool(t, pools, "opencode")
+	if c := limitsPool(t, pools, "claude"); c.FiveHour.State != selector.LimitNotReported || c.Week.State != selector.LimitOK || *c.Week.RemainingPct != 46 || c.Week.At == nil {
 		t.Errorf("Claude = %+v", c)
 	}
-	if c := pools[1]; c.FiveHour.State != selector.LimitUnknown || c.Error == "" {
+	if c := limitsPool(t, pools, "codex"); c.FiveHour.State != selector.LimitUnknown || c.Error == "" {
 		t.Errorf("Codex = %+v; want unknown and why", c)
 	}
 }
@@ -171,10 +185,10 @@ func TestLimitsCommandBothWindowsDisabled(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(jsonOut), &pools) != nil || len(pools) != 5 {
 		t.Fatalf("limits --json = %q, %v", jsonOut, err)
 	}
-	if g := pools[2]; g.Pool != "agy-gemini" || g.FiveHour.State != selector.LimitDisabled || g.Week.State != selector.LimitDisabled || g.Error != "" {
+	if g := limitsPool(t, pools, "agy-gemini"); g.FiveHour.State != selector.LimitDisabled || g.Week.State != selector.LimitDisabled || g.Error != "" {
 		t.Errorf("agy-gemini = %+v; want both windows disabled with no error", g)
 	}
-	if cl := pools[3]; cl.Pool != "agy-claude" || cl.FiveHour.State != selector.LimitDisabled || cl.Week.State != selector.LimitDisabled || cl.Error != "" {
+	if cl := limitsPool(t, pools, "agy-claude"); cl.FiveHour.State != selector.LimitDisabled || cl.Week.State != selector.LimitDisabled || cl.Error != "" {
 		t.Errorf("agy-claude = %+v; want both windows disabled with no error", cl)
 	}
 }

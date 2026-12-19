@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ppf/dev/internal/tmux"
 )
@@ -148,5 +149,94 @@ func TestCodexState(t *testing.T) {
 	noServer := append(s.tmux.Env(), "TMUX_TMPDIR="+t.TempDir(), "PATH="+r.bin+":/usr/bin:/bin")
 	if out := run(noServer, "working", `{"hook_event_name":"PostToolUse","cwd":"`+cwdA+`"}`); out != "" {
 		t.Errorf("❌ no tmux server: output %q, want none", out)
+	}
+}
+
+// A Codex whose turn was refused runs no Stop hook: it settles idle once the rollout its own prompt's hook named says
+// the turn ended, never on a rollout a subagent's or a nested codex exec's hook names.
+func TestCodexTurnEndedWithoutHook(t *testing.T) {
+	s := newServer(t, "set -g base-index 1\nset -g @dev_notify off\n")
+	dir := t.TempDir()
+	// Runs its argument as a hook below itself, then shows Codex's resting box; "exec" does so from a codex below it
+	writeFile(t, filepath.Join(dir, "main.go"), `package main
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"time"
+)
+
+func main() {
+	if len(os.Args) > 2 {
+		_ = exec.Command(os.Args[0], os.Args[1]).Start()
+	} else if out, err := exec.Command("/bin/sh", "-c", os.Args[1]).CombinedOutput(); err != nil {
+		fmt.Printf("%s %v\n", out, err)
+	}
+	fmt.Print("■ This content was flagged.\n\n\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n  gpt-6 medium\n")
+	time.Sleep(time.Hour)
+}
+`)
+	build := exec.Command("go", "build", "-o", "codex", "main.go")
+	build.Dir = dir
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build codex stub: %v\n%s", err, out)
+	}
+	s.T("new-session", "-d", "-s", "keep", "sleep 600")
+	env := s.scriptEnv()
+	const id = "01a274f0-12ca-7760-bbca-af9b1ce27ce3"
+	event := func(kind, turn string) string {
+		return `{"timestamp":"` + time.Now().UTC().Format("2006-01-02T15:04:05.000Z") + `","type":"event_msg","payload":{"type":"` + kind + `","turn_id":"` + turn + `"}}` + "\n"
+	}
+	for _, tt := range []struct {
+		name, extra, exec string
+		own               bool
+	}{
+		{name: "own", own: true},
+		{name: "subagent", extra: `,"agent_id":"` + id + `"`},
+		{name: "nested", exec: "exec"},
+	} {
+		cwd, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		rollout := filepath.Join(cwd, "rollout-2026-12-14T15-23-40-"+id+".jsonl")
+		writeFile(t, rollout, event("task_started", "other")+event("task_started", "own"))
+		writeFile(t, filepath.Join(cwd, "hook.json"), `{"hook_event_name":"UserPromptSubmit","cwd":"`+cwd+`","session_id":"`+id+`","transcript_path":"`+rollout+`","turn_id":"own","prompt":"go"`+tt.extra+`}`)
+		args := append([]string{"new-session", "-d", "-s", tt.name, "-c", cwd, filepath.Join(dir, "codex"), devBin + " state --codex working < hook.json"}, strings.Fields(tt.exec)...)
+		s.T(args...)
+		option := func(name string) string { return s.T("show-option", "-pqv", "-t", "="+tt.name+":", name) }
+		if tt.extra != "" {
+			// A subagent's hook is no state of the pane's
+			time.Sleep(time.Second)
+			check(t, tt.name+": rollout", option("@agent_state")+option("@agent_codex_rollout"), "")
+			continue
+		}
+		waitFor(t, tt.name+" working", func() bool { return option("@agent_state") == "working" })
+		want := ""
+		if tt.own {
+			want = rollout
+		}
+		check(t, tt.name+": rollout", option("@agent_codex_rollout"), want)
+		wait := func() string {
+			out, errOut, _ := devAgent(env, "", "wait", tt.name, "--timeout", "4s")
+			return strings.TrimSpace(out + errOut)
+		}
+		if out := wait(); !strings.HasPrefix(out, "working") {
+			t.Errorf("%s: wait while its turn runs = %q; want working", tt.name, out)
+		}
+		// Another pane on the same thread writes to the same rollout
+		writeFile(t, rollout, event("task_started", "other")+event("task_started", "own")+event("task_complete", "other"))
+		if out := wait(); !strings.HasPrefix(out, "working") {
+			t.Errorf("%s: wait once another pane's turn ended = %q; want working", tt.name, out)
+		}
+		writeFile(t, rollout, event("task_started", "own")+event("task_complete", "own"))
+		wantOut := "working"
+		if tt.own {
+			wantOut = "idle"
+		}
+		if out := wait(); !strings.HasPrefix(out, wantOut) {
+			t.Errorf("%s: wait once the rollout ended = %q; want %s", tt.name, out, wantOut)
+		}
 	}
 }

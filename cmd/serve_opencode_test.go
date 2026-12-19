@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -26,14 +27,21 @@ type openCodePane struct {
 	mu       sync.Mutex
 	d        *dialogs
 	log      string
-	command  string            // the pane's process
-	stateCmd string            // @agent_cmd
-	ask      string            // @opencode_ask
-	answered string            // @dev_answered
-	pending  map[string]string // the server's pending requests, as JSON by ID
-	messages map[string]string // its messages, as JSON by ID
-	replies  []string          // the replies it got: "<path> <body>"
-	status   int               // of a reply; 0: taken
+	command  string // the pane's process
+	stateCmd string // @agent_cmd
+	ask      string // @opencode_ask
+	answered string // @dev_answered
+	// @dev_answered_form
+	formAnswered string
+	form         string            // @opencode_form
+	settled      bool              // a reply to a form finds it settled
+	drop         bool              // a reply's connection breaks with no answer
+	noMark       bool              // the pane takes no @dev_answered
+	forms        string            // the server's forms, a JSON list; "": none
+	pending      map[string]string // the server's pending requests, as JSON by ID
+	messages     map[string]string // its messages, as JSON by ID
+	replies      []string          // the replies it got: "<path> <body>"
+	status       int               // of a reply; 0: taken
 }
 
 const (
@@ -74,6 +82,23 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 		case password != "pw" || !strings.HasPrefix(r.URL.Path, "/api/session/ses_kid/"):
 		case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "permission":
 			data, found = p.pending[parts[1]]
+		case r.Method == http.MethodGet && len(parts) == 1 && parts[0] == "form":
+			data, found = cmp.Or(p.forms, "[]"), true
+		case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "form" && parts[2] == "reply":
+			p.replies = append(p.replies, r.URL.Path+" "+string(body))
+			switch {
+			case p.drop:
+				panic(http.ErrAbortHandler)
+			case p.status != 0:
+				w.WriteHeader(p.status)
+			case p.settled || !strings.Contains(p.forms, `"id":"`+parts[1]+`"`):
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"_tag":"FormAlreadySettledError","id":"` + parts[1] + `"}`))
+			default:
+				p.forms = ""
+				w.WriteHeader(http.StatusNoContent)
+			}
+			return
 		case r.Method == http.MethodGet && len(parts) == 2 && parts[0] == "message":
 			data, found = p.messages[parts[1]]
 		case r.Method == http.MethodPost && len(parts) == 3 && parts[0] == "permission" && parts[2] == "reply":
@@ -102,7 +127,7 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 	row := func(format string) string {
 		vals := map[string]string{"#{session_name}": "w", "#{session_id}": "$1", "#{pane_id}": "%9", "#{@project}": "dev", "#{@agent_question}": `{"tool":"shell","command":"echo x…"}`,
 			"#{socket_path}": "/tmp/s", "#{pane_current_command}": p.command, "#{@dev_started_by}": "boss-dev", "#{@agent_cmd}": p.stateCmd,
-			"#{@dev_answered}": p.answered, "#{pane_in_mode}": "0", "#{pane_synchronized}": "0", "#{@opencode_session}": "ses_root", "#{@opencode_ask}": p.ask}
+			"#{@dev_answered}": p.answered, "#{@dev_answered_form}": p.formAnswered, "#{pane_in_mode}": "0", "#{pane_synchronized}": "0", "#{@opencode_session}": "ses_root", "#{@opencode_ask}": p.ask, "#{@opencode_form}": p.form}
 		var row []string
 		for _, f := range strings.Split(strings.TrimSuffix(format, tmux.Sep), tmux.Sep) {
 			row = append(row, vals[f])
@@ -118,11 +143,18 @@ func newOpenCodePane(t *testing.T, ask, message string) *openCodePane {
 		case "display-message":
 			return row(args[4]), nil
 		case "set-option":
-			if !strings.HasPrefix(args[1], "-p") || args[3] != "%9" || args[4] != optAnswered {
+			if !strings.HasPrefix(args[1], "-p") || args[3] != "%9" || args[4] != optAnswered && args[4] != optAnsweredForm {
 				t.Errorf("not the pane's answered option: %q", args)
 			}
-			if p.answered = args[len(args)-1]; args[1] == "-pu" {
-				p.answered = ""
+			if p.noMark && args[1] == "-p" {
+				return "", errors.New("no such pane")
+			}
+			mark := &p.answered
+			if args[4] == optAnsweredForm {
+				mark = &p.formAnswered
+			}
+			if *mark = args[len(args)-1]; args[1] == "-pu" {
+				*mark = ""
 			}
 			return "", nil
 		}

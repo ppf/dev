@@ -27,7 +27,7 @@ import (
 
 // answersPhone pairs an iPhone with srv; the func it returns gives that phone the right to answer permission prompts,
 // which lets the broker hold approvals, or takes it away.
-func answersPhone(t *testing.T, srv *httptest.Server, dir string) func(on bool) {
+func answersQuestionsPhone(t *testing.T, srv *httptest.Server, dir string) func(on bool) {
 	t.Helper()
 	pairDevice(t, srv, dir, "iPhone", "all")
 	set := func(on bool) {
@@ -594,7 +594,7 @@ const (
 // The Codex hook prints exactly the user's decision, and only an approval's answer gives one: picks never allow a command.
 func TestCodexApprovalOnPage(t *testing.T) {
 	srv, p, dir := questionsServer(t, serve.Loopback)
-	answersPhone(t, srv, dir)
+	answersQuestionsPhone(t, srv, dir)
 	own := true
 	for _, tt := range []struct {
 		name  string
@@ -665,7 +665,7 @@ func holdTwoApprovals(t *testing.T, p *pageQuestions, h *hookTmux) (held []pagea
 // on saying the user answers on the page while the other waits, also after a command that ran recorded it working.
 func TestCodexApprovalsTwoAtOnce(t *testing.T) {
 	srv, p, dir := questionsServer(t, serve.Loopback)
-	answersPhone(t, srv, dir)
+	answersQuestionsPhone(t, srv, dir)
 	own := true
 	for _, namedFirst := range []bool{true, false} {
 		h := codexHookTmux(t, &own)
@@ -707,7 +707,7 @@ func TestCodexApprovalsTwoAtOnce(t *testing.T) {
 // answers the other on the page, and once that is answered, that they answer in the terminal.
 func TestCodexApprovalsOneToTerminal(t *testing.T) {
 	srv, p, dir := questionsServer(t, serve.Loopback)
-	answersPhone(t, srv, dir)
+	answersQuestionsPhone(t, srv, dir)
 	own := true
 	for _, namedFirst := range []bool{true, false} {
 		h := codexHookTmux(t, &own)
@@ -756,7 +756,7 @@ func TestCodexApprovalStopped(t *testing.T) {
 // What the page can't answer stays silent, so Codex's own dialog opens: stdout empty, exit 0.
 func TestCodexApprovalLetGo(t *testing.T) {
 	srv, p, dir := questionsServer(t, serve.Loopback)
-	allowed := answersPhone(t, srv, dir)
+	allowed := answersQuestionsPhone(t, srv, dir)
 	own := true
 	h := codexHookTmux(t, &own)
 	ask := codexHookInput(t, "/w", "ls", "Why")
@@ -880,7 +880,7 @@ func TestCodexApprovalLetGo(t *testing.T) {
 // An approval is asked only for the pane whose own codex runs the hook: never for the one Codex pane in its directory.
 func TestCodexApprovalOwnPane(t *testing.T) {
 	srv, p, dir := questionsServer(t, serve.Loopback)
-	answersPhone(t, srv, dir)
+	answersQuestionsPhone(t, srv, dir)
 	cwd, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

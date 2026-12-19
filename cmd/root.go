@@ -87,7 +87,8 @@ func newRootCmdWith(skipManagerProfileCheck bool) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return openProject(cmd, args[0], wt, false, nil, "", "", agent.Start{})
+		_, err = openProject(cmd, args[0], wt, false, false, nil, "", "", agent.Start{})
+		return err
 	}
 	root.AddCommand(newCallCmd(), newListCmd(), newImportCmd(), newStateCmd(), newSidebarCmd(), newGotoCmd(), newNewCmd(),
 		newResurrectCmd(), newCompactCmd(), newAgentCmd(), newStatuslineCmd(), newHerdCmd(), newPtyWrapCmd(), newQuestionCmd(),
@@ -203,26 +204,28 @@ func runPicker(cmd *cobra.Command, start agent.Start) error {
 
 // openProject opens project name, or its worktree wt (created when missing) when wt is set; detach
 // creates the session without attaching and sends messages to stderr, keeping stdout for results;
-// agentCmd starts in a new session's Agent pane ("" = claude), a claude with start's model and effort.
-func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(string) error, agentCmd, boss string, start agent.Start) error {
+// agentCmd starts in a new session's Agent pane ("" = claude), a claude with start's model and effort; with fresh
+// (the caller saw no session) one that exists by now is refused. created is whether this call made the session, also
+// with an error.
+func openProject(cmd *cobra.Command, name, wt string, detach, fresh bool, mark func(string) error, agentCmd, boss string, start agent.Start) (created bool, err error) {
 	// Rejected rather than sanitized: a typo must not become a different branch.
 	if wt != "" && worktree.Sanitize(wt) != wt {
-		return fmt.Errorf("invalid worktree name %q: only A-Za-z0-9._/- allowed", wt)
+		return false, fmt.Errorf("invalid worktree name %q: only A-Za-z0-9._/- allowed", wt)
 	}
 	projects, path, err := loadProjects(cmd)
 	if err != nil {
-		return err
+		return false, err
 	}
 	p, ok := config.Find(projects, name)
 	if !ok {
 		stderr := cmd.ErrOrStderr()
 		fmt.Fprintf(stderr, "❌ Project '%s' not found in %s\n", name, path)
 		printAvailable(stderr, projects)
-		return fmt.Errorf("%w: project %q not found", open.ErrShown, name)
+		return false, fmt.Errorf("%w: project %q not found", open.ErrShown, name)
 	}
 	dir, err := p.Dir()
 	if err != nil {
-		return err
+		return false, err
 	}
 	out := cmd.OutOrStdout()
 	if detach {
@@ -243,11 +246,12 @@ func openProject(cmd *cobra.Command, name, wt string, detach bool, mark func(str
 	subagent := ""
 	if mark != nil {
 		if subagent, err = workerSubagent(cmd, path, agentCmd, start); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, Agent: agentCmd, Mark: mark,
+	err = open.Run(c, open.Options{Path: dir, Name: p.Name, Worktree: wt, Detach: detach, New: fresh, Created: &created, Agent: agentCmd, Mark: mark,
 		WorkerGoTrimpath: p.WorkerGoTrimpath, CodexRules: rules, Boss: boss, Start: start, SubagentModel: subagent}, out)
+	return created, err
 }
 
 // printAvailable lists the project names.

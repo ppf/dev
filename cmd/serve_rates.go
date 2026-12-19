@@ -18,6 +18,8 @@ func newServeRatesCmd() *cobra.Command {
 		Long: `List the paired devices and whether each may rate decisions/handoffs and overrule decisions.
 No pairing gives that right, not even --scope all: dev serve rates on <device> does, off takes it away, at once
 and without pairing again. Unlike dev serve answers, browsers on a Mac are allowed. It holds for that one pairing.
+With it a device also withdraws a decision rule's approval on /manager, as dev rules withdraw does; approving
+a rule stays in a terminal.
 Both are refused in an agent's session and outside a terminal: only the user does it.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error { return listRates(cmd.OutOrStdout()) },
