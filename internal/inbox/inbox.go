@@ -1934,11 +1934,11 @@ func (b Box) UnclaimGo(g Go) error {
 // unhand drops worker's hand-over mark (handOver), writing only when it has one.
 func (b Box) unhand(worker string) error {
 	s, err := b.locked()
-	if h := s.Workers[worker]; err != nil || h == nil || h.Handed == "" {
+	if h := s.Workers[worker]; err != nil || h == nil || h.Handed == "" || (h.Page != "" && h.Handed == h.Page) {
 		return err
 	}
 	return b.update(func(s *state) error {
-		if h := s.Workers[worker]; h != nil {
+		if h := s.Workers[worker]; h != nil && !(h.Page != "" && h.Handed == h.Page) {
 			h.Handed = ""
 		}
 		return nil

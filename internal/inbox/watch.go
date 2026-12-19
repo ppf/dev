@@ -287,6 +287,9 @@ func (s *state) observe(now time.Time, sights []sight) []Note {
 				// A tool run alongside ended, which records the worker at work, its prompt still open
 				w.trusted, w.WaitingFor, w.Since = agent.Waiting, agent.PermissionPrompt, h.Page
 			} else {
+				if h.Handed == h.Page {
+					h.Handed = ""
+				}
 				h.Page = ""
 			}
 		}
@@ -467,6 +470,7 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	live := map[string]bool{}
 	var sights []sight
 	var due []paneRow // idle workers whose PR to check
+	dropPage := map[string]string{}
 	m, managed, err := managerOver(c, b)
 	errs := []error{retryErr, err}
 	// Codex and agy run no hook before their first prompt
@@ -552,26 +556,33 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 				w.waitEnd = wt.Until.Unix()
 			}
 		}
+		var shot string
+		var captured bool
 		if h := known[r.Session]; h != nil && h.Page != "" && agent.ClaudeCommand(r.Command) && !agent.Deciding(w.trusted, r.WaitingFor) {
 			// After known: the prompt of a wait read there was drawn before this look
-			shot, err := c.Run("capture-pane", "-p", "-t", r.Pane)
+			var err error
+			shot, err = c.Run("capture-pane", "-p", "-t", r.Pane)
 			if err != nil && strings.Contains(err.Error(), "can't find pane") {
 				continue
 			}
 			if err != nil {
 				return err
 			}
+			captured = true
 			w.page, w.prompt = h.Page, screen.ClaudeState(shot) == ""
 		}
 		held := now.Sub(time.Unix(unix(r.Since), 0))
 		switch {
 		case w.trusted == agent.Working:
-			shot, err := c.Run("capture-pane", "-p", "-t", r.Pane)
-			if err != nil && strings.Contains(err.Error(), "can't find pane") {
-				continue
-			}
-			if err != nil {
-				return err
+			if !captured {
+				var err error
+				shot, err = c.Run("capture-pane", "-p", "-t", r.Pane)
+				if err != nil && strings.Contains(err.Error(), "can't find pane") {
+					continue
+				}
+				if err != nil {
+					return err
+				}
 			}
 			if (agent.ClaudeCommand(r.Command) && screen.ClaudeInterrupted(shot)) || (agent.AgyCommand(r.Command) && screen.AgyInterrupted(shot)) {
 				// Esc (for agy also a declined permission prompt) ended its turn, which fired no hook: the check
@@ -625,6 +636,9 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 				return err
 			}
 			if !agent.Deciding(st.Trusted(), st.WaitingFor) || st.Since != r.Since {
+				if h := known[r.Session]; h != nil && h.Page == r.Since {
+					dropPage[r.Session] = r.Since
+				}
 				continue
 			}
 		case resting(w.trusted, r.WaitingFor):
@@ -666,6 +680,14 @@ func Watch(c *tmux.Client, clk control.Clock, pane string) error {
 	var holding []Note
 	if err := b.Box.update(func(s *state) error {
 		s.prune(known, live)
+		for session, since := range dropPage {
+			if h := s.Workers[session]; h != nil && h.Page == since {
+				if h.Handed == since {
+					h.Handed = ""
+				}
+				h.Page = ""
+			}
+		}
 		holding, s.Watched, s.Watcher = s.observe(now, sights), now.Unix(), os.Getpid()
 		return nil
 	}); err != nil {

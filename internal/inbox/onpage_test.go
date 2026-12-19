@@ -162,6 +162,10 @@ func TestOnPageAnswered(t *testing.T) {
 	r.captures["%3"] = boxBack
 	r.watch("%2", time.Second+PageWait)
 	r.want("Esc in the terminal", r.took("%1"))
+	r.captures["%3"] = ""
+	r.byID["%3"]["@agent_state"], r.byID["%3"]["@agent_waiting_for"] = agent.Working, ""
+	r.watch("%2", time.Second+2*PageWait)
+	r.want("Esc in the terminal, later half-drawn", r.took("%1"))
 }
 
 // No Manager over the boss: it is the one to ask, PageWait later.
@@ -203,6 +207,11 @@ func TestOnPageStateMovedOn(t *testing.T) {
 			moveOn := func(at time.Duration) {
 				p := r.byID["%3"]
 				p["@agent_state"], p["@agent_waiting_for"], p["@agent_since"] = tt.state, "", r.ts(at)
+				if tt.state == agent.Idle {
+					if err := WorkerHook(r.client, r.clock(at), "%3", []byte(`{"hook_event_name":"Stop"}`)); err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			r.watch("%2", 0)
 			r.asks("%3", time.Second)
@@ -265,17 +274,27 @@ func TestOnPageNeedsWatch(t *testing.T) {
 
 // The previews closed just after a round: no round is to come, so the prompt is asked at once.
 func TestOnPageNeedsWatcher(t *testing.T) {
-	r := newPageRig(t, true)
-	r.watch("%2", 0)
 	dead, err := strconv.Atoi(deadPID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.box("%2").update(func(s *state) error { s.Watcher = dead; return nil }); err != nil {
-		t.Fatal(err)
+	for _, tt := range []struct {
+		name string
+		pid  int
+	}{
+		{"dead", dead},
+		{"zero", 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			r := newPageRig(t, true)
+			r.watch("%2", 0)
+			if err := r.box("%2").update(func(s *state) error { s.Watcher = tt.pid; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			r.asks("%3", 5*time.Second)
+			r.want("the previews closed", r.took("%1"), plainFirstNote)
+		})
 	}
-	r.asks("%3", 5*time.Second)
-	r.want("the previews closed", r.took("%1"), plainFirstNote)
 }
 
 // A worker whose prompt came after a round listed the panes is asked about by the next ones: that round keeps its record.
