@@ -26,20 +26,9 @@ import (
 // ErrShown wraps failures Run already printed (and paused on); the caller exits 1 without printing again.
 var ErrShown = errors.New("open failed")
 
-// ErrTaken is returned by Run when a start that saw no session finds one by now (another start made it meanwhile).
-var ErrTaken = errors.New("session was opened by someone else during the start")
-
-// takenErr wraps ErrTaken with the session name and additional hint, preserving its text for error.Is checks.
-type takenErr struct {
-	session string
-}
-
-func (e takenErr) Error() string {
-	return fmt.Sprintf("session %s was opened by someone else during the start: run it again to use that one", e.session)
-}
-
-func (e takenErr) Unwrap() error {
-	return ErrTaken
+// errTaken is a start that saw no session and finds one by now: another start made it meanwhile.
+func errTaken(session string) error {
+	return fmt.Errorf("session %s was opened by someone else during the start: run it again to use that one", session)
 }
 
 // Options select the session to open.
@@ -55,7 +44,9 @@ type Options struct {
 	Mark func(session string) error
 	// New: the caller saw no session and starts one (dev agent start, also outside tmux, where Mark is nil): one that
 	// exists by then is refused, as with Mark.
-	New              bool
+	New bool
+	// Created, when set, is true once Run made the session itself, also when a later step fails.
+	Created          *bool
 	WorkerGoTrimpath bool
 	// CodexRules returns a new session's TOML instructions file, or "" to keep Codex's own settings.
 	CodexRules     func(dir string) (file string, err error)
@@ -127,7 +118,7 @@ func Run(c *tmux.Client, opts Options, out io.Writer) error {
 	}
 	if found && (opts.Mark != nil || opts.New) {
 		// The caller saw none: neither its worker nor checked for its agent
-		return takenErr{session: session}
+		return errTaken(session)
 	}
 	rules := ""
 	if opts.Agent == agent.Codex && !found {
@@ -447,7 +438,13 @@ func (opts Options) createLayout(c *tmux.Client, session, path, agentCmd string,
 	// From home: with no server yet, this starts it
 	if _, err := c.RunFromHome("new-session", "-d", "-x", strconv.Itoa(width), "-y", strconv.Itoa(height),
 		"-s", session, "-c", path, "-n", "Agent"); err != nil {
+		if tmux.IsDuplicateSession(err) {
+			err = errTaken(session)
+		}
 		return errors.Join(err, remove())
+	}
+	if opts.Created != nil {
+		*opts.Created = true
 	}
 	if opts.Mark != nil {
 		if err := opts.Mark(session); err != nil {

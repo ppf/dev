@@ -388,15 +388,40 @@ func TestRunExistingSessionRefusesStart(t *testing.T) {
 	opts.Mark = func(string) error { t.Error("marked a session Run didn't make"); return nil }
 	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was opened by someone else") {
 		t.Errorf("a worker's start that finds a session = %v, want it refused", err)
-	} else if !errors.Is(err, ErrTaken) {
-		t.Errorf("a worker's start that finds a session: errors.Is(err, ErrTaken) = false, want true")
 	}
 	// Outside tmux nothing is marked: a start that saw no session still refuses the one another caller made meanwhile
 	opts.Mark, opts.New = nil, true
 	if err := Run(c, opts, &bytes.Buffer{}); err == nil || !strings.HasPrefix(err.Error(), "session x was opened by someone else") {
 		t.Errorf("a start outside tmux that finds a session = %v, want it refused", err)
-	} else if !errors.Is(err, ErrTaken) {
-		t.Errorf("a start outside tmux that finds a session: errors.Is(err, ErrTaken) = false, want true")
+	}
+}
+
+// Both starts saw no session and the other's new-session came first: told as a session found, and not Run's own. One
+// Run made stays its own when the layout fails.
+func TestRunLosesNewSession(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	for _, tt := range []struct {
+		fails, stderr, want string
+		created             bool
+	}{
+		{"new-session", "duplicate session: x", "session x was opened by someone else", false},
+		{"split-window", "no space for new pane", "tmux split-window", true},
+	} {
+		c := tmux.NewFake(func(args []string) (string, error) {
+			switch args[0] {
+			case "has-session":
+				return "", &exec.ExitError{}
+			case tt.fails:
+				return "", &tmux.Error{Stderr: tt.stderr, Err: errors.New("exit status 1")}
+			}
+			return "", nil
+		})
+		created := false
+		err := Run(c, Options{Path: "/p", Name: "x", Detach: true, New: true, Created: &created}, &bytes.Buffer{})
+		if err == nil || !strings.HasPrefix(err.Error(), tt.want) || created != tt.created {
+			t.Errorf("%s fails: Run = %v, created %v; want %q, %v", tt.fails, err, created, tt.want, tt.created)
+		}
 	}
 }
 
