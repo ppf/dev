@@ -668,9 +668,10 @@ func AddPendingNoteIf(socket, boss string, n Note, check func() (bool, error)) e
 	return nil
 }
 
-// wakeClosed wakes boss, closed, for n added to its pending queue when boss is the manager and n is urgent.
+// wakeClosed wakes boss, closed, for n added to its pending queue when boss is the manager and n is urgent. Not for a
+// routine's task: dev routines alone starts its target, on what was approved and while it is.
 func wakeClosed(socket, boss string, n Note) {
-	if boss == Manager && WakeUrgent(n) && OnManagerPendingWake != nil {
+	if boss == Manager && n.Kind != Routine && WakeUrgent(n) && OnManagerPendingWake != nil {
 		OnManagerPendingWake(socket, n)
 	}
 }
@@ -727,7 +728,7 @@ func ManagerPending(socket string, now time.Time) (ManagerPendingSummary, error)
 	}
 	var sum ManagerPendingSummary
 	for _, n := range notes {
-		if n.quiet() || pendingObsolete(stateDir, socket, Manager, n, notes, now) {
+		if n.quiet() || n.Kind == Routine || pendingObsolete(stateDir, socket, Manager, n, notes, now) {
 			continue
 		}
 		sum.Total++
@@ -918,39 +919,45 @@ func withdrawLegacyAnswer(dir, socket, boss string, it todo.Item, match func(Not
 }
 
 // dropPending drops boss's pending notes that is reports, from the inbox they went to too; dropped: there were some, and
-// its coordinator has none of them.
-func dropPending(socket, boss string, is func(Note) bool) (dropped bool, err error) {
+// its coordinator has none of them. One onWay (nil: none) reports on its way to the coordinator stays where it is.
+func dropPending(socket, boss string, is func(Note) bool, onWay func(*state, Note) bool) (dropped bool, err error) {
 	p, err := pendingPath(socket, boss)
 	if err != nil || !havePending(p) {
 		return false, err
 	}
-	var gone []Note
+	some, unread := false, true
+	var boxErr error
 	err = changePending(p, func(all []Note) []Note {
 		return slices.DeleteFunc(all, func(n Note) bool {
-			if is(n) {
-				gone = append(gone, n)
-				return true
+			if !is(n) {
+				return false
 			}
-			return false
+			if n.Box != "" && boxMatchesSocket(n.Box, socket, "") {
+				// Its inbox first: one that can't be changed keeps the note pending too, for the next try
+				stays := false
+				err := Box{path: filepath.Join(filepath.Dir(p), filepath.Base(n.Box))}.update(func(s *state) error {
+					if stays = onWay != nil && onWay(s, n); stays {
+						return nil
+					}
+					unread = unread && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Key == n.Key })
+					s.drop(n.Key)
+					return nil
+				})
+				if err != nil {
+					boxErr = errors.Join(boxErr, err)
+					return false
+				}
+				if stays {
+					unread = false
+					return false
+				}
+			}
+			some = true
+			return true
 		})
-	}, func() error {
-		dropped = len(gone) > 0
-		for _, n := range gone {
-			if n.Box == "" || !boxMatchesSocket(n.Box, socket, "") {
-				continue
-			}
-			err := Box{path: filepath.Join(filepath.Dir(p), filepath.Base(n.Box))}.update(func(s *state) error {
-				dropped = dropped && slices.ContainsFunc(s.Notes, func(q Note) bool { return q.Key == n.Key })
-				s.drop(n.Key)
-				return nil
-			})
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return dropped && err == nil, err
+	}, nil)
+	err = errors.Join(err, boxErr)
+	return some && unread && err == nil, err
 }
 
 // WithdrawPending drops the newest answer to item id, text, boss's coordinator hasn't got, if any: from its pending notes

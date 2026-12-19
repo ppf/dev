@@ -64,6 +64,12 @@ func withTerminal(t *testing.T, on bool) {
 	orig := hasTerminal
 	t.Cleanup(func() { hasTerminal = orig })
 	hasTerminal = func() bool { return on }
+	origWidth := routineWidth
+	t.Cleanup(func() { routineWidth = origWidth })
+	routineWidth = func(out io.Writer) (int, bool) {
+		width, known := origWidth(out)
+		return width, known || on
+	}
 }
 
 func TestRulesCLILifecycle(t *testing.T) {

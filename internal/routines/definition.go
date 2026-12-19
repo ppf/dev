@@ -30,6 +30,12 @@ type Definition struct {
 	Effort          string `toml:"effort" json:"Effort,omitempty"`
 }
 
+// maxText and maxID keep a delivered task under the 10 KB past which agents show a hook's text only in part.
+const (
+	maxText = 6000
+	maxID   = 64
+)
+
 var (
 	keyPattern      = regexp.MustCompile(`^[a-z_]+$`)
 	namePattern     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]*$`)
@@ -40,6 +46,8 @@ func (d Definition) validate() error {
 	switch {
 	case !namePattern.MatchString(d.ID):
 		return fmt.Errorf("invalid id")
+	case len(d.ID) > maxID:
+		return fmt.Errorf("id takes more than %d characters", maxID)
 	case !schedulePattern.MatchString(d.Schedule):
 		return fmt.Errorf("expected schedule like Thu 09:00 or daily 08:15")
 	case d.Target == "manager" && d.Project != "":
@@ -62,7 +70,13 @@ func (d Definition) validate() error {
 			return fmt.Errorf("unsupported effort %q for %s", d.Effort, d.Agent)
 		}
 	}
+	if len(d.Task)+len(d.Done) > maxText {
+		return fmt.Errorf("task and done take more than %d bytes together: an agent's hook would cut them, so name a file with the details", maxText)
+	}
 	for _, s := range []string{d.Task, d.Done} {
+		if strings.ContainsFunc(s, conjoiningJamo) {
+			return fmt.Errorf("task and done can't hold conjoining Hangul letters, which terminals draw wider than they count: use whole syllables")
+		}
 		if strings.TrimSpace(s) == "" || strings.IndexFunc(s, func(r rune) bool {
 			return r != '\n' && r != '\t' && (!unicode.IsPrint(r) || textcheck.Invisible(r) || r == '\U0001d159')
 		}) >= 0 {
@@ -81,6 +95,10 @@ func (d Definition) validate() error {
 		}
 	}
 	return nil
+}
+
+func conjoiningJamo(r rune) bool {
+	return r >= 0x1100 && r <= 0x11ff || r >= 0xa960 && r <= 0xa97f || r >= 0xd7b0 && r <= 0xd7ff
 }
 
 func (d Definition) Snapshot() string {

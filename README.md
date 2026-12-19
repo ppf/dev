@@ -102,6 +102,8 @@ A session whose news goes to a running boss or manager above it (`@dev_started_b
 
 `dev channels poll` (each minute with `dev channels install`) takes a notification out of Notification Centre once its matter is over: the card answered, the prompt decided, the failed session at work again, the session closed. One whose state it can't read stays, as does one of another running tmux server.
 
+The same minute check starts routines: timed tasks for a boss or the manager, defined once and approved by you ([docs/routines.md](docs/routines.md)).
+
 ```bash
 tmux set -g @dev_notify off                                # turn off (or per session with -t)
 tmux set -g @dev_notify_activate com.mitchellh.ghostty     # app a click raises

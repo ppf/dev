@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/ppf/dev/internal/agent"
+	"golang.org/x/sys/unix"
 )
 
 var approvalMarkers = append([]string{"CLAUDECODE", agent.MarkerEnv, agent.CodexManagerEnv, agent.OpenBotMarkerEnv, agent.BotMarkerEnv}, agent.ToolMarkers...)
@@ -17,7 +18,7 @@ func TestApproval(t *testing.T) {
 	for _, key := range approvalMarkers {
 		t.Setenv(key, "")
 	}
-	s := Store{filepath.Join(t.TempDir(), "routines.toml"), t.TempDir()}
+	s := Store{ConfigPath: filepath.Join(t.TempDir(), "routines.toml"), StateDir: t.TempDir()}
 	data, err := os.ReadFile("testdata/thursday.toml")
 	if err != nil {
 		t.Fatal(err)
@@ -264,6 +265,53 @@ func TestApprovalSnapshotIntegrity(t *testing.T) {
 			}
 			if entries, err := s.List(); err == nil || !strings.Contains(err.Error(), "snapshot") || len(entries) != 0 {
 				t.Fatalf("trusted mismatched snapshot: %v", err)
+			}
+		})
+	}
+}
+
+// Another user's state folder, or another user's file in one's own, approves, switches and logs nothing.
+func TestOnlyOwnStateFilesCount(t *testing.T) {
+	t.Run("folder", func(t *testing.T) {
+		w := newWorld(t)
+		_ = w.store.TurnOn()
+		w.now = warsaw(t, "2026-12-18 09:00")
+		mine := userID
+		t.Cleanup(func() { userID = mine })
+		userID = func() int { return mine() + 1 }
+		if err, _ := w.tick(); err == nil || len(w.inbox) != 0 || len(w.starts) != 0 {
+			t.Errorf("a tick: %v, %d delivered", err, len(w.inbox))
+		}
+		if entries, err := w.store.List(); err == nil {
+			t.Errorf("approvals read: %+v", entries)
+		}
+		if sw, err := w.store.Switch(); err == nil || !sw.Off {
+			t.Errorf("switch read: %+v, %v", sw, err)
+		}
+		if err := w.store.TurnOn(); err == nil {
+			t.Error("switch written")
+		}
+		if f, err := w.store.OpenLog(); err == nil {
+			_ = f.Close()
+			t.Error("log opened")
+		}
+	})
+	for _, name := range []string{approvals, switchFile, runsFile} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorld(t)
+			_ = w.store.TurnOn()
+			w.now = warsaw(t, "2026-12-18 09:00")
+			w.mustTick()
+			dir, err := w.store.openDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = unix.Close(dir) }()
+			mine := userID
+			t.Cleanup(func() { userID = mine })
+			userID = func() int { return mine() + 1 }
+			if f, err := openOwn(dir, name, unix.O_RDONLY); err == nil || !strings.Contains(err.Error(), "another user") {
+				t.Errorf("opened: %v, %v", f, err)
 			}
 		})
 	}
