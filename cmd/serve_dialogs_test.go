@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -43,6 +44,7 @@ type promptPane struct {
 	synced   bool
 	stays    bool             // the prompt doesn't take the key
 	fails    map[string]error // by tmux command
+	onSend   func()           // as tmux is asked to send the key, before it checks the pane
 	onKey    func()           // as the key arrives
 	keys     []string
 }
@@ -67,7 +69,13 @@ func newPromptPane(t *testing.T, golden string, q agent.QuestionDetail) *promptP
 		}
 		return tmux.FormatRow(row...)
 	}
-	run := func(args []string) (string, error) {
+	// state is what a key depends on; read is it as dev last read the pane
+	state := func() string {
+		return fmt.Sprint(p.screen, p.question, p.command, p.answered, p.inMode, p.synced)
+	}
+	var read string
+	var run func(args []string) (string, error)
+	run = func(args []string) (string, error) {
 		if err := p.fails[args[0]]; err != nil {
 			return "", err
 		}
@@ -84,7 +92,24 @@ func newPromptPane(t *testing.T, golden string, q agent.QuestionDetail) *promptP
 			if slices.Contains(args, "%8") {
 				return p.other, nil
 			}
+			read = state()
 			return p.screen, nil
+		case "if-shell": // what its condition says: TestDialogReplyTmux
+			if p.onSend != nil {
+				p.onSend()
+			}
+			if args[3] != "%9" || state() != read {
+				return "", nil
+			}
+			for _, c := range strings.Split(args[5], " ; ") {
+				if c == "display-message -p sent" {
+					return "sent\n", nil
+				}
+				if _, err := run(strings.Split(strings.ReplaceAll(c, "'", ""), " ")); err != nil {
+					return "", err
+				}
+			}
+			return "", nil
 		case "set-option":
 			if !strings.HasPrefix(args[1], "-p") || args[3] != "%9" {
 				t.Errorf("not the pane's option: %q", args)
@@ -595,6 +620,50 @@ func TestSetKeepsTwoLasting(t *testing.T) {
 }
 
 // The right taken away while the reply waited for another one: no key.
+// The prompt changes after it was read: no key goes to what is there now.
+func TestDialogReplyChangedSince(t *testing.T) {
+	amend, next := agyGolden(t, "agy-1.6-amend-tab"), func(s string) string { return strings.ReplaceAll(s, "echo two", "echo six") }
+	panes := map[string]func(t *testing.T) *promptPane{
+		"claude": func(t *testing.T) *promptPane { return newPromptPane(t, "claude-permission-read-dir", readDir()) },
+		"agy": func(t *testing.T) *promptPane {
+			screen := agyGolden(t, "agy-1.6-before-digit-1")
+			return newAgyPromptPane(t, screen, agyQuestionFrom(screen))
+		},
+	}
+	for name, edit := range map[string]func(p *promptPane){
+		"amend opened":        func(p *promptPane) { p.screen = amend },
+		"another prompt":      func(p *promptPane) { p.screen = next(p.screen) + " " },
+		"the same one, again": func(p *promptPane) { p.question = strings.Replace(p.question, `"nonce":"`, `"nonce":"x`, 1) },
+		"scrolled back":       func(p *promptPane) { p.inMode = 1 },
+		"keys shared":         func(p *promptPane) { p.synced = true },
+		"answered":            func(p *promptPane) { p.answered = "n1" },
+		"agent gone":          func(p *promptPane) { p.command = "zsh" },
+	} {
+		for agent, pane := range panes {
+			for _, during := range []string{"the rights check", "the send"} {
+				t.Run(agent+", "+name+" during "+during, func(t *testing.T) {
+					p := pane(t)
+					req := replyTo(p.shown(t), 1)
+					may := yes
+					if during == "the send" {
+						p.onSend = func() { edit(p) }
+					} else {
+						may = func() bool { edit(p); return true }
+					}
+					before := p.answered
+					if name == "answered" {
+						before = "n1"
+					}
+					res, err := p.d.reply(req, testPhone, may)
+					if err != nil || res.Result != serve.ReplyChanged || len(p.keys) != 0 || p.answered != before {
+						t.Errorf("reply %+v %v, keys %q, answered %q", res, err, p.keys, p.answered)
+					}
+				})
+			}
+		}
+	}
+}
+
 func TestDialogReplyRightGone(t *testing.T) {
 	p := newPromptPane(t, "claude-permission-read-dir", readDir())
 	_, err := p.d.reply(replyTo(p.shown(t), 1), testPhone, func() bool { return false })

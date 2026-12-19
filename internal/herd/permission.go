@@ -313,6 +313,40 @@ func OptionKey(capture string, num int) (string, error) {
 	return keys[0].key, nil
 }
 
+// StillShown is the tmux condition, for if-shell -F, that a pane still shows capture's dialog: each of its lines, from its
+// top rule to the screen's end, where capture has it. Not checked: the time left on a countdown, and a line tmux can't match.
+func StillShown(capture string) (string, error) {
+	d, ok := parseDialog(capture)
+	if !ok {
+		return "", errors.New("no dialog on screen")
+	}
+	asks, ok := asked(capture, d)
+	if !ok {
+		return "", errors.New("the dialog isn't whole on screen")
+	}
+	var lines []string
+	for _, l := range screenLines(capture) {
+		lines = append(lines, strings.TrimRight(ansi.Strip(l), " "))
+	}
+	top := d.titleAt - len(asks)
+	still := steady(asks, screenWidth(capture))
+	var finds, at []string
+	for i, l := range lines[top-1:] {
+		if l == "" || i > 0 && i <= len(asks) && asks[i-1] != still[i-1] {
+			continue
+		}
+		// On macOS tmux takes such a byte at a line's end for a space and cuts the character (à, Š, a no-break space): the
+		// line never matches
+		if b := l[len(l)-1]; b == 0x85 || b == 0xa0 {
+			continue
+		}
+		// tmux gives the first line that matches
+		finds = append(finds, "#{C/r:^"+tmux.FormatText(regexp.QuoteMeta(l))+"$}")
+		at = append(at, strconv.Itoa(slices.Index(lines, l)+1))
+	}
+	return "#{==:" + strings.Join(finds, "|") + "," + strings.Join(at, "|") + "}", nil
+}
+
 // AwaitAnswer waits for capture's dialog to leave pane once its OptionKey was sent; ErrStillOpen when it stays.
 func AwaitAnswer(c *tmux.Client, clk control.Clock, pane, capture string) error {
 	d, _ := parseDialog(capture)
