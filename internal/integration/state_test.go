@@ -176,8 +176,8 @@ func main() {
 	s.T("new-session", "-d", "-s", "keep", "sleep 600")
 	env := s.scriptEnv()
 	const id = "01a274f0-12ca-7760-bbca-af9b1ce27ce3"
-	event := func(kind string) string {
-		return `{"timestamp":"` + time.Now().UTC().Format("2006-01-02T15:04:05.000Z") + `","type":"event_msg","payload":{"type":"` + kind + `"}}` + "\n"
+	event := func(kind, turn string) string {
+		return `{"timestamp":"` + time.Now().UTC().Format("2006-01-02T15:04:05.000Z") + `","type":"event_msg","payload":{"type":"` + kind + `","turn_id":"` + turn + `"}}` + "\n"
 	}
 	for _, tt := range []struct {
 		name, extra, exec string
@@ -192,8 +192,8 @@ func main() {
 			t.Fatal(err)
 		}
 		rollout := filepath.Join(cwd, "rollout-2026-12-14T15-23-40-"+id+".jsonl")
-		writeFile(t, rollout, event("task_started"))
-		writeFile(t, filepath.Join(cwd, "hook.json"), `{"hook_event_name":"UserPromptSubmit","cwd":"`+cwd+`","session_id":"`+id+`","transcript_path":"`+rollout+`","prompt":"go"`+tt.extra+`}`)
+		writeFile(t, rollout, event("task_started", "other")+event("task_started", "own"))
+		writeFile(t, filepath.Join(cwd, "hook.json"), `{"hook_event_name":"UserPromptSubmit","cwd":"`+cwd+`","session_id":"`+id+`","transcript_path":"`+rollout+`","turn_id":"own","prompt":"go"`+tt.extra+`}`)
 		args := append([]string{"new-session", "-d", "-s", tt.name, "-c", cwd, filepath.Join(dir, "codex"), devBin + " state --codex working < hook.json"}, strings.Fields(tt.exec)...)
 		s.T(args...)
 		option := func(name string) string { return s.T("show-option", "-pqv", "-t", "="+tt.name+":", name) }
@@ -216,7 +216,12 @@ func main() {
 		if out := wait(); !strings.HasPrefix(out, "working") {
 			t.Errorf("%s: wait while its turn runs = %q; want working", tt.name, out)
 		}
-		writeFile(t, rollout, event("task_started")+event("task_complete"))
+		// Another pane on the same thread writes to the same rollout
+		writeFile(t, rollout, event("task_started", "other")+event("task_started", "own")+event("task_complete", "other"))
+		if out := wait(); !strings.HasPrefix(out, "working") {
+			t.Errorf("%s: wait once another pane's turn ended = %q; want working", tt.name, out)
+		}
+		writeFile(t, rollout, event("task_started", "own")+event("task_complete", "own"))
 		wantOut := "working"
 		if tt.own {
 			wantOut = "idle"

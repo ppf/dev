@@ -268,7 +268,7 @@ func newStateCmd() *cobra.Command {
 			}
 			if codex && state == agent.Working {
 				hook.Codex = true
-				if hook.Rollout, err = agent.CodexRollout(c, pane, input); err != nil {
+				if hook.Rollout, hook.Turn, err = agent.CodexRollout(c, pane, input); err != nil {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
 				}
 			}

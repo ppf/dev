@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1128,8 +1129,8 @@ func TestReadCheckedCodexRateLimit(t *testing.T) {
 	}
 }
 
-// A working Codex whose turn ended without its Stop hook (a refusal, an error, Esc) settles idle only when its rollout's
-// last turn event is an end since its last hook and its input box is back; what its screen lacks proves nothing.
+// A working Codex whose turn ended without its Stop hook (a refusal, an error, Esc) settles idle only when its rollout
+// names the end of its own turn since its last hook and its input box is back; what its screen lacks proves nothing.
 func TestReadCheckedCodexTurnEndedWithoutHook(t *testing.T) {
 	prompted := time.Now().Add(-time.Minute).Truncate(time.Second)
 	event := func(after time.Duration, payload string) string {
@@ -1141,6 +1142,8 @@ func TestReadCheckedCodexTurnEndedWithoutHook(t *testing.T) {
 	settings := event(6*time.Second, `{"type":"thread_settings_applied"}`)
 	aborted := event(5*time.Second, `{"type":"turn_aborted","turn_id":"t2","reason":"interrupted"}`)
 	earlier := event(-10*time.Second, `{"type":"task_complete","turn_id":"t1","last_agent_message":"Done."}`)
+	other := event(-time.Second, `{"type":"task_started","turn_id":"t1"}`)
+	otherEnded := event(6*time.Second, `{"type":"task_complete","turn_id":"t1","last_agent_message":"Done."}`)
 	quoted := event(5*time.Second, `{"type":"agent_message","message":"\"type\":\"task_complete\""}`)
 
 	box := "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n  \x1b[2mgpt-6 medium · 84% context left\x1b[0m\n"
@@ -1149,6 +1152,7 @@ func TestReadCheckedCodexTurnEndedWithoutHook(t *testing.T) {
 	dialog := "• Working (30s • esc to interrupt)\n\n" + box + "\nPick one\n  Yes\n  No\n"
 	for _, tt := range []struct {
 		name, screen, rollout string
+		turn                  string // "t2" unless set, "none" for none recorded
 		active                time.Time
 		wantSettle            bool
 	}{
@@ -1163,6 +1167,11 @@ func TestReadCheckedCodexTurnEndedWithoutHook(t *testing.T) {
 		{name: "ended, a menu in the box's place", screen: "  Pick one\n› 1. Yes\n  2. No\n", rollout: started + refused},
 		{name: "only the turn before ended", screen: rested, rollout: earlier},
 		{name: "the next turn started", screen: rested, rollout: started + refused + event(7*time.Second, `{"type":"task_started","turn_id":"t3"}`)},
+		{name: "two panes on one rollout, the other's turn ended", screen: rested, rollout: other + started + otherEnded},
+		{name: "two panes on one rollout, both turns ended", screen: rested, rollout: other + started + refused + otherEnded, wantSettle: true},
+		{name: "two panes on one rollout, the other's whole turn after its own", screen: rested, rollout: started + refused + event(7*time.Second, `{"type":"task_started","turn_id":"t3"}`) + event(9*time.Second, `{"type":"task_complete","turn_id":"t3"}`), wantSettle: true},
+		{name: "its turn unknown", screen: rested, rollout: started + refused, turn: "none"},
+		{name: "its turn and the end's unknown", screen: rested, rollout: event(5*time.Second, `{"type":"task_complete"}`), turn: "none"},
 		{name: "its last line half written", screen: rested, rollout: started + refused + `{"timestamp":"2026-12-14T14:45:21.420Z","type":"event_msg","payl`},
 		{name: "its rollout gone", screen: rested},
 		{name: "a hook a moment ago", screen: rested, rollout: started + refused, active: time.Now()},
@@ -1182,8 +1191,9 @@ func TestReadCheckedCodexTurnEndedWithoutHook(t *testing.T) {
 			c := tmux.NewFake(func(args []string) (string, error) {
 				switch args[0] {
 				case "display-message":
-					if args[len(args)-1] == "#{@agent_codex_rollout}" {
-						return path + "\n", nil
+					if format := args[len(args)-1]; strings.Contains(format, "@agent_codex_rollout") {
+						turn := strings.TrimSuffix(cmp.Or(tt.turn, "t2"), "none")
+						return strings.NewReplacer("#{@agent_codex_turn}", turn, "#{@agent_codex_rollout}", path).Replace(format) + "\n", nil
 					}
 					return tmux.FormatRow(st.Command, st.State, st.StateCmd, st.Prompts, st.WaitingFor, st.Since, st.Session, st.Active), nil
 				case "capture-pane":

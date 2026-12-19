@@ -601,15 +601,16 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 		})
 	}
 	if agent.CodexCommand(st.Command) && st.Trusted() == agent.Working {
-		rollout, err := c.Run("display-message", "-p", "-t", pane, "#{"+agent.OptCodexRollout+"}")
+		out, err := c.Run("display-message", "-p", "-t", pane, "#{"+agent.OptCodexTurn+"} #{"+agent.OptCodexRollout+"}")
 		if err != nil {
 			return st, err
 		}
+		turn, rollout, _ := strings.Cut(strings.TrimSuffix(out, "\n"), " ")
 		return checkInterrupted(c, pane, st, true, func(capture string) bool {
 			if _, _, ok := screen.CodexRateLimit(capture); ok {
 				return true
 			}
-			return screen.CodexBox(capture) && agent.CodexTurnEnded(strings.TrimSuffix(rollout, "\n"), st.Active)
+			return screen.CodexBox(capture) && agent.CodexTurnEnded(rollout, turn, st.Active)
 		})
 	}
 	if !agent.ClaudeCommand(st.Command) {

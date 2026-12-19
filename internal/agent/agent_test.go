@@ -855,16 +855,21 @@ func TestCodexRollout(t *testing.T) {
 	self := strconv.Itoa(os.Getpid())
 	own, nested := self+" 100 dev\n100 1 codex\n", self+" 102 dev\n102 100 codex\n100 1 codex\n"
 	for _, tt := range []struct{ name, input, ps, want string }{
-		{"own", `{"session_id":"` + id + `","transcript_path":"` + path + `"}`, own, path},
-		{"a nested codex exec's", `{"session_id":"` + id + `","transcript_path":"` + path + `"}`, nested, ""},
-		{"a subagent's", `{"session_id":"` + id + `","transcript_path":"` + path + `","agent_id":"x"}`, own, ""},
-		{"another thread's", `{"session_id":"01a27503-ed82-7432-9d08-faecbad5e534","transcript_path":"` + path + `"}`, own, ""},
-		{"none kept", `{"session_id":"` + id + `","transcript_path":null}`, own, ""},
+		{"own", `{"session_id":"` + id + `","turn_id":"t1","transcript_path":"` + path + `"}`, own, path},
+		{"a nested codex exec's", `{"session_id":"` + id + `","turn_id":"t1","transcript_path":"` + path + `"}`, nested, ""},
+		{"a subagent's", `{"session_id":"` + id + `","turn_id":"t1","transcript_path":"` + path + `","agent_id":"x"}`, own, ""},
+		{"another thread's", `{"session_id":"01a27503-ed82-7432-9d08-faecbad5e534","turn_id":"t1","transcript_path":"` + path + `"}`, own, ""},
+		{"no turn id", `{"session_id":"` + id + `","transcript_path":"` + path + `"}`, own, ""},
+		{"none kept", `{"session_id":"` + id + `","turn_id":"t1","transcript_path":null}`, own, ""},
 	} {
 		processes = func() ([]byte, error) { return []byte(tt.ps), nil }
 		c := tmux.NewFake(func([]string) (string, error) { return "100\tcodex\n", nil })
-		if got, err := CodexRollout(c, "%1", []byte(tt.input)); got != tt.want || err != nil {
-			t.Errorf("%s: %q, %v; want %q", tt.name, got, err, tt.want)
+		wantTurn := ""
+		if tt.want != "" {
+			wantTurn = "t1"
+		}
+		if got, turn, err := CodexRollout(c, "%1", []byte(tt.input)); got != tt.want || turn != wantTurn || err != nil {
+			t.Errorf("%s: %q, turn %q, %v; want %q, turn %q", tt.name, got, turn, err, tt.want, wantTurn)
 		}
 	}
 }
