@@ -91,7 +91,7 @@ When a brief passes on a user's remark about facts or their reading of them (wha
 Large research and the mockup or build that follows it are separate orders: the second brief names the first one's findings file.
 Every brief to a worker also says how it knows it is done and when to stop:
 
-> Done when: <observable result and how to check it. For research, name the questions and evidence. For mockups, name the states and viewports>. Follow the standing retry and review rules. If the same error repeats without new evidence, stop repeating that approach. Investigate the cause and try another authorized approach if available. Finish independent work and checks. Ask before substituting a materially different result. In your final note, quote brief check results and report any blocker, what you tried and what remains unverified.
+> Done when: <observable result and how to check it yourself. For research, name the questions and evidence. For mockups, name the states and viewports>. Follow the standing retry and review rules. If the same error repeats without new evidence, stop repeating that approach. Don't guess: investigate the cause and try another allowed approach; if there is none, stop and report. Never work around a denied permission, a destructive step that needs a yes, or the task's scope: stop and ask. Finish independent work and checks first. Ask before substituting a materially different result. In your final note, quote the passing line of each check, not the whole log, and report any blocker, what you tried and what remains unverified.
 <!-- /boss-core:brief -->
 
 Every brief to a worker also carries the network rule (the Preconditions paragraph below has the general form):
