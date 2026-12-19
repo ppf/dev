@@ -50,8 +50,9 @@ type Bridge struct {
 	last   string
 	ended  bool
 	endDue time.Time
-	// lost is set while the event stream is down: the server's next turn can't be seen, so endDue ends none
-	lost bool
+	// down is set while the event stream is down, lost from then until a Resync with the stream back: the server's next
+	// turn can't be seen, so endDue ends none
+	down, lost bool
 	// unwritten tells the pane again of a turn's end it didn't get
 	unwritten func() error
 }
@@ -195,8 +196,11 @@ func (b *Bridge) Tick(now time.Time) error {
 	return b.finish()
 }
 
-// Lost says the event stream broke: until the next Resync a turn that waits for the server's next one isn't ended.
-func (b *Bridge) Lost() { b.lost = true }
+// Lost says the event stream broke: until a Resync after Back a turn that waits for the server's next one isn't ended.
+func (b *Bridge) Lost() { b.down, b.lost = true, true }
+
+// Back says the event stream is there again.
+func (b *Bridge) Back() { b.down = false }
 
 // start tells Effects of a new turn. The pane may still show the prompt of one whose end it didn't get: the next show
 // writes it anew.
@@ -212,13 +216,15 @@ func (b *Bridge) finish() error {
 	return b.tellEnd(func() error { return b.fx.Finished(last) })
 }
 
-// tellEnd tells Effects of a turn's end, and after a PaneError the next Tick does again.
+// tellEnd tells Effects of a turn's end, and after a PaneError the next Tick does again. What a subagent asked before
+// that is shown anew: the end cleared it.
 func (b *Bridge) tellEnd(end func() error) error {
 	err := end()
 	b.unwritten = nil
 	if errors.As(err, new(PaneError)) {
 		b.unwritten = end
 	}
+	b.stale = b.stale || b.shown() != ""
 	return err
 }
 
@@ -283,7 +289,8 @@ func (b *Bridge) Sessions() []string { return slices.Sorted(maps.Keys(b.tree)) }
 // permission requests and forms. A turn that ended meanwhile ends, after the subagentGrace if a subagent may have ended
 // last, and one that started starts.
 func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Permission, forms []Form, at time.Time) error {
-	b.lost = false
+	b.lost = b.down
+	missed := slices.ContainsFunc(sessions, func(id string) bool { return !b.tree[id] })
 	for _, id := range sessions {
 		b.tree[id] = true
 	}
@@ -296,8 +303,8 @@ func (b *Bridge) Resync(sessions []string, running map[string]bool, pending []Pe
 	}
 	if wasBusy && len(now) == 0 {
 		delete(b.running, b.Root)
-		if len(b.running) > 0 {
-			// The last subagent's end was missed
+		if missed || len(b.running) > 0 {
+			// The last subagent's end was missed, maybe its start too
 			b.ended, b.endDue = true, at.Add(subagentGrace)
 		}
 		if !at.Before(b.endDue) {
