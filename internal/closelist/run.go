@@ -259,7 +259,7 @@ func (r observation) close(c *tmux.Client, now time.Time, h history, log func(lo
 		return refusal
 	}
 	unasked := control.Unasked{Rest: r.rest, Last: func(kill func() error) error {
-		return r.box.Hold(func() error {
+		return checked.box.Hold(func() error {
 			if why := checked.again(); why != "" {
 				refusal = errors.New(why)
 			} else if m, err := mode(); err != nil {

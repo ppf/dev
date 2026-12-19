@@ -413,6 +413,28 @@ func TestActionKillNowGuardedUnknown(t *testing.T) {
 	}
 }
 
+// Guard.Last refusing without running the kill must not call Gone, even if the session closes concurrently.
+func TestActionKillNowGuardLastRefused(t *testing.T) {
+	refused := errors.New("last refused")
+	for _, others := range [][]string{nil, {"a"}} {
+		w := &actWorld{sessions: append(slices.Clone(others), "b")}
+		c := tmux.NewFake(func(args []string) (string, error) {
+			if args[0] == "has-session" {
+				t.Errorf("others %v: has-session called after Guard.Last refused: %v", others, args)
+				return "", &tmux.Error{Stderr: "can't find session: b", Err: exec.Command("false").Run()}
+			}
+			return w.run(args)
+		})
+		killed, record, err := killNow(c, "/dev/tty1", "a", "b", Ended{Guard: &Guard{
+			Pane: "%1", If: "1", Session: "$1",
+			Last: func(func() error) error { return refused },
+		}})
+		if killed || record != "" || !errors.Is(err, refused) {
+			t.Errorf("others %v: killNow = %t, %q, %v; want false, \"\", %v", others, killed, record, err, refused)
+		}
+	}
+}
+
 // After a guarded kill only tmux's own word says it is gone, for the guard's session id and for the name; after any
 // other, any exit status but that of a call killed at its time limit.
 func TestGone(t *testing.T) {

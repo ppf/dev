@@ -163,11 +163,15 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 		}
 	}()
 	// Logged before the kill, which may take this process with it; a kill that fails leaves the line
+	ran := false
 	kill := func() error {
 		if e.log {
 			logClose(c, client, record)
 		}
-		run := func() error { return killSession(c, target, order, e.Guard) }
+		run := func() error {
+			ran = true
+			return killSession(c, target, order, e.Guard)
+		}
 		if e.Guard != nil && e.Guard.Last != nil {
 			return e.Guard.Last(run)
 		}
@@ -176,6 +180,9 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 	if isLast(order, target) {
 		// No session left: nothing to switch to or select
 		err = kill()
+		if !ran {
+			return false, record, err
+		}
 		// The kill may have hit the tmux command running it, in target's pane; a guarded one may not have killed
 		if err != nil || e.Guard != nil {
 			gone, unknown := Gone(c, target, e.Guard)
@@ -206,6 +213,9 @@ func killNow(c *tmux.Client, client, current, target string, e Ended) (killed bo
 	// has-session below decides whether it is gone; killErr matters only if not. A has-session killed at its time limit
 	// (a hung server) says nothing: the session counts as open, its worktree must stay
 	killErr := kill()
+	if !ran {
+		return false, record, killErr
+	}
 	if e.Guard != nil {
 		// It may have refused: only tmux's own word says it is gone
 		gone, unknown := Gone(c, target, e.Guard)

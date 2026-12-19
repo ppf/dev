@@ -398,6 +398,32 @@ func TestKillWorkerGuarded(t *testing.T) {
 	}
 }
 
+// Guard.Last refusing without running the kill leaves the worker unkilled without calling Gone, even if the session
+// disappears concurrently.
+func TestKillWorkerGuardLastRefused(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	refused := errors.New("last refused")
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "list-sessions":
+			return tmuxRows(args, "w", "boss"), nil
+		case "has-session":
+			t.Errorf("has-session called after Guard.Last refused: %v", args)
+			return "", &tmux.Error{Stderr: "can't find session", Err: exec.Command("false").Run()}
+		case "list-clients", "switch-client", "detach-client", "kill-session":
+			t.Errorf("a guarded kill ran %v", args)
+		}
+		return "", nil
+	})
+	dir, killed, err := killWorker(c, "w", "boss", sidebar.Ended{Guard: &sidebar.Guard{
+		Pane: "%2", If: "1", Session: "$7",
+		Last: func(func() error) error { return refused },
+	}})
+	if dir != "" || killed || !errors.Is(err, refused) {
+		t.Errorf("killWorker = %q, %v, %v; want \"\", false, %v", dir, killed, err, refused)
+	}
+}
+
 // A rest that is no number makes no kill condition: its text would go into a tmux format as it is.
 func TestRestGuard(t *testing.T) {
 	a := Agent{Session: "w", Pane: "%2"}

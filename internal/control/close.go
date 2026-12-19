@@ -1001,6 +1001,9 @@ func killWorker(c *tmux.Client, session, to string, record sidebar.Ended) (dir s
 	if err == nil {
 		return dir, true, nil
 	}
+	if record.Guard != nil && dir == "" {
+		return "", false, fmt.Errorf("killing %s: %w", session, err)
+	}
 	if gone, _ := sidebar.Gone(c, session, record.Guard); gone {
 		return dir, true, fmt.Errorf("killed %s, but its worktree remains: %w", session, err)
 	}

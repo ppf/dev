@@ -1,6 +1,7 @@
 package control
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1246,6 +1247,92 @@ func TestReadCheckedCodexRateLimit(t *testing.T) {
 			}
 			if !tt.wantSettle && (err == nil || st.State != "working") {
 				t.Fatalf("settled = %v, state = %q; want error and working", err, st.State)
+			}
+		})
+	}
+}
+
+// A working Codex whose turn ended without its Stop hook (a refusal, an error, Esc) settles idle only when its rollout
+// names the end of its own turn since its last hook and its input box is back; what its screen lacks proves nothing.
+func TestReadCheckedCodexTurnEndedWithoutHook(t *testing.T) {
+	prompted := time.Now().Add(-time.Minute).Truncate(time.Second)
+	event := func(after time.Duration, payload string) string {
+		return `{"timestamp":"` + prompted.Add(after).UTC().Format("2006-01-02T15:04:05.000Z") + `","type":"event_msg","payload":` + payload + "}\n"
+	}
+	started := event(-200*time.Millisecond, `{"type":"task_started","turn_id":"t2"}`)
+	finished := event(5*time.Second, `{"type":"task_complete","turn_id":"t2","last_agent_message":"Done."}`)
+	refused := event(5*time.Second, `{"type":"task_complete","turn_id":"t2","last_agent_message":null,"error":{"message":"This content was flagged for possible cybersecurity risk.","codex_error_info":"cyber_policy"}}`)
+	settings := event(6*time.Second, `{"type":"thread_settings_applied"}`)
+	aborted := event(5*time.Second, `{"type":"turn_aborted","turn_id":"t2","reason":"interrupted"}`)
+	earlier := event(-10*time.Second, `{"type":"task_complete","turn_id":"t1","last_agent_message":"Done."}`)
+	other := event(-time.Second, `{"type":"task_started","turn_id":"t1"}`)
+	otherEnded := event(6*time.Second, `{"type":"task_complete","turn_id":"t1","last_agent_message":"Done."}`)
+	quoted := event(5*time.Second, `{"type":"agent_message","message":"\"type\":\"task_complete\""}`)
+
+	box := "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n  \x1b[2mgpt-6 medium · 84% context left\x1b[0m\n"
+	rested := "■ This content was flagged for possible cybersecurity risk.\n\n" + box
+	wrapped := "• Working (30s • esc to\n  interrupt)\n\n" + box
+	dialog := "• Working (30s • esc to interrupt)\n\n" + box + "\nPick one\n  Yes\n  No\n"
+	for _, tt := range []struct {
+		name, screen, rollout string
+		turn                  string // "t2" unless set, "none" for none recorded
+		active                time.Time
+		wantSettle            bool
+	}{
+		{name: "refused", screen: rested, rollout: earlier + started + refused + settings, wantSettle: true},
+		{name: "interrupted", screen: rested, rollout: started + aborted, wantSettle: true},
+		{name: "finished", screen: "• Done.\n\n" + box, rollout: started + finished, wantSettle: true},
+		{name: "refused in a narrow pane", screen: "■ This content was\n  flagged for possible\n\n\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do\x1b[0m\n\n  \x1b[2mgpt-6 medium\x1b[0m\n", rollout: started + refused, wantSettle: true},
+		{name: "working, its hint wrapped", screen: wrapped, rollout: earlier + started},
+		{name: "working, its hint cut off", screen: "• Running the tests\n\n" + box, rollout: earlier + started + quoted},
+		{name: "working, a dialog below its box", screen: dialog, rollout: earlier + started},
+		{name: "ended, a dialog below its box", screen: dialog, rollout: started + refused},
+		{name: "ended, a menu in the box's place", screen: "  Pick one\n› 1. Yes\n  2. No\n", rollout: started + refused},
+		{name: "only the turn before ended", screen: rested, rollout: earlier},
+		{name: "the next turn started", screen: rested, rollout: started + refused + event(7*time.Second, `{"type":"task_started","turn_id":"t3"}`)},
+		{name: "two panes on one rollout, the other's turn ended", screen: rested, rollout: other + started + otherEnded},
+		{name: "two panes on one rollout, both turns ended", screen: rested, rollout: other + started + refused + otherEnded, wantSettle: true},
+		{name: "two panes on one rollout, the other's whole turn after its own", screen: rested, rollout: started + refused + event(7*time.Second, `{"type":"task_started","turn_id":"t3"}`) + event(9*time.Second, `{"type":"task_complete","turn_id":"t3"}`), wantSettle: true},
+		{name: "a later turn without an id started and ended", screen: rested, rollout: started + refused + event(7*time.Second, `{"type":"task_started"}`) + event(9*time.Second, `{"type":"task_complete"}`)},
+		{name: "its turn unknown", screen: rested, rollout: started + refused, turn: "none"},
+		{name: "its turn and the end's unknown", screen: rested, rollout: event(5*time.Second, `{"type":"task_complete"}`), turn: "none"},
+		{name: "its last line half written", screen: rested, rollout: started + refused + `{"timestamp":"2026-12-14T14:45:21.420Z","type":"event_msg","payl`},
+		{name: "its rollout gone", screen: rested},
+		{name: "a hook a moment ago", screen: rested, rollout: started + refused, active: time.Now()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "rollout.jsonl")
+			if tt.rollout != "" {
+				if err := os.WriteFile(path, []byte(tt.rollout), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.active.IsZero() {
+				tt.active = prompted
+			}
+			active := strconv.FormatInt(tt.active.Unix(), 10)
+			st := Status{Command: "codex", State: "working", StateCmd: "codex", Prompts: "3", Since: active, Active: active}
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "display-message":
+					if format := args[len(args)-1]; strings.Contains(format, "@agent_codex_rollout") {
+						turn := strings.TrimSuffix(cmp.Or(tt.turn, "t2"), "none")
+						return strings.NewReplacer("#{@agent_codex_turn}", turn, "#{@agent_codex_rollout}", path).Replace(format) + "\n", nil
+					}
+					return tmux.FormatRow(st.Command, st.State, st.StateCmd, st.Prompts, st.WaitingFor, st.Since, st.Session, st.Active), nil
+				case "capture-pane":
+					if !slices.Contains(args, "-e") {
+						return ansi.Strip(tt.screen), nil
+					}
+					return tt.screen, nil
+				case "if-shell":
+					st.State = "idle"
+				}
+				return "", nil
+			})
+			err := settled(c, Agent{Session: "dev-w1", Pane: "%1"})
+			if tt.wantSettle != (err == nil) || tt.wantSettle != (st.State == "idle") {
+				t.Errorf("settled = %v, state %q; want settled %v", err, st.State, tt.wantSettle)
 			}
 		})
 	}

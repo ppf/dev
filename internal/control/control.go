@@ -574,7 +574,9 @@ func ReadStatus(c *tmux.Client, pane string) (Status, error) {
 // ends its turn (an agy question only after its PostToolUse). For a decision, its own input box back at the bottom (screen.ClaudeState, screen.AgyBox) means no dialog
 // is open; the state it shows, idle or working, is recorded and returned. A working pane showing its turn
 // interrupted (screen.ClaudeInterrupted, screen.AgyInterrupted) is recorded idle, as is a not ready one (agent.Cleared)
-// showing its empty input box.
+// showing its empty input box. So is a working Codex pane showing its usage limit, or its input box once its rollout
+// says the turn ended (agent.CodexTurnEnded): Codex runs no Stop hook for a refusal, an error or Esc. A missing
+// "Working" row proves nothing: Codex hides it mid-turn, a narrow pane wraps it.
 func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 	st, err := ReadStatus(c, pane)
 	if err != nil {
@@ -585,7 +587,7 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 		return st, nil // no dialog on its screen
 	}
 	if agent.AgyCommand(st.Command) && st.Trusted() == agent.Working {
-		return checkInterrupted(c, pane, st, screen.AgyInterrupted)
+		return checkInterrupted(c, pane, st, false, screen.AgyInterrupted)
 	}
 	if agent.AgyCommand(st.Command) && agent.Deciding(st.Trusted(), st.WaitingFor) {
 		// A declined or cancelled permission prompt fires no hook; a question's answer or skip does (PostToolUse), but
@@ -606,16 +608,23 @@ func ReadChecked(c *tmux.Client, pane string) (Status, error) {
 		})
 	}
 	if agent.CodexCommand(st.Command) && st.Trusted() == agent.Working {
-		return checkInterrupted(c, pane, st, func(capture string) bool {
-			_, _, ok := screen.CodexRateLimit(capture)
-			return ok
+		out, err := c.Run("display-message", "-p", "-t", pane, "#{"+agent.OptCodexTurn+"} #{"+agent.OptCodexRollout+"}")
+		if err != nil {
+			return st, err
+		}
+		turn, rollout, _ := strings.Cut(strings.TrimSuffix(out, "\n"), " ")
+		return checkInterrupted(c, pane, st, true, func(capture string) bool {
+			if _, _, ok := screen.CodexRateLimit(capture); ok {
+				return true
+			}
+			return screen.CodexBox(capture) && agent.CodexTurnEnded(rollout, turn, st.Active)
 		})
 	}
 	if !agent.ClaudeCommand(st.Command) {
 		return st, nil
 	}
 	if st.Trusted() == agent.Working {
-		return checkInterrupted(c, pane, st, screen.ClaudeInterrupted)
+		return checkInterrupted(c, pane, st, false, screen.ClaudeInterrupted)
 	}
 	if st.Trusted() == agent.Waiting && st.WaitingFor == agent.NotReady {
 		ready, err := emptyBox(c, pane)
@@ -693,11 +702,16 @@ func checkDialog(c *tmux.Client, pane string, st Status, shows func(capture stri
 // checkInterrupted records working pane st idle when its screen shows its turn ended without a hook
 // (interrupted: Esc, or for agy also a declined permission prompt). Not within dialogGrace of its last hook
 // (agent.OptActive): a new prompt's may run before the agent draws the prompt, under the last turn's "Interrupted".
-func checkInterrupted(c *tmux.Client, pane string, st Status, interrupted func(string) bool) (Status, error) {
+// styled captures the screen with its colours (capture-pane -e).
+func checkInterrupted(c *tmux.Client, pane string, st Status, styled bool, interrupted func(string) bool) (Status, error) {
 	if sec, err := strconv.ParseInt(st.Active, 10, 64); err == nil && now().Sub(time.Unix(sec, 0)) < dialogGrace {
 		return st, nil
 	}
-	capture, err := c.Run("capture-pane", "-p", "-t", pane)
+	args := []string{"capture-pane", "-p", "-t", pane}
+	if styled {
+		args = slices.Insert(args, 2, "-e")
+	}
+	capture, err := c.Run(args...)
 	if err != nil || !interrupted(capture) {
 		return st, err
 	}

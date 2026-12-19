@@ -268,6 +268,12 @@ func newStateCmd() *cobra.Command {
 					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: cost: "+err.Error())
 				}
 			}
+			if codex && state == agent.Working {
+				hook.Codex = true
+				if hook.Rollout, hook.Turn, err = agent.CodexRollout(c, pane, input); err != nil {
+					fmt.Fprintln(cmd.ErrOrStderr(), "❌ dev state: "+err.Error())
+				}
+			}
 			recErr := agent.Record(c, pane, state, session, hook)
 			// The notes are already out of the inbox: print them even if Record failed. Claude and Codex may ignore the
 			// output of a hook that fails with it, so notes dev can give again then do
