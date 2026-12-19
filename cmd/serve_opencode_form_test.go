@@ -77,6 +77,8 @@ func TestOpenCodeFormNotWhole(t *testing.T) {
 		"two labels shown alike": {`{"value":"Diff","label":"Diff","description":"Show diff"},{"value":"Code","label":"Code","description":"Show code"}`,
 			`{"value":"Diff[U+200B]","label":"Diff[U+200B]","description":"Show diff"},{"value":"Diff\u200b","label":"Diff\u200b","description":"Show code"}`},
 		"two questions shown alike": {`"title":"Extras","description":"Pick extra rows"`, `"title":"Style ","description":"Which  output style?"`},
+		"two questions that read alike": {styleForm[strings.Index(styleForm, `{"key":"q0"`):], `{"key":"q0","title":"Prod","description":"db: Restart?","type":"string","custom":true},
+			{"key":"q1","title":"Prod: db","description":"Restart?","type":"string","custom":true}]}`},
 		"two labels an emoji's selector apart": {`{"value":"Diff","label":"Diff","description":"Show diff"},{"value":"Code","label":"Code","description":"Show code"}`,
 			`{"value":"❤","label":"❤","description":"Show diff"},{"value":"❤\ufe0f","label":"❤\ufe0f","description":"Show code"}`},
 		"a title over the card's own":   {`"title":"Questions"`, `"title":"` + strings.Repeat("x", maxOpenCodeNote+1) + `"`},
@@ -290,7 +292,12 @@ func TestOpenCodeFormMarkOutlivesPermission(t *testing.T) {
 	if res, err := reply(formReply(d, picks...), testPhone, yes); err != nil || res.Result != pageask.Taken || len(p.replies) != 2 {
 		t.Errorf("a second reply = %+v, %v; sent %q", res, err, p.replies)
 	}
-	if p.answered != "per_1" || p.formAnswered != "frm_1" {
+	p.forms = strings.Replace(p.forms, "frm_1", "frm_2", 1)
+	p.form = "ses_kid frm_2"
+	if res, err := reply(formReply(p.shown(t), picks...), testPhone, yes); err != nil || res.Result != pageask.Sent {
+		t.Errorf("the next form = %+v, %v", res, err)
+	}
+	if p.answered != "per_1" || p.formAnswered != "frm_2" {
 		t.Errorf("marks: permission %q, form %q", p.answered, p.formAnswered)
 	}
 }

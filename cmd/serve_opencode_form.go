@@ -140,14 +140,17 @@ func formWhole(f opencode.Form) bool {
 	look := func(text string) string {
 		return strings.ReplaceAll(strings.Join(strings.Fields(markUnseen(text)), " "), "\ufe0f", "")
 	}
-	// Two questions the card shows alike could be answered for one another
-	keys, asked := map[string]bool{}, map[[2]string]bool{}
+	// Two questions the card shows alike (askTitle in manager.js) could be answered for one another
+	keys, asked := map[string]bool{}, map[string]bool{}
 	for _, field := range f.Fields {
 		if field.Key == "" || keys[field.Key] || field.Description == "" || field.Type != formOne && field.Type != formMany ||
 			len(field.Options) == 0 && !field.Custom || long(field.Title, field.Description) {
 			return false
 		}
-		shown := [2]string{look(field.Title), look(field.Description)}
+		shown := look(field.Description)
+		if field.Title != "" {
+			shown = look(field.Title) + ": " + shown
+		}
 		if asked[shown] {
 			return false
 		}
