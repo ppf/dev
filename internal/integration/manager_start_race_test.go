@@ -42,7 +42,7 @@ while IFS= read -r line; do :; done
 		results := make([]string, 2)
 		for i := range results {
 			wg.Go(func() {
-				out, errOut, st := runDev(env, "", "boss", "manager", "--background", "--auto-started", "--no-serve", "--timeout", "30s")
+				out, errOut, st := runDev(env, "", "boss", "manager", "--background", "--auto-started", "--no-serve", "--timeout", "30s", "--model", "opus")
 				results[i] = "exit " + st + ": " + strings.TrimSpace(out+" "+errOut)
 			})
 		}

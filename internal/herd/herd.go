@@ -614,6 +614,11 @@ func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, cod
 	if kind != "" && kind != agent.Claude {
 		launch = append(launch, ";", "set-option", "-t", target, OptAgent, kind)
 	}
+	// Model and effort too: a start that loses a race for the name compares against them at once
+	if set := start.SetOptions(target); set != nil {
+		launch = append(launch, ";")
+		launch = append(launch, set...)
+	}
 	if agyPrompt != "" {
 		launch = append(launch, ";", "set-option", "-p", "-t", target, inbox.OptAgyPrompt, agyPrompt)
 	}
@@ -632,9 +637,6 @@ func createWithCodexHome(c *tmux.Client, session, project, dir, kind string, cod
 	}
 	claude, ident := parseLaunchOutput(out)
 	err = sidebar.MarkBossStart(c, session)
-	if set := start.SetOptions(target); set != nil {
-		run(set...)
-	}
 	previews := run("split-window", "-t", claude, "-h", "-l", strconv.Itoa(previewsPct)+"%", "-c", dir, "-PF", "#{pane_id}", previewsCommand(dir, exe))
 	if err == nil {
 		err = bind(c, target, exe, claude, previews)
