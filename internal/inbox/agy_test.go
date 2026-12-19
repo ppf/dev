@@ -353,6 +353,75 @@ func TestAgyPermissionIgnoresAutoRunSafetyCheckProse(t *testing.T) {
 	}
 }
 
+func TestAgyPermissionOnPage(t *testing.T) {
+	shellPrompt := strings.Join([]string{
+		"● Bash(echo one) (ctrl+o to expand)",
+		"",
+		"Command",
+		strings.Repeat("─", 40),
+		"",
+		"Requesting permission for:",
+		"   echo one",
+		"",
+		"Run this command?",
+		"> 1. Yes, run command",
+		"  2. No, cancel",
+		"",
+		"  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+		"esc to cancel   accept-edits · Gemini Neon · low",
+	}, "\n") + "\n"
+
+	for _, tt := range []struct {
+		name     string
+		onPage   func() (bool, error)
+		wantPage bool
+	}{
+		{"on page", func() (bool, error) { return true, nil }, true},
+		{"not on page", func() (bool, error) { return false, nil }, false},
+		{"nil callback", nil, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			r := newPageRig(t, false)
+			r.watch("%2", 0)
+			w := r.byID["%3"]
+			w["pane_current_command"], w["@agent_cmd"], w["@agent_since"], w["@agent_prompts"], w["@agent_active"] = "agy", "agy", r.ts(0), "1", r.ts(0)
+			var claim string
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "if-shell":
+					setCmd := args[len(args)-1]
+					if _, after, ok := strings.Cut(setCmd, "@agent_agy_claim "); ok {
+						claim = strings.Fields(after)[0]
+					}
+					w["@agent_state"], w["@agent_waiting_for"], w["@agent_since"] = "waiting", "permission_prompt", r.ts(time.Second)
+					return "", nil
+				case "display-message":
+					if args[len(args)-1] == "#{@agent_agy_claim}" {
+						return claim + "\n", nil
+					}
+				}
+				return r.client.Run(args...)
+			})
+			st := control.Status{Since: r.ts(0), Prompts: "1", Active: r.ts(0)}
+			recorded, _ := AgyPermissionOnPage(c, r.clock(time.Second), "%3", st, shellPrompt, tt.onPage)
+			if !recorded {
+				t.Fatal("AgyPermissionOnPage = false, want true")
+			}
+			bt, err := r.box("%2").Take()
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := bt.String()
+			wantSub := "the user can answer it on the /manager page"
+			if strings.Contains(got, wantSub) != tt.wantPage {
+				t.Errorf("boss inbox = %q, want on-page=%v", got, tt.wantPage)
+			}
+		})
+	}
+}
+
 func TestWatchAgyAutoRunSafetyCheckNotifiesImmediately(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())

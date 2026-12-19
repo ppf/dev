@@ -262,17 +262,23 @@ func agyDialogParts(screen string) (title, body string, ok bool) {
 	if lastOpt < 0 {
 		return "", "", false
 	}
-	firstOpt, hasCursor := -1, false
+	shellDeny := strings.HasSuffix(plain[lastOpt], ". No, cancel")
+	firstOpt, hasCursor, crossedBlank := -1, false, false
 	for i := lastOpt; i >= 0 && i >= lastOpt-40; i-- {
 		l := plain[i]
-		if l == "" || agyRule(l) {
+		if agyRule(l) || (l == "" && !shellDeny) {
 			break
+		}
+		if l == "" {
+			crossedBlank = true
+			continue
 		}
 		if agyNumbered(l) {
 			if strings.HasPrefix(l, "> ") {
 				hasCursor = true
 			}
-			if strings.HasPrefix(strings.TrimPrefix(l, "> "), "1.") {
+			trimmed := strings.TrimPrefix(l, "> ")
+			if trimmed == "1. Yes, run command" || (!crossedBlank && strings.HasPrefix(trimmed, "1.")) {
 				firstOpt = i
 				break
 			}

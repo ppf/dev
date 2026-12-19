@@ -31,23 +31,43 @@ func agyPermissionMessage(q agent.Question) string {
 // (agent.AgyPermission), and gives its boss the needs-a-decision note and the user the notification that Claude's
 // Notification hook would. recorded=false when the screen shows none or the pane moved on meanwhile.
 func AgyPermission(c *tmux.Client, clk control.Clock, pane string, st control.Status, capture string) (recorded bool, err error) {
+	return AgyPermissionOnPage(c, clk, pane, st, capture, nil)
+}
+
+// AgyPermissionOnPage is AgyPermission, calling onPage (after recording the question on pane, unless pane is a
+// private call) to decide whether the boss's note carries OnPageField.
+func AgyPermissionOnPage(c *tmux.Client, clk control.Clock, pane string, st control.Status, capture string, onPage func() (bool, error)) (recorded bool, err error) {
 	tool, what, title, ok := screen.AgyPermission(capture)
 	if !ok {
 		return false, nil
 	}
-	if call, err := CallPane(c, pane); err != nil {
+	call, err := CallPane(c, pane)
+	if err != nil {
 		return false, err
-	} else if call {
+	}
+	if call {
 		tool, what, title = "private call", "", "approval required"
 	}
 	q, recorded, err := agent.AgyPermission(c, pane, st.Since, st.Prompts, st.Active, tool, what, title)
 	if !recorded || err != nil {
 		return false, err
 	}
-	input, err := json.Marshal(map[string]string{"hook_event_name": "Notification", "notification_type": agent.PermissionPrompt,
-		"title": "Needs approval", "message": agyPermissionMessage(q)})
-	if err != nil {
-		return true, err
+	fields := map[string]string{
+		"hook_event_name":   "Notification",
+		"notification_type": agent.PermissionPrompt,
+		"title":             "Needs approval",
+		"message":           agyPermissionMessage(q),
 	}
-	return true, errors.Join(WorkerHook(c, clk, pane, input), notify.Run(c, pane, input, os.Getenv("__CFBundleIdentifier")))
+	var pageErr error
+	if !call && onPage != nil {
+		var on bool
+		if on, pageErr = onPage(); on {
+			fields[OnPageField] = "1"
+		}
+	}
+	input, err := json.Marshal(fields)
+	if err != nil {
+		return true, errors.Join(pageErr, err)
+	}
+	return true, errors.Join(pageErr, WorkerHook(c, clk, pane, input), notify.Run(c, pane, input, os.Getenv("__CFBundleIdentifier")))
 }

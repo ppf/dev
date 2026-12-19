@@ -1,0 +1,40 @@
+
+      \x1b[38;5;179m▄\x1b[38;5;208m\x1b[48;5;208m▀\x1b[38;5;203m\x1b[48;5;209m▀\x1b[49m▄\x1b[39m        \x1b[1m\x1b[94mAntigravity CLI 1.6.1\x1b[0m
+     \x1b[38;5;149m\x1b[48;5;113m▀\x1b[38;5;143m\x1b[48;5;107m▀\x1b[38;5;173m\x1b[48;5;173m▀\x1b[38;5;209m\x1b[48;5;209m▀\x1b[38;5;203m\x1b[48;5;167m▀▀\x1b[39m\x1b[49m       \x1b[90muser@example.com (Plan)\x1b[39m
+    \x1b[38;5;107m\x1b[48;5;113m▀\x1b[38;5;71m\x1b[48;5;72m▀\x1b[38;5;72m\x1b[48;5;68m▀\x1b[38;5;67m\x1b[49m▀\x1b[38;5;103m▀\x1b[38;5;98m\x1b[48;5;68m▀\x1b[38;5;97m\x1b[48;5;62m▀\x1b[38;5;132m\x1b[48;5;97m▀\x1b[39m\x1b[49m      \x1b[90mGemini Neon (Low)\x1b[39m
+   \x1b[38;5;78m▄\x1b[48;5;74m▀\x1b[38;5;73m▀\x1b[39m\x1b[49m    \x1b[38;5;68m\x1b[48;5;69m▀▀\x1b[49m▄\x1b[39m     \x1b[90m/tmp/agy-cap/work\x1b[39m
+  \x1b[38;5;75m▄\x1b[38;5;79m\x1b[48;5;75m▀\x1b[38;5;75m\x1b[49m▀\x1b[39m      \x1b[38;5;69m▀\x1b[48;5;69m▀\x1b[49m▄\x1b[39m
+
+\x1b[90m────────────────────────────────────────────────────────────
+\x1b[1m\x1b[34m> Use your file view tool, not the shell: read /tmp/agy-cap/outside/read.txt. Nothing else.\x1b[0m
+
+\x1b[90m●\x1b[39m \x1b[1m\x1b[33mRead\x1b[0m\x1b[37m(/tmp/agy-cap/outside/read.txt)\x1b[39m \x1b[37m(ctrl+o to expand)\x1b[39m
+
+\x1b[90m────────────────────────────────────────────────────────────
+\x1b[1m\x1b[34m> Use your file write tool, not the shell: create /tmp/agy-cap/outside/new.txt containing the word hello. Nothing else.\x1b[0m
+
+\x1b[90m●\x1b[39m \x1b[1m\x1b[33mCreate\x1b[0m\x1b[37m(/tmp/agy-cap/outside/new.txt)\x1b[39m \x1b[37m(ctrl+o to expand)\x1b[39m
+
+\x1b[90m────────────────────────────────────────────────────────────
+\x1b[1m\x1b[34m> Use your file edit tool, not the shell: in /tmp/agy-cap/outside/read.txt replace the word changed with edited.\x1b[0m
+\x1b[1m\x1b[34m  Nothing else.\x1b[0m
+
+\x1b[33m●\x1b[39m \x1b[1m\x1b[33mEdit\x1b[0m\x1b[37m(/tmp/agy-cap/outside/read.txt)\x1b[39m \x1b[37m(ctrl+o to expand)\x1b[39m
+
+
+\x1b[1m\x1b[33mPending edit\x1b[0m
+\x1b[90m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+\x1b[1m\x1b[37m/private/tmp/agy-cap/outside/read.txt\x1b[0m  \x1b[32m+1\x1b[39m \x1b[31m-1\x1b[39m
+\x1b[37m  \x1b[90m1 \x1b[39m\x1b[48;5;131m \x1b[31m-  \x1b[39mchanged
+\x1b[37m\x1b[49m  \x1b[90m1 \x1b[39m\x1b[48;5;65m \x1b[32m+  \x1b[39medited
+\x1b[37m\x1b[49mReason: outside workspace\x1b[39m
+
+\x1b[1mAccept this file edit?\x1b[0m
+\x1b[94m> 1. Yes, accept this change\x1b[39m
+  2. Yes, and always allow non-workspace access
+  3. No, reject this change
+
+  \x1b[1m\x1b[94m↑/↓\x1b[0m\x1b[90m Navigate · \x1b[1m\x1b[94mf\x1b[0m\x1b[90m full diff\x1b[39m
+\x1b[33mEsc disabled during file edits — press 1 to accept or 3 to reject.\x1b[39m
+\x1b[90mesc to cancel\x1b[39m                                            \x1b[32maccept-edits\x1b[2m\x1b[39m · Gemini Neon · low · \x1b[0m\x1b[33m⚑ 1 needs you\x1b[2m\x1b[39m · alt+[ agents
