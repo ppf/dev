@@ -41,8 +41,10 @@ type AuditEntry struct {
 	Pick        string    `json:"pick,omitempty"`
 	DecisionSeq uint64    `json:"decision_seq,omitempty"`
 	RequestID   string    `json:"request_id,omitempty"`
-	Source      string    `json:"source,omitempty"`
-	Error       string    `json:"error,omitempty"`
+	// Commit is the one GitHub's checks were read for.
+	Commit string `json:"commit,omitempty"`
+	Source string `json:"source,omitempty"`
+	Error  string `json:"error,omitempty"`
 }
 
 // AuditPath returns $XDG_STATE_HOME/dev/auto-mode-audit.jsonl.

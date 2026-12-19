@@ -168,6 +168,7 @@ type Item struct {
 	ClearOffer   bool          `json:"clear_offer,omitempty"`
 	OpenBot      *askRef       `json:"openbot,omitempty"`
 	Type         string        `json:"type,omitempty"`          // an ask's decision type (Types), given by its own boss
+	Action       string        `json:"action,omitempty"`        // what Auto Mode would do by answering an ask (config.KnownAutoModeActions), named by its own boss
 	ChatDelivery *ChatDelivery `json:"chat_delivery,omitempty"` // recoverable boss-delivery record persisted atomically with chat closure
 	Origin       *Origin       `json:"origin,omitempty"`        // non-default provenance (e.g. OpenBot agent); immutable once set
 	ClosedBy     *Origin       `json:"closed_by,omitempty"`     // the bot that ticked it (dev bot todo done), its reason in Result
@@ -430,6 +431,7 @@ type Shown struct {
 	// ClearOffer: dev's own offer to clear the manager, which a paired page's pick runs
 	ClearOffer bool   `json:"clear_offer,omitempty"`
 	Type       string `json:"type,omitempty"`
+	Action     string `json:"action,omitempty"` // an open ask's Item.Action
 	// UncheckedByManager: an open draft ask shown while the manager session is closed
 	UncheckedByManager bool    `json:"unchecked_by_manager,omitempty"`
 	Origin             *Origin `json:"origin,omitempty"`
@@ -1170,7 +1172,7 @@ func (s Store) readList(now time.Time, strictDone bool) (List, error) {
 		if it.PartOf == 0 {
 			it.PartOf = partner(f.Items, it.ID)
 		}
-		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due}
+		sh := Shown{ID: it.ID, Text: it.Text, On: it.On, Session: it.Session, Link: it.Link, Done: it.Done != 0, Until: it.Until, Options: it.Options, Context: it.Context, Details: it.Details, Result: it.Result, DoneBy: it.DoneBy, Answer: it.Answer, ViaChannel: it.ViaChannel, Added: it.Added, Created: it.Created, DoneAt: it.Done, DoneOn: it.DoneOn, Ends: it.Ends, Started: it.Started, Quiet: it.Quiet, NoDetails: it.NoDetails, Doing: it.Doing, Progress: it.Doing.Progress(), PartOf: it.PartOf, Key: it.Key, From: it.From, FromKey: it.FromKey, UpdatedFrom: it.UpdatedFrom, UpdatedFromKey: it.UpdatedFromKey, UpdatedAt: it.UpdatedAt, For: it.For, Obvious: it.Obvious, Decided: it.Decided, HandOn: it.HandOn, ClearOffer: it.ClearOffer, Type: it.Type, Action: it.Action, Origin: it.Origin.clone(), ClosedBy: it.ClosedBy.clone(), Priority: it.Priority, StartAt: it.StartAt, Due: it.Due}
 		sh.UID, sh.Gen = it.UID, it.Gen
 		if it.Done == 0 {
 			sh.Earlier = it.Earlier
@@ -1261,6 +1263,9 @@ func (s Store) Add(it Item, now time.Time) (id int, err error) {
 			if err := s.checkType(f, it, true, false); err != nil {
 				return err
 			}
+			if err := s.checkAction(it); err != nil {
+				return err
+			}
 			it.UID = ""
 			it.Origin = it.Origin.clone()
 			f.Items = append(f.Items, it)
@@ -1303,7 +1308,7 @@ func (s Store) AddBot(it Item, now time.Time) (Item, error) {
 	it.On, it.Session = Boss, nil
 	it.DoneOn, it.Ends, it.Until, it.Quiet, it.NoDetails = "", "", 0, false, false
 	it.Options, it.Obvious, it.PartOf, it.From, it.For = nil, "", 0, 0, 0
-	it.Type, it.HandOn, it.ClearOffer = "", nil, false
+	it.Type, it.Action, it.HandOn, it.ClearOffer = "", "", nil, false
 	it.Origin = &Origin{Kind: "bot", Name: strings.TrimSpace(it.Origin.Name)}
 	err := s.update(now, func(f *file) error {
 		if len(f.Items) == 0 {
@@ -1456,6 +1461,16 @@ func (s Store) replace(id int, it Item, ask bool, renamed *bool, now time.Time) 
 			it.Obvious = ""
 		case it.Obvious == "" && it.Text == old.Text && slices.Equal(it.Options, old.Options):
 			it.Obvious = old.Obvious
+		}
+		switch {
+		case it.Action == NoAction:
+			it.Action = ""
+		case it.Action != "":
+			if err := s.checkAction(it); err != nil {
+				return err
+			}
+		case it.Text == old.Text && slices.Equal(it.Options, old.Options) && CheckAutoAction(it.Type, old.Action) == nil:
+			it.Action = old.Action
 		}
 		if err := CheckObvious(it.Obvious, it.Options); err != nil {
 			return err
@@ -1796,7 +1811,7 @@ func (s Store) shownFromFile(f file, it Item, facts map[string]fact, now time.Ti
 		NoDetails: resolved.NoDetails, Doing: resolved.Doing, Progress: resolved.Doing.Progress(),
 		PartOf: resolved.PartOf, Key: resolved.Key, From: resolved.From, FromKey: resolved.FromKey,
 		UpdatedFrom: resolved.UpdatedFrom, UpdatedFromKey: resolved.UpdatedFromKey,
-		UpdatedAt: resolved.UpdatedAt, For: resolved.For, Obvious: resolved.Obvious,
+		UpdatedAt: resolved.UpdatedAt, For: resolved.For, Obvious: resolved.Obvious, Action: resolved.Action,
 		Decided: resolved.Decided, HandOn: resolved.HandOn, ClearOffer: resolved.ClearOffer,
 		Type: resolved.Type, Origin: resolved.Origin.clone(), ClosedBy: resolved.ClosedBy.clone(),
 		Priority: resolved.Priority, StartAt: resolved.StartAt, Due: resolved.Due,

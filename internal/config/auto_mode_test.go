@@ -20,7 +20,7 @@ path = "/tmp/alpha"
 enabled = true
 todo = true
 permission = false
-allow_actions = ["todo_answer", "merge_green_pr", "mail_self_only"]
+allow_actions = ["work_order", "merge_green_pr", "release", "mail_self_only", "mail_analysis", "diagram_update", "draft_prepare"]
 self_emails = ["me@example.com", "alt@example.org"]
 
 [[project]]
@@ -31,7 +31,7 @@ path = "/tmp/beta"
 enabled = true
 todo = true
 max_consecutive = 3
-allow_actions = ["todo_answer"]
+allow_actions = ["work_order"]
 
 [[project]]
 name = "gamma"
@@ -55,7 +55,7 @@ path = "/tmp/gamma"
 	if !a.AutoMode.Todo || a.AutoMode.Permission {
 		t.Errorf("alpha flags = todo:%v permission:%v, want true/false", a.AutoMode.Todo, a.AutoMode.Permission)
 	}
-	if !slices.Equal(a.AutoMode.AllowActions, []string{"todo_answer", "merge_green_pr", "mail_self_only"}) {
+	if !slices.Equal(a.AutoMode.AllowActions, []string{"work_order", "merge_green_pr", "release", "mail_self_only", "mail_analysis", "diagram_update", "draft_prepare"}) {
 		t.Errorf("alpha allow_actions = %v", a.AutoMode.AllowActions)
 	}
 	if !slices.Equal(a.AutoMode.SelfEmails, []string{"me@example.com", "alt@example.org"}) {
@@ -93,6 +93,28 @@ enabled = true
 todos = true
 `,
 			wantErr: "unknown [project.auto_mode] key",
+		},
+		{
+			name: "the old catch-all action",
+			toml: `
+[[project]]
+name = "alpha"
+path = "/tmp/alpha"
+[project.auto_mode]
+allow_actions = ["todo_answer"]
+`,
+			wantErr: "todo_answer is gone, name each action: work_order, merge_green_pr, release",
+		},
+		{
+			name: "a card type only the user decides is no action",
+			toml: `
+[[project]]
+name = "alpha"
+path = "/tmp/alpha"
+[project.auto_mode]
+allow_actions = ["money"]
+`,
+			wantErr: "unknown action",
 		},
 		{
 			name: "negative max_consecutive",

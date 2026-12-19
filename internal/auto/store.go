@@ -44,6 +44,7 @@ type Receipt struct {
 	Reason       string    `json:"reason"`
 	BotID        string    `json:"bot_id"`
 	Action       string    `json:"action"`
+	Commit       string    `json:"commit,omitempty"` // see AuditEntry
 	DecisionSeq  uint64    `json:"decision_seq"`
 	At           time.Time `json:"at"`
 	AuditPending bool      `json:"audit_pending,omitempty"`
@@ -111,6 +112,8 @@ type DecideRequest struct {
 	Action    string
 	RequestID string
 	Mail      MailTarget
+	// GitHub is what ProveCard found for a merge or release card.
+	GitHub *GitHubProof
 }
 
 // DecideResult is returned by Store.Decide.
@@ -391,7 +394,10 @@ func (s Store) FilterPending(p config.Project, botID string, items []todo.Item, 
 			if st.IsEscalated(p.Name, it.ID, askKey, rev) {
 				continue
 			}
-			gerr := CheckPendingGate(st, p, botID, it, ts)
+			gerr := CheckPendingGate(st, p, it, ts)
+			if gerr == nil {
+				gerr = CheckCaller(st, botID)
+			}
 			if gerr == nil {
 				gerr = s.checkLimits(st, p)
 			}
@@ -452,7 +458,11 @@ func (s Store) Escalate(p config.Project, req EscalateRequest, now time.Time) er
 		if err != nil {
 			return err
 		}
-		if err := CheckStateActive(st, req.BotID, ts); err != nil {
+		err = CheckStateActive(st, ts)
+		if err == nil {
+			err = CheckCaller(st, req.BotID)
+		}
+		if err != nil {
 			s.logGateStopLocked(p.Name, req.ItemID, req.AskKey, req.Rev, req.BotID, "", "", "escalate", err, ts)
 			return err
 		}
@@ -514,7 +524,7 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 		return DecideResult{}, errors.New("reason is required")
 	}
 	if req.Action == "" {
-		req.Action = ActionTodoAnswer
+		return DecideResult{}, errors.New("action is required")
 	}
 	req.BotID = strings.TrimSpace(req.BotID)
 
@@ -558,6 +568,9 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			if err := CheckDecisionGate(st, cur, req, at); err != nil {
 				return err
 			}
+			if err := CheckCaller(st, req.BotID); err != nil {
+				return err
+			}
 			return s.checkLimits(st, cur)
 		}
 		if !retry {
@@ -584,6 +597,7 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			Reason:      safeReason(req.Reason),
 			BotID:       req.BotID,
 			Action:      req.Action,
+			Commit:      req.GitHub.Commit(),
 			At:          ts.UTC(),
 			Open:        true,
 			Epoch:       st.Epoch,
@@ -603,7 +617,7 @@ func (s Store) Decide(p config.Project, req DecideRequest, commit func(botID str
 			if err := gate(at); err != nil {
 				return err
 			}
-			if err := CheckCardDecision(p, it, req); err != nil {
+			if err := CheckCardDecision(p, it, req, at); err != nil {
 				return err
 			}
 			st.Requests[req.RequestID] = rec
@@ -670,6 +684,7 @@ func auditEntry(rec Receipt, outcome string) AuditEntry {
 		Pick:        safeReason(rec.Pick),
 		DecisionSeq: rec.DecisionSeq,
 		RequestID:   rec.RequestID,
+		Commit:      rec.Commit,
 		Source:      "decide",
 	}
 }

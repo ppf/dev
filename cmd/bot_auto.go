@@ -82,6 +82,14 @@ func newBotAutoPendingCmd() *cobra.Command {
 	return cmd
 }
 
+// autoOpenTo refuses when Auto Mode is off or not open to this caller.
+func autoOpenTo(st auto.State, botID string, now time.Time) error {
+	if err := auto.CheckStateActive(st, now); err != nil {
+		return err
+	}
+	return auto.CheckCaller(st, botID)
+}
+
 func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID string) error {
 	store, err := auto.Open()
 	if err != nil {
@@ -92,7 +100,7 @@ func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID 
 		return botFailure(cmd, 1, err)
 	}
 	now := time.Now()
-	if err := auto.CheckStateActive(st, botID, now); err != nil {
+	if err := autoOpenTo(st, botID, now); err != nil {
 		var ge auto.GateError
 		code := ""
 		if errors.As(err, &ge) {
@@ -200,7 +208,7 @@ func runBotAutoPending(cmd *cobra.Command, c *tmux.Client, filterProject, botID 
 				Link:         view.Link,
 				Type:         it.Type,
 				Obvious:      it.Obvious,
-				Action:       auto.RequiredCardAction(it),
+				Action:       it.Action,
 				AllowActions: p.AutoMode.AllowActions,
 				SelfEmails:   p.AutoMode.SelfEmails,
 			})
@@ -223,7 +231,7 @@ func newBotAutoDecideCmd() *cobra.Command {
 	var mailTo string
 	var mailCC, mailBCC []string
 	cmd := &cobra.Command{
-		Use:   "decide [<project> <item-id>] --ask <key> --rev <n> --pick <option> --reason <text> --request-id <id> [--bot <id>] [--action <action>]",
+		Use:   "decide [<project> <item-id>] --ask <key> --rev <n> --pick <option> --reason <text> --request-id <id> --action <action> [--bot <id>]",
 		Short: "Commit an Auto Mode decision on a pending todo ask card",
 		Args: func(cmd *cobra.Command, args []string) error {
 			if len(args) != 0 && len(args) != 2 {
@@ -266,7 +274,7 @@ func newBotAutoDecideCmd() *cobra.Command {
 				return botFailure(cmd, 2, err)
 			}
 			if strings.TrimSpace(action) == "" {
-				action = auto.ActionTodoAnswer
+				return botFailure(cmd, 2, errors.New("--action is required"))
 			}
 			req := auto.DecideRequest{
 				ItemID:    itemID,
@@ -292,7 +300,7 @@ func newBotAutoDecideCmd() *cobra.Command {
 	cmd.Flags().StringVar(&reason, "reason", "", "short reason for the decision (required)")
 	cmd.Flags().StringVar(&requestID, "request-id", "", "idempotency key (required)")
 	cmd.Flags().StringVar(&botID, "bot", "", "bot identifier")
-	cmd.Flags().StringVar(&action, "action", auto.ActionTodoAnswer, "action name checked against allow_actions")
+	cmd.Flags().StringVar(&action, "action", "", "the action the card names, from pending (required)")
 	cmd.Flags().StringVar(&mailTo, "mail-to", "", "recipient address for mail_self_only")
 	cmd.Flags().StringArrayVar(&mailCC, "mail-cc", nil, "CC addresses for mail_self_only (must be empty)")
 	cmd.Flags().StringArrayVar(&mailBCC, "mail-bcc", nil, "BCC addresses for mail_self_only (must be empty)")
@@ -315,6 +323,17 @@ func runBotAutoDecide(cmd *cobra.Command, c *tmux.Client, project string, req au
 	listStore, err := botList(c, p.Name, socket, false)
 	if err != nil {
 		return botReadFailure(cmd, err)
+	}
+
+	// Before the locks: GitHub may take seconds
+	if st, err := store.Read(); err == nil && autoOpenTo(st, req.BotID, time.Now()) == nil {
+		it, ok, err := listStore.OpenItem(req.ItemID, time.Now())
+		if err != nil {
+			return botFailure(cmd, 1, err)
+		}
+		if ok {
+			req.GitHub = auto.ProveCard(p, it, time.Time{})
+		}
 	}
 
 	res, err := store.Decide(p, req, func(decider string, checkItem func(todo.Item) error) (todo.AutoDecisionResult, error) {

@@ -398,7 +398,7 @@ assert(missingReasonFields({ recordKind: 'decision', via: 'auto', why: 'CI green
 
 // 5. Audit rows distinguish decided vs stopped.
 const textOf = n => typeof n === 'string' ? n : (n?.children || []).map(textOf).join(' ');
-const decRow = renderAutoAuditRow({ outcome: 'decided', project: 'alpha', item_id: 1, rev: 2, bot_id: 'bot-1', action: 'todo_answer', pick: 'Merge', reason: 'CI green', at: '2026-12-19T10:00:00Z' });
+const decRow = renderAutoAuditRow({ outcome: 'decided', project: 'alpha', item_id: 1, rev: 2, bot_id: 'bot-1', action: 'work_order', pick: 'Merge', reason: 'CI green', at: '2026-12-19T10:00:00Z' });
 assert(textOf(decRow).includes('AUTO (bot-1)') && textOf(decRow).includes('Podjęta') && textOf(decRow).includes('CI green'), 'decided audit row: ' + textOf(decRow));
 const stopRow = renderAutoAuditRow({ outcome: 'stopped', project: 'alpha', item_id: 2, rev: 1, bot_id: 'bot-1', gate_code: 'hand_on', reason: 'hand-on blocked', at: '2026-12-19T10:01:00Z' });
 assert(textOf(stopRow).includes('Zatrzymana') && textOf(stopRow).includes('hand_on'), 'stopped audit row: ' + textOf(stopRow));

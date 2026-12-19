@@ -23,7 +23,7 @@ path = "/tmp/alpha"
 [project.auto_mode]
 enabled = true
 todo = true
-allow_actions = ["todo_answer"]
+allow_actions = ["work_order"]
 `)
 	origTerm := hasTerminal
 	hasTerminal = func() bool { return true }

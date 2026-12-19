@@ -26,18 +26,26 @@ const DefaultCheckMinutes = 30
 // DefaultAutoModeMaxConsecutive is the default consecutive Auto Mode decisions cap when max_consecutive is omitted.
 const DefaultAutoModeMaxConsecutive = 5
 
-// Known Auto Mode V1 action identifiers for [project.auto_mode].allow_actions.
+// The actions a boss names on its ask (dev todo ask --action) and a project allows in [project.auto_mode].allow_actions.
 const (
-	AutoModeActionTodoAnswer   = "todo_answer"
-	AutoModeActionMergeGreenPR = "merge_green_pr"
-	AutoModeActionMailSelfOnly = "mail_self_only"
+	AutoModeActionWorkOrder     = "work_order"
+	AutoModeActionMergeGreenPR  = "merge_green_pr"
+	AutoModeActionRelease       = "release"
+	AutoModeActionMailSelfOnly  = "mail_self_only"
+	AutoModeActionMailAnalysis  = "mail_analysis"
+	AutoModeActionDiagramUpdate = "diagram_update"
+	AutoModeActionDraftPrepare  = "draft_prepare"
 )
 
-// KnownAutoModeActions lists all valid values for [project.auto_mode].allow_actions.
+// KnownAutoModeActions is the closed list of valid allow_actions values.
 var KnownAutoModeActions = []string{
-	AutoModeActionTodoAnswer,
+	AutoModeActionWorkOrder,
 	AutoModeActionMergeGreenPR,
+	AutoModeActionRelease,
 	AutoModeActionMailSelfOnly,
+	AutoModeActionMailAnalysis,
+	AutoModeActionDiagramUpdate,
+	AutoModeActionDraftPrepare,
 }
 
 // Default Codex concurrency caps when [selector] doesn't override them; 0 disables a cap.
@@ -706,6 +714,9 @@ func validateProjectAutoMode(p Project) error {
 		}
 		if err := checkChannelText(p.Name, "", "auto_mode.allow_actions", a, false); err != nil {
 			return err
+		}
+		if a == "todo_answer" {
+			return fmt.Errorf("project %q auto_mode.allow_actions: todo_answer is gone, name each action: %s", p.Name, strings.Join(KnownAutoModeActions, ", "))
 		}
 		if !slices.Contains(KnownAutoModeActions, a) {
 			return fmt.Errorf("project %q auto_mode.allow_actions: unknown action %q, want %s", p.Name, a, strings.Join(KnownAutoModeActions, ", "))

@@ -726,12 +726,23 @@ dev serve questions switch off                          # every question back in
 For a limited time a bot answers to do cards for you. Off by default: it needs the project's settings **and** `dev auto on`.
 
 ```toml
-[project.auto_mode]             # below the project's [[project]] entry
+[[project]]
+name = "alpha"                  # a private code project
+path = "~/code/alpha"
+[project.auto_mode]
 enabled = true
 todo = true                     # to do cards
-allow_actions = ["todo_answer"] # also "merge_green_pr", "mail_self_only"
-self_emails = []                # the only recipients of mail_self_only
+allow_actions = ["work_order", "merge_green_pr", "release"]
 max_consecutive = 5             # decisions in a row, until you answer something yourself
+
+[[project]]
+name = "beta"                   # a client's project: mail only to yourself
+path = "~/code/beta"
+[project.auto_mode]
+enabled = true
+todo = true
+allow_actions = ["mail_self_only", "mail_analysis", "diagram_update", "draft_prepare"]
+self_emails = ["me@example.com"] # the only recipients of mail_self_only
 ```
 
 ```bash
@@ -741,7 +752,23 @@ dev auto status
 dev serve auto-mode on <device>     # lets a paired phone turn it on from /manager; turning it off needs no such right
 ```
 
-A bot picks only a card's recommended option, never on a hand-on or clear card, nor one of type `draft`, `people` or `taste`. `merge_green_pr` is the right to answer a card about a merge: dev does not check that the PR is green. The boss is told that Auto Mode settled the card. Every decision, also one with an unknown outcome, is in `$XDG_STATE_HOME/dev/auto-mode-audit.jsonl` and on `/manager` (the "Auto audyt" filter of the decisions); you overrule one like the manager's. A change of `[project.auto_mode]` while Auto Mode is on stops that project's decisions until you turn it on again.
+**The list of actions is closed.** Any other name in `allow_actions` is an error. The boss names the action when it asks, `dev todo ask ... --type work_order --action work_order`; a card without one waits for you.
+
+| Action | A card about | dev also checks |
+|---|---|---|
+| `work_order` | starting or ordering work | |
+| `merge_green_pr` | merging the pull request it links | GitHub: of this project's `origin`, open, no conflict, nothing holding the merge, at least one required check and all of them green on the head commit |
+| `release` | releasing the commit it links (`.../commit/<full id>`) | GitHub: of this project's `origin`, on the default branch, all its checks done and green |
+| `mail_self_only` | a mail to you | the recipient is in `self_emails`, no CC or BCC |
+| `mail_analysis` | reading and sorting mail | |
+| `diagram_update` | updating a diagram | |
+| `draft_prepare` | writing a draft, the only action a `--type draft` card takes | |
+
+- **Always yours**, whatever the project lists: cards of type `money`, `access_secrets`, `irreversible`, `new_scope`, `people`, `taste`, `permission` or a custom kind, confirming or sending a draft, hand-on and clear cards, and any option but the recommended one.
+- **Words only stop a card.** One that reads like a mail, a merge, a release or sending, but names another action, waits for you, also when it says "I won't send it".
+- **GitHub** is asked when the card is decided. No answer or an unclear one: the card waits. dev sees only what GitHub enforces: a review your project's rules want, but GitHub doesn't require, it can't check. The audit has the commit that was green; a push after the decision is not covered, so let the boss merge with `--match-head-commit`.
+- **The boss** is told that Auto Mode settled the card. Every decision, also one with an unknown outcome, is in `$XDG_STATE_HOME/dev/auto-mode-audit.jsonl` with its action, and on `/manager` (the "Auto audyt" filter of the decisions); you overrule one like the manager's. A card you reopen waits for you until its boss names the action again.
+- **A change of `[project.auto_mode]`** while Auto Mode is on stops that project's decisions until you turn it on again.
 
 `dev auto on` is refused in an agent's or a bot's session and outside a terminal. That stops mistakes, not a program that strips its markers or writes `auto-mode.json` on purpose (below), and a bot's `--bot` name is what it says it is.
 

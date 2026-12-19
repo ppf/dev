@@ -38,6 +38,7 @@ func testItem(id int, rev uint64) todo.Item {
 		Context: []string{"CI checks green"},
 		Details: "All tests pass.",
 		Type:    "local_check",
+		Action:  ActionWorkOrder,
 		Added:   int64(rev),
 	}
 }
@@ -50,6 +51,8 @@ func testMergePRItem(id int, rev uint64) todo.Item {
 		Context: []string{"CI checks green"},
 		Details: "All checks green.",
 		Type:    "local_check",
+		Link:    "https://github.com/example/alpha/pull/10",
+		Action:  ActionMergeGreenPR,
 		Added:   int64(rev),
 	}
 }
@@ -60,6 +63,7 @@ func testMailItem(id int, rev uint64, to string) todo.Item {
 		Text:    "Send summary email to " + to + "?",
 		Options: []string{"Send (Recommended)", "Skip"},
 		Type:    "local_check",
+		Action:  ActionMailSelfOnly,
 		Added:   int64(rev),
 	}
 }
@@ -122,22 +126,22 @@ func TestStateEnableExpireDisableFailClosed(t *testing.T) {
 
 func TestGateChecksAllConditions(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	proj := testProject("alpha", []string{ActionTodoAnswer, ActionMailSelfOnly}, []string{"me@example.com"}, 5)
+	proj := testProject("alpha", []string{ActionWorkOrder, ActionMailSelfOnly}, []string{"me@example.com"}, 5)
 
 	t.Run("disabled and expired", func(t *testing.T) {
 		st := State{Enabled: false}
-		if err := CheckPendingGate(st, proj, "bot-1", testItem(1, 1), now); gateCode(err) != GateDisabled {
+		if err := CheckPendingGate(st, proj, testItem(1, 1), now); gateCode(err) != GateDisabled {
 			t.Fatalf("got %v, want %s", err, GateDisabled)
 		}
 		st = State{Enabled: true, Until: now}
-		if err := CheckPendingGate(st, proj, "bot-1", testItem(1, 1), now); gateCode(err) != GateExpired {
+		if err := CheckPendingGate(st, proj, testItem(1, 1), now); gateCode(err) != GateExpired {
 			t.Fatalf("got %v, want %s", err, GateExpired)
 		}
 	})
 
 	t.Run("bot_id mismatch", func(t *testing.T) {
 		st := State{Enabled: true, Until: now.Add(time.Hour), BotID: "bot-a"}
-		if err := CheckPendingGate(st, proj, "bot-b", testItem(1, 1), now); gateCode(err) != GateBotMismatch {
+		if err := CheckCaller(st, "bot-b"); gateCode(err) != GateBotMismatch {
 			t.Fatalf("got %v, want %s", err, GateBotMismatch)
 		}
 	})
@@ -145,11 +149,11 @@ func TestGateChecksAllConditions(t *testing.T) {
 	t.Run("project flags off", func(t *testing.T) {
 		st := State{Enabled: true, Until: now.Add(time.Hour)}
 		pOff := config.Project{Name: "alpha"}
-		if err := CheckPendingGate(st, pOff, "bot-1", testItem(1, 1), now); gateCode(err) != GateProjectDisabled {
+		if err := CheckPendingGate(st, pOff, testItem(1, 1), now); gateCode(err) != GateProjectDisabled {
 			t.Fatalf("got %v, want %s", err, GateProjectDisabled)
 		}
-		pNoTodo := config.Project{Name: "alpha", AutoMode: &config.AutoModeConfig{Enabled: true, Todo: false, AllowActions: []string{ActionTodoAnswer}}}
-		if err := CheckPendingGate(st, pNoTodo, "bot-1", testItem(1, 1), now); gateCode(err) != GateTodoDisabled {
+		pNoTodo := config.Project{Name: "alpha", AutoMode: &config.AutoModeConfig{Enabled: true, Todo: false, AllowActions: []string{ActionWorkOrder}}}
+		if err := CheckPendingGate(st, pNoTodo, testItem(1, 1), now); gateCode(err) != GateTodoDisabled {
 			t.Fatalf("got %v, want %s", err, GateTodoDisabled)
 		}
 	})
@@ -158,12 +162,12 @@ func TestGateChecksAllConditions(t *testing.T) {
 		st := State{Enabled: true, Until: now.Add(time.Hour)}
 		it := testItem(1, 1)
 		it.HandOn = &todo.HandOnSpec{TargetBoss: "boss-alpha", Brief: "do it", BriefSHA256: "abc", Revision: 1}
-		if err := CheckPendingGate(st, proj, "bot-1", it, now); gateCode(err) != GateHandOn {
+		if err := CheckPendingGate(st, proj, it, now); gateCode(err) != GateHandOn {
 			t.Fatalf("HandOn got %v, want %s", err, GateHandOn)
 		}
 		it2 := testItem(2, 1)
 		it2.ClearOffer = true
-		if err := CheckPendingGate(st, proj, "bot-1", it2, now); gateCode(err) != GateClearOffer {
+		if err := CheckPendingGate(st, proj, it2, now); gateCode(err) != GateClearOffer {
 			t.Fatalf("ClearOffer got %v, want %s", err, GateClearOffer)
 		}
 	})
@@ -189,7 +193,7 @@ func TestGateChecksAllConditions(t *testing.T) {
 		for _, m := range mutations {
 			it := testItem(1, 1)
 			m.mod(&it)
-			if err := CheckPendingGate(st, proj, "bot-1", it, now); gateCode(err) != GateInvisibleChars {
+			if err := CheckPendingGate(st, proj, it, now); gateCode(err) != GateInvisibleChars {
 				t.Errorf("%s: got %v, want %s", m.name, err, GateInvisibleChars)
 			}
 		}
@@ -197,7 +201,7 @@ func TestGateChecksAllConditions(t *testing.T) {
 
 	t.Run("max_consecutive and allow_actions", func(t *testing.T) {
 		st := State{Enabled: true, Until: now.Add(time.Hour), Consecutive: 5}
-		if err := CheckPendingGate(st, proj, "bot-1", testItem(1, 1), now); gateCode(err) != GateMaxConsecutive {
+		if err := CheckPendingGate(st, proj, testItem(1, 1), now); gateCode(err) != GateMaxConsecutive {
 			t.Fatalf("got %v, want %s", err, GateMaxConsecutive)
 		}
 		st.Consecutive = 0
@@ -245,11 +249,11 @@ func TestGateChecksAllConditions(t *testing.T) {
 		// Mail flags with non-mail action must fail.
 		badMailOnTodo := DecideRequest{
 			ItemID: 1, Rev: 1, Pick: "Run", Reason: "ok", BotID: "bot-1",
-			Action: ActionTodoAnswer, RequestID: "m2",
+			Action: ActionWorkOrder, RequestID: "m2",
 			Mail: MailTarget{To: "me@example.com"},
 		}
 		if err := CheckDecisionGate(st, proj, badMailOnTodo, now); gateCode(err) != GateActionNotAllowed {
-			t.Fatalf("mail-to on todo_answer got %v, want %s", err, GateActionNotAllowed)
+			t.Fatalf("mail-to on work_order got %v, want %s", err, GateActionNotAllowed)
 		}
 	})
 
@@ -258,23 +262,23 @@ func TestGateChecksAllConditions(t *testing.T) {
 		for _, kind := range []string{"draft", "people", "taste", "custom_kind", ""} {
 			it := testItem(1, 1)
 			it.Type = kind
-			if err := CheckPendingGate(st, proj, "bot-1", it, now); gateCode(err) != GateRestrictedType {
+			if err := CheckPendingGate(st, proj, it, now); gateCode(err) != GateRestrictedType {
 				t.Errorf("type %q got %v, want %s", kind, err, GateRestrictedType)
 			}
 		}
 		noRec := testItem(1, 1)
 		noRec.Options = []string{"Run", "Wait"}
-		if err := CheckPendingGate(st, proj, "bot-1", noRec, now); gateCode(err) != GateNoRecommended {
+		if err := CheckPendingGate(st, proj, noRec, now); gateCode(err) != GateNoRecommended {
 			t.Fatalf("no recommended got %v, want %s", err, GateNoRecommended)
 		}
 		twoRec := testItem(1, 1)
 		twoRec.Options = []string{"Run (Recommended)", "Wait (Recommended)"}
-		if err := CheckPendingGate(st, proj, "bot-1", twoRec, now); gateCode(err) != GateNoRecommended {
+		if err := CheckPendingGate(st, proj, twoRec, now); gateCode(err) != GateNoRecommended {
 			t.Fatalf("two recommended got %v, want %s", err, GateNoRecommended)
 		}
 		singleOpt := testItem(1, 1)
 		singleOpt.Options = []string{"Run (Recommended)"}
-		if err := CheckPendingGate(st, proj, "bot-1", singleOpt, now); gateCode(err) != GateNoRecommended {
+		if err := CheckPendingGate(st, proj, singleOpt, now); gateCode(err) != GateNoRecommended {
 			t.Fatalf("single unmarked option got %v, want %s", err, GateNoRecommended)
 		}
 	})
@@ -282,48 +286,48 @@ func TestGateChecksAllConditions(t *testing.T) {
 	t.Run("card action binding and mail_self_only card enforcement", func(t *testing.T) {
 		st := State{Enabled: true, Until: now.Add(time.Hour)}
 		prCard := testMergePRItem(1, 1)
-		// proj only allows todo_answer + mail_self_only -> PR merge card blocked in pending & decide.
-		if err := CheckPendingGate(st, proj, "bot-1", prCard, now); gateCode(err) != GateActionNotAllowed {
+		// proj only allows work_order + mail_self_only -> PR merge card blocked in pending & decide.
+		if err := CheckPendingGate(st, proj, prCard, now); gateCode(err) != GateActionNotAllowed {
 			t.Fatalf("PR card without merge_green_pr got %v, want %s", err, GateActionNotAllowed)
 		}
 		prProj := testProject("alpha", []string{ActionMergeGreenPR}, nil, 5)
-		if err := CheckPendingGate(st, prProj, "bot-1", prCard, now); err != nil {
+		if err := CheckPendingGate(st, prProj, prCard, now); err != nil {
 			t.Fatalf("PR card with merge_green_pr should pass: %v", err)
 		}
 		// Non-PR card blocked when only merge_green_pr is allowed.
-		if err := CheckPendingGate(st, prProj, "bot-1", testItem(2, 1), now); gateCode(err) != GateActionNotAllowed {
+		if err := CheckPendingGate(st, prProj, testItem(2, 1), now); gateCode(err) != GateActionNotAllowed {
 			t.Fatalf("non-PR card on merge-only project got %v, want %s", err, GateActionNotAllowed)
 		}
-		// Bot declaring todo_answer on PR card is rejected by CheckCardDecision.
-		bothProj := testProject("alpha", []string{ActionTodoAnswer, ActionMergeGreenPR, ActionMailSelfOnly}, []string{"me@example.com"}, 5)
-		if err := CheckCardDecision(bothProj, prCard, DecideRequest{Action: ActionTodoAnswer}); gateCode(err) != GateActionNotAllowed {
-			t.Fatalf("todo_answer on PR card got %v, want %s", err, GateActionNotAllowed)
+		// Bot declaring work_order on PR card is rejected by CheckCardDecision.
+		bothProj := testProject("alpha", []string{ActionWorkOrder, ActionMergeGreenPR, ActionMailSelfOnly}, []string{"me@example.com"}, 5)
+		if err := CheckCardDecision(bothProj, prCard, DecideRequest{Action: ActionWorkOrder}, now); gateCode(err) != GateActionNotAllowed {
+			t.Fatalf("work_order on PR card got %v, want %s", err, GateActionNotAllowed)
 		}
 		// Mail card with self email passes pending and matching decide; non-self or CC fails.
 		selfMail := testMailItem(3, 1, "me@example.com")
-		if err := CheckPendingGate(st, bothProj, "bot-1", selfMail, now); err != nil {
+		if err := CheckPendingGate(st, bothProj, selfMail, now); err != nil {
 			t.Fatalf("self mail card should pass pending: %v", err)
 		}
-		if err := CheckCardDecision(bothProj, selfMail, DecideRequest{Action: ActionTodoAnswer}); gateCode(err) != GateActionNotAllowed {
-			t.Fatalf("todo_answer on mail card got %v, want %s", err, GateActionNotAllowed)
+		if err := CheckCardDecision(bothProj, selfMail, DecideRequest{Action: ActionWorkOrder}, now); gateCode(err) != GateActionNotAllowed {
+			t.Fatalf("work_order on mail card got %v, want %s", err, GateActionNotAllowed)
 		}
-		if err := CheckCardDecision(bothProj, selfMail, DecideRequest{Action: ActionMailSelfOnly, Mail: MailTarget{To: "me@example.com"}}); err != nil {
+		if err := CheckCardDecision(bothProj, selfMail, DecideRequest{Action: ActionMailSelfOnly, Mail: MailTarget{To: "me@example.com"}}, now); err != nil {
 			t.Fatalf("mail_self_only on self mail card should pass: %v", err)
 		}
 		otherMail := testMailItem(4, 1, "client@other.com")
-		if err := CheckPendingGate(st, bothProj, "bot-1", otherMail, now); gateCode(err) != GateMailRecipientNotSelf {
+		if err := CheckPendingGate(st, bothProj, otherMail, now); gateCode(err) != GateMailRecipientNotSelf {
 			t.Fatalf("non-self mail card got %v, want %s", err, GateMailRecipientNotSelf)
 		}
-		if err := CheckCardDecision(bothProj, otherMail, DecideRequest{Action: ActionMailSelfOnly, Mail: MailTarget{To: "me@example.com"}}); gateCode(err) != GateMailRecipientNotSelf {
+		if err := CheckCardDecision(bothProj, otherMail, DecideRequest{Action: ActionMailSelfOnly, Mail: MailTarget{To: "me@example.com"}}, now); gateCode(err) != GateMailRecipientNotSelf {
 			t.Fatalf("spoofed mail-to on non-self card got %v, want %s", err, GateMailRecipientNotSelf)
 		}
 		ccMail := testMailItem(5, 1, "me@example.com")
 		ccMail.Details = "CC: boss@other.com"
-		if err := CheckPendingGate(st, bothProj, "bot-1", ccMail, now); gateCode(err) != GateMailCCBCCNotEmpty {
+		if err := CheckPendingGate(st, bothProj, ccMail, now); gateCode(err) != GateMailCCBCCNotEmpty {
 			t.Fatalf("card with CC got %v, want %s", err, GateMailCCBCCNotEmpty)
 		}
 		// Mail action on non-mail card rejected.
-		if err := CheckCardDecision(bothProj, testItem(6, 1), DecideRequest{Action: ActionMailSelfOnly, Mail: MailTarget{To: "me@example.com"}}); gateCode(err) != GateActionNotAllowed {
+		if err := CheckCardDecision(bothProj, testItem(6, 1), DecideRequest{Action: ActionMailSelfOnly, Mail: MailTarget{To: "me@example.com"}}, now); gateCode(err) != GateActionNotAllowed {
 			t.Fatalf("mail_self_only on non-mail card got %v, want %s", err, GateActionNotAllowed)
 		}
 	})
@@ -332,7 +336,7 @@ func TestGateChecksAllConditions(t *testing.T) {
 func TestEscalationPersistsUntilRevChangeOrUserIntervention(t *testing.T) {
 	st := OpenDir(t.TempDir())
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 5)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 5)
 
 	if _, err := st.Enable(time.Hour, "", "terminal", now); err != nil {
 		t.Fatal(err)
@@ -378,7 +382,7 @@ func TestEscalationPersistsUntilRevChangeOrUserIntervention(t *testing.T) {
 func TestDecideIdempotencyConsecutiveFuseAndReset(t *testing.T) {
 	st := OpenDir(t.TempDir())
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 2)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 2)
 
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
@@ -397,7 +401,7 @@ func TestDecideIdempotencyConsecutiveFuseAndReset(t *testing.T) {
 	}
 
 	// 1st decision succeeds.
-	req1 := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "green", BotID: "bot-1", Action: ActionTodoAnswer, RequestID: "req-1"}
+	req1 := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "req-1"}
 	res1, err := st.Decide(proj, req1, commit(1, 1), now)
 	if err != nil || res1.Idempotent || res1.Receipt.DecisionSeq != 1 {
 		t.Fatalf("1st Decide = %+v, err=%v", res1, err)
@@ -417,19 +421,19 @@ func TestDecideIdempotencyConsecutiveFuseAndReset(t *testing.T) {
 	}
 
 	// Invisible char in bot reason -> blocked before commit.
-	reqBadReason := DecideRequest{ItemID: 2, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "ok\u200b", BotID: "bot-1", Action: ActionTodoAnswer, RequestID: "req-bad"}
+	reqBadReason := DecideRequest{ItemID: 2, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "ok\u200b", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "req-bad"}
 	if _, err := st.Decide(proj, reqBadReason, commit(2, 1), now.Add(3*time.Second)); gateCode(err) != GateInvisibleChars {
 		t.Fatalf("invisible reason err = %v, want %s", err, GateInvisibleChars)
 	}
 
 	// 2nd decision hits cap (max_consecutive = 2).
-	req2 := DecideRequest{ItemID: 2, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "green", BotID: "bot-1", Action: ActionTodoAnswer, RequestID: "req-2"}
+	req2 := DecideRequest{ItemID: 2, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "req-2"}
 	if _, err := st.Decide(proj, req2, commit(2, 1), now.Add(4*time.Second)); err != nil {
 		t.Fatalf("2nd Decide: %v", err)
 	}
 
 	// 3rd decision is blocked by max_consecutive.
-	req3 := DecideRequest{ItemID: 3, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "green", BotID: "bot-1", Action: ActionTodoAnswer, RequestID: "req-3"}
+	req3 := DecideRequest{ItemID: 3, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "req-3"}
 	if _, err := st.Decide(proj, req3, commit(3, 1), now.Add(5*time.Second)); gateCode(err) != GateMaxConsecutive {
 		t.Fatalf("3rd Decide err = %v, want %s", err, GateMaxConsecutive)
 	}
@@ -446,7 +450,7 @@ func TestDecideIdempotencyConsecutiveFuseAndReset(t *testing.T) {
 func TestConsecutiveFuseAtomicUnderRace(t *testing.T) {
 	st := OpenDir(t.TempDir())
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 5)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 5)
 
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
@@ -463,7 +467,7 @@ func TestConsecutiveFuseAtomicUnderRace(t *testing.T) {
 				Pick:      "Merge",
 				Reason:    "green",
 				BotID:     "bot-1",
-				Action:    ActionTodoAnswer,
+				Action:    ActionWorkOrder,
 				RequestID: fmt.Sprintf("race-req-%d", i),
 			}
 			_, err := st.Decide(proj, req, func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
@@ -506,13 +510,13 @@ func TestAuditLogNoRestrictedContentAndFiltering(t *testing.T) {
 	_, _ = st.FilterPending(restrictedProj, "bot-1", []todo.Item{secretCard}, now)
 
 	// Allowed project: one decided, one stopped (ClearOffer).
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 5)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 5)
 	clearCard := testItem(2, 1)
 	clearCard.ClearOffer = true
 	clearCard.Text = "CLEAR_OFFER_TEXT_SHOULD_NOT_LEAK"
 	_, _ = st.FilterPending(proj, "bot-1", []todo.Item{clearCard}, now)
 
-	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "CI green", BotID: "bot-1", Action: ActionTodoAnswer, RequestID: "audit-1"}
+	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Merge", Reason: "CI green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "audit-1"}
 	if _, err := st.Decide(proj, req, func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
 		it := testItem(1, 1)
 		return todo.AutoDecisionResult{Item: it, Seq: 10, Rev: 1}, check(it)
@@ -561,7 +565,7 @@ func TestAuditLogNoRestrictedContentAndFiltering(t *testing.T) {
 func TestBotPinRequiredAndEnableKeepBotPreservesPin(t *testing.T) {
 	st := OpenDir(t.TempDir())
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 5)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 5)
 
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
@@ -570,7 +574,7 @@ func TestBotPinRequiredAndEnableKeepBotPreservesPin(t *testing.T) {
 	if err := st.Escalate(proj, EscalateRequest{ItemID: 1, AskKey: "k", Rev: 1, Reason: "ambiguous"}, now); gateCode(err) != GateBotMismatch {
 		t.Fatalf("Escalate empty bot err = %v, want %s", err, GateBotMismatch)
 	}
-	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", Action: ActionTodoAnswer, RequestID: "pin-1"}
+	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", Action: ActionWorkOrder, RequestID: "pin-1"}
 	if _, err := st.Decide(proj, req, func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
 		t.Fatal("commit must not run when bot pin is missing")
 		return todo.AutoDecisionResult{}, nil
@@ -595,7 +599,7 @@ func TestDecideReportsAuditWriteError(t *testing.T) {
 	dir := t.TempDir()
 	st := OpenDir(dir)
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 5)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 5)
 
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
@@ -605,7 +609,7 @@ func TestDecideReportsAuditWriteError(t *testing.T) {
 		t.Fatal(err)
 	}
 	committed := false
-	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", Action: ActionTodoAnswer, RequestID: "aud-fail-1"}
+	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "aud-fail-1"}
 	if _, err := st.Decide(proj, req, func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
 		committed = true
 		it := testItem(1, 1)
@@ -629,7 +633,7 @@ func gateCode(err error) string {
 func TestDecideRecoversAfterAFailureBehindTheCommit(t *testing.T) {
 	st := OpenDir(t.TempDir())
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 5)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 5)
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
 	}
@@ -645,7 +649,7 @@ func TestDecideRecoversAfterAFailureBehindTheCommit(t *testing.T) {
 		}
 		return out
 	}
-	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", RequestID: "crash-1"}
+	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "crash-1"}
 	it := testItem(1, 1)
 	if _, err := st.Decide(proj, req, func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
 		if err := check(it); err != nil {
@@ -684,7 +688,7 @@ func TestDecideRecoversAfterAFailureBehindTheCommit(t *testing.T) {
 func TestDecideRetryOfAnOpenCardKeepsItsFuseSlot(t *testing.T) {
 	st := OpenDir(t.TempDir())
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 1)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 1)
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +698,7 @@ func TestDecideRetryOfAnOpenCardKeepsItsFuseSlot(t *testing.T) {
 			return todo.AutoDecisionResult{Item: it, Seq: 1, AskKey: "k", Rev: 1}, errors.Join(check(it), fail)
 		}
 	}
-	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", RequestID: "slot-1"}
+	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "slot-1"}
 	if _, err := st.Decide(proj, req, commit(1, errors.New("disk full")), now); err == nil {
 		t.Fatal("want the write's error")
 	}
@@ -744,11 +748,11 @@ func TestReadAuditShowsADecisionOnce(t *testing.T) {
 
 func TestDecideRechecksExpiryUnderTheListLock(t *testing.T) {
 	st := OpenDir(t.TempDir())
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 5)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 5)
 	if _, err := st.Enable(2*time.Second, "bot-1", "terminal", time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", RequestID: "late-1"}
+	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "late-1"}
 	reached := false
 	_, err := st.Decide(proj, req, func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
 		reached = true
@@ -762,7 +766,7 @@ func TestDecideRechecksExpiryUnderTheListLock(t *testing.T) {
 
 func TestLimitsChangedSinceTurnedOnStopDecisions(t *testing.T) {
 	now := time.Date(2026, 12, 19, 10, 0, 0, 0, time.UTC)
-	proj := testProject("alpha", []string{ActionTodoAnswer}, nil, 5)
+	proj := testProject("alpha", []string{ActionWorkOrder}, nil, 5)
 	st := OpenDir(t.TempDir())
 	st.loadProjects = func() ([]config.Project, error) { return []config.Project{proj}, nil }
 	if _, err := st.Enable(time.Hour, "bot-1", "terminal", now); err != nil {
@@ -781,14 +785,14 @@ func TestLimitsChangedSinceTurnedOnStopDecisions(t *testing.T) {
 		t.Fatal("unchanged limits must pass")
 	}
 	for _, changed := range []config.Project{
-		testProject("alpha", []string{ActionTodoAnswer}, nil, 500),
-		testProject("alpha", []string{ActionTodoAnswer, ActionMergeGreenPR}, nil, 5),
-		testProject("beta", []string{ActionTodoAnswer}, nil, 5),
+		testProject("alpha", []string{ActionWorkOrder}, nil, 500),
+		testProject("alpha", []string{ActionWorkOrder, ActionMergeGreenPR}, nil, 5),
+		testProject("beta", []string{ActionWorkOrder}, nil, 5),
 	} {
 		if pending(changed) != 0 {
 			t.Fatalf("pending passed with %+v", changed.AutoMode)
 		}
-		req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", RequestID: "lim-1"}
+		req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "lim-1"}
 		loaded := st
 		loaded.loadProjects = func() ([]config.Project, error) { return []config.Project{changed}, nil }
 		if _, err := loaded.Decide(changed, req, func(string, func(todo.Item) error) (todo.AutoDecisionResult, error) {
@@ -802,7 +806,7 @@ func TestLimitsChangedSinceTurnedOnStopDecisions(t *testing.T) {
 	// Changed while the decision waits for the list's lock.
 	cur := proj
 	st.loadProjects = func() ([]config.Project, error) { return []config.Project{cur}, nil }
-	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", RequestID: "lim-2"}
+	req := DecideRequest{ItemID: 1, AskKey: "k", Rev: 1, Pick: "Run", Reason: "green", BotID: "bot-1", Action: ActionWorkOrder, RequestID: "lim-2"}
 	if _, err := st.Decide(proj, req, func(_ string, check func(todo.Item) error) (todo.AutoDecisionResult, error) {
 		cur = testProject("alpha", []string{ActionMergeGreenPR}, nil, 5)
 		cur.AutoMode.Enabled = false

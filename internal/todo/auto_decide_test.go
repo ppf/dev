@@ -19,7 +19,7 @@ func setupAutoTodoEnv(t *testing.T, project string) (Store, time.Time) {
 	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	toml := "[[project]]\nname = \"" + project + "\"\npath = \"/tmp/" + project + "\"\n[project.auto_mode]\nenabled = true\ntodo = true\nallow_actions = [\"todo_answer\"]\n"
+	toml := "[[project]]\nname = \"" + project + "\"\npath = \"/tmp/" + project + "\"\n[project.auto_mode]\nenabled = true\ntodo = true\nallow_actions = [\"work_order\"]\n"
 	if err := os.WriteFile(cfgPath, []byte(toml), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestAutoDecideWritesJournalAndDecisionRecord(t *testing.T) {
 	id, err := s.WithJournalActor("boss:boss-alpha", "cli").Add(Item{
 		Text:    "Merge green PR #42?",
 		Options: []string{"Merge (Recommended)", "Wait"},
-		Type:    "local_check",
+		Type:    "local_check", Action: "work_order",
 	}, now)
 	if err != nil {
 		t.Fatalf("Add: %v", err)
@@ -171,7 +171,7 @@ func TestAutoDecideEnforcesPickTypeAndRecommendedConstraints(t *testing.T) {
 	id, key, rev := addAndRev(Item{
 		Text:    "Run checks?",
 		Options: []string{"Run (Recommended)", "Skip"},
-		Type:    "local_check",
+		Type:    "local_check", Action: "work_order",
 	})
 	if _, err := s.AutoDecide(AutoDecision{
 		ItemID: id, AskKey: key, Rev: rev,
@@ -188,8 +188,8 @@ func TestAutoDecideEnforcesPickTypeAndRecommendedConstraints(t *testing.T) {
 		t.Fatalf("non-recommended pick err = %v, want Refused", err)
 	}
 
-	// 3. Restricted types (draft, people, taste) and untyped cards must be rejected.
-	for _, kind := range []string{"draft", "people", "taste", ""} {
+	// 3. Cards without an action the list lets Auto Mode settle must be rejected.
+	for _, kind := range []string{"draft", "people", "taste", "local_check", ""} {
 		rid, rkey, rrev := addAndRev(Item{
 			Text:    "Restricted " + kind + "?",
 			Options: []string{"Yes (Recommended)", "No"},
@@ -215,7 +215,7 @@ func TestAutoDecideEnforcesPickTypeAndRecommendedConstraints(t *testing.T) {
 		oid, okey, orev := addAndRev(Item{
 			Text:    "Options " + tc.name + "?",
 			Options: tc.opts,
-			Type:    "local_check",
+			Type:    "local_check", Action: "work_order",
 		})
 		if _, err := s.AutoDecide(AutoDecision{
 			ItemID: oid, AskKey: okey, Rev: orev,
@@ -231,7 +231,7 @@ func TestTallyAutoAndImportDecidedBot(t *testing.T) {
 	id, err := s.WithJournalActor("boss:boss-alpha", "cli").Add(Item{
 		Text:    "Run lint?",
 		Options: []string{"Run (Recommended)", "Skip"},
-		Type:    "local_check",
+		Type:    "local_check", Action: "work_order",
 	}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +281,7 @@ func TestAutoDecideRepeatAndReplacedCard(t *testing.T) {
 	add := func() Item {
 		t.Helper()
 		if _, err := s.WithJournalActor("boss:boss-alpha", "cli").Add(Item{
-			Text: "Run lint?", Options: []string{"Run (Recommended)", "Skip"}, Type: "local_check",
+			Text: "Run lint?", Options: []string{"Run (Recommended)", "Skip"}, Type: "local_check", Action: "work_order",
 		}, now); err != nil {
 			t.Fatal(err)
 		}

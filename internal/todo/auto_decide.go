@@ -146,10 +146,8 @@ func (s Store) AutoDecide(in AutoDecision, now time.Time) (AutoDecisionResult, e
 			return Refused{ErrStaleAsk}
 		}
 		switch {
-		case IsBossRestrictedType(p.Type):
-			return Refused{fmt.Errorf("item %d has --type %s: cannot be settled by Auto Mode; leave it to the user", in.ItemID, p.Type)}
-		case p.Type == "":
-			return Refused{fmt.Errorf("item %d has no --type: cannot settle without a technical --type; leave it to the user", in.ItemID)}
+		case CheckAutoAction(p.Type, p.Action) != nil:
+			return Refused{fmt.Errorf("item %d: %w", in.ItemID, CheckAutoAction(p.Type, p.Action))}
 		case recommended(p.Options) != 1:
 			return Refused{fmt.Errorf("item %d has no one recommended option: the user answers it", in.ItemID)}
 		case p.Obvious == "" && len(p.Options) < 2:

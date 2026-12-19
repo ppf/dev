@@ -491,7 +491,7 @@ with a new question warn too.`,
 				}
 			case !replace:
 				return errors.New("no question: only --replaces keeps the ask's question")
-			case len(it.Options) == 0 && len(it.Context) == 0 && it.Link == "" && !it.Quiet && !cmd.Flags().Changed("details") && !cmd.Flags().Changed("for") && !cmd.Flags().Changed("obvious") && !cmd.Flags().Changed("hand-on") && !cmd.Flags().Changed("brief") && !cmd.Flags().Changed("brief-file") && !cmd.Flags().Changed("type") && !cmd.Flags().Changed("priority") && !cmd.Flags().Changed("start") && !cmd.Flags().Changed("due"):
+			case len(it.Options) == 0 && len(it.Context) == 0 && it.Link == "" && !it.Quiet && !cmd.Flags().Changed("details") && !cmd.Flags().Changed("for") && !cmd.Flags().Changed("obvious") && !cmd.Flags().Changed("hand-on") && !cmd.Flags().Changed("brief") && !cmd.Flags().Changed("brief-file") && !cmd.Flags().Changed("type") && !cmd.Flags().Changed("action") && !cmd.Flags().Changed("priority") && !cmd.Flags().Changed("start") && !cmd.Flags().Changed("due"):
 				return errors.New("--replaces: nothing to correct: give the question, --option, --context, --details, --link, --for, --type, --priority, --start, --due, --quiet, --obvious, --hand-on or --brief")
 			}
 			if it.For < 0 {
@@ -503,6 +503,18 @@ with a new question warn too.`,
 				}
 				if err := todo.CheckTypeWithStore(nil, "", it.Type); err != nil {
 					return err
+				}
+			}
+			if cmd.Flags().Changed("action") {
+				switch {
+				case *boss != "":
+					return errors.New("only the list's own boss names its ask's --action: leave out --boss")
+				case cmd.Flags().Changed("decided"):
+					return errors.New("--action is for an open ask, --decided settles it now: give one")
+				case it.Action == "":
+					return errors.New("--action is empty (with --replaces, - removes it)")
+				case it.Action == todo.NoAction && !replace:
+					return errors.New("--action - removes an ask's action: only with --replaces")
 				}
 			}
 			markObvious, markDecided := cmd.Flags().Changed("obvious"), cmd.Flags().Changed("decided")
@@ -703,6 +715,7 @@ with a new question warn too.`,
 	cmd.Flags().StringVar(&basis, "basis", "", "with --decided: the rule, earlier decision or agreed plan, one line (<=150 chars)")
 	cmd.Flags().StringVar(&unless, "unless", "", "with --decided: what would change the choice, one line (<=200 chars)")
 	cmd.Flags().StringVar(&basisRefRaw, "basis-ref", "", "with --decided: optional link to an earlier decision or answer (<project>:<seq>)")
+	cmd.Flags().StringVar(&it.Action, "action", "", "what Auto Mode may do by answering it, only by the list's own boss; without one, or with a --type only the user decides, it waits for the user (kept by a --replaces that keeps the question and options; - removes it): "+strings.Join(config.KnownAutoModeActions, ", "))
 	cmd.Flags().StringVar(&it.Type, "type", "", "what kind of decision it is, only by the list's own boss: "+strings.Join(todo.Types, ", "))
 	cmd.Flags().StringVar(&priority, "priority", "", "item priority: high, normal (default) or low")
 	cmd.Flags().StringVar(&start, "start", "", `defer from boss start list until local date/time: 2026-11-16 (00:00), "2026-11-16 09:00" or 15:30 (with --replaces, "" or - clears)`)

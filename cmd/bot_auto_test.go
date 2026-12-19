@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,16 +30,47 @@ func setFakeClosedBossTmux(t *testing.T) {
 	t.Cleanup(func() { todoTmux = orig })
 }
 
+// gitHubProject is a repository whose origin is repo on github.com.
+func gitHubProject(t *testing.T, repo string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for _, args := range [][]string{{"init", "-q"}, {"remote", "add", "origin", "git@github.com:" + repo + ".git"}} {
+		if out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, out)
+		}
+	}
+	return dir
+}
+
+// fakeGitHub answers for example/alpha's pull requests: mergeable, its required check green or not.
+func fakeGitHub(t *testing.T) *atomic.Bool {
+	t.Helper()
+	var green atomic.Bool
+	orig := auto.RunGH
+	auto.RunGH = func(string, ...string) ([]byte, error) {
+		conclusion, merge := "SUCCESS", "CLEAN"
+		if !green.Load() {
+			conclusion, merge = "FAILURE", "BLOCKED"
+		}
+		head := strings.Repeat("a", 40)
+		return []byte(`{"data":{"repository":{"nameWithOwner":"example/alpha","pullRequest":{"state":"OPEN","mergeable":"MERGEABLE","mergeStateStatus":"` + merge +
+			`","headRefOid":"` + head + `","commits":{"nodes":[{"commit":{"oid":"` + head + `","statusCheckRollup":{"contexts":{"nodes":[{"name":"test","status":"COMPLETED","conclusion":"` +
+			conclusion + `","isRequired":true}]}}}}]}}}}}`), nil
+	}
+	t.Cleanup(func() { auto.RunGH = orig })
+	return &green
+}
+
 func TestBotAutoPendingDecideEscalateAndAudit(t *testing.T) {
 	setFakeClosedBossTmux(t)
 	socket, _ := setupBotDecisionsCLI(t, `
 [[project]]
 name = "alpha"
-path = "/tmp/alpha"
+path = "`+gitHubProject(t, "example/alpha")+`"
 [project.auto_mode]
 enabled = true
 todo = true
-allow_actions = ["todo_answer", "merge_green_pr", "mail_self_only"]
+allow_actions = ["work_order", "merge_green_pr", "mail_self_only"]
 self_emails = ["me@example.com"]
 max_consecutive = 5
 
@@ -54,7 +87,7 @@ path = "/tmp/restricted-proj"
 	idNormal, err := alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
 		Text:    "Merge green PR #5?",
 		Options: []string{"Merge (Recommended)", "Hold"},
-		Type:    "local_check",
+		Type:    "local_check", Action: "merge_green_pr", Link: "https://github.com/example/alpha/pull/5",
 	}, now)
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +112,7 @@ path = "/tmp/restricted-proj"
 	_, err = alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
 		Text:    "Sneaky\u202equestion?",
 		Options: []string{"Yes (Recommended)", "No"},
-		Type:    "local_check",
+		Type:    "local_check", Action: "work_order",
 	}, now.Add(3*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -87,7 +120,7 @@ path = "/tmp/restricted-proj"
 	idEsc, err := alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
 		Text:    "Uncertain question?",
 		Options: []string{"Option A (Recommended)", "Option B"},
-		Type:    "other",
+		Type:    "other", Action: "work_order",
 	}, now.Add(4*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +137,7 @@ path = "/tmp/restricted-proj"
 	_, err = alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
 		Text:    "No recommendation here?",
 		Options: []string{"Option A", "Option B"},
-		Type:    "local_check",
+		Type:    "local_check", Action: "work_order",
 	}, now.Add(6*time.Second))
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +201,7 @@ path = "/tmp/restricted-proj"
 	if normItem.ItemID == 0 || escItem.ItemID == 0 {
 		t.Fatalf("missing expected items in %+v", pend.Items)
 	}
-	if normItem.Action != auto.ActionMergeGreenPR || escItem.Action != auto.ActionTodoAnswer {
+	if normItem.Action != auto.ActionMergeGreenPR || escItem.Action != auto.ActionWorkOrder {
 		t.Fatalf("unexpected pending actions: norm=%q esc=%q", normItem.Action, escItem.Action)
 	}
 
@@ -194,10 +227,10 @@ path = "/tmp/restricted-proj"
 		t.Fatalf("pending after escalate = %+v, want only item %d", pend.Items, idNormal)
 	}
 
-	// Decide on PR merge card with wrong action (todo_answer) must be refused.
+	// Decide on PR merge card with wrong action (work_order) must be refused.
 	if _, _, err := runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--ask", normItem.AskKey, "--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "wrong-act-1", "--bot", "bot-1", "--action", "todo_answer"); err == nil {
-		t.Fatal("todo_answer on PR merge card should be refused")
+		"--ask", normItem.AskKey, "--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "wrong-act-1", "--bot", "bot-1", "--action", "work_order"); err == nil {
+		t.Fatal("work_order on PR merge card should be refused")
 	}
 
 	// Decide on idNormal with invalid request-id -> exit 2.
@@ -205,6 +238,15 @@ path = "/tmp/restricted-proj"
 		"--ask", normItem.AskKey, "--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "bad id!", "--bot", "bot-1", "--action", "merge_green_pr"); err == nil {
 		t.Fatal("invalid request-id should fail")
 	}
+
+	// A red required check stops it, with the same card and the same words.
+	green := fakeGitHub(t)
+	green.Store(false)
+	if out, _, err := runRootCLI("", "bot", "auto", "decide", "alpha", "1",
+		"--ask", normItem.AskKey, "--rev", "1", "--pick", "Merge", "--reason", "CI green", "--request-id", "red-1", "--bot", "bot-1", "--action", "merge_green_pr"); err == nil || !strings.Contains(out, auto.GateGitHub) {
+		t.Fatalf("merge on a red check = %v (%s), want %s", err, out, auto.GateGitHub)
+	}
+	green.Store(true)
 
 	// Decide on idNormal succeeds with action=merge_green_pr and writes events.jsonl + Auto Mode boss note.
 	out, _, err = runRootCLI("", "bot", "auto", "decide", "alpha", "1",
@@ -296,7 +338,7 @@ path = "/tmp/broken"
 [project.auto_mode]
 enabled = true
 todo = true
-allow_actions = ["todo_answer"]
+allow_actions = ["work_order"]
 
 [[project]]
 name = "healthy"
@@ -304,7 +346,7 @@ path = "/tmp/healthy"
 [project.auto_mode]
 enabled = true
 todo = true
-allow_actions = ["todo_answer"]
+allow_actions = ["work_order"]
 `)
 	// Corrupt broken project's todo file.
 	brokenListPath := os.Getenv("XDG_STATE_HOME") + "/dev/todo/" + config.ServerKey(socket) + "-boss-broken.json"
@@ -322,7 +364,7 @@ allow_actions = ["todo_answer"]
 	if _, err := healthyStore.WithJournalActor("boss:boss-healthy", "cli").Add(todo.Item{
 		Text:    "Run lint?",
 		Options: []string{"Run (Recommended)", "Skip"},
-		Type:    "local_check",
+		Type:    "local_check", Action: "work_order",
 	}, time.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -363,7 +405,7 @@ path = "/tmp/alpha"
 [project.auto_mode]
 enabled = true
 todo = true
-allow_actions = ["todo_answer"]
+allow_actions = ["work_order"]
 `)
 	alphaStore, err := todo.BotStore("alpha", socket)
 	if err != nil {
@@ -372,7 +414,7 @@ allow_actions = ["todo_answer"]
 	if _, err := alphaStore.WithJournalActor("boss:boss-alpha", "cli").Add(todo.Item{
 		Text:    "Run lint?",
 		Options: []string{"Run (Recommended)", "Skip"},
-		Type:    "local_check",
+		Type:    "local_check", Action: "work_order",
 	}, time.Now().Add(-time.Minute)); err != nil {
 		t.Fatal(err)
 	}
@@ -404,7 +446,7 @@ allow_actions = ["todo_answer"]
 	t.Setenv(agent.OpenBotMarkerEnv, "1")
 
 	out, _, err := runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-		"--ask", ask, "--rev", "1", "--pick", "Run", "--reason", "clean", "--request-id", "deliv-fail-1", "--bot", "bot-1")
+		"--ask", ask, "--rev", "1", "--pick", "Run", "--reason", "clean", "--request-id", "deliv-fail-1", "--bot", "bot-1", "--action", "work_order")
 	if err == nil {
 		t.Fatalf("expected non-zero exit on boss delivery failure, got out=%s", out)
 	}
@@ -427,7 +469,7 @@ allow_actions = ["todo_answer"]
 	}
 	for range 2 {
 		out, _, err = runRootCLI("", "bot", "auto", "decide", "alpha", "1",
-			"--ask", ask, "--rev", "1", "--pick", "Run", "--reason", "clean", "--request-id", "deliv-fail-1", "--bot", "bot-1")
+			"--ask", ask, "--rev", "1", "--pick", "Run", "--reason", "clean", "--request-id", "deliv-fail-1", "--bot", "bot-1", "--action", "work_order")
 		if err != nil || !strings.Contains(out, `"delivery":"queued"`) || !strings.Contains(out, `"idempotent":true`) {
 			t.Fatalf("retry = %s, %v", out, err)
 		}
@@ -456,7 +498,7 @@ path = "/tmp/alpha"
 [project.auto_mode]
 enabled = true
 todo = true
-allow_actions = ["todo_answer"]
+allow_actions = ["work_order"]
 `
 	socket, cfgPath := setupBotDecisionsCLI(t, project)
 	store, err := todo.BotStore("alpha", socket)
@@ -467,7 +509,7 @@ allow_actions = ["todo_answer"]
 		Text:    "Run lint?",
 		Options: []string{"Run (Recommended)", "Skip"},
 		Link:    "https://example.com/run?token=abc123secretvalue",
-		Type:    "local_check",
+		Type:    "local_check", Action: "work_order",
 	}, time.Now()); err != nil {
 		t.Fatal(err)
 	}

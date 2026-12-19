@@ -7,9 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/ppf/dev/internal/config"
@@ -18,11 +16,15 @@ import (
 	"github.com/ppf/dev/internal/todo"
 )
 
-// Known Auto Mode V1 action identifiers for [project.auto_mode].allow_actions.
+// The actions a card names, see config.KnownAutoModeActions.
 const (
-	ActionTodoAnswer   = config.AutoModeActionTodoAnswer
-	ActionMergeGreenPR = config.AutoModeActionMergeGreenPR
-	ActionMailSelfOnly = config.AutoModeActionMailSelfOnly
+	ActionWorkOrder     = config.AutoModeActionWorkOrder
+	ActionMergeGreenPR  = config.AutoModeActionMergeGreenPR
+	ActionRelease       = config.AutoModeActionRelease
+	ActionMailSelfOnly  = config.AutoModeActionMailSelfOnly
+	ActionMailAnalysis  = config.AutoModeActionMailAnalysis
+	ActionDiagramUpdate = config.AutoModeActionDiagramUpdate
+	ActionDraftPrepare  = config.AutoModeActionDraftPrepare
 )
 
 // Machine-readable deterministic gate refusal codes.
@@ -44,6 +46,9 @@ const (
 	GateEscalated            = "escalated"
 	GateRevMismatch          = "rev_mismatch"
 	GateLimitsChanged        = "limits_changed"
+	GateNoAction             = "no_action"
+	GateActionUnclear        = "action_unclear"
+	GateGitHub               = "github_not_green"
 )
 
 // ErrRequestIDConflict is returned when a --request-id is reused with different decision parameters.
@@ -73,14 +78,6 @@ func (m MailTarget) hasAny() bool {
 	return m.To != "" || len(m.CC) > 0 || len(m.BCC) > 0
 }
 
-var (
-	emailAddrRe = regexp.MustCompile(`(?i)\b[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}\b`)
-	mailCardRe  = regexp.MustCompile(`(?i)\b(send|reply|forward|compose|wyślij|wysłać|odpisz)\b.{0,40}\b(e-?mail|mail\w*)\b|\b(e-?mail|mail\w*)\b.{0,40}\b(send|reply|forward|to|wyślij|wysłać|do)\b`)
-	mailCCBCCRe = regexp.MustCompile(`(?im)\b(?:cc|bcc)\s*:\s*([^\n,;]+)`)
-	mergeWordRe = regexp.MustCompile(`(?i)\b(merge|squash|scal\w*)\b`)
-	prWordRe    = regexp.MustCompile(`(?i)\b(prs?|pull\s+requests?)\b|#\d+`)
-)
-
 // CheckInvisible fails with GateInvisibleChars if any string contains characters herd.MarkUnseen flags.
 func CheckInvisible(fields ...string) error {
 	for _, s := range fields {
@@ -94,8 +91,8 @@ func CheckInvisible(fields ...string) error {
 	return nil
 }
 
-// CheckCardItem applies the card-level deterministic checks: no HandOn, no ClearOffer, no invisible characters,
-// non-restricted decision type, and a single recommended option (matching SettleWithRule).
+// CheckCardItem applies the checks no project setting lifts: no HandOn, no ClearOffer, no invisible characters, an action
+// and type Auto Mode may settle (todo.CheckAutoAction), and a single recommended option (matching SettleWithRule).
 func CheckCardItem(it todo.Item) error {
 	if it.HandOn != nil || isHandOnAsk(it) {
 		return GateError{Code: GateHandOn, Message: "hand-on cards require manual user approval"}
@@ -105,7 +102,7 @@ func CheckCardItem(it todo.Item) error {
 	}
 	fields := []string{
 		it.Text, it.Details, it.Link, it.On, it.Obvious, it.Type,
-		it.Result, it.Priority, it.Answer, it.DoneBy, it.Key, it.UID,
+		it.Result, it.Priority, it.Answer, it.DoneBy, it.Key, it.UID, it.Action,
 	}
 	fields = append(fields, it.Options...)
 	fields = append(fields, it.Context...)
@@ -131,11 +128,11 @@ func CheckCardItem(it todo.Item) error {
 	if err := CheckInvisible(fields...); err != nil {
 		return err
 	}
-	if todo.IsBossRestrictedType(it.Type) {
-		return GateError{Code: GateRestrictedType, Message: "card type cannot be settled by Auto Mode"}
+	if it.Action == "" {
+		return GateError{Code: GateNoAction, Message: "the boss named no action on the card"}
 	}
-	if it.Type == "" {
-		return GateError{Code: GateRestrictedType, Message: "card has no decision type"}
+	if err := todo.CheckAutoAction(it.Type, it.Action); err != nil {
+		return GateError{Code: GateRestrictedType, Message: err.Error()}
 	}
 	if recommendedCount(it.Options) != 1 {
 		return GateError{Code: GateNoRecommended, Message: "card must have exactly one recommended option"}
@@ -154,86 +151,6 @@ func recommendedCount(options []string) int {
 		}
 	}
 	return n
-}
-
-func cardSearchFields(it todo.Item) []string {
-	fields := make([]string, 0, 3+len(it.Context)+len(it.Options))
-	fields = append(fields, it.Text, it.Details, it.Link)
-	fields = append(fields, it.Context...)
-	fields = append(fields, it.Options...)
-	return fields
-}
-
-func extractCardEmails(it todo.Item) []string {
-	var emails []string
-	for _, s := range cardSearchFields(it) {
-		for _, m := range emailAddrRe.FindAllString(s, -1) {
-			if !slices.Contains(emails, m) {
-				emails = append(emails, m)
-			}
-		}
-	}
-	return emails
-}
-
-func isMailCard(it todo.Item) bool {
-	if len(extractCardEmails(it)) > 0 || strings.Contains(strings.ToLower(it.Link), "mailto:") {
-		return true
-	}
-	for _, s := range cardSearchFields(it) {
-		if mailCardRe.MatchString(s) {
-			return true
-		}
-	}
-	return false
-}
-
-func hasCardCCOrBCC(it todo.Item) bool {
-	for _, s := range cardSearchFields(it) {
-		for _, m := range mailCCBCCRe.FindAllStringSubmatch(s, -1) {
-			val := strings.ToLower(strings.TrimSpace(m[1]))
-			switch val {
-			case "", "none", "-", "brak", "empty", "[]":
-				continue
-			default:
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func isMergePRCard(it todo.Item) bool {
-	hasMerge := false
-	hasPR := strings.Contains(strings.ToLower(it.Link), "/pull/") || it.DoneOn == "merged"
-	fields := make([]string, 0, 2+len(it.Context)+1)
-	fields = append(fields, it.Text, it.Details)
-	fields = append(fields, it.Context...)
-	for _, o := range it.Options {
-		if todo.Split(o).Recommended {
-			fields = append(fields, o)
-		}
-	}
-	for _, s := range fields {
-		if mergeWordRe.MatchString(s) {
-			hasMerge = true
-		}
-		if prWordRe.MatchString(s) {
-			hasPR = true
-		}
-	}
-	return hasMerge && hasPR
-}
-
-// RequiredCardAction returns the Auto Mode action identifier required to settle card it.
-func RequiredCardAction(it todo.Item) string {
-	if isMailCard(it) {
-		return ActionMailSelfOnly
-	}
-	if isMergePRCard(it) {
-		return ActionMergeGreenPR
-	}
-	return ActionTodoAnswer
 }
 
 // CheckCardMailSelfOnly verifies that a mail card has empty CC/BCC, names only selfEmails recipients,
@@ -262,35 +179,44 @@ func CheckCardMailSelfOnly(selfEmails []string, it todo.Item, mail *MailTarget) 
 	return nil
 }
 
-// CheckCardForProject binds the card's required action and mail recipients to project allow_actions and self_emails.
+// CheckCardForProject checks the action the card names against the project's allow_actions and the card's own words.
 func CheckCardForProject(p config.Project, it todo.Item) error {
-	want := RequiredCardAction(it)
-	if !slices.Contains(p.AutoMode.AllowActions, want) {
-		return GateError{Code: GateActionNotAllowed, Message: fmt.Sprintf("card requires action %q, which is not in allow_actions for project %q", want, p.Name)}
+	if !slices.Contains(p.AutoMode.AllowActions, it.Action) {
+		return GateError{Code: GateActionNotAllowed, Message: fmt.Sprintf("action %q is not in allow_actions for project %q", it.Action, p.Name)}
 	}
-	if isMailCard(it) && isMergePRCard(it) && !slices.Contains(p.AutoMode.AllowActions, ActionMergeGreenPR) {
-		return GateError{Code: GateActionNotAllowed, Message: fmt.Sprintf("card requires action %q, which is not in allow_actions for project %q", ActionMergeGreenPR, p.Name)}
+	if err := checkCardWords(it); err != nil {
+		return err
 	}
-	if want == ActionMailSelfOnly {
+	switch it.Action {
+	case ActionMailSelfOnly:
 		return CheckCardMailSelfOnly(p.AutoMode.SelfEmails, it, nil)
+	case ActionMergeGreenPR, ActionRelease:
+		_, err := cardTarget(it)
+		return err
 	}
 	return nil
 }
 
-// CheckCardDecision runs card-level checks and binds req.Action and req.Mail to card it under the list lock.
-func CheckCardDecision(p config.Project, it todo.Item, req DecideRequest) error {
+// CheckCardDecision is the whole check of a decision on card it, run under the list lock as the last step before the write.
+func CheckCardDecision(p config.Project, it todo.Item, req DecideRequest, now time.Time) error {
 	if err := CheckCardItem(it); err != nil {
 		return err
 	}
-	want := RequiredCardAction(it)
-	if req.Action != want {
-		return GateError{Code: GateActionNotAllowed, Message: fmt.Sprintf("card requires action %q, got %q", want, req.Action)}
+	if req.Action != it.Action {
+		return GateError{Code: GateActionNotAllowed, Message: fmt.Sprintf("the card names action %q, got %q", it.Action, req.Action)}
 	}
 	if err := CheckCardForProject(p, it); err != nil {
 		return err
 	}
-	if want == ActionMailSelfOnly {
+	switch it.Action {
+	case ActionMailSelfOnly:
 		return CheckCardMailSelfOnly(p.AutoMode.SelfEmails, it, &req.Mail)
+	case ActionMergeGreenPR, ActionRelease:
+		target, err := cardTarget(it)
+		if err != nil {
+			return err
+		}
+		return req.GitHub.check(target, now)
 	}
 	if req.Mail.hasAny() {
 		return GateError{Code: GateActionNotAllowed, Message: "mail target flags are only allowed for mail_self_only cards"}
@@ -323,16 +249,13 @@ func CheckMailSelfOnly(selfEmails []string, mail MailTarget) error {
 	return nil
 }
 
-// CheckStateActive verifies global Auto Mode state (enabled, unexpired TTL, optional bot_id pin).
-func CheckStateActive(st State, botID string, now time.Time) error {
+// CheckStateActive verifies that Auto Mode is on and its time isn't over.
+func CheckStateActive(st State, now time.Time) error {
 	if !st.Enabled {
 		return GateError{Code: GateDisabled, Message: "auto mode is disabled"}
 	}
 	if st.Until.IsZero() || !now.Before(st.Until) {
 		return GateError{Code: GateExpired, Message: "auto mode has expired"}
-	}
-	if st.BotID != "" && strings.TrimSpace(botID) != st.BotID {
-		return GateError{Code: GateBotMismatch, Message: fmt.Sprintf("auto mode is pinned to bot %q", st.BotID)}
 	}
 	return nil
 }
@@ -383,9 +306,9 @@ func CheckProjectTodo(p config.Project) error {
 	return nil
 }
 
-// CheckPendingGate runs the full deterministic gate before handing a todo card to a bot.
-func CheckPendingGate(st State, p config.Project, botID string, it todo.Item, now time.Time) error {
-	if err := CheckStateActive(st, botID, now); err != nil {
+// CheckPendingGate runs the full deterministic gate before handing out a to do card.
+func CheckPendingGate(st State, p config.Project, it todo.Item, now time.Time) error {
+	if err := CheckStateActive(st, now); err != nil {
 		return err
 	}
 	if err := CheckProjectTodo(p); err != nil {
@@ -400,9 +323,9 @@ func CheckPendingGate(st State, p config.Project, botID string, it todo.Item, no
 	return CheckCardForProject(p, it)
 }
 
-// CheckDecisionGate runs the deterministic gate before committing a bot decision (card-level checks run again under list lock).
+// CheckDecisionGate runs the deterministic gate before committing a decision (card-level checks run again under list lock).
 func CheckDecisionGate(st State, p config.Project, req DecideRequest, now time.Time) error {
-	if err := CheckStateActive(st, req.BotID, now); err != nil {
+	if err := CheckStateActive(st, now); err != nil {
 		return err
 	}
 	if err := CheckProjectTodo(p); err != nil {
@@ -424,7 +347,7 @@ func CheckDecisionGate(st State, p config.Project, req DecideRequest, now time.T
 	} else if req.Mail.hasAny() {
 		return GateError{Code: GateActionNotAllowed, Message: "mail target flags are only allowed with action mail_self_only"}
 	}
-	botFields := []string{req.Pick, req.Reason, req.BotID, req.Action, req.Mail.To}
+	botFields := []string{req.Pick, req.Reason, req.Action, req.Mail.To}
 	botFields = append(botFields, req.Mail.CC...)
 	botFields = append(botFields, req.Mail.BCC...)
 	return CheckInvisible(botFields...)
