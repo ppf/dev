@@ -314,7 +314,8 @@ func OptionKey(capture string, num int) (string, error) {
 }
 
 // StillShown is the tmux condition, for if-shell -F, that a pane still shows capture's dialog: each of its lines, from its
-// top rule to the screen's end, where capture has it. Not checked: the time left on a countdown, and a line tmux can't match.
+// top rule to the screen's end, where capture has it. It can't see the time left on a countdown, a change in a line whose
+// text stands higher up too, nor one in a blank line. Only captures of one dialog, word for word, give the same condition.
 func StillShown(capture string) (string, error) {
 	d, ok := parseDialog(capture)
 	if !ok {
@@ -335,13 +336,12 @@ func StillShown(capture string) (string, error) {
 		if l == "" || i > 0 && i <= len(asks) && asks[i-1] != still[i-1] {
 			continue
 		}
-		// On macOS tmux takes such a byte at a line's end for a space and cuts the character (à, Š, a no-break space): the
-		// line never matches
-		if b := l[len(l)-1]; b == 0x85 || b == 0xa0 {
-			continue
+		// On macOS tmux takes this byte at a line's end for a space and cuts the character: the line never matches
+		if l[len(l)-1] == 0xa0 {
+			return "", errors.New("a line ends in a character tmux can't match (à, Š, a no-break space)")
 		}
 		// tmux gives the first line that matches
-		finds = append(finds, "#{C/r:^"+tmux.FormatText(regexp.QuoteMeta(l))+"$}")
+		finds = append(finds, "#{C/r:"+tmux.FormatRegexp(l)+"}")
 		at = append(at, strconv.Itoa(slices.Index(lines, l)+1))
 	}
 	return "#{==:" + strings.Join(finds, "|") + "," + strings.Join(at, "|") + "}", nil

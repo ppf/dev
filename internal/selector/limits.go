@@ -97,7 +97,7 @@ type windowSignal struct {
 	known   bool // st.SessionID != ""
 	active  bool // costUp || windowChanged
 	dropped bool // same ResetsAt and UsedPct < prev
-	// since is when the session last reported before it took the figures of a new answer, zero without one: they are
+	// since is when the session's record last changed before it took the figures of a new answer, zero without one: they are
 	// newer than any read before since
 	since time.Time
 }
@@ -234,7 +234,7 @@ func newerLimit(w **Window, l agent.RateLimit, length time.Duration, now time.Ti
 			return false
 		}
 		if reset.Equal(*old.ResetAt) {
-			if sig.known && !sig.active {
+			if sig.known && !sig.active && !sig.since.After(old.At) {
 				return false
 			}
 			switch {

@@ -993,6 +993,7 @@ func TestRecordClaudeLimitsManualReset(t *testing.T) {
 	}{
 		{"new session's second reading", []report{{"a", 1, 80, 70}, {"b", 0.1, 10, 20}, {"b", 0.2, 11, 21}}, 89, 79},
 		{"one window's change proves the other's figure", []report{{"a", 1, 80, 70}, {"b", 0.1, 10, 20}, {"b", 0.2, 11, 20}}, 89, 80},
+		{"the same without a cost", []report{{"a", 1, 80, 70}, {"b", -1, 10, 20}, {"b", -1, 11, 20}}, 89, 80},
 		{"new session seen before its first answer", []report{{"a", 1, 80, 70}, {"b", 0, -1, -1}, {"b", 0.1, 10, 20}}, 90, 80},
 		{"new session's one reading", []report{{"a", 1, 80, 70}, {"b", 0.1, 10, 20}, {"b", 0.1, 10, 20}}, 20, 30},
 		{"cost alone", []report{{"a", 1, 80, 70}, {"b", 0.1, 10, 20}, {"b", 0.2, 10, 20}, {"b", 0.3, 10, 20}}, 20, 30},

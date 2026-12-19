@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 )
@@ -79,9 +80,10 @@ func Format[T any]() string {
 	return b.String()
 }
 
-// FormatText is s as it stands inside a format's #{...}.
-func FormatText(s string) string {
-	return strings.NewReplacer("#", "##", ",", "#,", "}", "#}").Replace(s)
+// FormatRegexp is a regular expression for s, all of it, as it stands inside a format's #{m/r:...} or #{C/r:...}. A plain
+// #{==:...} can't take any text: tmux keeps the second # of ##[.
+func FormatRegexp(s string) string {
+	return "^" + strings.NewReplacer("#", "##", ",", "#,", "}", "#}").Replace(regexp.QuoteMeta(s)) + "$"
 }
 
 // FormatRow encodes values as one row of Query output, for fake tmux output in tests.

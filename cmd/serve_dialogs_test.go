@@ -94,18 +94,23 @@ func newPromptPane(t *testing.T, golden string, q agent.QuestionDetail) *promptP
 			}
 			read = state()
 			return p.screen, nil
-		case "if-shell": // what its condition says: TestDialogReplyTmux
+		case "source-file": // an if-shell; what its condition says: TestDialogReplyTmux
+			raw, err := os.ReadFile(args[1])
+			if err != nil {
+				return "", err
+			}
+			words := strings.Split(strings.ReplaceAll(string(raw), `'"'"'`, ""), "'")
 			if p.onSend != nil {
 				p.onSend()
 			}
-			if args[3] != "%9" || state() != read {
+			if words[1] != "if-shell" || words[7] != "%9" || state() != read {
 				return "", nil
 			}
-			for _, c := range strings.Split(args[5], " ; ") {
+			for _, c := range strings.Split(words[len(words)-2], " ; ") {
 				if c == "display-message -p sent" {
 					return "sent\n", nil
 				}
-				if _, err := run(strings.Split(strings.ReplaceAll(c, "'", ""), " ")); err != nil {
+				if _, err := run(strings.Split(c, " ")); err != nil {
 					return "", err
 				}
 			}
@@ -619,10 +624,9 @@ func TestSetKeepsTwoLasting(t *testing.T) {
 	}
 }
 
-// The right taken away while the reply waited for another one: no key.
 // The prompt changes after it was read: no key goes to what is there now.
 func TestDialogReplyChangedSince(t *testing.T) {
-	amend, next := agyGolden(t, "agy-1.6-amend-tab"), func(s string) string { return strings.ReplaceAll(s, "echo two", "echo six") }
+	amend, next := agyGolden(t, "agy-1.6-amend-tab"), func(s string) string { return strings.NewReplacer("echo two", "echo six", "a.txt", "b.txt").Replace(s) }
 	panes := map[string]func(t *testing.T) *promptPane{
 		"claude": func(t *testing.T) *promptPane { return newPromptPane(t, "claude-permission-read-dir", readDir()) },
 		"agy": func(t *testing.T) *promptPane {
@@ -632,7 +636,7 @@ func TestDialogReplyChangedSince(t *testing.T) {
 	}
 	for name, edit := range map[string]func(p *promptPane){
 		"amend opened":        func(p *promptPane) { p.screen = amend },
-		"another prompt":      func(p *promptPane) { p.screen = next(p.screen) + " " },
+		"another prompt":      func(p *promptPane) { p.screen = next(p.screen) },
 		"the same one, again": func(p *promptPane) { p.question = strings.Replace(p.question, `"nonce":"`, `"nonce":"x`, 1) },
 		"scrolled back":       func(p *promptPane) { p.inMode = 1 },
 		"keys shared":         func(p *promptPane) { p.synced = true },
@@ -664,6 +668,7 @@ func TestDialogReplyChangedSince(t *testing.T) {
 	}
 }
 
+// The right taken away while the reply waited for another one: no key.
 func TestDialogReplyRightGone(t *testing.T) {
 	p := newPromptPane(t, "claude-permission-read-dir", readDir())
 	_, err := p.d.reply(replyTo(p.shown(t), 1), testPhone, func() bool { return false })

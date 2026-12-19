@@ -475,6 +475,21 @@ func (d *dialogs) reply(req serve.DialogReply, device *openbot.Device, may func(
 	return res, nil
 }
 
+// source runs a tmux command from a file: as arguments a full screen's text is too long for tmux, and an error would
+// quote it into the server's output.
+func (d *dialogs) source(command string) (string, error) {
+	f, err := os.CreateTemp("", "dev-answer-*.tmux")
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = os.Remove(f.Name()) }()
+	_, err = f.WriteString(command + "\n")
+	if err := errors.Join(err, f.Close()); err != nil {
+		return "", err
+	}
+	return d.c.Run("source-file", f.Name())
+}
+
 // press sends req's option to v, the dialog req was shown, just read.
 func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry) (serve.DialogReplyResult, error) {
 	var res serve.DialogReplyResult
@@ -516,13 +531,23 @@ func (d *dialogs) press(v dialogView, req serve.DialogReply, entry *answerEntry)
 	}
 	shown, err := herd.StillShown(v.capture)
 	if err != nil {
-		return res, nothingSent("can't tell whether the prompt stays", err)
+		return res, nothingSent("dev can't tell whether the prompt stays: answer it in the terminal", err)
+	}
+	// Once more, for what the condition can't see
+	now, capture, err := d.look(pane)
+	if err != nil {
+		return res, nothingSent("can't read the worker's pane", err)
+	}
+	if still, err := herd.StillShown(capture); err != nil || still != shown || now != v.pane {
+		res.Result = serve.ReplyChanged
+		return res, nil
 	}
 	// tmux checks and sends in one step: the prompt may have changed since it was read
-	same := "#{==:" + strings.Join([]string{"#{pane_in_mode}", "#{pane_synchronized}", "#{pane_current_command}", "#{" + agent.OptQuestion + "}", "#{" + optAnswered + "}", shown}, "|") +
-		"," + strings.Join([]string{"0", "0", tmux.FormatText(v.pane.Command), tmux.FormatText(v.pane.Question), tmux.FormatText(v.pane.Answered), "1"}, "|") + "}"
-	out, err := d.c.Run("if-shell", "-F", "-t", pane, same,
-		tmux.ShellJoin("set-option", "-p", "-t", pane, optAnswered, dlg.Nonce)+" ; "+tmux.ShellJoin("send-keys", "-t", pane, "-l", key)+" ; display-message -p sent")
+	is := func(name, value string) string { return "#{m/r:" + tmux.FormatRegexp(value) + ",#{" + name + "}}" }
+	same := "#{==:#{pane_in_mode}#{pane_synchronized}" + is("pane_current_command", v.pane.Command) + is(agent.OptQuestion, v.pane.Question) +
+		is(optAnswered, v.pane.Answered) + shown + ",001111}"
+	send := tmux.ShellJoin("set-option", "-p", "-t", pane, optAnswered, dlg.Nonce) + " ; " + tmux.ShellJoin("send-keys", "-t", pane, "-l", key) + " ; display-message -p sent"
+	out, err := d.source(tmux.ShellJoin("if-shell", "-F", "-t", pane, same, send))
 	if err != nil {
 		if _, uerr := d.c.Run("set-option", "-pu", "-t", pane, optAnswered); uerr != nil {
 			err = errors.Join(err, uerr)

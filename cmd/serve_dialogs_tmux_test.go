@@ -40,6 +40,10 @@ func TestDialogReplyTmux(t *testing.T) {
 	run("new-session", "-d", "-s", "anchor", "/bin/sleep", "300")
 
 	const odd = `echo #{pane_id},} #[fg=red] ## #a [x]*? ^$ a|b (c) \d %H "'; ~ 日本 żą`
+	var long []string
+	for i := range 80 {
+		long = append(long, fmt.Sprintf(" %d%s", i, strings.Repeat(" f(x);", 16)))
+	}
 	screens := map[string]string{
 		"claude":       agyGolden(t, "claude-permission-read-dir"),
 		"claude lines": agyGolden(t, "claude-permission-lines"),
@@ -47,10 +51,8 @@ func TestDialogReplyTmux(t *testing.T) {
 		"claude wraps": agyGolden(t, "claude-permission-wrapped"),
 		"countdown":    agyGolden(t, "claude-permission-countdown"),
 		"claude odd":   strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt", odd),
-		"claude nbsp":  strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "outside/a.txt", "outside/a.txt\u00a0"),
-		"claude ą":     strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "outside/a.txt", "outside/ą"),
-		"claude Å":     strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "outside/a.txt", "outside/à Å"),
-		"claude à":     strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "outside/a.txt", "outside/à"),
+		"claude big":   strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), " cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt", strings.Join(long, "\n")),
+		"claude ą":     strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "outside/a.txt", "outside/Å ą"),
 		"agy":          agyGolden(t, "agy-1.6-before-digit-1"),
 		"agy long":     agyGolden(t, "agy-1.6-long-120x40"),
 		"agy odd":      strings.Replace(agyGolden(t, "agy-1.6-before-digit-1"), "m   echo two", "m   "+odd, 1),
@@ -64,35 +66,50 @@ func TestDialogReplyTmux(t *testing.T) {
 			"a line": func(pane string, v dialogView) {
 				row := slices.IndexFunc(strings.Split(ansi.Strip(v.capture), "\n"), func(l string) bool { return strings.Contains(l, "1. Yes") }) + 1
 				writeTTY(t, run("display-message", "-p", "-t", pane, "#{pane_tty}"), fmt.Sprintf("\x1b[%d;1H+", row))
+				waitFor(t, func() bool { return run("capture-pane", "-p", "-t", pane) != strings.TrimSpace(ansi.Strip(v.capture)) })
 			},
 			"the question": func(pane string, _ dialogView) {
 				run("set-option", "-p", "-t", pane, agent.OptQuestion, `{"nonce":"n2"}`)
 			},
 			"answered": func(pane string, _ dialogView) { run("set-option", "-p", "-t", pane, optAnswered, "n1") },
 			"scrolled": func(pane string, _ dialogView) { run("copy-mode", "-t", pane) },
+			"shared":   func(pane string, _ dialogView) { run("set-option", "-w", "-t", pane, "synchronize-panes", "on") },
+			"agent gone": func(pane string, _ dialogView) {
+				run("send-keys", "-t", pane, "q")
+				waitFor(t, func() bool { return run("display-message", "-p", "-t", pane, "#{pane_current_command}") == "sleep" })
+			},
 		} {
 			t.Run(strings.TrimSpace(name+" "+change), func(t *testing.T) {
 				work := t.TempDir()
 				file, keys := filepath.Join(work, "screen"), filepath.Join(work, "keys")
 				writeTestFile(t, file, strings.ReplaceAll(strings.TrimRight(screen, "\n"), "\n", "\r\n"))
-				pane := run("new-session", "-dP", "-F", "#{pane_id}", "-x", "220", "-y", "70",
-					"stty raw -echo; cat '"+file+"'; : >'"+keys+"'; exec dd bs=1 2>/dev/null >>'"+keys+"'")
-				run("set-option", "-p", "-t", pane, agent.OptQuestion, `{"tool":"Bash","nonce":"n1","command":"a, #{b} } c"}`)
-				d := newDialogs(c, "")
+				reader := "exec dd bs=1 2>/dev/null >>'" + keys + "'"
+				if change == "agent gone" {
+					reader = "dd bs=1 count=1 >/dev/null 2>&1; exec sleep 300"
+				}
+				pane := run("new-session", "-dP", "-F", "#{pane_id}", "-x", "220", "-y", "120",
+					"stty raw -echo; cat '"+file+"'; : >'"+keys+"'; "+reader)
+				run("set-option", "-p", "-t", pane, agent.OptQuestion, `{"tool":"Bash","nonce":"n1","command":"a, #{b} } #[derive(c)] ##[d] ## e"}`)
+				var v dialogView
+				// The pane changes after dev's last look
+				d := newDialogs(tmux.NewFake(func(args []string) (string, error) {
+					if args[0] == "source-file" {
+						edit(pane, v)
+					}
+					return c.Run(args...)
+				}), "")
 				now := time.Now()
 				d.clk = control.Clock{Now: func() time.Time { return now }, Sleep: func(d time.Duration) { now = now.Add(d) }}
-				var v dialogView
 				waitFor(t, func() bool {
 					var err error
 					if v.pane, v.capture, err = d.look(pane); err != nil {
 						t.Fatal(err)
 					}
 					_, shown := herd.ParseDialogView(v.capture)
-					return shown && v.pane.Command == "dd"
+					return shown && (v.pane.Command == "dd" || change == "agent gone" && v.pane.Command != "cat")
 				})
 				v.dlg = serve.LiveDialog{Nonce: "n1", Options: []serve.LiveDialogOption{{Num: 1, Label: "Yes"}}}
 
-				edit(pane, v)
 				res, err := d.press(v, serve.DialogReply{Option: 1}, &answerEntry{})
 				want, key := serve.ReplyOpen, "1" // dd never redraws
 				if change != "" {
@@ -140,5 +157,4 @@ func writeTTY(t *testing.T, tty, text string) {
 	if err := f.Close(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(50 * time.Millisecond) // tmux reads it
 }
