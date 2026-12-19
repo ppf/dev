@@ -3,7 +3,9 @@
 package closelist
 
 import (
+	"encoding/base64"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"os/exec"
@@ -164,7 +166,8 @@ func TestPrivateCloseList(t *testing.T) {
 			typed = "draft"
 		}
 		if name != "manager" {
-			run("new-session", "-d", "-s", name, "-c", cwd, box(typed))
+			// No echo: keys sent to it stay off its screen
+			run("new-session", "-d", "-s", name, "-c", cwd, "stty -echo; "+box(typed))
 		}
 		rested(t, run, name, at, workers[name]...)
 		switch {
@@ -189,11 +192,40 @@ func TestPrivateCloseList(t *testing.T) {
 		}
 	}
 	attach(t, "list", "opened", c)()
-	if err := control.MarkSent(c, run("display-message", "-p", "-t", "finished", "#{pane_id}"), "last order"); err != nil {
+	// What dev gives them has passwords in it, the worker's a prompt of its boss's, the boss's keys from outside tmux
+	paneOf := func(name string) string { return run("display-message", "-p", "-t", name, "#{pane_id}") }
+	t.Setenv("TMUX", "socket,"+run("display-message", "-p", "#{pid}")+",0")
+	t.Setenv("TMUX_PANE", paneOf("boss-test"))
+	secrets := []string{"prompt-hunter2;", "keys-hunter3"}
+	if err := control.MarkSent(c, paneOf("finished"), secrets[0]); err != nil {
 		t.Fatal(err)
 	}
-	// As old as its last prompt
-	run("set-option", "-p", "-t", "finished", control.OptSent, stamp(-2*time.Hour)+"000000000")
+	t.Setenv("TMUX_PANE", "")
+	if err := control.SendText(c, paneOf("boss-done"), secrets[1]); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"finished", "boss-done"} {
+		// As old as its last prompt
+		run("set-option", "-p", "-t", name, control.OptSent, stamp(-2*time.Hour)+"000000000")
+	}
+	noSecret := func(when string) {
+		t.Helper()
+		err := filepath.WalkDir(filepath.Dir(dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || !d.Type().IsRegular() {
+				return err
+			}
+			data, err := os.ReadFile(path)
+			for _, secret := range secrets {
+				if strings.Contains(string(data), secret) || strings.Contains(string(data), base64.StdEncoding.EncodeToString([]byte(secret))) {
+					t.Errorf("%s: %s holds the sent text %q", when, filepath.Base(path), secret)
+				}
+			}
+			return err
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
 	sessions := func() string { return strings.Join(strings.Fields(run("list-sessions", "-F", "#{session_name}")), " ") }
 	logged := func(verdict string) []string {
 		data, err := os.ReadFile(filepath.Join(dir, "close-list.jsonl"))
@@ -233,6 +265,7 @@ func TestPrivateCloseList(t *testing.T) {
 	if now := sessions(); now != all || len(logged(closing)) != 0 {
 		t.Fatalf("the dry run closed something: %s", now)
 	}
+	noSecret("dry run")
 
 	// Switched on: twice, the second finds nothing more
 	write(t, filepath.Join(dir, "config.toml"), `auto_close = "on"`)
@@ -251,10 +284,12 @@ func TestPrivateCloseList(t *testing.T) {
 		t.Log("close log:", strings.ReplaceAll(line, filepath.Dir(dir), "<state>"))
 	}
 	if text := strings.Join(closes, "\n"); len(closes) != 3 || len(logged(closing)) != 3 || len(logged(notClosed)) != 0 ||
-		!strings.Contains(text, `"resume":"claude --resume conversation-finished"`) || !strings.Contains(text, `"sent":"last order"`) ||
+		!strings.Contains(text, `"resume":"claude --resume conversation-finished"`) || !strings.Contains(text, `"by":"boss-test","kind":"prompt","length":15}`) ||
+		!strings.Contains(text, `"by":"dev","kind":"keys","length":12}`) ||
 		!strings.Contains(text, `"resume":"claude --resume conversation-boss-done"`) || strings.Contains(text, `"left"`) {
 		t.Errorf("close log: %q, not closed: %q", closes, logged(notClosed))
 	}
+	noSecret("closed")
 	if _, err := os.Stat(wt); !os.IsNotExist(err) {
 		t.Errorf("the closed worker's worktree: %v", err)
 	}

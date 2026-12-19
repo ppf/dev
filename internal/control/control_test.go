@@ -312,7 +312,7 @@ func (r *promptRig) client() *tmux.Client {
 			return "", err
 		}
 		if args[0] == "set-option" && args[4] == OptSent {
-			// Without its time and text
+			// Without its time and kind
 			args = args[:5]
 		}
 		r.cmds = append(r.cmds, strings.Join(args, " "))
@@ -1027,45 +1027,48 @@ func TestSendText(t *testing.T) {
 	}
 }
 
-// A pane keeps the last prompt dev gave its agent and the keys since, whatever their text and size; a new prompt drops them.
+// A pane keeps when, from where, what kind and how much dev last gave its agent, and never the text: only the send itself has it.
 func TestLastSent(t *testing.T) {
+	t.Setenv("TMUX_PANE", "")
 	options := map[string]string{}
+	var marks []string
 	c := tmux.NewFake(func(args []string) (string, error) {
-		if args[0] == "display-message" {
-			return options[strings.Trim(args[len(args)-1], "#{}")] + "\n", nil
-		}
-		for cmd := range slices.Values(strings.Split(strings.Join(args, "\x00"), "\x00;\x00")) {
-			f := strings.Split(cmd, "\x00")
-			name, value := f[len(f)-2], f[len(f)-1]
-			if f[0] != "set-option" {
-				continue
-			}
-			if len(value) > 12000 {
-				t.Errorf("%d bytes of %s in one command", len(value), name)
-			}
-			if f[2] == "-a" {
-				value = options[name] + value
-			}
-			options[name] = value
+		switch args[0] {
+		case "display-message":
+			return options[OptSent] + " " + options[optSentAs] + "\n", nil
+		case "set-option":
+			marks = append(marks, strings.Join(args, " "))
+			options[args[4]], options[args[len(args)-2]] = args[5], args[len(args)-1]
 		}
 		return "", nil
 	})
-	long := strings.Repeat("zażółć; #{x}\n", 3000)
-	if err := MarkSent(c, "%1", long); err != nil {
-		t.Fatal(err)
+	if got, err := LastSent(c, "%1"); err != nil || got != nil {
+		t.Fatalf("LastSent of a pane never sent to = %+v, %v", got, err)
 	}
-	mark := options[OptSent]
-	if err := errors.Join(SendText(c, "%1", "answer;"), SendKeys(c, "%1", []string{"down", "enter"})); err != nil {
-		t.Fatal(err)
+	for _, tt := range []struct {
+		send   func() error
+		kind   string
+		length int
+	}{
+		{func() error { return MarkSent(c, "%1", "zażółć #{x}\n") }, sentPrompt, 12},
+		{func() error { return SendText(c, "%1", "zażółć;") }, sentKeys, 7},
+		{func() error { return SendKeys(c, "%1", []string{"ż", "enter"}) }, sentKeys, 2},
+	} {
+		before := time.Now()
+		if err := tt.send(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LastSent(c, "%1")
+		if err != nil || got.Kind != tt.kind || got.Length != tt.length || got.By != "dev" || got.At.Before(before.Truncate(0)) {
+			t.Errorf("LastSent = %+v, %v; want %s of %d", got, err, tt.kind, tt.length)
+		}
 	}
-	if got, err := LastSent(c, "%1"); err != nil || got != long+"\nanswer;\ndown enter" || options[OptSent] == mark {
-		t.Errorf("LastSent = %d bytes, %v, marked %s after %s", len(got), err, options[OptSent], mark)
+	if all := strings.Join(marks, "\n"); len(marks) != 3 || strings.Contains(all, "ż") || strings.Contains(all, "enter") {
+		t.Errorf("the marks hold the text: %s", all)
 	}
-	if err := MarkSent(c, "%1", "next"); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := LastSent(c, "%1"); err != nil || got != "next" {
-		t.Errorf("LastSent = %q, %v", got, err)
+	options[optSentAs] = "keys"
+	if got, err := LastSent(c, "%1"); err == nil {
+		t.Errorf("a damaged mark read as %+v", got)
 	}
 }
 

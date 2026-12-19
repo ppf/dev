@@ -194,8 +194,8 @@ type logLine struct {
 	Review       string `json:"review,omitempty"`
 	Results      string `json:"results,omitempty"`
 	Record       string `json:"record,omitempty"`
-	// The last prompt or notes dev gave it and the keys since (control.LastSent), to send again if it was lost
-	Sent string `json:"sent,omitempty"`
+	// What dev last gave it: when, from where, its kind and length, never its text
+	Sent *control.Sent `json:"sent,omitempty"`
 	// What of it stays, and why: its worktree, its branch
 	Left string `json:"left,omitempty"`
 }
@@ -233,8 +233,8 @@ var resumes = map[string]string{"Claude": "claude --resume ", "Codex": "codex re
 // close closes r, a row that would close, as dev agent close does for its boss (a boss: the manager), never --local
 // or --force. Every refusal is checked again on a fresh read of the server, before and after that close's own wait, the
 // lists, the inboxes and the switch once more right before the kill, with its inbox held for the kill alone, and the kill runs only in the rest
-// that was checked (control.Rest). What a resume takes, a worker's last note and what dev last sent it are in the log
-// before the kill. A close a check refuses is logged with its reason and is no error; one the kill's guard or the close
+// that was checked (control.Rest). What a resume takes, a worker's last note and when, by whom and what kind dev last sent it are
+// in the log before the kill. A close a check refuses is logged with its reason and is no error; one the kill's guard or the close
 // itself refuses is logged with a fixed reason and returned.
 func (r observation) close(c *tmux.Client, now time.Time, h history, log func(logLine) error) error {
 	a := r.agent

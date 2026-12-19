@@ -4,7 +4,6 @@ package control
 import (
 	"cmp"
 	"context"
-	"encoding/base64"
 	"errors"
 	"fmt"
 	"maps"
@@ -15,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/ppf/dev/internal/agent"
 	"github.com/ppf/dev/internal/opencode"
@@ -953,55 +953,73 @@ func NotSent(err error) bool {
 
 // OptSent is the pane option of when dev last gave the pane's agent something to work on (a prompt, a batch of notes,
 // keys; unix nanoseconds), set before it goes in. The agent's hook counts it only later: a close by dev itself kills
-// only while this is unchanged (Rest). optSentText is what it was, for that close's log: the last prompt or batch and
-// the keys since, each in base64.
+// only while this is unchanged (Rest). optSentAs says what it was, for that close's log: its kind, length and sender.
+// Never its text, which may be a password.
 const (
-	OptSent     = "@dev_sent"
-	optSentText = "@dev_sent_text"
+	OptSent   = "@dev_sent"
+	optSentAs = "@dev_sent_as"
 )
 
-// sentChunk is how much of optSentText goes into one tmux command, which tmux caps at 16 KB.
-const sentChunk = 12000
+// The kinds of Sent: a batch of notes goes in as a prompt does.
+const (
+	sentPrompt = "prompt"
+	sentKeys   = "keys"
+)
 
-// MarkSent marks pane (OptSent) for a sender that is about to hand its agent text, a prompt or a batch of notes.
-func MarkSent(c *tmux.Client, pane, text string) error { return markSent(c, pane, text, false) }
-
-// markSent is MarkSent, for keys adding text to what went before.
-func markSent(c *tmux.Client, pane, text string, keys bool) error {
-	sent := base64.StdEncoding.EncodeToString([]byte(text))
-	set := []string{"set-option", "-p", "-t", pane, optSentText}
-	add := []string{"set-option", "-p", "-a", "-t", pane, optSentText}
-	if keys {
-		sent, set = " "+sent, add
-	}
-	n := min(len(sent), sentChunk)
-	mark := []string{"set-option", "-p", "-t", pane, OptSent, strconv.FormatInt(time.Now().UnixNano(), 10), ";"}
-	if _, err := c.Run(slices.Concat(mark, set, []string{sent[:n]})...); err != nil {
-		return err
-	}
-	for chunk := range slices.Chunk([]byte(sent[n:]), sentChunk) {
-		if _, err := c.Run(append(slices.Clone(add), string(chunk))...); err != nil {
-			return err
-		}
-	}
-	return nil
+// Sent is what dev last gave an agent, without its text.
+type Sent struct {
+	At time.Time `json:"at"`
+	// By is the session it was sent from, "dev" for outside a tmux pane (dev serve)
+	By     string `json:"by,omitempty"`
+	Kind   string `json:"kind"`
+	Length int    `json:"length"` // a prompt's characters, the keys pressed
 }
 
-// LastSent is the last prompt or batch of notes dev gave pane's agent and the keys since, a line each; "" for none.
-func LastSent(c *tmux.Client, pane string) (string, error) {
-	out, err := c.Run("display-message", "-p", "-t", pane, "#{"+optSentText+"}")
+// MarkSent marks pane (OptSent) for a sender that is about to hand its agent text, a prompt or a batch of notes.
+func MarkSent(c *tmux.Client, pane, text string) error {
+	return markSent(c, pane, sentPrompt, utf8.RuneCountInString(text))
+}
+
+func markSent(c *tmux.Client, pane, kind string, length int) error {
+	_, err := c.Run("set-option", "-p", "-t", pane, OptSent, strconv.FormatInt(time.Now().UnixNano(), 10), ";",
+		"set-option", "-pF", "-t", pane, optSentAs, fmt.Sprintf("%s %d %s", kind, length, sender()))
+	return err
+}
+
+// sender is the tmux format of the session this process runs in, "dev" outside a pane of that server.
+func sender() string {
+	pane := os.Getenv("TMUX_PANE")
+	server := strings.Split(os.Getenv("TMUX"), ",")
+	if pane == "" || len(server) < 2 {
+		return "dev"
+	}
+	return "#{?#{==:#{pid}," + server[1] + "},#{S:#{W:#{P:#{?#{==:#{pane_id}," + pane + "},#{session_name},}}}},dev}"
+}
+
+// LastSent is what dev last gave pane's agent, nil for nothing.
+func LastSent(c *tmux.Client, pane string) (*Sent, error) {
+	out, err := c.Run("display-message", "-p", "-t", pane, "#{"+OptSent+"} #{"+optSentAs+"}")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	var sent []string
-	for field := range strings.FieldsSeq(out) {
-		text, err := base64.StdEncoding.DecodeString(field)
-		if err != nil {
-			return "", fmt.Errorf("%s of %s: %w", optSentText, pane, err)
-		}
-		sent = append(sent, string(text))
+	out = strings.TrimSuffix(out, "\n")
+	if strings.TrimSpace(out) == "" {
+		return nil, nil
 	}
-	return strings.Join(sent, "\n"), nil
+	damaged := fmt.Errorf("%s of %s: damaged: %q", optSentAs, pane, out)
+	f := strings.SplitN(out, " ", 4)
+	if len(f) != 4 {
+		return nil, damaged
+	}
+	at, err := strconv.ParseInt(f[0], 10, 64)
+	if err != nil {
+		return nil, damaged
+	}
+	length, err := strconv.Atoi(f[2])
+	if err != nil {
+		return nil, damaged
+	}
+	return &Sent{At: time.Unix(0, at), Kind: f[1], Length: length, By: f[3]}, nil
 }
 
 // paste pastes text into pane and presses Enter; an agy pane's (agy) only while its input box still shows.
@@ -1319,7 +1337,7 @@ func SendKeys(c *tmux.Client, pane string, keys []string) error {
 		}
 		args[i] = []string{"send-keys", "-t", pane, "-l", k}
 	}
-	if err := markSent(c, pane, strings.Join(keys, " "), true); err != nil {
+	if err := markSent(c, pane, sentKeys, len(keys)); err != nil {
 		return err
 	}
 	for _, a := range args {
@@ -1347,7 +1365,7 @@ func AfterEsc(c *tmux.Client, clk Clock, pane string) error {
 
 // SendText types text into pane literally, as one send-keys.
 func SendText(c *tmux.Client, pane, text string) error {
-	if err := markSent(c, pane, text, true); err != nil {
+	if err := markSent(c, pane, sentKeys, utf8.RuneCountInString(text)); err != nil {
 		return err
 	}
 	if t, ok := strings.CutSuffix(text, ";"); ok {
