@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -37,6 +38,12 @@ func TestDialogReplyTmux(t *testing.T) {
 		}
 		return strings.TrimSpace(out)
 	}
+	draw := func(pane, text string) {
+		t.Helper()
+		before := run("capture-pane", "-p", "-t", pane)
+		writeTTY(t, run("display-message", "-p", "-t", pane, "#{pane_tty}"), text)
+		waitFor(t, func() bool { return run("capture-pane", "-p", "-t", pane) != before })
+	}
 	run("new-session", "-d", "-s", "anchor", "/bin/sleep", "300")
 
 	const odd = `echo #{pane_id},} #[fg=red] ## #a [x]*? ^$ a|b (c) \d %H "'; ~ 日本 żą`
@@ -44,6 +51,7 @@ func TestDialogReplyTmux(t *testing.T) {
 	for i := range 80 {
 		long = append(long, fmt.Sprintf(" %d%s", i, strings.Repeat(" f(x);", 16)))
 	}
+	topRule := regexp.MustCompile(`(?s)^.*\n([^\n]*────[^\n]*\n[^\n]*Bash command)`)
 	screens := map[string]string{
 		"claude":       agyGolden(t, "claude-permission-read-dir"),
 		"claude lines": agyGolden(t, "claude-permission-lines"),
@@ -53,6 +61,11 @@ func TestDialogReplyTmux(t *testing.T) {
 		"claude odd":   strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt", odd),
 		"claude big":   strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), " cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt", strings.Join(long, "\n")),
 		"claude ą":     strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "outside/a.txt", "outside/Å ą"),
+		"claude à":     strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "outside/a.txt", "outside/à"),
+		"claude nbsp":  strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), "outside/a.txt", "outside/a.txt\u00a0"),
+		"claude twice": strings.ReplaceAll(agyGolden(t, "claude-permission-read-dir"), " cat /private/tmp/claude-503/s/475599576970/scratchpad/probe/outside/a.txt", " rm a\n\n rm a"),
+		"claude top":   topRule.ReplaceAllString(agyGolden(t, "claude-permission-read-dir"), "$1"),
+		"agy alt":      "\x1b[?1049h" + agyGolden(t, "agy-1.6-before-digit-1"),
 		"agy":          agyGolden(t, "agy-1.6-before-digit-1"),
 		"agy long":     agyGolden(t, "agy-1.6-long-120x40"),
 		"agy odd":      strings.Replace(agyGolden(t, "agy-1.6-before-digit-1"), "m   echo two", "m   "+odd, 1),
@@ -65,8 +78,15 @@ func TestDialogReplyTmux(t *testing.T) {
 			"": func(string, dialogView) {},
 			"a line": func(pane string, v dialogView) {
 				row := slices.IndexFunc(strings.Split(ansi.Strip(v.capture), "\n"), func(l string) bool { return strings.Contains(l, "1. Yes") }) + 1
-				writeTTY(t, run("display-message", "-p", "-t", pane, "#{pane_tty}"), fmt.Sprintf("\x1b[%d;1H+", row))
-				waitFor(t, func() bool { return run("capture-pane", "-p", "-t", pane) != strings.TrimSpace(ansi.Strip(v.capture)) })
+				draw(pane, fmt.Sprintf("\x1b[%d;1H+", row))
+			},
+			"the line above the title": func(pane string, v dialogView) { // for "claude twice", "agy" and more: a blank one or one shown twice
+				lines := strings.Split(ansi.Strip(v.capture), "\n")
+				row := slices.IndexFunc(lines, func(l string) bool { return strings.Contains(l, "1. Yes") }) - 1
+				for strings.HasPrefix(strings.TrimSpace(lines[row-1]), "╌") {
+					row--
+				}
+				draw(pane, fmt.Sprintf("\x1b[%d;3H+", row))
 			},
 			"the question": func(pane string, _ dialogView) {
 				run("set-option", "-p", "-t", pane, agent.OptQuestion, `{"nonce":"n2"}`)
@@ -127,6 +147,9 @@ func TestDialogReplyTmux(t *testing.T) {
 				}
 				if got() != key {
 					t.Errorf("keys %q, want %q", got(), key)
+				}
+				if left := run("display-message", "-p", "-t", pane, "#{pane_in_mode}#{@dev_shown}"); left != "0" && change != "scrolled" {
+					t.Errorf("left on the pane: %q", left)
 				}
 				run("kill-pane", "-t", pane)
 			})

@@ -373,25 +373,3 @@ func TestMarkUnseen(t *testing.T) {
 		})
 	}
 }
-
-// What the condition can't see in a pane it tells between two captures, or refuses.
-func TestStillShown(t *testing.T) {
-	rule := strings.Repeat("─", 60)
-	prompt := func(a, b string) string {
-		return strings.Join([]string{rule, " Bash command", " " + a, "", " " + b, " Do you want to proceed?", " ❯ 1. Yes", "   2. No", ""}, "\n")
-	}
-	same, err := StillShown(prompt("rm x", "rm x"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, other := range []string{prompt("rm x", "rm y"), prompt("rm x\nz", "rm x"), strings.Replace(prompt("rm x", "rm x"), "\n\n", "\nz\n", 1)} {
-		if got, err := StillShown(other); err != nil || got == same {
-			t.Errorf("%v, the same condition for:\n%s", err, other)
-		}
-	}
-	for _, end := range []string{"à", "Š", "\u00a0"} {
-		if _, err := StillShown(prompt("rm x", "rm "+end)); err == nil {
-			t.Errorf("no error for a line's end %q", end)
-		}
-	}
-}

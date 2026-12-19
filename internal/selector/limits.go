@@ -172,7 +172,8 @@ func recordSession(w *accountWindows, st agent.Status, now time.Time) (fiveSig, 
 	fiveSig = windowSignal{known: true, active: costUp || fiveChanged, dropped: fiveChanged && st.FiveHour.ResetsAt == prev.FiveResetsAt && st.FiveHour.UsedPct < *prev.FiveUsed}
 	weekSig = windowSignal{known: true, active: costUp || weekChanged, dropped: weekChanged && st.SevenDay.ResetsAt == prev.WeekResetsAt && st.SevenDay.UsedPct < *prev.WeekUsed}
 	// An answer brings both windows, so one that changed vouches for the other
-	if firstAnswer := costUp && prev.FiveUsed == nil && prev.WeekUsed == nil; firstAnswer || fiveChanged || weekChanged {
+	firstAnswer := costUp && prev.FiveUsed == nil && prev.WeekUsed == nil
+	if firstAnswer || fiveChanged && current(w.FiveHour, st.FiveHour, fiveHours, now) || weekChanged && current(w.Week, st.SevenDay, week, now) {
 		fiveSig.since, weekSig.since = prev.At, prev.At
 	}
 
@@ -220,19 +221,23 @@ func sameFloatPtr(a, b *float64) bool {
 	return *a == *b
 }
 
+// current is whether l, of a window this long, is of w's reset or a later one. A reset past, or too far ahead to be true
+// (it would never be replaced), says nothing.
+func current(w *Window, l agent.RateLimit, length time.Duration, now time.Time) bool {
+	reset := time.Unix(l.ResetsAt, 0)
+	return l.ResetsAt != 0 && reset.After(now) && !reset.After(now.Add(length+time.Hour)) &&
+		(w == nil || w.ResetAt == nil || !reset.Before(*w.ResetAt))
+}
+
 // newerLimit puts l, of a window this long, in *w when it says more, and reports that it did.
 func newerLimit(w **Window, l agent.RateLimit, length time.Duration, now time.Time, sig windowSignal) bool {
-	reset := time.Unix(l.ResetsAt, 0)
-	// One past, or too far ahead to be true (it would never be replaced), says nothing
-	if l.ResetsAt == 0 || !reset.After(now) || reset.After(now.Add(length+time.Hour)) {
+	if !current(*w, l, length, now) {
 		return false
 	}
+	reset := time.Unix(l.ResetsAt, 0)
 	left := 100 - l.UsedPct
 	var changedAt time.Time
 	if old := *w; old != nil && old.ResetAt != nil {
-		if reset.Before(*old.ResetAt) {
-			return false
-		}
 		if reset.Equal(*old.ResetAt) {
 			if sig.known && !sig.active && !sig.since.After(old.At) {
 				return false

@@ -94,23 +94,26 @@ func newPromptPane(t *testing.T, golden string, q agent.QuestionDetail) *promptP
 			}
 			read = state()
 			return p.screen, nil
-		case "source-file": // an if-shell; what its condition says: TestDialogReplyTmux
+		case "source-file": // what it checks: TestDialogReplyTmux
 			raw, err := os.ReadFile(args[1])
 			if err != nil {
 				return "", err
 			}
-			words := strings.Split(strings.ReplaceAll(string(raw), `'"'"'`, ""), "'")
 			if p.onSend != nil {
 				p.onSend()
 			}
-			if words[1] != "if-shell" || words[7] != "%9" || state() != read {
+			if state() != read {
 				return "", nil
 			}
-			for _, c := range strings.Split(words[len(words)-2], " ; ") {
-				if c == "display-message -p sent" {
+			for l := range strings.Lines(string(raw)) {
+				words := strings.Fields(strings.ReplaceAll(l, "'", ""))
+				if l == "display-message -p sent\n" {
 					return "sent\n", nil
 				}
-				if _, err := run(strings.Split(c, " ")); err != nil {
+				if !slices.Contains(words, optAnswered) && !slices.Contains(words, "-l") || words[0] == "if-shell" {
+					continue
+				}
+				if _, err := run(words); err != nil {
 					return "", err
 				}
 			}
