@@ -27,11 +27,19 @@ func agyPermissionMessage(q agent.Question) string {
 	return msg + agyBlindNote
 }
 
+// AgyCardOnPage reports whether pane's Antigravity permission prompt has answer buttons on /manager.
+// Wired by cmd (cardOnPage) so Watch can mark on-page notes without importing cmd or herd.
+var AgyCardOnPage func(c *tmux.Client, pane string) (bool, error)
+
 // AgyPermission records agy pane st, working, as waiting on the permission prompt its screen (capture) shows
 // (agent.AgyPermission), and gives its boss the needs-a-decision note and the user the notification that Claude's
 // Notification hook would. recorded=false when the screen shows none or the pane moved on meanwhile.
 func AgyPermission(c *tmux.Client, clk control.Clock, pane string, st control.Status, capture string) (recorded bool, err error) {
-	return AgyPermissionOnPage(c, clk, pane, st, capture, nil)
+	var onPage func() (bool, error)
+	if AgyCardOnPage != nil {
+		onPage = func() (bool, error) { return AgyCardOnPage(c, pane) }
+	}
+	return AgyPermissionOnPage(c, clk, pane, st, capture, onPage)
 }
 
 // AgyPermissionOnPage is AgyPermission, calling onPage (after recording the question on pane, unless pane is a

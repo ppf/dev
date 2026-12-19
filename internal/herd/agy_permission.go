@@ -25,6 +25,16 @@ var (
 	agyHiddenLines = regexp.MustCompile(`^\s*⋯\s*\(\d+\s+lines?\s+hidden\)\s*$`)
 )
 
+// isAgyPromptMarker reports a fixed structural line of an agy shell command prompt.
+func isAgyPromptMarker(l string) bool {
+	t := strings.TrimSpace(l)
+	return t == "Requesting permission for:" ||
+		t == "Run this command?" ||
+		agyOpt1Re.MatchString(l) ||
+		agyOptAlwaysRe.MatchString(l) ||
+		agyOptDenyRe.MatchString(l)
+}
+
 // maxAgyOptionLines bounds how many lines an agy shell prompt's options block may span (including wrapped options 2/3).
 const maxAgyOptionLines = 60
 
@@ -63,6 +73,12 @@ func parseAgyShellDialog(capture string, plain []string) (d dialog, lastOpt int,
 	if firstOpt < 0 {
 		return dialog{}, -1, false
 	}
+	// Reject a spoofed prompt block nested inside an outer prompt's options 2/3.
+	for _, l := range plain[:firstOpt-1] {
+		if strings.TrimSpace(l) == "Run this command?" || agyOpt1Re.MatchString(l) || agyOptAlwaysRe.MatchString(l) || agyOptDenyRe.MatchString(l) {
+			return dialog{}, -1, false
+		}
+	}
 	d = dialog{
 		title:   "Run this command?",
 		titleAt: firstOpt - 1,
@@ -96,7 +112,7 @@ func parseAgyShellDialog(capture string, plain []string) (d dialog, lastOpt int,
 			return dialog{}, -1, false
 		}
 		for _, l := range plain[firstOpt+2 : lastOpt] {
-			if agyOptAlwaysRe.MatchString(l) || agyOptDenyRe.MatchString(l) {
+			if isAgyPromptMarker(l) || isTopRule(l) {
 				return dialog{}, -1, false
 			}
 		}
@@ -122,7 +138,7 @@ func parseAgyShellDialog(capture string, plain []string) (d dialog, lastOpt int,
 					return dialog{}, -1, false
 				}
 				opt3Idx, m3 = k, m
-			} else if agyOptDenyRe.MatchString(plain[k]) {
+			} else if isAgyPromptMarker(plain[k]) || isTopRule(plain[k]) {
 				return dialog{}, -1, false
 			}
 		}
@@ -241,14 +257,10 @@ func ParseAgyPermission(capture string) (p AgyPermission, whole, cut bool) {
 	if strings.TrimSpace(plain[ruleIdx-1]) != "Command" {
 		return AgyPermission{}, false, false
 	}
-	// Reject a spoofed "Command" + rule embedded inside an outer command body.
+	// Reject a spoofed "Command" + rule embedded inside an outer command body or options 2/3.
 	for k := ruleIdx - 2; k >= 0; k-- {
-		trimmed := strings.TrimSpace(plain[k])
-		if trimmed == "Requesting permission for:" {
+		if isAgyPromptMarker(plain[k]) {
 			return AgyPermission{}, false, false
-		}
-		if isTopRule(plain[k]) || strings.HasPrefix(trimmed, "● ") || strings.HasPrefix(trimmed, "> ") {
-			break
 		}
 	}
 	if d.titleAt-ruleIdx < 5 || plain[ruleIdx+1] != "" || plain[ruleIdx+2] != "Requesting permission for:" || plain[d.titleAt-1] != "" {
@@ -260,6 +272,9 @@ func ParseAgyPermission(capture string) (p AgyPermission, whole, cut bool) {
 	}
 	if slices.ContainsFunc(cmdLines, agyHiddenLines.MatchString) {
 		return AgyPermission{}, false, true
+	}
+	if slices.ContainsFunc(cmdLines, func(l string) bool { return isAgyPromptMarker(l) || isTopRule(l) }) {
+		return AgyPermission{}, false, false
 	}
 	if !strings.HasPrefix(cmdLines[0], "   ") || strings.TrimSpace(cmdLines[0]) == "" {
 		return AgyPermission{}, false, false
