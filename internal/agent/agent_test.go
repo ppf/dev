@@ -649,7 +649,11 @@ func TestRecordHook(t *testing.T) {
 	}{
 		{"state", Working, Hook{Event: "PostToolUse"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"prompt counted", Working, Hook{Event: "UserPromptSubmit"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command} ; " +
-			"set-option -pF -t %1 @agent_prompts #{e|+:#{@agent_prompts},1}"},
+			"set-option -pF -t %1 @agent_prompts #{e|+:#{@agent_prompts},1} ; set-option -p -t %1 @agent_prompt_at 100"},
+		{"a task's end is no prompt", Working, Hook{Event: "UserPromptSubmit", Prompt: "<task-notification>\n<task-id>b1</task-id>"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command} ; " +
+			"set-option -pF -t %1 @agent_prompts #{e|+:#{@agent_prompts},1} ; if-shell -F -t %1 #{==:#{@dev_wait_prompts},#{e|-:#{@agent_prompts},1}} set-option -pF -t %1 @dev_wait_prompts '#{@agent_prompts}'"},
+		{"a cleared session keeps the count its last turn left", Idle, Hook{Event: "SessionStart", Source: "clear"}, "set-option -p -t %1 @agent_state idle ; " +
+			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context"},
 		{"a turn's end clears the question", Idle, Hook{Event: "Stop"}, "set-option -p -t %1 @agent_state idle ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"waiting records why", Waiting, Hook{Event: "Notification", NotificationType: "permission_prompt"}, "set-option -p -t %1 @agent_state waiting ; " +
 			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -p -t %1 @agent_waiting_for permission_prompt"},
@@ -673,6 +677,9 @@ func TestRecordHook(t *testing.T) {
 		{"gh pr view leaves it", Working, prHook("PostToolUse", "gh pr view --json state"), "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"a failed gh pr create leaves it", Working, prHook("PostToolUseFailure", "gh pr create"), "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
 		{"clear keeps the count", Clear, Hook{}, "set-option -pu -t %1 @agent_state ; set-option -pu -t %1 @agent_cmd ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context ; set-option -pu -t %1 @agent_since ; set-option -pu -t %1 @agent_active ; set-option -pu -t %1 @agent_question ; set-option -pu -t %1 @agent_socket ; set-option -pu -t %1 @agent_mode ; set-option -pu -t %1 @agent_pid"},
+		{"a Codex conversation is kept apart", Working, Hook{Event: "PostToolUse", CodexSession: "thread-1"}, "set-option -p -t %1 @agent_state working ; set-option -pF -t %1 @agent_cmd #{pane_current_command}"},
+		{"a session's end keeps its count for a clear", Clear, Hook{Event: "SessionEnd"}, "set-option -pu -t %1 @agent_state ; set-option -pu -t %1 @agent_cmd ; set-option -pu -t %1 @agent_cost ; set-option -pu -t %1 @agent_context ; set-option -pu -t %1 @agent_since ; set-option -pu -t %1 @agent_active ; set-option -pu -t %1 @agent_question ; set-option -pu -t %1 @agent_socket ; set-option -pu -t %1 @agent_mode ; set-option -pu -t %1 @agent_pid ; " +
+			"set-option -pF -t %1 @agent_ended_background #{@agent_background} ; set-option -pu -t %1 @agent_background"},
 		{"socket, pid and mode recorded", Working, Hook{Event: "PostToolUse", PermissionMode: "auto", Socket: "/tmp/cc-socks/1.sock", PID: "42"}, "set-option -p -t %1 @agent_state working ; " +
 			"set-option -pF -t %1 @agent_cmd #{pane_current_command} ; set-option -p -t %1 @agent_socket /tmp/cc-socks/1.sock ; set-option -p -t %1 @agent_pid 42 ; set-option -p -t %1 @agent_mode auto"},
 		{"a notification keeps the mode", Waiting, Hook{Event: "Notification", NotificationType: "idle_prompt", Socket: "/s"}, "set-option -p -t %1 @agent_state waiting ; " +
@@ -706,9 +713,19 @@ func TestRecordHook(t *testing.T) {
 			}
 			switch tt.hook.Event {
 			case "SessionStart", "UserPromptSubmit":
-				want += " ; set-option -pu -t %1 @agent_background"
+				if tt.hook.Source == "clear" {
+					want += " ; set-option -pF -t %1 @agent_background #{@agent_ended_background}"
+				} else {
+					want += " ; set-option -pu -t %1 @agent_background"
+				}
+				if tt.hook.Event == "SessionStart" {
+					want += " ; set-option -pu -t %1 @agent_ended_background"
+				}
 			case "Stop":
 				want += " ; set-option -p -t %1 @agent_background "
+			}
+			if tt.hook.CodexSession != "" {
+				want += " ; set-option -p -t %1 @agent_codex_session " + tt.hook.CodexSession
 			}
 			if err := Record(c, "%1", tt.state, Session{}, tt.hook); err != nil || got != want+noSession {
 				t.Errorf("Record ran %q, %v; want %q", got, err, tt.want)

@@ -2,6 +2,7 @@ package control
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -326,10 +327,12 @@ func TestKillWorker(t *testing.T) {
 		has    error // has-session's after the kill
 		killed bool
 		want   string
+		cause  string
 	}{
-		{"gone, in other words", &tmux.Error{Stderr: "server went away", Err: exit1}, true, "killed w, but its worktree remains: "},
-		{"still there", nil, false, "killing w: "},
-		{"tmux didn't run", errors.New("no tmux"), false, "killing w: "},
+		{"gone, in other words", &tmux.Error{Stderr: "server went away", Err: exit1}, true, "killed w, but its worktree remains: ", "update failed"},
+		{"still there", nil, false, "killing w: ", "update failed"},
+		{"tmux didn't run", errors.New("no tmux"), false, "killing w: ", "update failed"},
+		{"tmux hung", &tmux.Error{Err: errors.Join(context.DeadlineExceeded, exit1)}, false, "killing w: ", "deadline"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("XDG_STATE_HOME", t.TempDir())
@@ -352,8 +355,159 @@ func TestKillWorker(t *testing.T) {
 				return "", nil
 			})
 			_, got, err := killWorker(c, "w", "boss", sidebar.Ended{})
-			if got != tt.killed || err == nil || !strings.HasPrefix(err.Error(), tt.want) || !strings.Contains(err.Error(), "update failed") {
-				t.Errorf("killWorker = %v, %v; want %v, %q with the update's error", got, err, tt.killed, tt.want)
+			if got != tt.killed || err == nil || !strings.HasPrefix(err.Error(), tt.want) || !strings.Contains(err.Error(), tt.cause) {
+				t.Errorf("killWorker = %v, %v; want %v, %q with %q", got, err, tt.killed, tt.want, tt.cause)
+			}
+		})
+	}
+}
+
+// A guarded kill that tmux doesn't confirm in its own words is no kill, whatever exit status the look after it has:
+// the worker's worktree must stay.
+func TestKillWorkerGuarded(t *testing.T) {
+	exit1 := exec.Command("false").Run()
+	for _, tt := range []struct {
+		name   string
+		has    error // has-session's, for the guard's session id and for the name
+		killed bool
+	}{
+		{"gone", &tmux.Error{Stderr: "can't find session", Err: exit1}, true},
+		{"refused", nil, false},
+		{"another failure", &tmux.Error{Stderr: "server went away", Err: exit1}, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			var asked []string
+			c := tmux.NewFake(func(args []string) (string, error) {
+				switch args[0] {
+				case "list-sessions":
+					return tmuxRows(args, "w", "boss"), nil
+				case "list-clients", "switch-client", "detach-client", "kill-session":
+					t.Errorf("a guarded kill ran %v", args)
+				case "has-session":
+					asked = append(asked, args[2])
+					return "", tt.has
+				}
+				return "", nil
+			})
+			_, got, err := killWorker(c, "w", "boss", sidebar.Ended{Guard: &sidebar.Guard{Pane: "%2", If: "1", Session: "$7"}})
+			if got != tt.killed || (err == nil) != tt.killed || !slices.Contains(asked, "$7") {
+				t.Errorf("killWorker = %v, %v after asking for %v; want %v", got, err, asked, tt.killed)
+			}
+		})
+	}
+}
+
+// Guard.Last refusing without running the kill leaves the worker unkilled without calling Gone, even if the session
+// disappears concurrently.
+func TestKillWorkerGuardLastRefused(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	refused := errors.New("last refused")
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "list-sessions":
+			return tmuxRows(args, "w", "boss"), nil
+		case "has-session":
+			t.Errorf("has-session called after Guard.Last refused: %v", args)
+			return "", &tmux.Error{Stderr: "can't find session", Err: exec.Command("false").Run()}
+		case "list-clients", "switch-client", "detach-client", "kill-session":
+			t.Errorf("a guarded kill ran %v", args)
+		}
+		return "", nil
+	})
+	dir, killed, err := killWorker(c, "w", "boss", sidebar.Ended{Guard: &sidebar.Guard{
+		Pane: "%2", If: "1", Session: "$7",
+		Last: func(func() error) error { return refused },
+	}})
+	if dir != "" || killed || !errors.Is(err, refused) {
+		t.Errorf("killWorker = %q, %v, %v; want \"\", false, %v", dir, killed, err, refused)
+	}
+}
+
+// A rest that is no number makes no kill condition: its text would go into a tmux format as it is.
+func TestRestGuard(t *testing.T) {
+	a := Agent{Session: "w", Pane: "%2"}
+	const panes = "0/zsh 1/42/claude/0// "
+	rest := Rest{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Layout: panes}
+	g, err := rest.guard(a)
+	if err != nil || g.Pane != "%2" || g.Session != "$2" {
+		t.Fatalf("guard %+v, %v", g, err)
+	}
+	for _, want := range []string{"$2-1799980000}", "#{==:#{session_attached},0}", "#{==:#{@agent_prompts},3}", "#{==:#{@agent_since},1799989000}", "#{==:#{@dev_sent},}", "} }}," + panes + "}"} {
+		if !strings.Contains(g.If, want) {
+			t.Errorf("condition %q lacks %q", g.If, want)
+		}
+	}
+	// No prompt yet: the count is unset, and is compared as that
+	rest.Prompts, rest.Sent = "", "1799999999000000000"
+	if g, err := rest.guard(a); err != nil || !strings.Contains(g.If, "#{==:#{@agent_prompts},}") || !strings.Contains(g.If, "#{==:#{@dev_sent},1799999999000000000}") {
+		t.Errorf("no prompt yet: %+v, %v", g, err)
+	}
+	for _, bad := range []Rest{
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3,1}", Layout: panes},
+		{ID: "$2", Created: "1799980000", Since: "", Prompts: "3", Layout: panes},
+		{ID: "$2", Created: "#{pane_id}", Since: "1799989000", Prompts: "3", Layout: panes},
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Sent: "x", Layout: panes},
+		{ID: "w", Created: "1799980000", Since: "1799989000", Prompts: "3", Layout: panes},
+		{ID: "2", Created: "1799980000", Since: "1799989000", Prompts: "3", Layout: panes},
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3"},
+		{ID: "$2", Created: "1799980000", Since: "1799989000", Prompts: "3", Layout: "0/zsh 1/42/a,b}/0// "},
+	} {
+		if g, err := bad.guard(a); err == nil || g != nil || !strings.Contains(err.Error(), "not closed") {
+			t.Errorf("%+v: guard %+v, %v", bad, g, err)
+		}
+	}
+}
+
+// After the kill of a close nobody asked for, a worktree goes only as the close last saw it.
+func TestUntouched(t *testing.T) {
+	for k, v := range map[string]string{"GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"} {
+		t.Setenv(k, v)
+	}
+	git := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := exec.Command("git", append([]string{"-C", dir}, args...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(path, text string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tt := range []struct {
+		name   string
+		change func(wt string)
+		want   string
+	}{
+		{"as it was", func(string) {}, ""},
+		{"tracked change", func(wt string) { write(filepath.Join(wt, "file"), "edited") }, "uncommitted changes"},
+		{"commit", func(wt string) { git(wt, "commit", "-qm", "late", "--allow-empty") }, "a commit"},
+		{"new file", func(wt string) { write(filepath.Join(wt, "late.txt"), "late") }, "untracked files"},
+		{"another branch", func(wt string) { git(wt, "checkout", "-q", "-b", "late") }, "left its branch"},
+		{"no branch", func(wt string) { git(wt, "checkout", "-q", "--detach") }, "left its branch"},
+		{"ignored result", func(wt string) {
+			write(filepath.Join(wt, ".git", "info", "exclude"), "RESULT.md\n")
+			write(filepath.Join(wt, "RESULT.md"), "late")
+		}, "RESULT.md that git ignores"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_STATE_HOME", t.TempDir())
+			wt := t.TempDir()
+			git(wt, "init", "-q", "-b", "main")
+			write(filepath.Join(wt, "file"), "first")
+			git(wt, "add", "file")
+			git(wt, "commit", "-qm", "base")
+			write(filepath.Join(wt, "notes.txt"), "kept in the results")
+			head := git(wt, "rev-parse", "HEAD")
+			tt.change(wt)
+			err := untouched(wt, "main", head, "w", []string{"notes.txt"})
+			if (err == nil) != (tt.want == "") || err != nil && !strings.Contains(err.Error(), tt.want) {
+				t.Errorf("untouched = %v, want %q", err, tt.want)
 			}
 		})
 	}

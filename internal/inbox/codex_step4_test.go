@@ -1348,6 +1348,7 @@ func TestReview536_Finding5_ApprovalQueueTimeoutBoundsLock(t *testing.T) {
 // - 7c: unknown socket write error stamps SentAt, drops approval from inbox & pending, keeps ordinary note, reports once;
 // - 7e: post-send approvals.json writeJSON failure in deliver (paste) and sendCodex does NOT duplicate ordinary notes or clear @dev_active_handoff.
 func TestReview536_Finding7_ClaudeSocketAndPostSendStampFail(t *testing.T) {
+	marked := false
 	makeSocketFake := func(r *sureRig) *tmux.Client {
 		sid, created, _ := strings.Cut(r.boss.Box.Session(), "-")
 		return tmux.NewFake(func(args []string) (string, error) {
@@ -1356,6 +1357,8 @@ func TestReview536_Finding7_ClaudeSocketAndPostSendStampFail(t *testing.T) {
 			}
 			joined := strings.Join(args, " ")
 			switch {
+			case strings.HasPrefix(joined, "set-option -p -t %2 "+control.OptSent+" "):
+				marked = true
 			case args[0] == "display-message" && strings.Contains(joined, "@agent_socket"):
 				return tmux.FormatRow("/tmp/fake-claude.sock", "default"), nil
 			case args[0] == "display-message" && strings.Contains(joined, "@dev_boss_inbox"):
@@ -1434,7 +1437,12 @@ func TestReview536_Finding7_ClaudeSocketAndPostSendStampFail(t *testing.T) {
 
 		origSend := socketSend
 		t.Cleanup(func() { socketSend = origSend })
+		marked = false
 		socketSend = func(_, _ string) error {
+			// A close by dev serve must see that notes are on their way
+			if !marked {
+				t.Error("notes went over the socket before the pane was marked")
+			}
 			return socketNotSent{errors.New("dial unix: connection refused")}
 		}
 

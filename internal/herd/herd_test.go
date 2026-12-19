@@ -374,7 +374,7 @@ func TestReply(t *testing.T) {
 	if msg := selfreload.Done(cmd()).(actionMsg); msg.msg.text != "Sent to b" {
 		t.Errorf("send: %q", msg.msg.text)
 	}
-	if want := []string{"display-message " + tmux.Format[control.Status](), "paste-buffer %6", "send-keys Enter"}; !slices.Equal(slices.DeleteFunc(slices.Clone(ran), func(s string) bool { return strings.HasPrefix(s, "load-buffer") }), want) {
+	if want := []string{"display-message " + tmux.Format[control.Status](), "paste-buffer %6", "send-keys Enter"}; !slices.Equal(slices.DeleteFunc(slices.Clone(ran), func(s string) bool { return strings.HasPrefix(s, "load-buffer") || strings.HasPrefix(s, "set-option") }), want) {
 		t.Errorf("sent with %q", ran)
 	}
 
@@ -415,7 +415,8 @@ func TestDialogKeys(t *testing.T) {
 	}
 	_, cmd := press(m, "2")
 	cmd()
-	if !slices.Equal(ran, []string{"send-keys -t %5 -l 2"}) {
+	// Marked first: a close by dev itself must see it before the worker's hook tells of it
+	if len(ran) != 2 || !strings.HasPrefix(ran[0], "set-option -p -t %5 "+control.OptSent+" ") || ran[1] != "send-keys -t %5 -l 2" {
 		t.Errorf("2 on the waiting worker ran %q", ran)
 	}
 }

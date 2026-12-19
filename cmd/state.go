@@ -148,6 +148,8 @@ func newStateCmd() *cobra.Command {
 			var session agent.Session
 			if !codex {
 				session = agent.HookSession(input)
+			} else {
+				hook.CodexSession = agent.HookSession(input).ID
 			}
 			if claude {
 				hook.Socket, hook.PID = os.Getenv("CLAUDE_CODE_MESSAGING_SOCKET"), pid

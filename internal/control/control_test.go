@@ -282,6 +282,9 @@ type promptRig struct {
 	captures int
 }
 
+// marked is what a prompt leaves on its pane before it goes in (OptSent), as promptRig records it.
+const marked = "set-option -p -t %1 " + OptSent
+
 func (r *promptRig) client() *tmux.Client {
 	return tmux.NewFake(func(args []string) (string, error) {
 		switch args[0] {
@@ -308,6 +311,10 @@ func (r *promptRig) client() *tmux.Client {
 			b, err := os.ReadFile(args[3])
 			r.pasted = string(b)
 			return "", err
+		}
+		if args[0] == "set-option" && args[4] == OptSent {
+			// Without its time and kind
+			args = args[:5]
 		}
 		r.cmds = append(r.cmds, strings.Join(args, " "))
 		if args[0] == "paste-buffer" && r.pasteErr != nil {
@@ -379,7 +386,7 @@ func TestPromptWait(t *testing.T) {
 				t.Errorf("pasted %q", r.pasted)
 			}
 			buffer := "dev-agent-" + strconv.Itoa(os.Getpid())
-			if want := []string{"paste-buffer -p -d -b " + buffer + " -t %1", "send-keys -t %1 Enter"}; !slices.Equal(r.cmds, want) {
+			if want := []string{marked, "paste-buffer -p -d -b " + buffer + " -t %1", "send-keys -t %1 Enter"}; !slices.Equal(r.cmds, want) {
 				t.Errorf("cmds = %q, want %q", r.cmds, want)
 			}
 		})
@@ -466,7 +473,7 @@ func TestPrompt(t *testing.T) {
 	r = &promptRig{statuses: []Status{status("idle", "1")}, pasteErr: errors.New("no pane")}
 	_, err := Prompt(r.client(), fakeClock(), "%1", "x")
 	buffer := "dev-agent-" + strconv.Itoa(os.Getpid())
-	if want := []string{"paste-buffer -p -d -b " + buffer + " -t %1", "delete-buffer -b " + buffer}; !NotSent(err) || !slices.Equal(r.cmds, want) {
+	if want := []string{marked, "paste-buffer -p -d -b " + buffer + " -t %1", "delete-buffer -b " + buffer}; !NotSent(err) || !slices.Equal(r.cmds, want) {
 		t.Errorf("Prompt(paste fails) = %v, cmds %q; want error, %q", err, r.cmds, want)
 	}
 }
@@ -786,7 +793,7 @@ func TestSendKeys(t *testing.T) {
 	if err := SendKeys(r.client(), "%1", []string{"Esc", "shift+tab", "1", ";", "é"}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"send-keys -t %1 Escape", "send-keys -t %1 BTab", "send-keys -t %1 -l 1", `send-keys -t %1 -l \;`, "send-keys -t %1 -l é"}
+	want := []string{marked, "send-keys -t %1 Escape", "send-keys -t %1 BTab", "send-keys -t %1 -l 1", `send-keys -t %1 -l \;`, "send-keys -t %1 -l é"}
 	if !slices.Equal(r.cmds, want) {
 		t.Errorf("cmds = %q, want %q", r.cmds, want)
 	}
@@ -1014,11 +1021,55 @@ func TestSendText(t *testing.T) {
 		"done;":  `send-keys -t %1 -l -- done\;`,
 		"medium": "send-keys -t %1 -l -- medium",
 	} {
-		var got string
-		c := tmux.NewFake(func(args []string) (string, error) { got = strings.Join(args, " "); return "", nil })
-		if err := SendText(c, "%1", text); err != nil || got != want {
-			t.Errorf("SendText(%q) ran %q, %v; want %q", text, got, err, want)
+		r := &promptRig{}
+		if err := SendText(r.client(), "%1", text); err != nil || !slices.Equal(r.cmds, []string{marked, want}) {
+			t.Errorf("SendText(%q) ran %q, %v; want the mark, then %q", text, r.cmds, err, want)
 		}
+	}
+}
+
+// A pane keeps when, from where, what kind and how much dev last gave its agent, and never the text: only the send itself has it.
+func TestLastSent(t *testing.T) {
+	t.Setenv("TMUX_PANE", "")
+	options := map[string]string{}
+	var marks []string
+	c := tmux.NewFake(func(args []string) (string, error) {
+		switch args[0] {
+		case "display-message":
+			return options[OptSent] + " " + options[optSentAs] + "\n", nil
+		case "set-option":
+			marks = append(marks, strings.Join(args, " "))
+			options[args[4]], options[args[len(args)-2]] = args[5], args[len(args)-1]
+		}
+		return "", nil
+	})
+	if got, err := LastSent(c, "%1"); err != nil || got != nil {
+		t.Fatalf("LastSent of a pane never sent to = %+v, %v", got, err)
+	}
+	for _, tt := range []struct {
+		send   func() error
+		kind   string
+		length int
+	}{
+		{func() error { return MarkSent(c, "%1", "zażółć #{x}\n") }, sentPrompt, 12},
+		{func() error { return SendText(c, "%1", "zażółć;") }, sentKeys, 7},
+		{func() error { return SendKeys(c, "%1", []string{"ż", "enter"}) }, sentKeys, 2},
+	} {
+		before := time.Now()
+		if err := tt.send(); err != nil {
+			t.Fatal(err)
+		}
+		got, err := LastSent(c, "%1")
+		if err != nil || got.Kind != tt.kind || got.Length != tt.length || got.By != "dev" || got.At.Before(before.Truncate(0)) {
+			t.Errorf("LastSent = %+v, %v; want %s of %d", got, err, tt.kind, tt.length)
+		}
+	}
+	if all := strings.Join(marks, "\n"); len(marks) != 3 || strings.Contains(all, "ż") || strings.Contains(all, "enter") {
+		t.Errorf("the marks hold the text: %s", all)
+	}
+	options[optSentAs] = "keys"
+	if got, err := LastSent(c, "%1"); err == nil {
+		t.Errorf("a damaged mark read as %+v", got)
 	}
 }
 

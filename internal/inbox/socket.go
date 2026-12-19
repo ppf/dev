@@ -109,6 +109,10 @@ func send(c *tmux.Client, clk control.Clock, b Boss, a control.Agent, hold bool)
 			return true, ferr
 		}
 	}
+	// Before the batch goes: a close by dev itself must not take the boss in the moment before its hook counts it
+	if err := control.MarkSent(c, a.Pane, bt.Message()); err != nil {
+		return false, errors.Join(err, b.Box.unsendIf(same))
+	}
 	for range len(bt.Notes) + 1 {
 		hids := BatchHandoffIDs(bt)
 		if len(hids) > 0 {
