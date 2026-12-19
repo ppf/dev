@@ -292,7 +292,7 @@ func TestAutoDecideRepeatAndReplacedCard(t *testing.T) {
 		return items[0]
 	}
 	first := add()
-	in := AutoDecision{ItemID: first.ID, AskKey: ItemAskKey(first), Rev: ItemRev(first), Pick: "Run", Reason: "clean", DecidedBy: "bot-1"}
+	in := AutoDecision{ItemID: first.ID, AskKey: ItemAskKey(first), Rev: ItemRev(first), Pick: "Run", Reason: "clean", DecidedBy: "bot-1", RequestID: "r1"}
 	noKey := in
 	noKey.AskKey = ""
 	if _, err := s.AutoDecide(noKey, now); err == nil {
@@ -307,9 +307,9 @@ func TestAutoDecideRepeatAndReplacedCard(t *testing.T) {
 		t.Fatalf("repeat = %+v, %v, want seq %d", again, err, res.Seq)
 	}
 	other := in
-	other.DecidedBy = "bot-2"
+	other.RequestID = "r2"
 	if _, err := s.AutoDecide(other, now.Add(time.Second)); !errors.Is(err, ErrStaleAsk) {
-		t.Fatalf("another bot = %v, want stale", err)
+		t.Fatalf("another request = %v, want stale", err)
 	}
 
 	// The list emptied and its numbers restarted: the old card's key doesn't settle the new one.
@@ -320,8 +320,7 @@ func TestAutoDecideRepeatAndReplacedCard(t *testing.T) {
 	if second.ID != first.ID || ItemRev(second) != ItemRev(first) {
 		t.Fatalf("setup: second = %+v", second)
 	}
-	in.Pick = "1"
-	in.DecidedBy = "bot-3"
+	in.RequestID = "r3"
 	if _, err := s.AutoDecide(in, now.Add(2*time.Second)); !errors.Is(err, ErrStaleAsk) {
 		t.Fatalf("replaced card = %v, want stale", err)
 	}

@@ -325,6 +325,7 @@ func runBotAutoDecide(cmd *cobra.Command, c *tmux.Client, project string, req au
 			Pick:      req.Pick,
 			Reason:    req.Reason,
 			DecidedBy: decider,
+			RequestID: req.RequestID,
 			CheckItem: checkItem,
 		}, time.Time{})
 	}, time.Time{})
